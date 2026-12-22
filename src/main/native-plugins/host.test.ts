@@ -1741,4 +1741,345 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
 
     await guard.stop()
   })
+
+  it('waits for pending auto-disable registry writes during dispose()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-flush'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Flush',
+      binaryName: 'dispose-flush',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-flush' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    let blockWrites = false
+    const writeStarted = deferred<void>()
+    const writeGate = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      writeRegistry: async (target, content, mode) => {
+        if (blockWrites) {
+          writeStarted.resolve()
+          await writeGate.promise
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    try {
+      blockWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      let disposed = false
+      const disposing = host.dispose().then(() => {
+        disposed = true
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(disposed).toBe(false)
+
+      writeGate.resolve()
+      await disposing
+      expect(disposed).toBe(true)
+
+      const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+        plugins: Record<string, { enabled: boolean }>
+      }
+      expect(persisted.plugins[pluginId]?.enabled).toBe(false)
+    } finally {
+      writeGate.resolve()
+    }
+  })
+
+  it('caps waiting on a stalled registry write during dispose()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-timeout'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Timeout',
+      binaryName: 'dispose-timeout',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-timeout' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let stallWrites = false
+    const writeStarted = deferred<void>()
+    const releaseStall = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      disposeFlushMs: 150,
+      writeRegistry: async (target, content, mode) => {
+        if (stallWrites) {
+          writeStarted.resolve()
+          await releaseStall.promise
+          return
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    try {
+      stallWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      let disposed = false
+      const disposing = host.dispose().then(() => {
+        disposed = true
+      })
+
+      await vi.advanceTimersByTimeAsync(149)
+      expect(disposed).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await disposing
+      expect(disposed).toBe(true)
+      expect(warnings.some((msg) => /timed out.*during dispose/i.test(msg))).toBe(true)
+    } finally {
+      releaseStall.resolve()
+    }
+  })
+
+  it('logs a warning without throwing from dispose() when a registry write fails', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-write-error'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Write Error',
+      binaryName: 'dispose-write-error',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-write-error' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let failWrites = false
+    const writeAttempted = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      writeRegistry: async (target, content, mode) => {
+        if (failWrites) {
+          writeAttempted.resolve()
+          throw new Error('disk full')
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    failWrites = true
+    for (let i = 0; i < 3; i++) {
+      spawned.at(-1)!.crash(137)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await writeAttempted.promise
+
+    await expect(host.dispose()).resolves.toBeUndefined()
+    expect(warnings.some((msg) => /registry/i.test(msg) && /disk full/.test(msg))).toBe(true)
+  })
+
+  it('makes concurrent and sequential dispose() calls idempotent', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-idempotent'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Idempotent',
+      binaryName: 'dispose-idempotent',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-idempotent' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let stallWrites = false
+    const writeStarted = deferred<void>()
+    const releaseStall = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      disposeFlushMs: 150,
+      writeRegistry: async (target, content, mode) => {
+        if (stallWrites) {
+          writeStarted.resolve()
+          await releaseStall.promise
+          return
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    const guard = (
+      host as unknown as { guards: Map<string, { stop(): Promise<void> }> }
+    ).guards.get(pluginId)!
+    const stopSpy = vi.spyOn(guard, 'stop')
+
+    try {
+      stallWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      // Concurrent dispose() calls share one promise, one guard.stop(), and one timeout window.
+      const first = host.dispose()
+      const second = host.dispose()
+      expect(second).toBe(first)
+
+      let bothDone = false
+      const concurrent = Promise.all([first, second]).then(() => {
+        bothDone = true
+      })
+      await vi.advanceTimersByTimeAsync(149)
+      expect(bothDone).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await concurrent
+      expect(bothDone).toBe(true)
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+      expect(warnings.filter((msg) => /timed out.*during dispose/i.test(msg))).toHaveLength(1)
+
+      // A sequential follow-up dispose() resolves immediately without waiting again.
+      let thirdDone = false
+      const third = host.dispose().then(() => {
+        thirdDone = true
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(thirdDone).toBe(true)
+      await third
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+      expect(warnings.filter((msg) => /timed out.*during dispose/i.test(msg))).toHaveLength(1)
+    } finally {
+      releaseStall.resolve()
+    }
+  })
 })

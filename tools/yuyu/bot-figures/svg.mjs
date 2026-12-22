@@ -315,7 +315,6 @@ export function compileFigure(html, { color, css, feltPad }) {
     const tags = classes(node)
     if (node.tag === 'clipPath' || node.tag === 'linearGradient' || tags.has('ym-defs')) return
     let next = { ...ctx }
-    if (tags.has('ym-ask') || tags.has('ym-z')) next.color = color(css.text)
     if (tags.has('ym-fig')) {
       next.group = 'fig'
       if (paused) out.fade = css.pausedFade
