@@ -18,7 +18,7 @@ export interface NoticeMessages {
   detail?: string;
 }
 
-/** What an option that is remembered covers: rules or folders, and where they count. */
+/** What an option that is remembered covers: rules or folders and where they count, or a mode. */
 export interface PermissionRuleMeta {
   label: HostMessage;
   changes?: PermissionRuleChange[];
@@ -26,8 +26,8 @@ export interface PermissionRuleMeta {
 
 export interface PermissionRuleChange {
   label: HostMessage;
-  place: HostMessage;
-  items: string[];
+  place?: HostMessage;
+  items?: string[];
 }
 
 let language = 'en';
@@ -101,9 +101,12 @@ function wordsOf(message: HostMessage, chinese: boolean): string | undefined {
 
 function valueOf(message: HostMessage, name: string, shown: string): string | undefined {
   const value = message.params[name];
-  // The status of a busy session is an id too.
+  // The status of a busy session is an id too, and so is the mode an option switches to.
   if (message.key === 'session.busy' && name === 'status') {
     return hostMessageText({ key: `session.status.${value}`, params: {} }, shown);
+  }
+  if (message.key === 'permission.setMode' && name === 'mode') {
+    return hostMessageText({ key: `claude.mode.${value}.name`, params: {} }, shown);
   }
   if (typeof value !== 'number') return value;
   // Only a count is grouped, "1,234 files"; an exit code or a status is not.
@@ -148,10 +151,13 @@ export function parsePermissionRuleMeta(value: unknown): PermissionRuleMeta | un
   for (const item of raw.changes as unknown[]) {
     const change = item as Record<string, unknown> | null;
     const what = parseHostMessage(change?.label);
-    const place = parseHostMessage(change?.place);
+    if (what === undefined) return undefined;
     const items = change?.items;
-    if (what === undefined || place === undefined || !Array.isArray(items)) return undefined;
-    changes.push({ label: what, place, items: items.filter((part: unknown): boolean => typeof part === 'string') });
+    changes.push({
+      label: what,
+      place: parseHostMessage(change?.place),
+      items: Array.isArray(items) ? items.filter((part: unknown): boolean => typeof part === 'string') : undefined,
+    });
   }
   return { label, changes };
 }
@@ -167,11 +173,14 @@ export function permissionRuleText(meta: PermissionRuleMeta | undefined, shown: 
   if (comma === undefined || semicolon === undefined) return undefined;
   const changes: string[] = [];
   for (const change of meta.changes) {
+    const params: Record<string, string | number> = { ...change.label.params };
+    if (change.items !== undefined) {
+      params.rules = change.items.join(comma);
+      params.directories = params.rules;
+    }
     const place = hostMessageText(change.place, shown);
-    if (place === undefined) return undefined;
-    const items = change.items.join(comma);
-    const text = hostMessageText(
-      { key: change.label.key, params: { ...change.label.params, rules: items, directories: items, place } }, shown);
+    if (place !== undefined) params.place = place;
+    const text = hostMessageText({ key: change.label.key, params }, shown);
     if (text === undefined) return undefined;
     changes.push(text);
   }

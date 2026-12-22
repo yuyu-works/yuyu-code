@@ -99,6 +99,13 @@ test('names what an always-allow remembers', () => {
       label: { key: 'permission.addRules' }, place: { key: place }, items: ['`pnpm dev`', '`pnpm test`'],
     }],
   });
+  const write = mode => ({
+    label: { key: 'permission.allowAlways' },
+    changes: [
+      { label: { key: 'permission.addDirectories' }, place: { key: 'permission.place.session' }, items: ['`/tmp`'] },
+      { label: { key: 'permission.setMode', params: { mode } } },
+    ],
+  });
   const name = 'Always allow `pnpm dev`, `pnpm test` in this project';
   const [entry] = received([{
     kind: 'tool', id: 't:1', createdAt: 1, title: 'Run a command', toolKind: 'execute', status: 'pending',
@@ -109,15 +116,21 @@ test('names what an always-allow remembers', () => {
         claude('permission.place.project'),
         claude('permission.place.melted'),
         undefined,
+        write('acceptEdits'),
+        write('melt'),
       ].map((ruleMeta, index) => ({ id: `o:${index}`, kind: 'allow_always', name, ruleMeta })),
     },
   }]);
-  const [codex, known, newer, older] = entry.permission.options.map(option => option.ruleMeta);
+  const [codex, known, newer, older, writes, newerMode] = entry.permission.options.map(option => option.ruleMeta);
   assert.equal(permissionRuleText(codex, ZH), '始终允许 `git push`');
   assert.equal(permissionRuleText(known, ZH), '始终允许本项目中的 `pnpm dev`、`pnpm test`');
   assert.equal(permissionRuleText(newer, ZH), undefined);
   assert.equal(permissionRuleText(older, ZH), undefined);
+  assert.equal(permissionRuleText(writes, ZH), '始终允许在本会话中访问 `/tmp`；切换到 接受编辑');
+  assert.equal(permissionRuleText(newerMode, ZH), undefined);
   assert.equal(permissionRuleText(known, EN), name);
+  assert.equal(
+    permissionRuleText(writes, EN), 'Always allow access to `/tmp` for this session; switch to Accept edits');
 });
 
 async function refusal(message, data) {
