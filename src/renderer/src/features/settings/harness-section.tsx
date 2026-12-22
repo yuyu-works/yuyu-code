@@ -114,7 +114,10 @@ import { useApply } from './use-apply'
 /** A check the user started counts as just done for this long, then it reads as "checked ago". */
 const JUST_CHECKED_MS = 60_000
 
-const HARNESS_ABOUT: Partial<Record<HarnessId, 'yuyu:harnesses.about.trae'>> = {
+const HARNESS_ABOUT: Partial<
+  Record<HarnessId, 'yuyu:harnesses.about.doubao' | 'yuyu:harnesses.about.trae'>
+> = {
+  doubao: 'yuyu:harnesses.about.doubao',
   trae: 'yuyu:harnesses.about.trae',
 }
 

@@ -364,7 +364,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
-import { t, tYuyu, type HostKey, type YuyuKey } from './i18n'
+import { t, tCatalog, tYuyu } from './i18n'
 import {
   installOffer,
   installsOnStart,
@@ -2339,7 +2339,21 @@ export class AgentManager {
     if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    if (slot.runtime) return slot.runtime
+    if (slot.runtime) {
+      if (
+        slot.def.id === 'doubao' &&
+        slot.signIn === 'required' &&
+        (this.hooks.busySessions?.(slot.id) ?? 0) === 0
+      ) {
+        // Doubao CLI caches auth state per ACP process; restart it before retrying after sign-in.
+        await this.stopProcess(slot)
+        this.registeredSlot(agentId)
+        this.assertEnabled(agentId)
+        if (slot.runtime) return slot.runtime
+      } else {
+        return slot.runtime
+      }
+    }
     if (slot.starting) return slot.starting
     if (slot.state === 'failed') {
       throw new HostError(
@@ -4660,7 +4674,7 @@ export class AgentManager {
         if (launch.kind !== 'package' || !adapter?.npm) {
           throw new HostError(
             'agent_unavailable',
-            t('detect.npmMissing', { agent, hint: t(h.def.install.hint) }),
+            t('detect.npmMissing', { agent, hint: tCatalog(h.def.install.hint) }),
           )
         }
         diagnostics.event(harnessId, 'update', `${launch.package}@${target.version}`)
@@ -4766,7 +4780,7 @@ export class AgentManager {
     if (launch.kind !== 'package' || !adapter || !npm) {
       throw new HostError(
         'agent_unavailable',
-        t('detect.npmMissing', { agent: h.def.name, hint: t(h.def.install.hint) }),
+        t('detect.npmMissing', { agent: h.def.name, hint: tCatalog(h.def.install.hint) }),
       )
     }
     const { platform, diagnostics } = this.deps
@@ -5205,7 +5219,7 @@ export class AgentManager {
     if (!uvx) {
       throw new HostError(
         'agent_unavailable',
-        t('detect.commandMissing', { command: 'uvx', hint: t(h.def.install.hint) }),
+        t('detect.commandMissing', { command: 'uvx', hint: tCatalog(h.def.install.hint) }),
         { agentId: harnessId, state: 'not-installed' },
       )
     }
@@ -10858,7 +10872,15 @@ export class AgentManager {
 
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
+    if (!slot.runtime) return false
+    if (
+      slot.def.id === 'doubao' &&
+      slot.signIn === 'required' &&
+      (this.hooks.busySessions?.(slot.id) ?? 0) === 0
+    ) {
+      return true
+    }
+    if (this.hooks.liveSessions(slot.id) > 0) return false
     return ![
       'codex',
       'claude-code',
@@ -12880,8 +12902,8 @@ export class AgentManager {
         .filter((login) => !authMethods.some((item) => item.id === login.id))
         .map((login) => ({
           id: login.id,
-          name: t(login.name),
-          description: t(login.description),
+          name: tCatalog(login.name),
+          description: tCatalog(login.description),
           type: 'terminal',
           command: formatCommand(
             {
@@ -13295,11 +13317,7 @@ export class AgentManager {
         : {}),
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
-      installNotice: slot.def.install.notice
-        ? slot.def.install.notice.startsWith('yuyu:')
-          ? tYuyu(slot.def.install.notice.slice('yuyu:'.length) as YuyuKey)
-          : t(slot.def.install.notice as HostKey)
-        : null,
+      installNotice: slot.def.install.notice ? tCatalog(slot.def.install.notice) : null,
       installUrl: unavailable(slot.state) ? slot.def.install.url : null,
       progress:
         slot.state === 'starting' || slot.state === 'installing' ? slot.progress.lastLines(5) : [],

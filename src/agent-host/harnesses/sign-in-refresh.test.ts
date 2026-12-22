@@ -12,6 +12,7 @@ import { CLINE } from '../agents/cline'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { CODEX } from '../agents/codex'
 import { COPILOT } from '../agents/copilot'
+import { DOUBAO } from '../agents/doubao'
 import { GEMINI } from '../agents/gemini'
 import { GROK } from '../agents/grok'
 import { KIMI } from '../agents/kimi'
@@ -1651,5 +1652,78 @@ process.stdin.on('data', (chunk) => {
     expect(routerHarness.agents.status('codebuddy').authMethods[0]?.command).toBe(
       `/usr/local/bin/node ${codebuddyEntry} login`,
     )
+  })
+
+  it('restarts a stale Doubao CLI ACP process after auth_required on retry and afterSignIn while preserving busy sessions', async () => {
+    let liveCount = 1
+    let busyCount = 0
+    const { agents, launches, stops } = await createTestHarness({
+      def: DOUBAO,
+      version: '2.41.1',
+      platform: 'darwin',
+      display: {
+        command: '/usr/local/bin/doubao',
+        args: ['acp', 'serve'],
+        env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'doubao',
+            version: '2.41.1',
+            capabilities: { ...BASE_CAPS, mcpHttp: false },
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+          newSession: async () => ({ sessionId: 's-doubao', config: [] }),
+          closeSession: async () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    // Simulate a session sitting in auth_required: liveSessions is 1, busySessions is 0.
+    agents.hooks = {
+      ...agents.hooks,
+      liveSessions: () => liveCount,
+      busySessions: () => busyCount,
+    }
+
+    await agents.ensureReady('doubao')
+    expect(launches()).toBe(1)
+    expect(stops()).toBe(0)
+    expect(agents.status('doubao').authMethods).toEqual([
+      expect.objectContaining({
+        id: 'doubao-login',
+        type: 'terminal',
+        command: expect.stringMatching(/doubao login$/),
+      }),
+    ])
+
+    // Mark auth required as happens when session/new returns -32000 before `doubao login`.
+    agents.authRequired('doubao')
+    expect(agents.status('doubao').signIn).toBe('required')
+
+    // Retrying (even after signing in externally) must restart the cached ACP process.
+    await agents.ensureReady('doubao')
+    expect(stops()).toBe(1)
+    expect(launches()).toBe(2)
+
+    // Completing terminal sign-in in-app also stops the stale process while auth_required waits.
+    await agents.refreshAccount('doubao', { force: true, afterSignIn: true })
+    expect(stops()).toBe(2)
+
+    // Never kill an active process while a turn or approval is still running.
+    await agents.ensureReady('doubao')
+    expect(launches()).toBe(3)
+    agents.authRequired('doubao')
+    busyCount = 1
+    await agents.ensureReady('doubao')
+    expect(stops()).toBe(2)
+    expect(launches()).toBe(3)
+    liveCount = 0
   })
 })

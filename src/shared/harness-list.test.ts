@@ -106,10 +106,15 @@ describe('matchesHarnessQuery', () => {
     expect(matchesHarnessQuery(claudeCode, 'qoder')).toBe(false)
   })
 
-  it('matches known brand aliases such as Doubao for TRAE CLI', () => {
+  it('matches known brand aliases such as Doubao for Doubao CLI and TRAE CLI', () => {
+    const doubao: HarnessListEntry = { harnessId: 'doubao', harnessName: 'Doubao CLI' }
     const trae: HarnessListEntry = { harnessId: 'trae', harnessName: 'TRAE CLI' }
+    expect(harnessSearchAliases('doubao')).toEqual(expect.arrayContaining(['豆包', 'doubao-cli']))
     expect(harnessSearchAliases('trae')).toEqual(expect.arrayContaining(['doubao', '豆包']))
     expect(harnessSearchAliases('claude-code')).toEqual([])
+    expect(matchesHarnessQuery(doubao, 'doubao')).toBe(true)
+    expect(matchesHarnessQuery(doubao, '豆包')).toBe(true)
+    expect(matchesHarnessQuery(doubao, 'ByteDance')).toBe(true)
     expect(matchesHarnessQuery(trae, 'doubao')).toBe(true)
     expect(matchesHarnessQuery(trae, 'Doubao')).toBe(true)
     expect(matchesHarnessQuery(trae, '豆包')).toBe(true)
