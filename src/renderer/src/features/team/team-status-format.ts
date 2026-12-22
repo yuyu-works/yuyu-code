@@ -5,6 +5,42 @@ import type {
   InstanceAccountSession,
   SavedInstanceRecord,
 } from '@shared/instances'
+import type { TeamSummary } from '@shared/teams'
+import type { TeamTranslate, TeamWorkspaceKey, TeamWorkspaceTranslate } from './team-i18n'
+import { teamSwitcherStatusKind } from './team-ui-model'
+
+/** The text for a list that is empty, which is only sure while the server answers. */
+export function emptyText(
+  t: TeamWorkspaceTranslate,
+  { connection }: Pick<TeamSummary, 'connection'>,
+  empty: TeamWorkspaceKey,
+): string {
+  return t(connection === 'online' ? empty : 'teamWorkspace.common.notRead')
+}
+
+/** What a team's row says about it. */
+export function teamStatusText(
+  team: TeamSummary,
+  t: TeamWorkspaceTranslate,
+  ty: TeamTranslate,
+): string {
+  switch (teamSwitcherStatusKind(team)) {
+    case 'offline':
+      return ty('teamInstances.switcher.rowUnreachablePlain')
+    case 'signed-out':
+      return ty('teamInstances.switcher.rowExpired')
+    case 'removed':
+      return t('teamWorkspace.common.statusRemoved')
+    case 'locked':
+      return t('teamWorkspace.common.statusLocked')
+    case 'pending-device':
+      return t('teamWorkspace.common.statusPending')
+    case 'pending-approvals':
+      return t('teamWorkspace.nav.pendingApprovals', { count: team.pendingApprovalsCount })
+    default:
+      return t('teamWorkspace.nav.projectCount', { count: team.projectCount })
+  }
+}
 
 export function formatShortDate(iso: string | number, locale: string): string {
   const ts = typeof iso === 'number' ? iso : Date.parse(iso)

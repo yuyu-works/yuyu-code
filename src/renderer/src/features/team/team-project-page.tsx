@@ -30,8 +30,10 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
-import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
+import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
+import { emptyText } from './team-status-format'
+import { buildConfirmedGroups, isTeamAway, recoveryAnswersMatch } from './team-ui-model'
 import {
   Button,
   Head,
@@ -125,6 +127,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   }
 
   const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
+  const away = isTeamAway(detail.summary)
 
   // --- Mode 1: Create new project ---
   if (projectId === null) {
@@ -175,6 +178,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
 
     const canSubmitCreate =
+      !away &&
       projName.trim().length > 0 &&
       (!enableRecovery || (prepared !== null && recoveryAnswersMatch(prepared, answers))) &&
       busy === null
@@ -232,6 +236,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         onBack={leave}
         glyph={FolderAddIcon}
         title={t('teamWorkspace.project.titleNew')}
+        notice={<TeamConnectionNotice summary={detail.summary} />}
         dock={
           <>
             <span className="yy-team-dock-note">
@@ -348,6 +353,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     )
   }
 
+  const isLocked = project.lockState.level !== 'none'
+  const isAlarm = project.lockState.level === 'alarm'
+  const readOnly = away || isLocked
   const projectMembers = project.members
   const isLead = project.myRole === 'lead'
   const isOwnerLeaderless = project.leaderless && detail.summary.myRole === 'owner'
@@ -481,6 +489,19 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
   }
 
+  const handleResync = async () => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy('resync')
+    setError(null)
+    try {
+      const res = await api.resyncScope(teamId, project.projectId)
+      if (!res.ok) setError(formatTeamError(t, res.code))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const handleRotateProjectRecovery = async () => {
     const api = window.kettu?.teams
     if (!api) return
@@ -545,7 +566,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         <div className="px-4 pb-2">
           {activeProjectResources.length === 0 ? (
             <p className="yy-team-status-hero__sub">
-              {t('teamWorkspace.project.asideResourcesEmpty')}
+              {emptyText(t, detail.summary, 'teamWorkspace.project.asideResourcesEmpty')}
             </p>
           ) : (
             <ul className="yy-team-checklist px-0 py-1">
@@ -586,7 +607,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy === 'rot-prep'}
+              disabled={readOnly || busy === 'rot-prep'}
               onClick={() => void handleRotateProjectRecovery()}
             >
               {t('teamWorkspace.project.rotateProjectRecovery')}
@@ -604,21 +625,46 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       state={project.description ? <span>{project.description}</span> : undefined}
       aside={aside}
       notice={
-        isWebShrinkOnly ? (
-          <div className="yy-team-banner mb-4" data-tone="warn">
-            <TeamIcon icon={Shield01Icon} size={16} />
-            <div className="yy-team-banner__content">
-              {t('teamWorkspace.common.webShrinkBanner')}
+        <>
+          <TeamConnectionNotice summary={detail.summary} />
+          {isLocked && (
+            <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
+              <TeamIcon icon={Alert02Icon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>{t('teamWorkspace.project.lockedTitle')}</b>
+                <span>
+                  {isAlarm
+                    ? t('teamWorkspace.devices.lockedAlarmBody')
+                    : t('teamWorkspace.project.lockedBody')}
+                </span>
+              </div>
+              {!isAlarm && (
+                <Button
+                  size="sm"
+                  disabled={away || busy !== null}
+                  onClick={() => void handleResync()}
+                >
+                  {t('teamWorkspace.devices.resyncBtn')}
+                </Button>
+              )}
             </div>
-          </div>
-        ) : isOwnerLeaderless ? (
-          <div className="yy-team-banner mb-4" data-tone="warn">
-            <TeamIcon icon={Alert02Icon} size={16} />
-            <div className="yy-team-banner__content">
-              {t('teamWorkspace.project.leaderlessBanner')}
+          )}
+          {isWebShrinkOnly ? (
+            <div className="yy-team-banner mb-4" data-tone="warn">
+              <TeamIcon icon={Shield01Icon} size={16} />
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.common.webShrinkBanner')}
+              </div>
             </div>
-          </div>
-        ) : undefined
+          ) : isOwnerLeaderless ? (
+            <div className="yy-team-banner mb-4" data-tone="warn">
+              <TeamIcon icon={Alert02Icon} size={16} />
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.project.leaderlessBanner')}
+              </div>
+            </div>
+          ) : null}
+        </>
       }
     >
       {error && (
@@ -650,7 +696,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               disabled={
-                !recoveryAnswersMatch(rotatePrepared, rotateAnswers) || busy === 'rot-commit'
+                readOnly ||
+                !recoveryAnswersMatch(rotatePrepared, rotateAnswers) ||
+                busy === 'rot-commit'
               }
               onClick={() => void handleRotateProjectRecovery()}
             >
@@ -680,7 +728,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Pill tone="success">{t('teamWorkspace.common.verified')}</Pill>
           </TeamLine>
         ) : (
-          <TeamLine title={t('teamWorkspace.project.repoEmpty')} />
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.project.repoEmpty')} />
         )}
 
         {canManageProjectDesktop && (
@@ -713,7 +761,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 />
                 <Button
                   size="sm"
-                  disabled={!repoUrl.trim() || busy === 'register-repo'}
+                  disabled={readOnly || !repoUrl.trim() || busy === 'register-repo'}
                   onClick={() => void handleRegisterRepo()}
                 >
                   {t('teamWorkspace.project.repoRegisterBtn')}
@@ -833,7 +881,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               </select>
               <Button
                 size="sm"
-                disabled={!addAccountId || busy !== null}
+                disabled={readOnly || !addAccountId || busy !== null}
                 onClick={() => void handleSetMemberRole(addAccountId, addRole)}
               >
                 {t('teamWorkspace.project.membersAddBtn')}
@@ -843,12 +891,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         )}
 
         {projectMembers.length === 0 ? (
-          <TeamLine title={t('teamWorkspace.project.membersEmpty')}>
-            {!isWebShrinkOnly && detail.summary.myRole === 'owner' && (
-              <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
-                {t('teamWorkspace.project.membersEmptyRecoverBtn')}
-              </Button>
-            )}
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.project.membersEmpty')}>
+            {!isWebShrinkOnly &&
+              detail.summary.connection === 'online' &&
+              detail.summary.myRole === 'owner' && (
+                <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
+                  {t('teamWorkspace.project.membersEmptyRecoverBtn')}
+                </Button>
+              )}
           </TeamLine>
         ) : (
           projectMembers.map((pm) => {
@@ -879,7 +929,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busy === `pm-role:${pm.accountId}`}
+                      disabled={readOnly || busy === `pm-role:${pm.accountId}`}
                       onClick={() =>
                         void handleSetMemberRole(
                           pm.accountId,
@@ -896,7 +946,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busy === `pm-rem:${pm.accountId}`}
+                      disabled={readOnly || busy === `pm-rem:${pm.accountId}`}
                       onClick={() => void handleRemoveProjectMember(pm.accountId)}
                     >
                       {t('teamWorkspace.project.removeProjectMember')}

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { WebTeamManager } from './teams'
 
-describe('WebTeamManager shrink-only enforcement', () => {
+describe('WebTeamManager', () => {
   const teamId = '11111111-1111-4111-8111-111111111111'
   const projectId = '22222222-2222-4222-8222-222222222222'
   const memberId = '33333333-3333-4333-8333-333333333333'
@@ -235,5 +235,65 @@ describe('WebTeamManager shrink-only enforcement', () => {
     expect(
       requests.some((r) => r.method === 'DELETE' && r.path.endsWith(`/devices/${deviceId}`)),
     ).toBe(true)
+  })
+
+  describe('while an answer does not come', () => {
+    const answers: Record<string, unknown> = {
+      '/teams': { teams: [{ id: teamId, name: 'Pay Team', role: 'owner' }] },
+      [`/teams/${teamId}/members`]: { members: [{ accountId: memberId, role: 'member' }] },
+      [`/teams/${teamId}/projects`]: { projects: [{ id: projectId, code: 'PRJ-01' }] },
+      [`/teams/${teamId}/projects/${projectId}/members`]: {
+        members: [{ accountId: memberId, role: 'lead' }],
+      },
+    }
+    const page = (status: number) => new Response('<html></html>', { status })
+    let answer: (path: string) => Response | null
+
+    async function readOnce() {
+      answer = () => null
+      const mgr = makeWebManager((async (url: string) => {
+        const path = new URL(url).pathname.slice('/api/v1'.length)
+        return answer(path) ?? new Response(JSON.stringify(answers[path] ?? {}))
+      }) as typeof fetch)
+      await mgr.syncAll()
+      return mgr
+    }
+    const shown = (mgr: WebTeamManager) => {
+      const { summary, members, projects } = mgr.snapshot().byTeamId[teamId]!
+      return {
+        connection: summary.connection,
+        members: members.length,
+        projects: projects.map((p) => p.members.length),
+      }
+    }
+
+    it.each([
+      ['no connection', () => Response.error()],
+      ['a server that is down', () => page(503)],
+      ['a gateway that finds nothing', () => page(404)],
+      ['a gateway that lets nobody in', () => page(403)],
+    ] as const)('keeps the lists read before: %s', async (_name, broken) => {
+      const mgr = await readOnce()
+      expect(shown(mgr)).toEqual({ connection: 'online', members: 1, projects: [1] })
+      answer = (path) => (path === '/teams' ? null : broken())
+      await mgr.syncAll()
+      expect(shown(mgr)).toEqual({ connection: 'offline', members: 1, projects: [1] })
+    })
+
+    it('keeps the people of a project whose list does not come', async () => {
+      const mgr = await readOnce()
+      answer = (path) => (path.endsWith(`${projectId}/members`) ? page(503) : null)
+      await mgr.syncAll()
+      expect(shown(mgr)).toEqual({ connection: 'partial', members: 1, projects: [1] })
+    })
+
+    it('keeps a team when the list of teams does not come, and says that it did not', async () => {
+      const mgr = await readOnce()
+      expect(mgr.snapshot().teamLists).toEqual({ 'inst-1': 'read' })
+      answer = () => page(404)
+      await mgr.syncAll()
+      expect(shown(mgr)).toEqual({ connection: 'offline', members: 1, projects: [1] })
+      expect(mgr.snapshot().teamLists).toEqual({ 'inst-1': 'failed' })
+    })
   })
 })

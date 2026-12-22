@@ -2,6 +2,7 @@
 
 export {
   buildConfirmedGroups,
+  isTeamAway,
   isYcrsShareInput,
   recoveryAnswersMatch,
   sasGroupsComplete,

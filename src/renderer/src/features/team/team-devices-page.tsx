@@ -27,8 +27,15 @@ import {
 } from '@renderer/stores/teams'
 import { openNewSession } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
+import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
-import { buildConfirmedGroups, isYcrsShareInput, recoveryAnswersMatch } from './team-ui-model'
+import { emptyText } from './team-status-format'
+import {
+  buildConfirmedGroups,
+  isTeamAway,
+  isYcrsShareInput,
+  recoveryAnswersMatch,
+} from './team-ui-model'
 import {
   Button,
   Head,
@@ -142,6 +149,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isApproved = detail.summary.myDeviceStatus === 'approved'
   const isLocked = detail.summary.lockState.level !== 'none'
   const isAlarm = detail.summary.lockState.level === 'alarm'
+  // The team's confirmation after joining by a browser link is this computer's alone.
+  const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const pendingExpired = Boolean(detail.myPendingEnrollment?.expired)
   const pendingSasTimedOut = Boolean(detail.myPendingEnrollment?.sasTimedOut)
@@ -204,6 +213,10 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       }
       notice={
         <>
+          <TeamConnectionNotice
+            summary={detail.summary}
+            waiting={!isApproved && detail.myPendingEnrollment !== null && !pendingExpired}
+          />
           {isWebShrinkOnly && (
             <div className="yy-team-banner mb-4" data-tone="warn">
               <TeamIcon icon={Shield01Icon} size={16} />
@@ -267,7 +280,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   {!isAlarm && (
                     <Button
                       size="sm"
-                      disabled={busy !== null}
+                      disabled={blocked}
                       onClick={() =>
                         void runAction('resync', async () => {
                           const res = await window.kettu?.teams?.resyncScope(teamId)
@@ -282,7 +295,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busy !== null}
+                      disabled={blocked}
                       onClick={() =>
                         void runAction('replay', async () => {
                           const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
@@ -396,7 +409,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           {!isWebShrinkOnly && !isApproved && !detail.myPendingEnrollment && (
             <Button
               size="sm"
-              disabled={busy !== null}
+              disabled={blocked}
               onClick={() =>
                 void runAction('enroll-own', async () => {
                   const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
@@ -414,7 +427,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             <Button
               size="sm"
               variant={pendingExpired || pendingSasTimedOut ? 'primary' : 'secondary'}
-              disabled={busy !== null}
+              disabled={blocked}
               onClick={() =>
                 void runAction('re-enroll-own', async () => {
                   setRevealedSas(null)
@@ -522,7 +535,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   )}
                   <Button
                     size="sm"
-                    disabled={busy !== null || !(approverDeviceId || defaultApproverId)}
+                    disabled={blocked || !(approverDeviceId || defaultApproverId)}
                     onClick={() =>
                       void runAction('sas-reveal', async () => {
                         const targetApprover = (approverDeviceId || defaultApproverId).trim()
@@ -550,7 +563,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       <Head title={t('teamWorkspace.devices.devicesHeading')} />
       <TeamCard>
         {detail.devices.length === 0 ? (
-          <TeamLine title={t('teamWorkspace.devices.devicesEmpty')} />
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')} />
         ) : (
           detail.devices.map((dev) => {
             const isOwn = dev.accountId === detail.summary.myAccountId
@@ -586,7 +599,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={busy === `revoke:${dev.deviceId}`}
+                    disabled={blocked}
                     onClick={() =>
                       void runAction(`revoke:${dev.deviceId}`, async () => {
                         const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId)
@@ -618,7 +631,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy !== null}
+              disabled={blocked}
               onClick={() =>
                 void runAction('rotate-keys', async () => {
                   const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
@@ -645,7 +658,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={busy !== null}
+                  disabled={blocked}
                   icon={<TeamIcon icon={Key01Icon} size={14} />}
                   onClick={() =>
                     void runAction('prep-ytrk-rot', async () => {
@@ -686,9 +699,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   </Button>
                   <Button
                     size="sm"
-                    disabled={
-                      !recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) || busy !== null
-                    }
+                    disabled={!recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) || blocked}
                     onClick={() =>
                       void runAction('commit-ytrk-rot', async () => {
                         const res = await window.kettu?.teams?.rotateTeamRecoveryCode({
@@ -723,7 +734,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                 />
                 <Button
                   size="sm"
-                  disabled={!recoverCode.trim() || isYcrsInput || busy !== null}
+                  disabled={!recoverCode.trim() || isYcrsInput || blocked}
                   onClick={() =>
                     void runAction('recover-team', async () => {
                       if (!recoverNewDraft) {
@@ -822,10 +833,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <Button
                       size="sm"
                       disabled={
-                        !recoverProjId ||
-                        !recoverProjLead ||
-                        !recoverProjCode.trim() ||
-                        busy !== null
+                        !recoverProjId || !recoverProjLead || !recoverProjCode.trim() || blocked
                       }
                       onClick={() =>
                         void runAction('recover-proj', async () => {
@@ -867,7 +875,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={busy !== null}
+                        disabled={blocked}
                         onClick={() =>
                           void runAction('revoke-ta', async () => {
                             await window.kettu?.teams?.revokeTransferAccept(teamId)
@@ -888,7 +896,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={!isApproved || busy !== null}
+                          disabled={!isApproved || blocked}
                           onClick={() =>
                             void runAction('prep-ta', async () => {
                               const res = await window.kettu?.teams?.prepareRecoveryCode(3)
@@ -930,7 +938,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             size="sm"
                             disabled={
                               !recoveryAnswersMatch(transferAcceptDraft, transferAcceptAnswers) ||
-                              busy !== null
+                              blocked
                             }
                             onClick={() =>
                               void runAction('commit-ta', async () => {
@@ -995,7 +1003,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <div>
                       <Button
                         size="sm"
-                        disabled={!transferTargetId || !isApproved || busy !== null}
+                        disabled={!transferTargetId || !isApproved || blocked}
                         onClick={() =>
                           void runAction('exec-transfer', async () => {
                             const res = await window.kettu?.teams?.executeOwnerTransfer({

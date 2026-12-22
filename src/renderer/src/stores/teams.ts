@@ -49,12 +49,13 @@ export async function initTeams(): Promise<void> {
     api.onChanged((snapshot) => {
       applyTeamsSnapshot(snapshot)
     })
-    const refreshOnResume = () => {
+    const refresh = () => {
       if (useTeamsStore.getState().snapshot?.teams.length) {
         void syncAllTeams()
       }
     }
-    window.addEventListener('online', refreshOnResume)
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', refresh)
   }
   try {
     const snap = await api.snapshot()
@@ -143,6 +144,13 @@ export function useTeamsForInstance(instanceId: string | null | undefined): Team
     () => (instanceId ? teams.filter((team) => team.instanceId === instanceId) : teams),
     [teams, instanceId],
   )
+}
+
+/** Whether the list of the account's teams on a server came; undefined until it was asked for. */
+export function useTeamListState(
+  instanceId: string | null | undefined,
+): 'read' | 'failed' | undefined {
+  return useTeamsStore((s) => (instanceId ? s.snapshot?.teamLists[instanceId] : undefined))
 }
 
 export function useIsWebShrinkOnly(): boolean {

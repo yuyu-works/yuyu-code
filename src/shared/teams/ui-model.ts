@@ -44,6 +44,11 @@ export function teamDevicesAttentionCount(detail: TeamDetailSnapshot | null): nu
   return count
 }
 
+/** Whether the server gives no answer now, so what shows was saved and nothing can be changed. */
+export function isTeamAway({ connection }: Pick<TeamSummary, 'connection'>): boolean {
+  return connection === 'offline' || connection === 'signed-out'
+}
+
 /** Summarizes team status line shown in the top computer/team switcher. */
 export function teamSwitcherStatusKind(
   summary: TeamSummary,

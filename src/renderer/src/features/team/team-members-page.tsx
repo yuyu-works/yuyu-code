@@ -22,8 +22,10 @@ import {
   useTeamsStore,
 } from '@renderer/stores/teams'
 import { openTeamDevices } from '@renderer/stores/view'
+import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
-import { sasGroupsComplete } from './team-ui-model'
+import { emptyText } from './team-status-format'
+import { isTeamAway, sasGroupsComplete } from './team-ui-model'
 import {
   Button,
   Head,
@@ -86,6 +88,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     )
   }
 
+  const away = isTeamAway(detail.summary)
   const isOwner = detail.summary.myRole === 'owner'
   const canManage = isOwner || detail.summary.myRole === 'admin'
   const canEscalate = !isWebShrinkOnly && canManage && detail.summary.myDeviceStatus === 'approved'
@@ -135,7 +138,25 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           ? { confirmedSafetyCodeGroups: groups.map((g) => g.trim()) }
           : {}),
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (res.ok) return
+      const other =
+        res.code === 'wrong_device_code'
+          ? detail.enrollmentRequests.find((r) => r.requestId === res.requestId)
+          : undefined
+      if (!other) {
+        setError(formatTeamError(t, res.code))
+        return
+      }
+      setQrInputs((prev) => ({
+        ...prev,
+        [req.requestId]: '',
+        [other.requestId]: prev[req.requestId] ?? '',
+      }))
+      setError(
+        t('teamWorkspace.members.wrongDeviceMoved', {
+          fingerprint: other.fingerprint.split(' ').slice(0, 2).join(' '),
+        }),
+      )
     } finally {
       setBusyKey(null)
     }
@@ -289,26 +310,29 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         </Button>
       }
       notice={
-        isWebShrinkOnly ? (
-          <div className="yy-team-banner mb-4" data-tone="warn">
-            <TeamIcon icon={Shield01Icon} size={16} />
-            <div className="yy-team-banner__content">
-              {t('teamWorkspace.common.webShrinkBanner')}
-            </div>
-          </div>
-        ) : detail.summary.myDeviceStatus !== 'approved' ? (
-          <div className="yy-team-banner mb-4" data-tone="warn">
-            <TeamIcon icon={SecurityCheckIcon} size={16} />
-            <div className="yy-team-banner__content">
-              <b>{t('teamWorkspace.devices.thisDeviceNotEnrolled')}</b>
-              <div>
-                <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
-                  {t('teamWorkspace.nav.devices')}
-                </Button>
+        <>
+          <TeamConnectionNotice summary={detail.summary} />
+          {isWebShrinkOnly ? (
+            <div className="yy-team-banner mb-4" data-tone="warn">
+              <TeamIcon icon={Shield01Icon} size={16} />
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.common.webShrinkBanner')}
               </div>
             </div>
-          </div>
-        ) : undefined
+          ) : detail.summary.myDeviceStatus !== 'approved' ? (
+            <div className="yy-team-banner mb-4" data-tone="warn">
+              <TeamIcon icon={SecurityCheckIcon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>{t('teamWorkspace.devices.thisDeviceNotEnrolled')}</b>
+                <div>
+                  <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
+                    {t('teamWorkspace.nav.devices')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </>
       }
       wide
     >
@@ -361,6 +385,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
               {isOwner && (
                 <Button
                   size="sm"
+                  disabled={away}
                   onClick={() =>
                     void handleRemoveOrSuspend(
                       lastLeadPrompt.accountId,
@@ -434,7 +459,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       <Head title={t('teamWorkspace.members.pendingHeading')} />
       <TeamCard>
         {detail.enrollmentRequests.length === 0 ? (
-          <TeamLine title={t('teamWorkspace.members.pendingEmpty')} />
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.members.pendingEmpty')} />
         ) : (
           detail.enrollmentRequests.map((req) => {
             const groups = sasInputs[req.requestId] ?? ['', '', '']
@@ -468,7 +493,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                   {canApproveThis && req.hasLinkMac && !req.isOwnDevice && (
                     <Button
                       size="sm"
-                      disabled={busyKey === `approve:${req.requestId}`}
+                      disabled={away || busyKey === `approve:${req.requestId}`}
                       onClick={() => void handleApproveRequest(req, 'invite-link')}
                     >
                       {t('teamWorkspace.members.approveLinkBtn')}
@@ -478,7 +503,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busyKey === `sas-start:${req.requestId}`}
+                      disabled={away || busyKey === `sas-start:${req.requestId}`}
                       onClick={() => void handleStartSas(req)}
                     >
                       {t('teamWorkspace.members.startSasCheck')}
@@ -501,7 +526,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       />
                       <Button
                         size="sm"
-                        disabled={!qrVal.trim() || busyKey === `approve:${req.requestId}`}
+                        disabled={away || !qrVal.trim() || busyKey === `approve:${req.requestId}`}
                         onClick={() => void handleApproveRequest(req, 'own-qr')}
                       >
                         {t('teamWorkspace.members.approveOwnQrBtn')}
@@ -510,7 +535,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                   </div>
                 )}
 
-                {canApproveThis && req.approverChallengeSent && (
+                {canApproveThis && req.checkTimedOut && (
+                  <p className="yy-team-inline-hint">{formatTeamError(t, 'sas_expired')}</p>
+                )}
+
+                {canApproveThis && req.approverChallengeSent && !req.checkTimedOut && (
                   <div className="px-4 pb-3">
                     <p className="yy-team-inline-hint px-0 pb-2">
                       {t('teamWorkspace.members.sasPrompt')}
@@ -540,7 +569,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       ))}
                       <Button
                         size="sm"
-                        disabled={!sasReady || busyKey === `approve:${req.requestId}`}
+                        disabled={away || !sasReady || busyKey === `approve:${req.requestId}`}
                         onClick={() =>
                           void handleApproveRequest(req, req.isOwnDevice ? 'own-sas' : 'admin-sas')
                         }
@@ -586,7 +615,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                   </select>
                   <Button
                     size="sm"
-                    disabled={busyKey === 'invite-create'}
+                    disabled={away || busyKey === 'invite-create'}
                     icon={<TeamIcon icon={Link01Icon} size={14} />}
                     onClick={() => void handleCreateInvite()}
                   >
@@ -602,7 +631,9 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
             )}
 
             {detail.invites.length === 0 ? (
-              <TeamLine title={t('teamWorkspace.members.invitesEmpty')} />
+              <TeamLine
+                title={emptyText(t, detail.summary, 'teamWorkspace.members.invitesEmpty')}
+              />
             ) : (
               detail.invites.map((inv) => (
                 <div key={inv.inviteId} className="k-row">
@@ -693,7 +724,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={busyKey === `invite-revoke:${inv.inviteId}`}
+                          disabled={away || busyKey === `invite-revoke:${inv.inviteId}`}
                           onClick={() => void handleRevokeInvite(inv.inviteId)}
                         >
                           {t('teamWorkspace.members.inviteWithdraw')}
@@ -711,7 +742,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       <Head title={t('teamWorkspace.members.membersHeading')} />
       <TeamCard>
         {detail.members.length === 0 ? (
-          <TeamLine title={t('teamWorkspace.members.membersEmpty')} />
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.members.membersEmpty')} />
         ) : (
           detail.members.map((member) => {
             const labelName = member.displayName || member.accountId.slice(0, 8)
@@ -741,7 +772,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busyKey === `role:${member.accountId}`}
+                      disabled={away || busyKey === `role:${member.accountId}`}
                       onClick={() =>
                         void handleChangeRole(
                           member.accountId,
@@ -758,7 +789,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busyKey === `suspend:${member.accountId}`}
+                      disabled={away || busyKey === `suspend:${member.accountId}`}
                       onClick={() =>
                         void handleRemoveOrSuspend(member.accountId, labelName, 'suspend')
                       }
@@ -770,7 +801,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busyKey === `remove:${member.accountId}`}
+                      disabled={away || busyKey === `remove:${member.accountId}`}
                       onClick={() =>
                         void handleRemoveOrSuspend(member.accountId, labelName, 'remove')
                       }

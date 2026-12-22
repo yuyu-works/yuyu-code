@@ -29,6 +29,7 @@ import { teamSwitcherStatusKind } from '@renderer/features/team/team-ui-model'
 import {
   formatRelativeAgo,
   resolveServerDisplayStatus,
+  teamStatusText,
 } from '@renderer/features/team/team-status-format'
 import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
@@ -126,7 +127,7 @@ function WebSpaceSwitcher() {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw) : undefined
+  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw, ty) : undefined
   const hostNote = noteTextOf(ts, badge.indicator.noteKind)
   const topName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : badge.name
   const topNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
@@ -355,7 +356,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw) : undefined
+  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw, ty) : undefined
   const hostNote = noteTextOf(ts, indicator.noteKind)
   const displayName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : state.name
   const displayNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
@@ -635,25 +636,9 @@ function buildTeamSectionItems(options: {
   const activeTeamId = teamsSnapshot?.activeTeamId ?? null
 
   const teamRows: MenuItem[] = joinedTeams.map((team) => {
-    const statusKind = teamSwitcherStatusKind(team)
-    const statusText = (() => {
-      switch (statusKind) {
-        case 'removed':
-          return tw('teamWorkspace.common.statusRemoved')
-        case 'locked':
-          return tw('teamWorkspace.common.statusLocked')
-        case 'pending-device':
-          return tw('teamWorkspace.common.statusPending')
-        case 'pending-approvals':
-          return tw('teamWorkspace.nav.pendingApprovals', { count: team.pendingApprovalsCount })
-        default:
-          return tw('teamWorkspace.nav.projectCount', { count: team.projectCount })
-      }
-    })()
-
     return {
       label: team.name,
-      description: `${team.instanceName} · ${statusText}`,
+      description: `${team.instanceName} · ${teamStatusText(team, tw, ty)}`,
       logo: <TeamTile />,
       checked: activeTeamId === team.teamId,
       onSelect: () => {
@@ -789,8 +774,13 @@ function buildTeamSectionItems(options: {
 function teamTopNoteOf(
   team: NonNullable<ReturnType<typeof useTeamsStore.getState>['snapshot']>['teams'][number],
   tw: TeamWorkspaceTranslate,
+  ty: TeamTranslate,
 ): string | undefined {
   switch (teamSwitcherStatusKind(team)) {
+    case 'offline':
+      return ty('teamInstances.switcher.noteUnreachable')
+    case 'signed-out':
+      return ty('teamInstances.switcher.noteExpired')
     case 'removed':
       return tw('teamWorkspace.common.statusRemoved')
     case 'locked':

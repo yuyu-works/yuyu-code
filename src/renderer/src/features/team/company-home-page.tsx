@@ -18,6 +18,7 @@ import {
   normalizeFingerprintInput,
   type ServerProbeResult,
 } from '@shared/instances'
+import type { TeamSummary } from '@shared/teams'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -42,7 +43,13 @@ import {
   openTeamProject,
   openTeamServerInfo,
 } from '@renderer/stores/view'
-import { selectActiveTeam, useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
+import {
+  selectActiveTeam,
+  syncAllTeams,
+  useTeamListState,
+  useTeamsForInstance,
+  useTeamsStore,
+} from '@renderer/stores/teams'
 import {
   BrowserSignInCard,
   Button,
@@ -55,7 +62,45 @@ import {
   TeamMono,
   TeamPageLayout,
 } from './team-parts'
-import { formatRelativeAgo } from './team-status-format'
+import { formatRelativeAgo, teamStatusText } from './team-status-format'
+import { teamSwitcherStatusKind } from './team-ui-model'
+
+/** The teams of a server, each with a way in. What was saved of them opens without the server too. */
+function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
+  const { t: ty } = useTeamText()
+  const { t } = useTeamWorkspaceText()
+  const open = async (team: TeamSummary) => {
+    const detail = (await selectActiveTeam(team.teamId))?.byTeamId[team.teamId]
+    if (
+      team.myDeviceStatus !== 'approved' ||
+      team.removedInfo ||
+      team.lockState.level !== 'none' ||
+      team.method4Confirmation !== null
+    ) {
+      openTeamDevices(team.teamId)
+    } else if (detail?.projects[0]) {
+      openTeamProject(team.teamId, detail.projects[0].projectId)
+    } else {
+      openTeamMembers(team.teamId)
+    }
+  }
+  return teams.map((team) => (
+    <TeamItem
+      key={team.teamId}
+      mark={<TeamIcon icon={UserGroupIcon} size={18} />}
+      name={team.name}
+      badge={
+        <Pill tone={teamSwitcherStatusKind(team) === 'ready' ? 'success' : 'attention'}>
+          {teamStatusText(team, t, ty)}
+        </Pill>
+      }
+    >
+      <Button size="sm" onClick={() => void open(team)}>
+        {t('teamWorkspace.nav.openTeam')}
+      </Button>
+    </TeamItem>
+  ))
+}
 
 export default function CompanyHomePage() {
   const { t, i18n } = useTeamText()
@@ -66,6 +111,8 @@ export default function CompanyHomePage() {
   const switchEpoch = useInstancesStore((s) => s.switchEpoch)
   const instance = useActiveCompanyInstance()
   const serverTeams = useTeamsForInstance(instance?.id)
+  const teamList = useTeamListState(instance?.id)
+  const syncingTeams = useTeamsStore((s) => s.syncing)
   const isWebShrinkOnly = useTeamsStore((s) => s.snapshot?.isWebShrinkOnly ?? false) || isWeb
   const session = useActiveInstanceSession()
   const policy = useEffectiveInstancePolicy()
@@ -155,6 +202,12 @@ export default function CompanyHomePage() {
   const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : host
   const canBackToPersonal = policy.allowPersonalSpace
 
+  const savedTeams = serverTeams.length > 0 && (
+    <TeamCard className="mt-4">
+      <TeamRows teams={serverTeams} />
+    </TeamCard>
+  )
+
   const backToMyComputer = async () => {
     await switchActiveInstance(OFFICIAL_INSTANCE_ID)
     openNewSession(null, null)
@@ -234,6 +287,7 @@ export default function CompanyHomePage() {
             </div>
           </div>
         </TeamCard>
+        {savedTeams}
       </TeamPageLayout>
     )
   }
@@ -513,6 +567,7 @@ export default function CompanyHomePage() {
             </div>
           </div>
         </TeamCard>
+        {savedTeams}
       </TeamPageLayout>
     )
   }
@@ -576,6 +631,7 @@ export default function CompanyHomePage() {
             </div>
           </div>
         </TeamCard>
+        {savedTeams}
       </TeamPageLayout>
     )
   }
@@ -610,6 +666,7 @@ export default function CompanyHomePage() {
             )}
           </div>
         </TeamCard>
+        {savedTeams}
       </TeamPageLayout>
     )
   }
@@ -643,6 +700,7 @@ export default function CompanyHomePage() {
             )}
           </div>
         </TeamCard>
+        {savedTeams}
       </TeamPageLayout>
     )
   }
@@ -664,43 +722,7 @@ export default function CompanyHomePage() {
     >
       {serverTeams.length > 0 ? (
         <TeamCard>
-          {serverTeams.map((team) => (
-            <TeamItem
-              key={team.teamId}
-              mark={<TeamIcon icon={UserGroupIcon} size={18} />}
-              name={team.name}
-              badge={
-                <Pill tone={team.myDeviceStatus === 'approved' ? 'success' : 'attention'}>
-                  {team.myDeviceStatus === 'approved'
-                    ? tw('teamWorkspace.nav.projectCount', { count: team.projectCount })
-                    : tw('teamWorkspace.common.statusPending')}
-                </Pill>
-              }
-            >
-              <Button
-                size="sm"
-                onClick={() => {
-                  void selectActiveTeam(team.teamId).then((snap) => {
-                    const det = snap?.byTeamId[team.teamId]
-                    if (
-                      team.myDeviceStatus === 'removed' ||
-                      Boolean(team.removedInfo) ||
-                      team.lockState.level !== 'none' ||
-                      team.myDeviceStatus !== 'approved'
-                    ) {
-                      openTeamDevices(team.teamId)
-                    } else if (det?.projects[0]) {
-                      openTeamProject(team.teamId, det.projects[0].projectId)
-                    } else {
-                      openTeamMembers(team.teamId)
-                    }
-                  })
-                }}
-              >
-                {tw('teamWorkspace.nav.openTeam')}
-              </Button>
-            </TeamItem>
-          ))}
+          <TeamRows teams={serverTeams} />
           <div className="k-row">
             <div className="ui-sg-row">
               <div className="yy-team-buttons">
@@ -722,6 +744,30 @@ export default function CompanyHomePage() {
                   {t('teamInstances.switcher.joinWithInvite')}
                 </Button>
               </div>
+            </div>
+          </div>
+        </TeamCard>
+      ) : teamList === undefined ? (
+        <TeamCardSkeleton rows={2} />
+      ) : teamList === 'failed' ? (
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <div className="yy-team-status-hero__head" data-tone="warn">
+              <TeamIcon icon={WifiOff01Icon} size={18} />
+              <h1>{tw('teamWorkspace.common.teamsNotRead')}</h1>
+            </div>
+            <p className="yy-team-status-hero__body">
+              {t('teamInstances.home.unreachableAutoRetry')}
+            </p>
+            <div className="yy-team-buttons">
+              <Button
+                size="md"
+                disabled={syncingTeams}
+                icon={<TeamIcon icon={RefreshIcon} size={14} />}
+                onClick={() => void syncAllTeams()}
+              >
+                {t('teamInstances.common.retry')}
+              </Button>
             </div>
           </div>
         </TeamCard>

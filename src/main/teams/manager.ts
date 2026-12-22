@@ -672,6 +672,7 @@ export class TeamManager {
   private activeTeamId: string | null = null
   private keyringAvailable = true
   private details = new Map<string, TeamDetailSnapshot>()
+  private teamLists = new Map<string, 'read' | 'failed'>()
   /** Maps teamId -> owning instanceId for quick command routing. */
   private teamInstances = new Map<string, string>()
   /** Ephemeral in-memory cache of one-time web invite links returned by `POST T/invites`. */
@@ -736,6 +737,7 @@ export class TeamManager {
       activeTeamId: this.activeTeamId,
       keyringAvailable: this.keyringAvailable,
       isWebShrinkOnly: false,
+      teamLists: Object.fromEntries(this.teamLists),
       teams,
       byTeamId,
     }
@@ -1302,6 +1304,7 @@ export class TeamManager {
     const known = accounts.map((a) => [a.instanceId, a.accountId, a.access].join(' ')).join('\n')
     if (known === this.knownAccounts) return
     this.knownAccounts = known
+    this.teamLists.clear()
     void this.syncAllTeams()
   }
 
@@ -1310,6 +1313,9 @@ export class TeamManager {
     this.retry ??= setTimeout(() => {
       this.retry = null
       const waiting = new Set<string>()
+      for (const [instanceId, state] of this.teamLists) {
+        if (state === 'failed') waiting.add(instanceId)
+      }
       for (const { summary } of this.details.values()) {
         const { instanceId, connection } = summary
         if (connection === 'offline' || connection === 'partial') waiting.add(instanceId)
@@ -1363,6 +1369,10 @@ export class TeamManager {
     const ctx = await this.options.resolveTransport(instanceId)
     if (ctx && ctx.accountId !== accountId) return
     const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
+    if (account.access === 'open') {
+      this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
+      if (!list?.ok) this.retryLater()
+    }
     if (list && !list.ok && list.status === 0) {
       for (const teamId of saved) await showSaved(teamId, 'offline')
       return

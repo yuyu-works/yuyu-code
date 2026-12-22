@@ -378,6 +378,11 @@ export interface TeamsSnapshot {
   activeTeamId: string | null
   keyringAvailable: boolean
   isWebShrinkOnly: boolean
+  /**
+   * Whether each server's list of the account's teams came when last asked for. Without `read` a
+   * server that has no team in `teams` may still have one.
+   */
+  teamLists: Record<string, 'read' | 'failed'>
   teams: TeamSummary[]
   byTeamId: Record<string, TeamDetailSnapshot>
 }

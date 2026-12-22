@@ -49,6 +49,11 @@ function webDeviceKindLabel(kind: unknown): TeamDeviceKind {
   return 'computer'
 }
 
+/** Whether the server itself refused, which it says with a code; a gateway in front of it has none. */
+function isRefusal(res: { status: number; data: Record<string, unknown> }): boolean {
+  return (res.status === 403 || res.status === 404) && /^[a-z_]+$/.test(String(res.data.error))
+}
+
 function desktopOnly<T = never>(): Promise<TeamActionResult<T>> {
   return Promise.resolve({
     ok: false,
@@ -58,6 +63,7 @@ function desktopOnly<T = never>(): Promise<TeamActionResult<T>> {
 
 export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> {
   private activeTeamId: string | null = null
+  private teamLists: TeamsSnapshot['teamLists'] = {}
   private details = new Map<string, TeamDetailSnapshot>()
   private listeners = new Set<(snapshot: TeamsSnapshot) => void>()
 
@@ -87,6 +93,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       activeTeamId: this.activeTeamId,
       keyringAvailable: false,
       isWebShrinkOnly: true,
+      teamLists: this.teamLists,
       teams,
       byTeamId,
     }
@@ -132,7 +139,9 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     const ctx = this.options.resolveServer()
     if (!ctx) return this.snapshot()
     const listRes = await this.apiJson(ctx, 'GET', '/api/v1/teams')
-    if (!listRes.ok || !Array.isArray(listRes.data.teams)) {
+    const read = listRes.ok && Array.isArray(listRes.data.teams)
+    this.teamLists = { ...this.teamLists, [ctx.instanceId]: read ? 'read' : 'failed' }
+    if (!read) {
       const connection = listRes.status === 401 ? 'signed-out' : 'offline'
       for (const detail of this.details.values()) this.keep(detail, connection)
       this.emit()
@@ -172,7 +181,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     ])
     // A list the server refuses is one this account may not read. Any other failure is no answer.
     const unread = [membersRes, invitesRes, projectsRes, devicesRes].filter(
-      (res) => !res.ok && res.status !== 403 && res.status !== 404,
+      (res) => !res.ok && !isRefusal(res),
     )
     const connection: TeamConnection = unread.some((res) => res.status === 401)
       ? 'signed-out'
@@ -231,6 +240,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       ? (projectsRes.data.projects as Array<Record<string, unknown>>)
       : []
     const projectMembersByProjectId = new Map<string, TeamProjectMemberRecord[]>()
+    const unreadProjects = new Set<string>()
     await Promise.all(
       rawProjects.map(async (p) => {
         const pid = typeof p.id === 'string' ? p.id : ''
@@ -240,7 +250,10 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
           'GET',
           `/api/v1/teams/${teamId}/projects/${pid}/members`,
         )
-        if (!pmRes.ok || !Array.isArray(pmRes.data.members)) return
+        if (!pmRes.ok || !Array.isArray(pmRes.data.members)) {
+          if (!isRefusal(pmRes)) unreadProjects.add(pid)
+          return
+        }
         const list: TeamProjectMemberRecord[] = (
           pmRes.data.members as Array<Record<string, unknown>>
         )
@@ -262,7 +275,12 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       .map((p): TeamProjectSummary | null => {
         const pid = typeof p.id === 'string' ? p.id : ''
         if (!pid) return null
-        const membersList = projectMembersByProjectId.get(pid) ?? []
+        const membersList =
+          projectMembersByProjectId.get(pid) ??
+          (unreadProjects.has(pid)
+            ? last?.projects.find((known) => known.projectId === pid)?.members
+            : null) ??
+          []
         const leadCount = membersList.filter((m) => m.role === 'lead').length
         const roleRaw = p.role
         const myRole: ProjectRole | null =
@@ -390,8 +408,11 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       pendingApprovalsCount: 0,
       deviceResetNotices: [],
       method4Confirmation: null,
-      connection,
-      syncedAt: connection === 'online' ? Date.now() : null,
+      connection: connection === 'online' && unreadProjects.size > 0 ? 'partial' : connection,
+      syncedAt:
+        connection === 'online' && unreadProjects.size === 0
+          ? Date.now()
+          : (last?.summary.syncedAt ?? null),
     }
 
     const detail: TeamDetailSnapshot = {

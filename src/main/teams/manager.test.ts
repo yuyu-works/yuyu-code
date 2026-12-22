@@ -2682,6 +2682,22 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(summaryOf(restarted, teamId)?.connection).toBe('online')
   })
 
+  it.each(['network', 503, 404] as const)(
+    '2 tells a list of teams that did not come from an empty one: %s',
+    async (how) => {
+      const member = makeManager(memberDir, memberId)
+      drop = { path: /\/api\/v1\/teams$/, how }
+      await member.syncAllTeams()
+      expect(member.snapshot().teamLists).toEqual({ [server.instanceId]: 'failed' })
+      drop = null
+      await member.syncAllTeams()
+      expect(member.snapshot()).toMatchObject({
+        teams: [],
+        teamLists: { [server.instanceId]: 'read' },
+      })
+    },
+  )
+
   it.each(['projects', 'resources', 'members', 'withdrawals', 'activations'])(
     '2 keeps what it knew when only the %s do not come',
     async (part) => {

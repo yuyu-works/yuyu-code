@@ -18,7 +18,10 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
 import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
+import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
+import { emptyText } from './team-status-format'
+import { isTeamAway } from './team-ui-model'
 import {
   Button,
   Head,
@@ -141,11 +144,13 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
     return res.scope === 'team' ? isTeamManager : isProjectLead
   }
 
+  const away = isTeamAway(detail.summary)
   const usedBytes = utf8Bytes(body)
   const overLimit = usedBytes > MAX_PLAIN_TEXT_BYTES
   const hasNul = body.includes('\0')
   const canSubmitPublish =
     canPublishInScope &&
+    !away &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
     !overLimit &&
@@ -314,6 +319,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       }
       notice={
         <>
+          <TeamConnectionNotice summary={detail.summary} />
           {isWebShrinkOnly && (
             <div className="yy-team-banner mb-4" data-tone="warn">
               <TeamIcon icon={Shield01Icon} size={16} />
@@ -549,7 +555,11 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
               <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
                 {t('teamWorkspace.common.cancel')}
               </Button>
-              <Button size="sm" disabled={busy !== null} onClick={() => void handleWithdraw()}>
+              <Button
+                size="sm"
+                disabled={away || busy !== null}
+                onClick={() => void handleWithdraw()}
+              >
                 {t('teamWorkspace.resources.withdrawConfirm')}
               </Button>
             </div>
@@ -560,7 +570,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       <Head title={t('teamWorkspace.resources.listHeading')} />
       <TeamCard>
         {scopedResources.length === 0 ? (
-          <TeamLine title={t('teamWorkspace.resources.listEmpty')} />
+          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.resources.listEmpty')} />
         ) : (
           scopedResources.map((res) => {
             const activeHere = isActiveInSelectedProject(res)
@@ -639,7 +649,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       !activeHere && (
                         <Button
                           size="sm"
-                          disabled={busy !== null}
+                          disabled={away || busy !== null}
                           onClick={() => void handleActivate(res, selectedProjectId)}
                         >
                           {t('teamWorkspace.resources.activateBtn')}
@@ -652,7 +662,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={busy !== null}
+                          disabled={away || busy !== null}
                           onClick={() => void handleDeactivate(res, selectedProjectId)}
                         >
                           {t('teamWorkspace.resources.deactivateBtn')}

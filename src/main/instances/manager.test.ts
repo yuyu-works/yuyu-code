@@ -17,7 +17,7 @@ import { SiteIcons } from '../browser/site-icons'
 import { ClientNativePluginHost } from '../native-plugins/host'
 import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
-import { InstanceManager } from './manager'
+import { InstanceManager, type InstanceManagerOptions } from './manager'
 import { readInstanceCache, writeInstanceCache } from './storage'
 
 interface MockCompanyServer {
@@ -772,7 +772,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     let shouldFailOpen = false
     let signInSnapshotDuringOpen: string | null | undefined
 
-    const manager = await InstanceManager.load({
+    const options: InstanceManagerOptions = {
       userDataPath,
       clientVersion: '0.2.5',
       officialAccountOrigin: ACCOUNT_URL,
@@ -793,7 +793,8 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       log: silentLog,
       managedPolicyPath: join(userDataPath, 'no-managed.json'),
       originOptions: { allowLoopbackHttp: true },
-    })
+    }
+    const manager = await InstanceManager.load(options)
 
     try {
       const p = await manager.probeServer(server.origin)
@@ -820,6 +821,14 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(server.revokedTokens).toContain('yca_acct-s5_token')
       expect(manager.snapshot().accounts[server.instanceId]?.state).toBe('expired')
       expect(manager.snapshot().accounts[server.instanceId]?.expiresAt).toBeNull()
+
+      // Its teams stay readable from what was saved, so the account is still known, also after a start.
+      const known = (from: InstanceManager) =>
+        from.teamAccounts().find((a) => a.instanceId === server.instanceId)
+      expect(known(manager)).toMatchObject({ accountId: 'acct-s5', access: 'signed-out' })
+      const restarted = await InstanceManager.load(options)
+      expect(known(restarted)).toMatchObject({ accountId: 'acct-s5', access: 'signed-out' })
+      restarted.stop()
 
       // Check that openBrowser failure DOES expose signInUrl for manual copy.
       shouldFailOpen = true
