@@ -61,14 +61,21 @@ function computer(
   const renewed: string[] = []
   const left = vi.fn()
   let known: TeamProjectScope | null = null
-  const state = { online: true, changes: {} as Partial<TeamProjectScope> }
+  /** Those that the server had when it was last asked for them. */
+  let { receiptKeys } = world
+  const state = { online: true, namesKeys: true, changes: {} as Partial<TeamProjectScope> }
   const tasks = new TeamTasks({
     enabled: true,
     teams: {
-      openProject: async (_team, _project, pull = false) => {
+      openProject: async (_team, _project, pull = false, renewReceiptKeys = false) => {
         pulls.push(pull)
-        const now = world.scope(name, dir, state.changes)
+        if (renewReceiptKeys && state.namesKeys) receiptKeys = world.receiptKeys
+        const now = { ...world.scope(name, dir, state.changes), receiptKeys }
         if (!state.online) return { ...now, ctx: null, chains: null, receiptKeys: [] }
+        if (renewReceiptKeys && !state.namesKeys) {
+          const failed = { ok: false, status: 0, errorCode: 'network', fromServer: false } as const
+          return { ...now, chains: null, failed }
+        }
         // As the manager does: without `pull` it only has what it read before.
         if (pull || !known) known = now
         return { ...known, ...state.changes }
@@ -339,8 +346,14 @@ describe('a server that changes its story', () => {
   it('learns of a new receipt key before it calls a receipt wrong', async () => {
     const { lead, ann, ref } = await watched()
     done(await ann.tasks.get(ref))
+    // The step is also one of a team that ann's computer has not read on yet.
+    await world.joinTeam('cy')
     world.renewReceiptKey()
     done(await lead.tasks.cancel(ask(done(await lead.tasks.recheck(ref)))))
+    ann.state.namesKeys = false
+    const task = { status: 'assigned', lock: null }
+    expect(await locked(ann, ref)).toMatchObject({ connection: 'offline', task })
+    ann.state.namesKeys = true
     expect((await locked(ann, ref)).task).toMatchObject({ status: 'canceled', lock: null })
   })
 

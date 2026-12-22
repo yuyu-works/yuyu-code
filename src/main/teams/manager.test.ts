@@ -3757,6 +3757,38 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(sent).toEqual([])
   })
 
+  it('learns the receipt key that the server has now when it opens a project for its tasks', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const earlier = earlierCopy()
+    await earlier.syncTeam(server.instanceId, teamId)
+    const open = async (renew = false) =>
+      (await earlier.openProject(teamId, projectId, true, renew))!
+    const unasked = { path: /\/api\/v1\/instance$/, how: 'network' } as const
+    const offline = { access: 'ready', failed: { fromServer: false }, chains: null }
+
+    // Its records do not say so yet, but the receipt of a task may.
+    server.changeReceiptKey()
+    expect((await open()).receiptKeys.map(toBase64)).not.toContain(server.receiptKeys.receiptPk)
+    drop = unasked
+    expect(await open(true)).toMatchObject(offline)
+    drop = null
+    expect((await open(true)).receiptKeys.map(toBase64)).toContain(server.receiptKeys.receiptPk)
+
+    server.changeReceiptKey()
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    drop = unasked
+    expect(await open()).toMatchObject(offline)
+    drop = null
+    const now = await open()
+    expect(now).toMatchObject({ access: 'ready', failed: null })
+    expect(now.receiptKeys.map(toBase64)).toContain(server.receiptKeys.receiptPk)
+
+    // Without any key nothing can be checked, and that is no alarm.
+    server.receiptKeys = { receiptPk: '', receiptVerifyKeys: [] }
+    expect(await open(true)).toMatchObject(offline)
+  })
+
   it('says what a run loads only from lists that it has just read whole', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, projectId, resourceId } = await teamWithContent(owner)

@@ -738,8 +738,9 @@ export class TeamTasks {
         if (!found.lock) return fail('service', found.message)
         return ok(await this.lock(opened, ref, before, found.lock, found.step))
       }
-      // What was written while it was read, or since the chains were, only looks wrong once.
-      const opening = await this.open(ref.teamId, ref.projectId, true)
+      // What was written while it was read, or since the chains and the receipt keys were, only
+      // looks wrong once.
+      const opening = await this.open(ref.teamId, ref.projectId, true, true)
       if (!opening.ok) return opening
       if (opening.data.scope.access === 'locked') return fail('scope_locked')
       // The caller goes on with what was just read, new names and heads included.
@@ -937,9 +938,10 @@ export class TeamTasks {
     teamId: string,
     projectId: string,
     pull = false,
+    renewReceiptKeys = false,
   ): Promise<TeamTaskResult<OpenProject>> {
     const { teams } = this.options
-    let scope = await teams.openProject(teamId, projectId, pull)
+    let scope = await teams.openProject(teamId, projectId, pull, renewReceiptKeys)
     const knownAccess = accessOf(scope)
     // A key that has come since, or a project never read here, is only known after a sync.
     const unread = scope?.ctx && !scope.keysUnread && !pull

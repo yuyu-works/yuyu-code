@@ -6579,10 +6579,16 @@ export class TeamManager {
   /**
    * What tasks need of a project. With `pull` its chains are read on first, in the team's turn.
    * Without it only files are read, so that a page does not wait for a sync or a slow server.
-   * Null for a team this computer does not know.
+   * `renewReceiptKeys` is for when a task did not check out: the server may have changed those keys
+   * as planned, which nothing in the chains has to say. Null for a team this computer does not know.
    */
-  openProject(teamId: string, projectId: string, pull = false): Promise<TeamProjectScope | null> {
-    const run = () => this.readProjectScope(teamId, projectId, pull)
+  openProject(
+    teamId: string,
+    projectId: string,
+    pull = false,
+    renewReceiptKeys = false,
+  ): Promise<TeamProjectScope | null> {
+    const run = () => this.readProjectScope(teamId, projectId, pull, renewReceiptKeys)
     return pull ? this.exclusive(teamId, run) : run()
   }
 
@@ -6590,6 +6596,7 @@ export class TeamManager {
     teamId: string,
     projectId: string,
     pull: boolean,
+    renewReceiptKeys: boolean,
   ): Promise<TeamProjectScope | null> {
     const account = this.accountOf(teamId)
     if (!account) return null
@@ -6624,13 +6631,15 @@ export class TeamManager {
 
     const { ctx, http } = open
     const read = pull
-      ? await this.pullProject(ctx, http, teamId, projectId, localState)
+      ? await this.pullProject(ctx, http, teamId, projectId, localState, renewReceiptKeys)
       : await this.savedProject(ctx, teamId, projectId, localState)
     if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
     scope.failed = read.failed
     if (read.failed && isServerRefusal(read.failed)) scope.access = 'no_access'
     if (!read.team || !read.project) return scope
     const { team, project } = read
+    // Checking the chains may have brought in new ones.
+    scope.receiptKeys = receiptKeysOf(ctx)
     scope.chains = {
       team: team.statesBySeq,
       project: project.statesBySeq,
@@ -6754,30 +6763,39 @@ export class TeamManager {
     teamId: string,
     projectId: string,
     localState: StoredTeamState,
+    renewReceiptKeys = false,
   ): Promise<{ failed: TeamHttpError | null; team?: VerifiedReplay; project?: ProjectReplay }> {
     const had = [localState.teamChain.length, localState.projectChains[projectId]?.length ?? 0]
-    // A commit made between the two reads leaves the project referring to more than was read.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const teamRead = await this.pullChain(localState.teamChain, (seq) =>
-        http.getTeamChain(teamId, seq),
-      )
-      if (!teamRead.ok) return { failed: teamRead }
-      const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
-        http.getProjectChain(teamId, projectId, seq),
-      )
-      const team = await this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain)
-      if (!team) return { failed: null }
-      if (!projectRead.ok) return { failed: projectRead }
-      const pass = { ctx, http, teamId, localState, team, behind: false }
-      const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
-      if (!project) {
-        if (pass.behind) continue
-        return { failed: null }
+    try {
+      if (renewReceiptKeys) await this.renewReceiptKeys(ctx)
+      // Without any of them nothing can be checked, which is no failed check.
+      if (receiptKeysOf(ctx).length === 0) throw new ReceiptKeysUnreadError()
+      // A commit made between the two reads leaves the project referring to more than was read.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const teamRead = await this.pullChain(localState.teamChain, (seq) =>
+          http.getTeamChain(teamId, seq),
+        )
+        if (!teamRead.ok) return { failed: teamRead }
+        const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
+          http.getProjectChain(teamId, projectId, seq),
+        )
+        const team = await this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain)
+        if (!team) return { failed: null }
+        if (!projectRead.ok) return { failed: projectRead }
+        const pass = { ctx, http, teamId, localState, team, behind: false }
+        const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
+        if (!project) {
+          if (pass.behind) continue
+          return { failed: null }
+        }
+        if (had[0] !== teamRead.chain.length || had[1] !== projectRead.chain.length) {
+          await this.saveState(ctx, teamId, localState)
+        }
+        return { failed: null, team, project }
       }
-      if (had[0] !== teamRead.chain.length || had[1] !== projectRead.chain.length) {
-        await this.saveState(ctx, teamId, localState)
-      }
-      return { failed: null, team, project }
+    } catch (err) {
+      if (!(err instanceof ReceiptKeysUnreadError)) throw err
+      return { failed: { ok: false, status: 0, errorCode: 'network', fromServer: false } }
     }
     return { failed: null }
   }
