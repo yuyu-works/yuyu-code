@@ -6126,6 +6126,10 @@ function mapProject(value: unknown): Project | undefined {
   if (customName !== undefined) out.customName = customName;
   if (icon !== undefined) out.icon = icon;
   if (folders !== undefined) out.folders = folders;
+  if (Array.isArray(project.ignoreRepositories)) {
+    out.ignoreRepositories = project.ignoreRepositories
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0);
+  }
   if (pinnedAt !== undefined) out.pinnedAt = pinnedAt;
   if (archivedAt !== undefined) out.archivedAt = archivedAt;
   if (order !== undefined) out.order = order;

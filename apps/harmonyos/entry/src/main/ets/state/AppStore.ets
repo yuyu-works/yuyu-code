@@ -2656,6 +2656,16 @@ export class AppStore {
     ]);
   }
 
+  /** A project as the computer has it now, not as it was last listed. */
+  async readHostProject(hostId: string, projectPath: string): Promise<Project> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
+    const res = await client.call(client.wire.listProjects());
+    const found = res.projects?.find((p: Project): boolean => p.path === projectPath);
+    if (found === undefined) throw new Error('');
+    return found;
+  }
+
   async updateProjectIcon(hostId: string, projectPath: string, icon: ProjectIcon | null): Promise<Project> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');

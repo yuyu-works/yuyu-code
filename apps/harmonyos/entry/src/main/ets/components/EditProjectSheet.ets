@@ -22,6 +22,7 @@ import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconPickerSheet } from './ProjectIconPickerSheet';
@@ -35,10 +36,10 @@ interface ProjectRescanParams {
 
 interface ProjectUpdateParams {
   path: string;
-  name: string | null;
-  folders: string[];
+  name?: string | null;
+  folders?: string[];
   icon?: ProjectIconWireObject | null;
-  ignoreRepositories: string[];
+  ignoreRepositories?: string[];
 }
 
 interface RawRepoEntry {
@@ -74,6 +75,20 @@ function stringArraysEqual(a: string[], b: string[]): boolean {
   return true;
 }
 
+/** What was added and removed here, applied to what the computer has now. */
+function withEdits(opened: string[], draft: string[], current: string[]): string[] {
+  const out = current.filter((p: string): boolean => draft.includes(p) || !opened.includes(p));
+  for (let i = 0; i < draft.length; i++) {
+    if (!opened.includes(draft[i]) && !out.includes(draft[i])) out.push(draft[i]);
+  }
+  return out;
+}
+
+/** The folders beside the project's own, which a computer lists first once there are others. */
+function extraFolders(project: Project): string[] {
+  return (project.folders ?? []).filter((p: string): boolean => p !== project.path);
+}
+
 @Component
 export struct EditProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -91,7 +106,11 @@ export struct EditProjectSheet {
   @State private iconDraft: ProjectIcon | undefined = undefined;
   @State private foldersDraft: string[] = [];
   @State private ignoredDraft: string[] = [];
-  @State private initialIgnored: string[] = [];
+  // What the sheet opened with, since the project itself changes when its list is read again.
+  @State private openedName: string = '';
+  @State private openedFolders: string[] = [];
+  @State private openedIgnored: string[] = [];
+  @State private iconEdited: boolean = false;
   @State private discoveredRepos: ProjectRepository[] = [];
   @State private saving: boolean = false;
   @State private rescanning: boolean = false;
@@ -100,12 +119,14 @@ export struct EditProjectSheet {
   @State private folderBrowserOpen: boolean = false;
 
   aboutToAppear(): void {
-    this.nameDraft = this.project.customName === true ? this.project.name : '';
+    this.openedName = this.project.customName === true ? this.project.name : '';
+    this.nameDraft = this.openedName;
     this.iconDraft = this.project.icon;
-    this.foldersDraft = (this.project.folders ?? []).slice();
+    this.openedFolders = extraFolders(this.project);
+    this.foldersDraft = this.openedFolders.slice();
     this.discoveredRepos = (this.project.repositories ?? []).slice();
-    this.ignoredDraft = [];
-    this.initialIgnored = [];
+    this.openedIgnored = (this.project.ignoreRepositories ?? []).slice();
+    this.ignoredDraft = this.openedIgnored.slice();
   }
 
   private lang(): AppLanguage {
@@ -134,12 +155,31 @@ export struct EditProjectSheet {
   }
 
   private isDirty(): boolean {
-    const initialName = this.project.customName === true ? this.project.name : '';
-    if (this.nameDraft.trim() !== initialName.trim()) return true;
-    if (!projectIconsEqual(this.iconDraft, this.project.icon)) return true;
-    if (!stringArraysEqual(this.foldersDraft, this.project.folders ?? [])) return true;
-    if (!stringArraysEqual(this.ignoredDraft, this.initialIgnored)) return true;
-    return false;
+    return this.nameEdited() || this.iconEdited || this.foldersEdited() || this.ignoredEdited();
+  }
+
+  private nameEdited(): boolean {
+    return this.nameDraft.trim() !== this.openedName.trim();
+  }
+
+  private foldersEdited(): boolean {
+    return !stringArraysEqual(this.foldersDraft, this.openedFolders);
+  }
+
+  private ignoredEdited(): boolean {
+    return !stringArraysEqual(this.ignoredDraft, this.openedIgnored);
+  }
+
+  private pickIcon(icon: ProjectIcon | undefined): void {
+    if (!projectIconsEqual(icon, this.iconDraft)) this.iconEdited = true;
+    this.iconDraft = icon;
+  }
+
+  /** A found repository as the ignore list names it: relative to the project, with `/`. */
+  private ignoreKey(repoPath: string): string {
+    const root = this.project.path.replace(/[\\/]+$/, '').replace(/\\/g, '/') + '/';
+    const found = repoPath.replace(/\\/g, '/');
+    return found.startsWith(root) ? found.slice(root.length) : repoPath;
   }
 
   private visibleDiscoveredRepos(): ProjectRepository[] {
@@ -148,7 +188,7 @@ export struct EditProjectSheet {
       const repo = this.discoveredRepos[i];
       if (repo.path === this.project.path) continue;
       if (repo.source !== 'discovered') continue;
-      if (this.ignoredDraft.includes(repo.path)) continue;
+      if (this.ignoredDraft.includes(this.ignoreKey(repo.path))) continue;
       if (this.foldersDraft.includes(repo.path)) continue;
       out.push(repo);
     }
@@ -188,22 +228,22 @@ export struct EditProjectSheet {
           for (let i = 0; i < ignRaw.length; i++) {
             if (typeof ignRaw[i] === 'string' && ignRaw[i].length > 0) ign.push(ignRaw[i]);
           }
-          this.ignoredDraft = ign;
-          this.initialIgnored = ign.slice();
+          this.ignoredDraft = withEdits(this.openedIgnored, this.ignoredDraft, ign);
+          this.openedIgnored = ign;
         }
       }
       await this.store.refreshHostProjects(this.hostId);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.errorMessage = msg.length > 0 ? msg : homeNewSessionStrings(this.lang()).couldNotRescanProject;
+      this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotRescanProject);
     } finally {
       this.rescanning = false;
     }
   }
 
   private ignoreRepo(repoPath: string): void {
-    if (!this.ignoredDraft.includes(repoPath)) {
-      this.ignoredDraft = this.ignoredDraft.concat([repoPath]);
+    const key = this.ignoreKey(repoPath);
+    if (!this.ignoredDraft.includes(key)) {
+      this.ignoredDraft = this.ignoredDraft.concat([key]);
     }
   }
 
@@ -216,9 +256,7 @@ export struct EditProjectSheet {
     if (!this.foldersDraft.includes(folderPath)) {
       this.foldersDraft = this.foldersDraft.concat([folderPath]);
     }
-    if (this.ignoredDraft.includes(folderPath)) {
-      this.ignoredDraft = this.ignoredDraft.filter((p: string): boolean => p !== folderPath);
-    }
+    this.restoreIgnoredRepo(this.ignoreKey(folderPath));
   }
 
   private removeExtraFolder(folderPath: string): void {
@@ -229,25 +267,34 @@ export struct EditProjectSheet {
     if (this.saving || !this.hostOnline()) return;
     this.saving = true;
     this.errorMessage = '';
-    const trimmedName = this.nameDraft.trim();
-    const params: ProjectUpdateParams = {
-      path: this.project.path,
-      name: trimmedName.length > 0 ? trimmedName : null,
-      folders: this.foldersDraft.slice(),
-      ignoreRepositories: this.ignoredDraft.slice(),
-    };
-    // Left out unless it was picked here, so an icon this app does not know stays on the computer.
-    if (!projectIconsEqual(this.iconDraft, this.project.icon)) {
+    // Only what was changed here goes out, so the rest stays as it is on the computer.
+    const params: ProjectUpdateParams = { path: this.project.path };
+    if (this.nameEdited()) {
+      const trimmedName = this.nameDraft.trim();
+      params.name = trimmedName.length > 0 ? trimmedName : null;
+    }
+    if (this.iconEdited) {
       params.icon = this.iconDraft !== undefined ? encodeProjectIcon(this.iconDraft) : null;
     }
     try {
+      if (this.foldersEdited() || this.ignoredEdited()) {
+        // These replace the whole list, so what was added elsewhere meanwhile is read first.
+        const current = await this.store.readHostProject(this.hostId, this.project.path);
+        if (this.foldersEdited()) {
+          params.folders = [this.project.path]
+            .concat(withEdits(this.openedFolders, this.foldersDraft, extraFolders(current)));
+        }
+        if (this.ignoredEdited()) {
+          params.ignoreRepositories =
+            withEdits(this.openedIgnored, this.ignoredDraft, current.ignoreRepositories ?? []);
+        }
+      }
       await this.store.requestHost(this.hostId, 'projects.update', params);
       await this.store.refreshHostProjects(this.hostId);
       this.onSaved();
       this.onDismiss();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.errorMessage = msg.length > 0 ? msg : homeNewSessionStrings(this.lang()).couldNotSaveProject;
+      this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotSaveProject);
     } finally {
       this.saving = false;
     }
@@ -681,9 +728,7 @@ export struct EditProjectSheet {
           textSizeIndex: this.store.textSizeIndex,
           draftOnly: true,
           onDismiss: (): void => { this.iconPickerOpen = false; },
-          onSaved: (nextIcon: ProjectIcon | undefined): void => {
-            this.iconDraft = nextIcon;
-          },
+          onSaved: (nextIcon: ProjectIcon | undefined): void => this.pickIcon(nextIcon),
         });
       }
 

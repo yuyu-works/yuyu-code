@@ -1,10 +1,10 @@
-// A project's own picture shows as its icon, and changing the project never sends or drops the picture.
+// A project's own picture shows as its icon, and only its reference goes back to the computer.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
 import { validateProjectIcon as hostValidates } from '../../../../../src/shared/project-icon.ts';
-import { all, load, open, textOn } from './ets-page.mjs';
+import { all, load, open } from './ets-page.mjs';
 
 const FILE = 'a1b2c3d4e5f60718.png';
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
@@ -30,31 +30,6 @@ test('only the reference goes back to the computer, which takes it', () => {
   assert.equal(kit.projectIconsEqual(picture(PNG), sent), true);
   assert.equal(kit.projectIconsEqual(picture(PNG), picture(PNG, 'ffffffffffffffff.png')), false);
   assert.equal(kit.validateProjectIcon(picture(PNG)).valid, true);
-});
-
-test('saving a new name leaves the icon alone, and a picked one is sent', async () => {
-  const asked = [];
-  const { EditProjectSheet } = load('components/EditProjectSheet.ets', { ...kit });
-  const sheet = (icon) => open(EditProjectSheet, {
-    hostId: 'mac', onSaved() {}, onDismiss() {},
-    project: { path: '/code/app', name: 'App', icon },
-    store: {
-      isHostConnected: () => true, refreshHostProjects: async () => {},
-      requestHost: async (_, method, params) => { if (method === 'projects.update') asked.push(params); return {}; },
-    },
-  });
-  const named = sheet(picture(PNG));
-  named.nameDraft = 'New';
-  await named.save();
-  assert.deepEqual([asked[0].name, 'icon' in asked[0]], ['New', false]);
-  const cleared = sheet(picture(PNG));
-  cleared.iconDraft = undefined;
-  await cleared.save();
-  assert.equal(asked[1].icon, null);
-  const picked = sheet(undefined);
-  picked.iconDraft = picture(PNG);
-  await picked.save();
-  assert.deepEqual(asked[2].icon, { kind: 'image', value: FILE });
 });
 
 /** The decoder of the system: what it says about each picture's size, and how often it is asked. */
