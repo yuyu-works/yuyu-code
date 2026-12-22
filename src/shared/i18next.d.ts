@@ -78,7 +78,9 @@ declare module 'i18next' {
       usage: typeof usage
       viewers: typeof viewers
       web: typeof web
-      yuyu: typeof yuyu
+      // `teamInstances` is typed via `useTeamText` / `teamText` in `features/team/team-i18n.ts`
+      // so the global cross-namespace union stays within TypeScript's instantiation budget.
+      yuyu: Omit<typeof yuyu, 'teamInstances'>
     }
   }
 }

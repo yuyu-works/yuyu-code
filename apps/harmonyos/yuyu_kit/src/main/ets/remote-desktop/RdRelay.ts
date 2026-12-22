@@ -11,7 +11,7 @@ export const RD_PLUGIN_ID = 'sh.kettu.remote-desktop';
 const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit'] as const;
 type Reply = typeof reasons[number];
 export type RdFailure = 'signed-out' | 'host-signed-out' | 'policy' | 'host-policy' | 'unsupported' |
-  'no-node' | 'declined' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
+  'no-node' | 'declined' | 'approval-timeout' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
 
 export interface RdRelayAccess {
   rdAccountCurrent(account: string): boolean;
@@ -27,10 +27,12 @@ interface Binding {
   regionId: string;
   generation: number;
   viewerId: string;
+  purpose?: string;
 }
 
 export interface RdRequest {
   viewerId: string;
+  purpose?: string;
   language?: string;
   consent?: (name: string) => Promise<boolean>;
 }
@@ -56,9 +58,14 @@ export class RdControl {
 
   prepare(info: Binding): Promise<Reply | undefined> {
     if (this.binding || this.check()) return Promise.resolve('failed');
-    const { regionId, generation, viewerId } = info;
-    this.binding = { regionId, generation, viewerId };
-    const raw = JSON.stringify({ type: 'rd.prepare', regionId, generation, viewerId });
+    const { regionId, generation, viewerId, purpose } = info;
+    const binding: Binding = purpose !== undefined
+      ? { regionId, generation, viewerId, purpose }
+      : { regionId, generation, viewerId };
+    this.binding = binding;
+    const wire: Record<string, unknown> = { type: 'rd.prepare', regionId, generation, viewerId };
+    if (purpose !== undefined) wire.purpose = purpose;
+    const raw = JSON.stringify(wire);
     return new Promise(resolve => {
       const done = (reason?: Reply): void => {
         if (this.reply !== done) return;
@@ -74,7 +81,7 @@ export class RdControl {
 
   receive(message: Record<string, unknown>): void {
     const b = this.binding;
-    if (!b || message.type !== 'rd.prepared' || message.purpose !== undefined || message.regionId !== b.regionId ||
+    if (!b || message.type !== 'rd.prepared' || message.purpose !== b.purpose || message.regionId !== b.regionId ||
       message.generation !== b.generation || message.viewerId !== b.viewerId) return;
     if (message.reason === undefined) this.reply?.();
     else {
@@ -86,10 +93,14 @@ export class RdControl {
   cancel(info?: Binding): void {
     const b = this.binding;
     if (!b || (info && (b.regionId !== info.regionId || b.generation !== info.generation ||
-      b.viewerId !== info.viewerId))) return;
+      b.viewerId !== info.viewerId || b.purpose !== info.purpose))) return;
     this.binding = undefined;
     this.reply?.('failed');
-    void this.send(JSON.stringify({ type: 'rd.cancel', ...b })).catch(() => {});
+    const wire: Record<string, unknown> = {
+      type: 'rd.cancel', regionId: b.regionId, generation: b.generation, viewerId: b.viewerId,
+    };
+    if (b.purpose !== undefined) wire.purpose = b.purpose;
+    void this.send(JSON.stringify(wire)).catch(() => {});
   }
 }
 
@@ -145,14 +156,14 @@ export class RdSession {
     if (reason || this.ended || (this.grant && !this.valid(this.grant))) throw new RdDenied(reason ?? 'node-failed');
   }
 
-  private bounded<T>(work: Promise<T>, ms: number): Promise<T> {
+  private bounded<T>(work: Promise<T>, ms: number, timeoutReason: RdFailure = 'node-failed'): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let stop = (): void => {};
       const done = (): void => { clearTimeout(timer); stop(); };
-      const fail = (): void => { done(); reject(new RdDenied(this.failure ?? 'node-failed')); };
-      const timer = setTimeout(fail, ms);
-      stop = this.signal.onCancel(fail);
-      void work.then(value => { done(); resolve(value); }, fail);
+      const fail = (reason: RdFailure): void => { done(); reject(new RdDenied(this.failure ?? reason)); };
+      const timer = setTimeout(() => fail(timeoutReason), ms);
+      stop = this.signal.onCancel(() => fail('node-failed'));
+      void work.then(value => { done(); resolve(value); }, () => fail('node-failed'));
     });
   }
 
@@ -175,9 +186,13 @@ export class RdSession {
     const node = offered.node;
     this.name = localizedRegionName(node.name, node.names, request.language ?? '');
     this.maxStreams = node.maxStreams;
-    if (!request.consent || !await this.bounded(request.consent(this.name), 120000)) throw new RdDenied('declined');
+    if (!request.consent || !await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) {
+      throw new RdDenied('declined');
+    }
     this.check();
-    this.active = { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
+    this.active = request.purpose !== undefined
+      ? { regionId: node.id, generation: node.generation, viewerId: request.viewerId, purpose: request.purpose }
+      : { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
     const answer = await this.bounded(this.control.prepare(this.active), 31000);
     if (answer) throw new RdDenied(prepared(answer));
     this.check();

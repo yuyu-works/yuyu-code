@@ -11,12 +11,12 @@
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
-  effectiveHostRelayPreference,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   normalizedDeviceName,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
+  PRO_RELAY,
   sanitizeOfficialRegionLabel,
   updateTargetVersion,
 } from '@yuyu/kit';
@@ -45,7 +45,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
-import { desktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
@@ -348,7 +348,7 @@ export struct HostViewPage {
 
   private routeUi(): HostRelayPreferenceUi {
     const h = this.host();
-    return parseHostRelayRouteUi(effectiveHostRelayPreference(h?.relayPreference), this.relayChain());
+    return parseHostRelayRouteUi(h?.relayPreference, this.relayChain());
   }
 
   private chainItemLabel(item: HostRelayChainItem): string {
@@ -366,7 +366,7 @@ export struct HostViewPage {
       return hostRelayRouteFromSlot(ui.preferredSlot);
     }
     const chain = this.relayChain();
-    return chain.length > 0 ? hostRelayRouteFromSlot(chain[0].slot) : 'prefer:official';
+    return chain.length > 0 ? hostRelayRouteFromSlot(chain[0].slot) : 'follow';
   }
 
   private rdPathText(): string {
@@ -1035,40 +1035,42 @@ export struct HostViewPage {
                   .width('100%');
                 }
 
-                Row() {
-                  Text(relayComboStrings(this.strings.language).routeOverrideLabel)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink);
-                }
-                .width('100%');
-
-                Row({ space: 8 }) {
-                  this.RelayChoicePill('follow', relayComboStrings(this.strings.language).routeOverrideFollow,
-                    this.routeUi().mode === 'follow');
-                  this.RelayChoicePill('auto', relayComboStrings(this.strings.language).routeOverrideAuto,
-                    this.routeUi().mode === 'auto');
-                  this.RelayChoicePill(this.defaultPreferRoute(), relayComboStrings(this.strings.language).routeOverridePrefer,
-                    this.routeUi().mode === 'prefer');
-                }
-                .width('100%');
-
-                if (this.routeUi().mode === 'prefer' && this.relayChain().length > 0) {
-                  Flex({ wrap: FlexWrap.Wrap }) {
-                    ForEach(this.relayChain(), (item: HostRelayChainItem) => {
-                      Text(this.chainItemLabel(item))
-                        .fontSize(scaledFont(12, this.store.textSizeIndex))
-                        .fontWeight(this.routeUi().preferredSlot === item.slot ? FontWeight.Medium : FontWeight.Regular)
-                        .fontColor(this.routeUi().preferredSlot === item.slot ? '#FFFFFF' : this.palette.ink2)
-                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                        .backgroundColor(this.routeUi().preferredSlot === item.slot ? this.palette.control : this.palette.subtle)
-                        .borderRadius(999)
-                        .margin({ right: 6, bottom: 6 })
-                        .onClick((): void => {
-                          this.store.setHostRelayPreference(this.hostId, hostRelayRouteFromSlot(item.slot));
-                        });
-                    }, (item: HostRelayChainItem) => `hv-pick/${item.slot}/${this.routeUi().preferredSlot ?? ''}`);
+                if (PRO_RELAY || this.relayChain().length > 1) {
+                  Row() {
+                    Text(relayComboStrings(this.strings.language).routeOverrideLabel)
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink);
                   }
                   .width('100%');
+
+                  Row({ space: 8 }) {
+                    this.RelayChoicePill('follow', relayComboStrings(this.strings.language).routeOverrideFollow,
+                      this.routeUi().mode === 'follow');
+                    this.RelayChoicePill('auto', relayComboStrings(this.strings.language).routeOverrideAuto,
+                      this.routeUi().mode === 'auto');
+                    this.RelayChoicePill(this.defaultPreferRoute(), relayComboStrings(this.strings.language).routeOverridePrefer,
+                      this.routeUi().mode === 'prefer');
+                  }
+                  .width('100%');
+
+                  if (this.routeUi().mode === 'prefer' && this.relayChain().length > 0) {
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(this.relayChain(), (item: HostRelayChainItem) => {
+                        Text(this.chainItemLabel(item))
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontWeight(this.routeUi().preferredSlot === item.slot ? FontWeight.Medium : FontWeight.Regular)
+                          .fontColor(this.routeUi().preferredSlot === item.slot ? '#FFFFFF' : this.palette.ink2)
+                          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                          .backgroundColor(this.routeUi().preferredSlot === item.slot ? this.palette.control : this.palette.subtle)
+                          .borderRadius(999)
+                          .margin({ right: 6, bottom: 6 })
+                          .onClick((): void => {
+                            this.store.setHostRelayPreference(this.hostId, hostRelayRouteFromSlot(item.slot));
+                          });
+                      }, (item: HostRelayChainItem) => `hv-pick/${item.slot}/${this.routeUi().preferredSlot ?? ''}`);
+                    }
+                    .width('100%');
+                  }
                 }
 
                 // Remote Desktop cross-network QoS path

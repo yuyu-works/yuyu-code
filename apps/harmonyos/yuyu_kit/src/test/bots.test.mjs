@@ -4,6 +4,7 @@ import {
   authorizedBotTargets,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
+  BOT_AVATAR_SETS,
   botActiveChannels,
   botAvatarAnimalName,
   botAvatarPreset,
@@ -33,13 +34,13 @@ import {
   wireBotAvatarForHost,
 } from '../main/ets/model/BotModels.ts';
 import {
+  botAvatarCharacterLabel,
+  botAvatarPaletteLabel,
   botAvatarSwatchColor,
   botAvatarTileBg,
   botAvatarTileFg,
   botStatusToFigureState,
   botTurnDotChaseOpacity,
-  parseYuyuMonsterPath,
-  yuyuMonsterFor,
   yuyuMonsterLabel,
 } from '../main/ets/yuyu/YuyuMonsters.ts';
 
@@ -330,13 +331,30 @@ test('origami Bot avatar presets map legacy ids, detect host support, and wire l
   assert.equal(isInvalidBotAvatarError('Network timeout'), false);
 });
 
-test('all twelve monster presets have distinct geometry, localized labels and light and dark palettes', () => {
+test('every set names all twelve presets, legacy ids included, and palettes have names and light and dark tiles', () => {
   assert.equal(BOT_AVATAR_PRESETS.length, 12);
-  assert.equal(new Set(BOT_AVATAR_PRESETS.map(id => yuyuMonsterFor(id).body)).size, 12);
+  for (const set of BOT_AVATAR_SETS) {
+    for (const chinese of [true, false]) {
+      const labels = BOT_AVATAR_PRESETS.map(id => botAvatarCharacterLabel(set, id, chinese));
+      assert.equal(new Set(labels).size, 12);
+      for (const label of labels) assert.ok(label.trim().length > 0);
+      for (const preset of LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS) {
+        assert.equal(
+          botAvatarCharacterLabel(set, toLegacyBotAvatarPreset(preset), chinese),
+          botAvatarCharacterLabel(set, preset, chinese),
+        );
+      }
+    }
+  }
+  for (const preset of BOT_AVATAR_PRESETS) {
+    assert.equal(yuyuMonsterLabel(preset, true), botAvatarCharacterLabel('geo', preset, true));
+    // A set this app does not draw is named as the monsters it draws instead.
+    assert.equal(botAvatarCharacterLabel('robot', preset, false), botAvatarCharacterLabel('geo', preset, false));
+  }
   for (const chinese of [true, false]) {
-    const labels = BOT_AVATAR_PRESETS.map(id => yuyuMonsterLabel(id, chinese));
-    assert.equal(new Set(labels).size, 12);
-    for (const label of labels) assert.ok(label.trim().length > 0);
+    const names = BOT_AVATAR_PALETTES.map(pal => botAvatarPaletteLabel(pal, chinese));
+    assert.equal(new Set(names).size, BOT_AVATAR_PALETTES.length);
+    BOT_AVATAR_PALETTES.forEach((pal, i) => assert.notEqual(names[i], pal));
   }
   for (const pal of BOT_AVATAR_PALETTES) {
     assert.match(botAvatarSwatchColor(pal), /^#[0-9A-F]{6}$/i);
@@ -344,29 +362,6 @@ test('all twelve monster presets have distinct geometry, localized labels and li
       assert.match(botAvatarTileBg(pal, dark), /^#[0-9A-F]{6}$/i);
       assert.match(botAvatarTileFg(pal, dark), /^#[0-9A-F]{6}$/i);
       assert.notEqual(botAvatarTileBg(pal, dark), botAvatarTileFg(pal, dark));
-    }
-  }
-  for (const preset of BOT_AVATAR_PRESETS) {
-    const monster = yuyuMonsterFor(preset);
-    const legacy = LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS.includes(preset) ? monster : yuyuMonsterFor('fox');
-    assert.equal(yuyuMonsterFor(toLegacyBotAvatarPreset(preset)), legacy);
-    assert.ok(monster.eyes.length > 0);
-    const paths = [monster.body, monster.mouth, monster.tooth];
-    for (const eye of monster.eyes) {
-      assert.ok(eye.radius > 0 && Number.isFinite(eye.x) && Number.isFinite(eye.y));
-      paths.push(eye.white, eye.pupil);
-    }
-    for (const path of paths) {
-      if (path === null) continue;
-      const segments = parseYuyuMonsterPath(path);
-      assert.equal(segments[0].op, 'M');
-      assert.ok(segments.length > 1);
-      assert.equal(segments.length, path.match(/[MLC]/g).length);
-      assert.match(path, /Z$/);
-      for (const { op, nums } of segments) {
-        assert.equal(nums.length, op === 'C' ? 6 : 2);
-        assert.ok(nums.every(Number.isFinite));
-      }
     }
   }
 });

@@ -171,16 +171,52 @@ export function isInvalidBotAvatarError(message: string): boolean {
   return lower.includes('avatar is invalid') || lower.includes('invalid bot avatar');
 }
 
-/** Converts a BotAvatar to a wire avatar compatible with the target host. */
+/**
+ * Converts a BotAvatar to a wire avatar compatible with the target host. The set and outfit go
+ * along as they are, ids only a newer app draws included, so a save keeps them.
+ */
 export function wireBotAvatarForHost(avatar: BotAvatar, supportsOrigamiPresets: boolean): BotAvatar {
   if (avatar.kind !== 'preset') return avatar;
   const canonical = resolveBotAvatarPreset(avatar.preset);
   const preset = supportsOrigamiPresets ? canonical : toLegacyBotAvatarPreset(canonical);
-  return {
+  const wire: BotAvatar = {
     kind: 'preset',
     preset,
     palette: avatar.palette ?? defaultBotPalette(canonical),
   };
+  if (avatar.set !== undefined) wire.set = avatar.set;
+  if (avatar.outfit !== undefined) wire.outfit = avatar.outfit;
+  return wire;
+}
+
+/** The sets this app draws a preset in; each fills the twelve preset ids with its own cast. */
+export type BotAvatarSet = 'geo' | 'blob';
+
+export const BOT_AVATAR_SETS: BotAvatarSet[] = ['geo', 'blob'];
+
+/** What a geometric monster can wear. */
+export type BotAvatarOutfit = 'none' | 'glasses' | 'phones' | 'party' | 'crown' | 'bowtie';
+
+export const BOT_AVATAR_OUTFITS: BotAvatarOutfit[] = ['none', 'glasses', 'phones', 'party', 'crown', 'bowtie'];
+
+/** Whether `value` can be a set or outfit id, as the host checks it. */
+export function isBotAvatarLookId(value: string): boolean {
+  return /^[a-z][a-z0-9-]{0,31}$/.test(value);
+}
+
+/** The set a preset is drawn in here: `geo` when it names none, or one this app does not draw. */
+export function botAvatarDrawnSet(avatar: BotAvatar): BotAvatarSet {
+  if (avatar.kind !== 'preset') return 'geo';
+  return avatar.set === 'blob' ? 'blob' : 'geo';
+}
+
+/** What a preset wears here: only the `geo` set has outfits. */
+export function botAvatarDrawnOutfit(avatar: BotAvatar): BotAvatarOutfit {
+  if (avatar.kind !== 'preset' || botAvatarDrawnSet(avatar) !== 'geo') return 'none';
+  for (let i = 0; i < BOT_AVATAR_OUTFITS.length; i++) {
+    if (BOT_AVATAR_OUTFITS[i] === avatar.outfit) return BOT_AVATAR_OUTFITS[i];
+  }
+  return 'none';
 }
 
 export function defaultBotPalette(preset: string): BotAvatarPalette {
@@ -213,6 +249,12 @@ export interface BotAvatar {
   kind: BotAvatarKind;
   preset?: string;
   palette?: BotAvatarPalette;
+  /**
+   * A preset's set and outfit as the host stores them, ids only a newer app draws included;
+   * undefined when the avatar names none, which the host reads as keeping the stored one.
+   */
+  set?: string;
+  outfit?: string;
   text?: string;
   file?: string;
   crop?: BotAvatarCrop;
@@ -817,6 +859,13 @@ export interface BotManagedProjectsSummary {
   isAny: boolean;
 }
 
+export interface BotRoutineSchedule {
+  every: string;
+  hours?: number;
+  hour?: number;
+  minute?: number;
+}
+
 export interface BotRoutineSummary {
   id: string;
   hostId: string;
@@ -826,6 +875,7 @@ export interface BotRoutineSummary {
   botId?: string;
   projectPath?: string;
   scheduleSummary: string;
+  schedule?: BotRoutineSchedule;
 }
 
 export interface BotRef {

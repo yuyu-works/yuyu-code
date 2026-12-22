@@ -545,7 +545,7 @@ fun HostDashboardScreen(
             // Active route, failover status, Remote Desktop path, and per-host route override (three-tier + dual-relay).
             if (host.remote != null || hostUi.ownRelay != null || hostUi.ownRelays.isNotEmpty()) {
                 item(key = "host_connection_detail") {
-                    val routeStatus = remember(hostUi, regionSnapshot, app.regions.main) {
+                    val routeStatus = remember(hostUi, regionSnapshot, app.regions.main, langVersion) {
                         RelayDisplay.computeHostDetailRouteStatus(
                             hostUi = hostUi,
                             snapshot = regionSnapshot,
@@ -666,7 +666,7 @@ fun HostDashboardScreen(
                             hostUi.relayRoutePreference == HostRelayPreference.AUTO -> "auto"
                             else -> "prefer"
                         }
-                        val preferChoices = remember(hostUi) {
+                        val preferChoices = remember(hostUi, langVersion) {
                             buildList<Pair<HostRelayPreference, String>> {
                                 for (own in hostUi.ownRelays) {
                                     val label = own.name?.takeIf { it.isNotBlank() } ?: OwnRelay.name(own.url)

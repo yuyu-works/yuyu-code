@@ -52,6 +52,74 @@ import Testing
     #expect(!DataLaneRouteKind.mainRelay.satisfies(.noCommunity))
   }
 
+  @Test func approvalTimeoutRefusalMapsDistinctlyAndOlderHostReasonsFallBack() {
+    #expect(RDViewerBinding.approvalTimeout == .seconds(120))
+    #expect(RDViewerBinding.refusal(.string("approval-timeout"), node: node) == .approvalTimeout)
+    #expect(RDViewerBinding.refusal(.string("failed"), node: node) == .nodeFailed("Example"))
+    #expect(RDViewerBinding.refusal(.string("unknown-older-reason"), node: node) == .nodeFailed("Example"))
+    #expect(RDViewerBinding.refusal(.null, node: node) == .nodeFailed("Example"))
+  }
+
+  @Test func approvalTimeoutCopyLivesInYuyuCatalogInBothLanguagesAndIsWiredToViewers() throws {
+    struct StringCatalog: Decodable {
+      struct Entry: Decodable {
+        struct Localization: Decodable {
+          struct Unit: Decodable { let value: String }
+          let stringUnit: Unit?
+        }
+        let localizations: [String: Localization]?
+      }
+      let strings: [String: Entry]
+      func value(for key: String, lang: String) -> String? {
+        strings[key]?.localizations?[lang]?.stringUnit?.value
+      }
+    }
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let catalog = try JSONDecoder().decode(
+      StringCatalog.self,
+      from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings")))
+
+    let headlineKey = "Relay node approval timed out"
+    let detailKey = "Relay node approval timed out (not approved within 2 minutes)."
+    let retryKey = "Tap Retry to reconnect. If a relay node is needed, you’ll be asked again."
+    let windowKey =
+      "Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again."
+
+    #expect(catalog.value(for: headlineKey, lang: "en") == headlineKey)
+    #expect(catalog.value(for: headlineKey, lang: "zh-Hans") == "节点审批超时")
+    #expect(catalog.value(for: detailKey, lang: "en") == detailKey)
+    #expect(catalog.value(for: detailKey, lang: "zh-Hans") == "节点审批超时（2 分钟内未批准）。")
+    #expect(catalog.value(for: retryKey, lang: "en") == retryKey)
+    #expect(catalog.value(for: retryKey, lang: "zh-Hans") == "点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。")
+    #expect(catalog.value(for: windowKey, lang: "en") == windowKey)
+    #expect(
+      catalog.value(for: windowKey, lang: "zh-Hans")
+        == "节点审批超时（2 分钟内未批准）。点按「重试」重新连接；如果需要经节点转发画面，会再次询问你。")
+
+    let viewSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/RemoteDesktop/RemoteDesktopView.swift"), encoding: .utf8)
+    #expect(viewSource.contains("case .approvalTimeout:"))
+    #expect(viewSource.contains(headlineKey))
+    #expect(viewSource.contains(detailKey))
+    #expect(viewSource.contains(retryKey))
+    #expect(viewSource.contains(#"case .nodeFailed(let name):"#))
+
+    let streamSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/RemoteDesktop/RemoteDesktopStream.swift"), encoding: .utf8)
+    #expect(streamSource.contains("case .bandwidth, .streams, .approvalTimeout:"))
+
+    let windowSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Surfaces/ComputerWindowStatus.swift"), encoding: .utf8)
+    #expect(windowSource.contains(#"case "relay_approval_timeout":"#))
+    #expect(windowSource.contains(windowKey))
+  }
+
   @Test func oneDedicatedPairOnlyCarriesThePreparedViewer() {
     let scope = RDStreamScope(viewerId: "v_1")
     func permit(_ channel: String, _ viewer: String = "v_1") -> Bool {

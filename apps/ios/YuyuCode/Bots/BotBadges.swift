@@ -732,10 +732,7 @@ enum BotDisplay {
 
   /// 格式化工作域文件字节大小（如 `4.2 KB`）。
   static func formatBytes(_ bytes: Int64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
-    return formatter.string(fromByteCount: max(0, bytes))
+    ShownLanguage.formatByteCount(bytes, style: .file, allowedUnits: [.bytes, .kb, .mb, .gb])
   }
 
   /// 将显示名称规整为合法的小写 `@handle`（对齐 host 端 `slugifyBotHandle`）。

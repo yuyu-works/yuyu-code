@@ -76,6 +76,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
@@ -152,7 +153,7 @@ fun BotsListScreen(
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
 
-    val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
     val scopedHostPairs = remember(allHostPairs, appState.hostFilter, isTabRoot) {
         val filterId = if (isTabRoot) appState.hostFilter else null
         if (filterId == null) allHostPairs else allHostPairs.filter { it.first.id == filterId }

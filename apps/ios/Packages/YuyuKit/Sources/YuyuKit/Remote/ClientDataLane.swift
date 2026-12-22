@@ -81,7 +81,7 @@ public struct DataLaneFailure: Hashable, Sendable {
     case hostICEFailed(local: P2pFailureReason)
   }
   public enum Relay: Hashable, Sendable {
-    case unavailable, failed, declined
+    case unavailable, failed, declined, approvalTimeout
     case bandwidth(String), streams(Int), nodeFailed(String)
     case updateHost, hostSignedOut, accountMismatch, disabledByHost
   }
@@ -218,6 +218,19 @@ public final class ClientDataLane: Sendable {
     onStage: (@Sendable (DialStage) -> Void)? = nil,
     onClose: @escaping @Sendable (HostRequestError) -> Void = { _ in }
   ) async throws -> (lane: ClientDataLane, stream: MuxStream) {
+    try await openComputerLive(
+      via: remote, viewerId: viewerId, approveNode: approveNode,
+      approvalTimeout: RDViewerBinding.approvalTimeout, onStage: onStage, onClose: onClose)
+  }
+
+  static func openComputerLive(
+    via remote: RemoteChannel,
+    viewerId: String,
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
+    approvalTimeout: Duration,
+    onStage: (@Sendable (DialStage) -> Void)? = nil,
+    onClose: @escaping @Sendable (HostRequestError) -> Void = { _ in }
+  ) async throws -> (lane: ClientDataLane, stream: MuxStream) {
     try Task.checkCancellation()
     guard UUID(uuidString: viewerId) != nil else {
       throw HostRequestError(code: "forbidden", message: "Invalid window viewer.")
@@ -242,6 +255,7 @@ public final class ClientDataLane: Sendable {
       let (dedicated, _) = try await dialViewer(
         via: remote, context: context, viewerId: viewerId,
         purpose: .computerLive, original: error, approve: approveNode,
+        approvalTimeout: approvalTimeout,
         onAttempt: { onStage?(.dialingRelay) }, onClose: onClose)
       lane = dedicated
     }
@@ -719,9 +733,8 @@ public final class ClientDataLane: Sendable {
       message:
         YuyuBrand.PRO_RELAY
         ? "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay."
-        : String(
-          localized:
-            "Remote Desktop requires a direct connection, VPN, peer-to-peer connection or a self-hosted relay.",
+        : ShownLanguage.localized(
+          "Remote Desktop requires a direct connection, VPN, peer-to-peer connection or a self-hosted relay.",
           table: "Yuyu"),
       key: "remoteDesktop.officialRelayRestricted",
       officialRelayRestricted: true,
@@ -789,6 +802,21 @@ public final class ClientDataLane: Sendable {
     throw officialRelayRestrictedError(p2pReason: .closed)
   }
 
+  private final class DirectFailureCounter: Sendable {
+    private let count: Mutex<Int>
+
+    init(_ initial: Int) {
+      self.count = Mutex(initial)
+    }
+
+    func failOne() -> Bool {
+      count.withLock { remaining in
+        remaining -= 1
+        return remaining == 0
+      }
+    }
+  }
+
   /// Races direct LAN/VPN TCP addresses and (after a short direct head-start) owner-hosted
   /// self-hosted relays (`sendsToken: false`). Never touches any cloud relay.
   private static func dialNonOfficialTransport(
@@ -816,7 +844,7 @@ public final class ClientDataLane: Sendable {
     let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relayOpen != nil
     let headStart: Duration = (directCount > 0 && hasOwnRelay) ? DataLaneConstants.directHeadStart : .zero
     let (directFailedStream, directFailedContinuation) = AsyncStream.makeStream(of: Void.self)
-    let remainingDirect = Mutex(directCount)
+    let remainingDirect = DirectFailureCounter(directCount)
 
     return try await withThrowingTaskGroup(of: Event.self) { group in
       group.addTask {
@@ -831,11 +859,7 @@ public final class ClientDataLane: Sendable {
             let kind: DataLaneRouteKind = address.isPrivateLAN ? .lanDirect : .direct
             return .connected(DialOutcome(transport: transport, routeKind: kind))
           } catch {
-            let allFailed = remainingDirect.withLock { count -> Bool in
-              count -= 1
-              return count <= 0
-            }
-            if allFailed {
+            if remainingDirect.failOne() {
               directFailedContinuation.yield(())
               directFailedContinuation.finish()
             }

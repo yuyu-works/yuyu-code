@@ -72,7 +72,7 @@ final class VoiceInputController {
   private(set) var transcript = ""
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
-  private(set) var statusNote: String?
+  private(set) var statusNote: LocalizedStringResource?
   var pendingAppleServerConsent: Locale?
 
   static let barCount = 22
@@ -344,7 +344,7 @@ final class VoiceInputController {
     case .installed:
       break
     case .supported, .downloading:
-      statusNote = String(localized: "Downloading on-device speech model…", table: "Yuyu")
+      statusNote = LocalizedStringResource("Downloading on-device speech model…", table: "Yuyu")
       do {
         _ = try await AssetInventory.reserve(locale: resolved)
         guard generation == id else { return false }

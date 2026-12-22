@@ -208,7 +208,9 @@ function loadMermaid() {
       script.onerror = () => {
         mermaidLoaded = null
         script.remove()
-        reject(new Error('Mermaid did not load'))
+        const err = new Error('mermaid_load_failed')
+        err.code = 'mermaid_load_failed'
+        reject(err)
       }
       document.head.appendChild(script)
     })
@@ -302,7 +304,11 @@ function sizeSvg(svg) {
 let drawn = 0
 
 window.kettuMermaid = async function (code, variables) {
-  await loadMermaid()
+  try {
+    await loadMermaid()
+  } catch {
+    return { ok: false, code: 'mermaid_load_failed', message: '' }
+  }
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',

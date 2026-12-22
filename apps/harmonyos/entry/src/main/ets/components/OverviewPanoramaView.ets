@@ -6,7 +6,7 @@
 // 3. Recent Deliveries (last 24h read-only: PR / completed delivery list + horizontal Artifact strip)
 // 4. Bots Status & Upcoming Routines (with one-tap Run now; auto-hidden when unconfigured)
 
-import { hostMemoryPercent, nextScheduleRuns } from '@yuyu/kit';
+import { hostMemoryPercent, nextScheduleRuns, parseArtifactLink } from '@yuyu/kit';
 import type {
   ArtifactSummary,
   BotView,
@@ -88,6 +88,7 @@ export struct OverviewPanoramaView {
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenUsage: () => void = () => {};
   onOpenComputers: () => void = () => {};
   onOpenRoutines: () => void = () => {};
@@ -973,7 +974,11 @@ export struct OverviewPanoramaView {
     .alignItems(VerticalAlign.Center)
     .onClick((): void => {
       if (row.url !== undefined && row.url.length > 0) {
-        this.onOpenLink(row.url);
+        if (this.onOpenArtifactLink !== undefined && parseArtifactLink(row.url) !== null) {
+          this.onOpenArtifactLink(row.url, row.hostId);
+        } else {
+          this.onOpenLink(row.url);
+        }
       } else if (row.taskId !== undefined) {
         this.onOpenTask(row.hostId, row.taskId);
       } else if (row.sessionId !== undefined) {
@@ -1124,6 +1129,9 @@ export struct OverviewPanoramaView {
         status: bot.status,
         fallbackName: bot.name,
         ground: this.palette.card,
+        botHostId: bot.hostId,
+        botId: bot.id,
+        botUpdatedAt: bot.updatedAt,
         palette: this.palette,
         isDark: this.isDark,
         quiet: true,

@@ -7,6 +7,8 @@ export interface DraftTile {
   name: string;
   record?: AttachmentRecord;
   thumb?: string;
+  /** Local image URI from the picker so full-screen preview renders the original picture. */
+  localUri?: string;
   pasted?: string;
   error?: string;
   confirming?: boolean;
@@ -34,6 +36,7 @@ interface DraftHost {
   add(name: string, data: UploadData): Promise<AttachmentRecord>;
   remove(id: string): void;
   held(ids: string[]): Promise<string[]>;
+  releaseLocalUri?: (uri: string) => void;
 }
 
 export class AttachmentDraft {
@@ -70,7 +73,10 @@ export class AttachmentDraft {
   }
 
   async add(tile: DraftTile, prepare: () => Promise<UploadData>): Promise<void> {
-    if (this.room === 0) return;
+    if (this.room === 0) {
+      if (tile.localUri !== undefined) this.host.releaseLocalUri?.(tile.localUri);
+      return;
+    }
     this.items = this.items.concat(tile);
     this.changed();
     // Keep a batch of large photos from being decoded and retained in memory all at once.
@@ -83,7 +89,8 @@ export class AttachmentDraft {
       if (!this.items.some(item => item.key === tile.key)) this.host.remove(record.id);
       else this.update(tile.key, { record });
     }).catch((error: Error): void => {
-      this.update(tile.key, { error: error.message || 'upload_failed' });
+      if (tile.localUri !== undefined) this.host.releaseLocalUri?.(tile.localUri);
+      this.update(tile.key, { error: error.message || 'upload_failed', localUri: undefined });
     });
     this.uploads = upload;
     await upload;
@@ -95,6 +102,7 @@ export class AttachmentDraft {
     this.items = this.items.filter(tile => tile.key !== key);
     this.changed();
     if (item.record) this.host.remove(item.record.id);
+    if (item.localUri !== undefined) this.host.releaseLocalUri?.(item.localUri);
   }
 
   async confirm(): Promise<void> {
@@ -126,6 +134,13 @@ export class AttachmentDraft {
     this.changed();
   }
 
+  releaseTiles(tiles: DraftTile[]): void {
+    for (let i = 0; i < tiles.length; i++) {
+      const uri = tiles[i].localUri;
+      if (uri !== undefined) this.host.releaseLocalUri?.(uri);
+    }
+  }
+
   addRecord(record: AttachmentRecord): void {
     if (this.room === 0 || this.items.some((tile: DraftTile): boolean => tile.key === record.id)) return;
     this.items = this.items.concat(restoredTile(record, false));
@@ -133,6 +148,7 @@ export class AttachmentDraft {
   }
 
   replaceRecords(records: AttachmentRecord[]): void {
+    this.releaseTiles(this.items);
     this.items = records.slice(0, ATTACHMENT_COUNT).map((record: AttachmentRecord): DraftTile => restoredTile(record, false));
     this.changed();
   }

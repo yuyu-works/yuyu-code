@@ -275,7 +275,13 @@ extension PlanLimit {
     case "annual": (String(localized: "Annual"), nil)
     default:
       if let scope {
-        (length == 5 * 3_600_000 ? String(localized: "5-hour") : String(localized: "7-day"), scope)
+        if length == 5 * 3_600_000 {
+          (String(localized: "5-hour"), scope)
+        } else if length == 7 * 86_400_000 {
+          (String(localized: "7-day"), scope)
+        } else {
+          (label.components(separatedBy: " · ").first ?? label, scope)
+        }
       } else {
         (label, nil)
       }
@@ -309,13 +315,18 @@ extension PlanLimit {
   }
 
   /// How long the window runs, as a card's last line names it: "5h", "7d"; a window for one model
-  /// goes by its length too.
+  /// goes by its length too, or its label prefix when untimed (avoiding recursion into `barName`).
   var lengthName: String {
-    guard model != nil, let length, length >= 3_600_000 else { return barName }
-    if length == 5 * 3_600_000 { return String(localized: "5h") }
-    if length == 7 * 86_400_000 { return String(localized: "7d") }
-    let hours = Int((length / 3_600_000).rounded())
-    return hours % 24 == 0 ? String(localized: "\(hours / 24)d") : String(localized: "\(hours)h")
+    if model != nil {
+      guard let length, length >= 3_600_000 else {
+        return label.components(separatedBy: " · ").first ?? label
+      }
+      if length == 5 * 3_600_000 { return String(localized: "5h") }
+      if length == 7 * 86_400_000 { return String(localized: "7d") }
+      let hours = Int((length / 3_600_000).rounded())
+      return hours % 24 == 0 ? String(localized: "\(hours / 24)d") : String(localized: "\(hours)h")
+    }
+    return barName
   }
 }
 

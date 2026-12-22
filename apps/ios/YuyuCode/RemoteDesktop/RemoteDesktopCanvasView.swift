@@ -139,14 +139,24 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     return g
   }()
 
+  private enum TrackpadDragSource {
+    case none
+    case pan
+    case dragHold
+  }
+
   // Live gesture tracking state
   private var lastPanPoint: CGPoint = .zero
   private var lastPanTimestamp: TimeInterval = 0
+  private var lastDragHoldPoint: CGPoint = .zero
+  private var lastDragHoldTimestamp: TimeInterval = 0
   private var lastTwoFingerPoint: CGPoint = .zero
   private var pinchStartScale: Double = 1.0
   private var isPinching = false
-  private var isTrackpadDragging = false
+  private var activeTrackpadDragSource: TrackpadDragSource = .none
+  private var isPanTrackingTrackpad = false
   private var isDirectDragging = false
+  private var isTrackpadDragging: Bool { activeTrackpadDragSource != .none }
   private var primaryTouchDownTimestamp: TimeInterval = 0
   private var primaryTouchDownPoint: CGPoint = .zero
   private var lastTapUpTimestamp: TimeInterval = 0
@@ -206,11 +216,27 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     viewport: RemoteDesktopViewport
   ) {
     var needsRelayout = false
-    if self.touchMode != touchMode {
+    let modeChanged = self.touchMode != touchMode
+    if modeChanged {
       self.touchMode = touchMode
       trackpadDragHoldGesture.isEnabled = (touchMode == .trackpad)
       longPressGesture.isEnabled = (touchMode == .direct)
       needsRelayout = true
+    }
+    if modeChanged || !canControl {
+      if isPanTrackingTrackpad {
+        isPanTrackingTrackpad = false
+        stream.endTrackpadInteraction()
+      }
+      if activeTrackpadDragSource != .none {
+        activeTrackpadDragSource = .none
+        stream.endTrackpadInteraction()
+        stream.releaseHeldButtonIfNeeded()
+      }
+      if isDirectDragging {
+        isDirectDragging = false
+        stream.releaseHeldButtonIfNeeded()
+      }
     }
     if let pictureSize, pictureSize.width > 0, pictureSize.height > 0, pictureSize != self.videoSize {
       self.videoSize = pictureSize
@@ -315,11 +341,12 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     switch touchMode {
     case .trackpad:
-      stream.sendMouseButton(.left, action: .click)
+      stream.sendTrackpadMouseButton(.left, action: .click)
     case .direct:
       guard let norm = normalizedPoint(for: point) else { return }
       stream.sendDirectMove(x: norm.x, y: norm.y)
       stream.sendMouseButton(.left, action: .click, x: norm.x, y: norm.y)
+      syncCursorOverlayFromStream()
     }
   }
 
@@ -330,11 +357,12 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     switch touchMode {
     case .trackpad:
-      stream.sendMouseButton(.left, action: .doubleClick)
+      stream.sendTrackpadMouseButton(.left, action: .doubleClick)
     case .direct:
       guard let norm = normalizedPoint(for: point) else { return }
       stream.sendDirectMove(x: norm.x, y: norm.y)
       stream.sendMouseButton(.left, action: .doubleClick, x: norm.x, y: norm.y)
+      syncCursorOverlayFromStream()
     }
   }
 
@@ -343,11 +371,12 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     hapticMedium.impactOccurred(intensity: 0.65)
     switch touchMode {
     case .trackpad:
-      stream.sendMouseButton(.right, action: .click)
+      stream.sendTrackpadMouseButton(.right, action: .click)
     case .direct:
       let point = gesture.location(in: self)
       if let norm = normalizedPoint(for: point) {
         stream.sendMouseButton(.right, action: .click, x: norm.x, y: norm.y)
+        syncCursorOverlayFromStream()
       } else {
         stream.sendMouseButton(.right, action: .click)
       }
@@ -361,6 +390,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     hapticMedium.impactOccurred(intensity: 0.8)
     stream.sendDirectMove(x: norm.x, y: norm.y)
     stream.sendMouseButton(.right, action: .click, x: norm.x, y: norm.y)
+    syncCursorOverlayFromStream()
   }
 
   @objc private func handleTrackpadDoubleTapDrag(_ gesture: UILongPressGestureRecognizer) {
@@ -370,29 +400,31 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     switch gesture.state {
     case .began:
-      guard canControl, !isTrackpadDragging else { return }
-      isTrackpadDragging = true
-      lastPanPoint = point
-      lastPanTimestamp = now
+      guard canControl, activeTrackpadDragSource == .none else { return }
+      activeTrackpadDragSource = .dragHold
+      lastDragHoldPoint = point
+      lastDragHoldTimestamp = now
       hapticMedium.impactOccurred(intensity: 0.7)
-      stream.sendMouseButton(.left, action: .down)
-      updateCursorOverlay()
+      stream.beginTrackpadInteraction()
+      stream.sendTrackpadMouseButton(.left, action: .down)
+      syncCursorOverlayFromStream()
 
     case .changed:
-      guard isTrackpadDragging else { return }
-      let dx = Double(point.x - lastPanPoint.x)
-      let dy = Double(point.y - lastPanPoint.y)
-      let dt = max(0.004, now - lastPanTimestamp)
-      lastPanPoint = point
-      lastPanTimestamp = now
-      stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt)
+      guard activeTrackpadDragSource == .dragHold else { return }
+      let dx = Double(point.x - lastDragHoldPoint.x)
+      let dy = Double(point.y - lastDragHoldPoint.y)
+      let dt = max(0.004, now - lastDragHoldTimestamp)
+      lastDragHoldPoint = point
+      lastDragHoldTimestamp = now
+      stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale)
       autoFollowZoomedCursor()
 
     case .ended, .cancelled, .failed:
-      guard isTrackpadDragging else { return }
-      isTrackpadDragging = false
-      stream.sendMouseButton(.left, action: .up, applyStickyModifiers: false)
-      updateCursorOverlay()
+      guard activeTrackpadDragSource == .dragHold else { return }
+      activeTrackpadDragSource = .none
+      stream.endTrackpadInteraction()
+      stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
+      syncCursorOverlayFromStream()
 
     default:
       break
@@ -410,20 +442,23 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       if !canControl { return }
 
       if touchMode == .trackpad {
+        isPanTrackingTrackpad = true
+        stream.beginTrackpadInteraction()
         // Support rapid tap-then-drag within 320ms as left-button drag with zero deadzone.
         let dtTap = now - lastTapUpTimestamp
         let dist = hypot(point.x - lastTapUpPoint.x, point.y - lastTapUpPoint.y)
-        if dtTap > 0 && dtTap < 0.32 && dist < 36 {
+        if dtTap > 0 && dtTap < 0.32 && dist < 36, activeTrackpadDragSource == .none {
           lastTapUpTimestamp = 0
-          isTrackpadDragging = true
+          activeTrackpadDragSource = .pan
           hapticLight.impactOccurred(intensity: 0.6)
-          stream.sendMouseButton(.left, action: .down)
-          updateCursorOverlay()
+          stream.sendTrackpadMouseButton(.left, action: .down)
+          syncCursorOverlayFromStream()
         }
       } else if let norm = normalizedPoint(for: point) {
         isDirectDragging = true
         stream.sendDirectMove(x: norm.x, y: norm.y)
         stream.sendMouseButton(.left, action: .down, x: norm.x, y: norm.y)
+        syncCursorOverlayFromStream()
       }
 
     case .changed:
@@ -443,24 +478,34 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
       switch touchMode {
       case .trackpad:
-        stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt)
+        if !isPanTrackingTrackpad {
+          isPanTrackingTrackpad = true
+          stream.beginTrackpadInteraction()
+        }
+        stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale)
         autoFollowZoomedCursor()
       case .direct:
         if let norm = normalizedPoint(for: point) {
           stream.sendDirectMove(x: norm.x, y: norm.y)
+          syncCursorOverlayFromStream()
         }
       }
 
     case .ended, .cancelled, .failed:
-      if isTrackpadDragging {
-        isTrackpadDragging = false
-        stream.sendMouseButton(.left, action: .up, applyStickyModifiers: false)
-        updateCursorOverlay()
+      if isPanTrackingTrackpad {
+        isPanTrackingTrackpad = false
+        stream.endTrackpadInteraction()
+      }
+      if activeTrackpadDragSource == .pan {
+        activeTrackpadDragSource = .none
+        stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
+        syncCursorOverlayFromStream()
       }
       if isDirectDragging {
         isDirectDragging = false
         if let norm = normalizedPoint(for: point) {
           stream.sendMouseButton(.left, action: .up, x: norm.x, y: norm.y, applyStickyModifiers: false)
+          syncCursorOverlayFromStream()
         } else {
           stream.sendMouseButton(.left, action: .up, applyStickyModifiers: false)
         }
@@ -485,9 +530,16 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
       if isPinching || !canControl || (touchMode == .direct && viewport.scale > 1.01) {
         applyViewportPan(dx: dx, dy: dy)
+      } else if touchMode == .trackpad {
+        // Smooth two-finger scroll wheel anchored at the virtual trackpad cursor.
+        stream.sendTrackpadWheel(deltaX: dx * 1.35, deltaY: dy * 1.35)
       } else {
-        // Smooth two-finger scroll wheel in Trackpad mode (and Direct mode when unzoomed).
-        stream.sendWheel(deltaX: dx * 1.35, deltaY: dy * 1.35)
+        // Unzoomed Direct mode two-finger scroll at the touch midpoint.
+        if let norm = normalizedPoint(for: point) {
+          stream.sendWheel(deltaX: dx * 1.35, deltaY: dy * 1.35, x: norm.x, y: norm.y)
+        } else {
+          stream.sendWheel(deltaX: dx * 1.35, deltaY: dy * 1.35)
+        }
       }
 
     case .ended, .cancelled, .failed:
@@ -552,7 +604,13 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     commitViewport(next)
   }
 
+  private func syncCursorOverlayFromStream() {
+    cursor = stream.cursor
+    updateCursorOverlay()
+  }
+
   private func autoFollowZoomedCursor() {
+    cursor = stream.cursor
     guard viewport.scale > 1.0 else {
       updateCursorOverlay()
       return
@@ -561,8 +619,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     let video = RemoteDesktopViewport.Size(width: Double(videoSize.width), height: Double(videoSize.height))
     var next = viewport
     next.autoPanToKeepCursorVisible(
-      cursorX: stream.cursor.x,
-      cursorY: stream.cursor.y,
+      cursorX: cursor.x,
+      cursorY: cursor.y,
       videoSize: video,
       containerSize: container
     )

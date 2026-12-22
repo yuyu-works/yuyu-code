@@ -874,7 +874,10 @@ private struct SshFingerprintSheet: View {
           Section {
             if probe.status == .mismatch, let expected = probe.expectedFingerprint {
               VStack(alignment: .leading, spacing: 3) {
-                Text("Expected (\(probe.expectedAlgorithm ?? "pinned"))")
+                let fallbackAlgorithm = String(
+                  localized: "pinned", table: "Yuyu",
+                  bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+                Text("Expected (\(probe.expectedAlgorithm ?? fallbackAlgorithm))")
                   .font(Typography.facts)
                   .foregroundStyle(Palette.ink3)
                 Text(verbatim: expected)

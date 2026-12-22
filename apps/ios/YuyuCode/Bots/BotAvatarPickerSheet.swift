@@ -161,6 +161,7 @@ struct BotAvatarPickerSheet: View {
   private var palettePicker: some View {
     HStack(spacing: 12) {
       ForEach(BotAvatarPalette.allCases, id: \.self) { pal in
+        let selected = pal == palette
         Button {
           palette = pal
         } label: {
@@ -168,20 +169,24 @@ struct BotAvatarPickerSheet: View {
             .fill(pal.swatchColor)
             .frame(width: 28, height: 28)
             .overlay {
-              if pal == palette {
+              if selected {
                 Circle().strokeBorder(.white, lineWidth: 2).padding(2)
               }
             }
             .overlay {
-              if pal == palette {
+              if selected {
                 Circle().strokeBorder(pal.swatchColor, lineWidth: 1.5).padding(-2)
               }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: pal.displayLabel))
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(.horizontal, 16)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text(verbatim: lookLabel(BotAvatarPalette.groupLabelKey)))
   }
 
   /// What Done saves draws in; an id only a newer app draws shows as a geometric monster.
@@ -213,13 +218,13 @@ struct BotAvatarPickerSheet: View {
 
   private var setPicker: some View {
     VStack(spacing: 8) {
-      sectionTitle("bot.avatar.set")
+      sectionTitle(BotAvatarSet.groupLabelKey)
       Picker(
-        lookLabel("bot.avatar.set"),
+        lookLabel(BotAvatarSet.groupLabelKey),
         selection: Binding(get: { shown.drawnSet }, set: { choose($0) })
       ) {
         ForEach(BotAvatarSet.allCases, id: \.self) { item in
-          Text(verbatim: lookLabel("bot.avatar.sets.\(item.rawValue)")).tag(item)
+          Text(verbatim: lookLabel(item.labelKey)).tag(item)
         }
       }
       .pickerStyle(.segmented)
@@ -229,7 +234,7 @@ struct BotAvatarPickerSheet: View {
 
   private var outfitPicker: some View {
     VStack(spacing: 8) {
-      sectionTitle("bot.avatar.outfit")
+      sectionTitle(BotAvatarOutfit.groupLabelKey)
       if shown.drawnSet == .geo {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {
@@ -253,7 +258,7 @@ struct BotAvatarPickerSheet: View {
     Button {
       outfit = item.rawValue
     } label: {
-      Text(verbatim: lookLabel("bot.avatar.outfits.\(item.rawValue)"))
+      Text(verbatim: lookLabel(item.labelKey))
         .font(Typography.scaled(13, selected ? .semibold : .regular, relativeTo: .footnote))
         .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
         .padding(.horizontal, 12)
@@ -297,6 +302,7 @@ struct BotAvatarPickerSheet: View {
           }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(.horizontal, 16)
@@ -350,7 +356,10 @@ struct BotAvatarPickerSheet: View {
       .padding(.horizontal, 20)
       .photosPicker(isPresented: $photoPickerPresented, selection: $selectedPhotoItem, matching: .images)
 
-      Text("Photos are cropped to a square and stored on \(host?.displayName ?? "the Bot's computer").")
+      let fallbackComputer = String(
+        localized: "the Bot's computer", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+      Text("Photos are cropped to a square and stored on \(host?.displayName ?? fallbackComputer).")
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)
         .multilineTextAlignment(.center)

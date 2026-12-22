@@ -74,7 +74,8 @@ export function throwawayKeys() {
   }
   const node = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const nodePem = `${node.privateKey.export({ type: 'pkcs8', format: 'pem' })}`
-  return { pem, nodePem, keys }
+  const marketKey = raw(make())
+  return { pem, nodePem, keys, marketKey }
 }
 
 /**
@@ -82,9 +83,10 @@ export function throwawayKeys() {
  * @param {string} folder
  * @param {object} keys
  * @param {string} nodePem
+ * @param {string} marketKey
  * @param {string} version
  */
-async function makeCheckout(folder, keys, nodePem, version) {
+async function makeCheckout(folder, keys, nodePem, marketKey, version) {
   const checkout = path.join(folder, 'checkout')
   await mkdir(checkout)
   for (const name of [
@@ -99,9 +101,15 @@ async function makeCheckout(folder, keys, nodePem, version) {
     'tools',
     'native/bridge/version.json',
     'apps/browser-extension/package.json',
+    'src/agent-host/plugins/market-key.ts',
+    'src/agent-host/plugins/fixtures/plugin-review-v1.json',
   ])
     await cp(path.join(ROOT, name), path.join(checkout, name), { recursive: true })
   await write(path.join(checkout, 'src/main/update-keys.json'), JSON.stringify(keys))
+  await write(
+    path.join(checkout, 'src/agent-host/plugins/market-key.json'),
+    JSON.stringify({ publicKey: marketKey }),
+  )
   await write(
     path.join(checkout, path.relative(ROOT, INSTALL_NODE)),
     withKey(readFileSync(INSTALL_NODE, 'utf8'), nodePem),
@@ -344,8 +352,8 @@ export function makeStandIns({ commit, version, zips }) {
 
 /** Everything a release is made from, in `folder`. @param {string} folder @param {string} version */
 async function prepare(folder, version) {
-  const { pem, nodePem, keys } = throwawayKeys()
-  const { checkout, commit } = await makeCheckout(folder, keys, nodePem, version)
+  const { pem, nodePem, keys, marketKey } = throwawayKeys()
+  const { checkout, commit } = await makeCheckout(folder, keys, nodePem, marketKey, version)
   const programs = await makePrograms(path.join(folder, 'programs'))
   const publicKey = keys.release.current
   const { parts, record } = await makeBuild(folder, { version, commit, publicKey, programs })

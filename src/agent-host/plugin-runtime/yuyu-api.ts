@@ -6,7 +6,7 @@ import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
 import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
-import { PLUGIN_PLATFORMS, PLUGIN_CAPABILITIES, PLATFORM_LIMITS } from '@shared/plugin-platform'
+import { PLUGIN_PLATFORMS, pluginCapabilities, PLATFORM_LIMITS } from '@shared/plugin-platform'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
@@ -42,6 +42,7 @@ export interface PluginInfoDeps {
 export function yuyuCalls(
   calls: readonly string[],
   deps?: PluginInfoDeps,
+  profiles?: () => boolean,
 ): Record<string, PluginApiCall> {
   const name = 'yuyu.api.info'
   return {
@@ -54,7 +55,7 @@ export function yuyuCalls(
         api: deps?.api(pluginId) ?? PLUGIN_API_VERSIONS.at(-1),
         apiVersions: [...PLUGIN_API_VERSIONS],
         platforms: [...PLUGIN_PLATFORMS],
-        capabilities: [...PLUGIN_CAPABILITIES],
+        capabilities: pluginCapabilities(profiles?.() ?? false),
         limits: { ...PLATFORM_LIMITS },
         calls: [...calls, name].sort(),
         events: [...ALL_PLUGIN_EVENTS],

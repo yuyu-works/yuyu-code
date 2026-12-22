@@ -512,7 +512,7 @@ export function parsePluginViewContent(raw: unknown): PluginViewContent | undefi
   if (kind === 'form') {
     const submit = parseAction(o.submit) ?? {
       id: 'submit',
-      label: 'Submit',
+      label: '',
       primary: true,
       destructive: false,
       disabled: false,

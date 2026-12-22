@@ -78,6 +78,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
+import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
@@ -208,33 +209,8 @@ function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
   )
 }
 
-type P2pReasonCopyKey =
-  | 'viewer.p2p.symmetricNat'
-  | 'viewer.p2p.udpBlocked'
-  | 'viewer.p2p.timeout'
-  | 'viewer.p2p.rateLimited'
-  | 'viewer.p2p.unsupported'
-  | 'viewer.p2p.iceFailed'
-
-function p2pReasonCopyKey(reason: string | undefined): P2pReasonCopyKey {
-  switch (reason) {
-    case 'symmetric_nat':
-      return 'viewer.p2p.symmetricNat'
-    case 'udp_blocked':
-      return 'viewer.p2p.udpBlocked'
-    case 'timeout':
-      return 'viewer.p2p.timeout'
-    case 'rate_limited':
-      return 'viewer.p2p.rateLimited'
-    case 'unsupported':
-      return 'viewer.p2p.unsupported'
-    default:
-      return 'viewer.p2p.iceFailed'
-  }
-}
-
 function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
-  const { t } = useTranslation('remoteDesktop')
+  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const node = error.nodeName || t('viewer.relay.node')
   const message = () => {
     switch (error.relayReason) {
@@ -282,7 +258,7 @@ function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
 }
 
 export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
-  const { t } = useTranslation('remoteDesktop')
+  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const { t: ts } = useTranslation('settings')
   const { t: common } = useTranslation('common')
   const cornered = useCornered()
@@ -1210,7 +1186,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               ) : phase === 'error' ? (
                 <>
                   <h2>{t('viewer.errorTitle')}</h2>
-                  <p>{viewerError?.message}</p>
+                  <p>{formatRemoteDesktopViewerError(viewerError, t)}</p>
                 </>
               ) : (
                 <>

@@ -46,6 +46,15 @@ function pack(
 }
 
 describe('Yuyu platform negotiation', () => {
+  it('allows required profile access only on hosts with the desktop bridge', () => {
+    const text = pack({ ...base, profiles: [profile], requires: ['yuyu.profiles@1'] })
+    const entry = parseManifest(text, versions, true).platform!
+    expect(getPlatformIssues(entry, versions.app, true)).toEqual([])
+    expect(getPlatformIssues(entry, versions.app, false)).toContain('Requires yuyu.profiles@1.')
+    expect(() => parseManifest(text, versions)).toThrow(/yuyu\.profiles@1/)
+    expect(parseManifest(text, { ...versions, profiles: true }).platform).toEqual(entry)
+  })
+
   it('does not infer platform access from the script API or grant optional permissions', () => {
     expect(parseManifest(pack({ app: '*' }), versions)).not.toHaveProperty('platform')
     const manifest = parseManifest(

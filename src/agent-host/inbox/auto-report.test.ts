@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Locale } from '@shared/locale'
+import enYuyu from '@shared/locales/en/yuyu.json'
+import zhYuyu from '@shared/locales/zh-CN/yuyu.json'
+import { currentLocale, setLocale } from '../i18n'
 import {
   buildAutoTurnFailure,
   isUnattendedInboxSession,
@@ -16,6 +20,12 @@ const META: InboxSessionMeta = {
 }
 
 describe('auto-report admission gate and failure builder', () => {
+  const initialLocale = currentLocale() as Locale
+
+  afterEach(() => {
+    setLocale(initialLocale)
+  })
+
   it('admits only unattended Routine, Workflow task step, and Bot work sessions', () => {
     // Ordinary interactive user sessions and Bot main chats stay out of auto-failed admission.
     expect(isUnattendedInboxSession({ origin: 'user' })).toBe(false)
@@ -115,5 +125,75 @@ describe('auto-report admission gate and failure builder', () => {
     })
     expect(authError.renderKind).toBe('question')
     expect(authError.options).toBeUndefined()
+  })
+
+  it('uses the yuyu locale catalogs for fallback title, facts, and retry copy', () => {
+    setLocale('zh-CN')
+    const zhItem = buildAutoTurnFailure({
+      meta: META,
+      title: '',
+      description: 'Command exited with code 2 while running pnpm test',
+      error: 'Command exited with code 2 while running pnpm test',
+      retryable: true,
+      branch: 'main',
+      unread: true,
+    })
+    expect(zhItem.title).toBe(zhYuyu.turnFailure.generic)
+    expect(zhItem.options).toEqual([
+      {
+        id: 'retry',
+        title: zhYuyu.turnFailure.inbox.retryTitle,
+        summary: zhYuyu.turnFailure.inbox.retrySummary,
+        recommended: true,
+      },
+    ])
+    expect(zhItem.facts).toEqual([
+      {
+        label: zhYuyu.turnFailure.inbox.errorLabel,
+        value: 'Command exited with code 2 while running pnpm test',
+        mono: true,
+      },
+      { label: zhYuyu.turnFailure.inbox.exitCodeLabel, value: '2', mono: true },
+      { label: zhYuyu.turnFailure.inbox.branchLabel, value: 'main', mono: true },
+    ])
+
+    const zhProvider = buildAutoTurnFailure({
+      meta: META,
+      title: 'Example API is out of balance',
+      error: 'HTTP 402',
+      retryable: true,
+      branch: null,
+      unread: true,
+    })
+    expect(zhProvider.title).toBe('Example API is out of balance')
+
+    setLocale('en')
+    const enItem = buildAutoTurnFailure({
+      meta: META,
+      title: '',
+      description: 'Command exited with code 2 while running pnpm test',
+      error: 'Command exited with code 2 while running pnpm test',
+      retryable: true,
+      branch: 'main',
+      unread: true,
+    })
+    expect(enItem.title).toBe(enYuyu.turnFailure.generic)
+    expect(enItem.options).toEqual([
+      {
+        id: 'retry',
+        title: enYuyu.turnFailure.inbox.retryTitle,
+        summary: enYuyu.turnFailure.inbox.retrySummary,
+        recommended: true,
+      },
+    ])
+    expect(enItem.facts).toEqual([
+      {
+        label: enYuyu.turnFailure.inbox.errorLabel,
+        value: 'Command exited with code 2 while running pnpm test',
+        mono: true,
+      },
+      { label: enYuyu.turnFailure.inbox.exitCodeLabel, value: '2', mono: true },
+      { label: enYuyu.turnFailure.inbox.branchLabel, value: 'main', mono: true },
+    ])
   })
 })

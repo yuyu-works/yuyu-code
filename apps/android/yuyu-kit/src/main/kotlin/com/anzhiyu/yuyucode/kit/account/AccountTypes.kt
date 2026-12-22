@@ -172,6 +172,14 @@ enum class SignInFailure(val rawValue: String) {
 /** `GET /api/v1/me` 解析结果。 */
 data class AccountReading(
     val account: SignedInAccount,
+    /**
+     * True when the response explicitly provided `avatarUrl` and either cleared it (`null` / blank)
+     * or resolved it to a valid HTTP(S) URL. False when `avatarUrl` was omitted or contained an
+     * unparseable/non-HTTP string so profile refresh does not clobber a previously stored avatar.
+     */
+    val avatarUrlAuthoritative: Boolean = true,
+    /** True when the response explicitly included `name` (`null`, empty, or string). */
+    val nameAuthoritative: Boolean = true,
 ) {
     companion object {
         /** 从 `/api/v1/me` JSON 解析账号档案，并将相对头像路径基于 [baseUrl] 转为绝对 URL。 */
@@ -181,6 +189,8 @@ data class AccountReading(
             val email = accountObj.str("email")?.takeIf { it.isNotEmpty() } ?: return null
             val subscription = json.obj("subscription")?.str("status")?.takeIf { it.isNotEmpty() } ?: return null
 
+            val hasNameField = "name" in accountObj
+            val hasAvatarField = "avatarUrl" in accountObj
             val nameElem = accountObj["name"]
             val avatarElem = accountObj["avatarUrl"]
             val nameValid = nameElem == null || nameElem is JsonNull || (nameElem.primOrNull()?.isString == true)
@@ -188,8 +198,9 @@ data class AccountReading(
             if (!nameValid || !avatarValid) return null
 
             val name = accountObj.str("name")?.takeIf { it.isNotEmpty() }
-            val avatarRaw = accountObj.str("avatarUrl")?.takeIf { it.isNotEmpty() }
+            val avatarRaw = accountObj.str("avatarUrl")?.trim()?.takeIf { it.isNotEmpty() }
             val avatarUrl = avatarRaw?.let { resolveUrl(baseUrl, it) }
+            val avatarUrlAuthoritative = hasAvatarField && (avatarRaw == null || avatarUrl != null)
             val relayGroups = parseRelayGroups(json)
 
             return AccountReading(
@@ -200,6 +211,8 @@ data class AccountReading(
                     usage = parseUsage(json.obj("usage")),
                     relayGroups = relayGroups,
                 ),
+                avatarUrlAuthoritative = avatarUrlAuthoritative,
+                nameAuthoritative = hasNameField,
             )
         }
 
@@ -215,7 +228,13 @@ data class AccountReading(
         }
 
         private fun resolveUrl(baseUrl: String, relative: String): String? = try {
-            URI(baseUrl.trimEnd('/') + "/").resolve(relative).toString()
+            val resolved = URI(baseUrl.trimEnd('/') + "/").resolve(relative)
+            val scheme = resolved.scheme?.lowercase()
+            if ((scheme == "https" || scheme == "http") && !resolved.host.isNullOrEmpty() && resolved.rawUserInfo == null) {
+                resolved.toString()
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
         }
@@ -440,17 +459,22 @@ class DelegatedDaemon(
     val subscription: String,
 )
 
-/** 账号服务网络不可达或请求超时异常。 */
+/** Raised when the account service is unreachable or times out. */
 class AccountNetworkException(
     override val message: String,
     cause: Throwable? = null,
+    val code: String = "network_error",
 ) : Exception(message, cause)
 
-/** 当前未登录账号，无法调用需鉴权接口。 */
-class AccountNotSignedInException : Exception("当前未登录鱼鱼 Code 账号")
+/** Raised when an authenticated account API is called while signed out. */
+class AccountNotSignedInException : Exception("Not signed in to Yuyu Code account") {
+    val code: String = "not_signed_in"
+}
 
-/** 用户主动取消了网页登录流程。 */
-class SignInCancelledException : Exception("用户取消了登录")
+/** Raised when the user cancels the browser sign-in flow. */
+class SignInCancelledException : Exception("Sign-in cancelled") {
+    val code: String = "sign_in_cancelled"
+}
 
 /**
  * 发送给 `PATCH /api/v1/me/clients/current` 的客户端元数据更新补丁（所有字段均为可选，仅发送规范化后非空的字段）。

@@ -7,14 +7,22 @@ on:
     branches: [dev, main]
     paths:
       - apps/harmonyos/**
+      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json
       - src/shared/remote/rd-relay-vectors.json
       - .github/workflows/harmonyos.yml
       - tools/yuyu/harmonyos-strings.mjs
+      - tools/yuyu/harmonyos-strings-baseline.json
+      - tools/yuyu/upstream-bases.json
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/shared/yuyu/monster-names.json
       - src/renderer/src/features/bots/yuyu/monsters.json
       - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/bot-figures/text.mjs
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
@@ -22,14 +30,22 @@ on:
     branches: [dev]
     paths:
       - apps/harmonyos/**
+      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json
       - src/shared/remote/rd-relay-vectors.json
       - .github/workflows/harmonyos.yml
       - tools/yuyu/harmonyos-strings.mjs
+      - tools/yuyu/harmonyos-strings-baseline.json
+      - tools/yuyu/upstream-bases.json
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/shared/yuyu/monster-names.json
       - src/renderer/src/features/bots/yuyu/monsters.json
       - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/bot-figures/text.mjs
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs

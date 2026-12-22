@@ -14,10 +14,16 @@ const PAGE =
   encodeURIComponent(
     `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">`,
   )
+interface QueuedJob {
+  id: string
+  bytes: Uint8Array
+  resolve: (image: ProcessedImage | null) => void
+}
+
 const MAX_WORKING_SET_KIB = 512 * 1024
 let partition: Session | undefined
-const jobs = new Map<string, AbortController>()
-let queue = Promise.resolve()
+let active: { id: string; controller: AbortController } | null = null
+const pending: QueuedJob[] = []
 
 function offlineSession(): Session {
   if (partition) return partition
@@ -89,6 +95,21 @@ async function decode(bytes: Uint8Array, signal: AbortSignal): Promise<Processed
   }
 }
 
+function pump(): void {
+  if (active) return
+  const next = pending.shift()
+  if (!next) return
+  const controller = new AbortController()
+  active = { id: next.id, controller }
+  void decode(next.bytes, controller.signal)
+    .catch(() => null)
+    .then((result) => {
+      active = null
+      next.resolve(result)
+      pump()
+    })
+}
+
 /** At most one live decoder and one queued input. Each gets a new sandbox with no app bridge. */
 export async function parsePluginImage(
   id: string,
@@ -96,21 +117,24 @@ export async function parsePluginImage(
 ): Promise<ProcessedImage | null> {
   if (
     !boundedBytes(bytes, MEDIA_LIMITS.fileBytes) ||
-    jobs.has(id) ||
-    jobs.size >= MEDIA_LIMITS.transfers
+    active?.id === id ||
+    pending.some((job) => job.id === id) ||
+    (active ? 1 : 0) + pending.length >= MEDIA_LIMITS.transfers
   )
     return null
-  const controller = new AbortController()
-  jobs.set(id, controller)
-  const result = queue.then(() => decode(bytes, controller.signal)).catch(() => null)
-  queue = result.then(() => {})
-  try {
-    return await result
-  } finally {
-    jobs.delete(id)
-  }
+  const { promise, resolve } = Promise.withResolvers<ProcessedImage | null>()
+  pending.push({ id, bytes, resolve })
+  pump()
+  return promise
 }
 
 export function cancelPluginImage(id: string): void {
-  jobs.get(id)?.abort()
+  if (active?.id === id) {
+    active.controller.abort()
+    return
+  }
+  const index = pending.findIndex((job) => job.id === id)
+  if (index === -1) return
+  const [removed] = pending.splice(index, 1)
+  removed?.resolve(null)
 }

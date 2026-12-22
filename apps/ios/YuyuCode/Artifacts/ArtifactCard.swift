@@ -24,7 +24,7 @@ struct ArtifactCard: View {
   /// 当前卡片是否允许在多选模式下勾选（离线主机缓存副本不可勾选）。
   var selectable: Bool = true
 
-  private var agentId: String? { host.summaries[artifact.sessionId]?.agentId }
+  private var agentId: String? { host.summary(artifact.sessionId)?.agentId }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -85,7 +85,7 @@ struct ArtifactCard: View {
     if !artifact.editing.isEmpty, artifact.deletedAt == nil {
       parts.insert(String(localized: "Writing"), at: 0)
     } else if let tag {
-      parts.insert(String(localized: tag), at: 0)
+      parts.insert(String(shown: tag), at: 0)
     }
     if let hostName { parts.append(hostName) }
     if takenDown { parts.append(String(localized: "Taken down", table: "Yuyu")) }
@@ -171,7 +171,7 @@ struct ArtifactCardPanel: View {
       if !artifact.editing.isEmpty, artifact.deletedAt == nil {
         ArtifactWritingTag().padding(7)
       } else if let tag {
-        Text(tag).font(Typography.scaled(11.5, .medium, relativeTo: .caption2)).foregroundStyle(Palette.primaryInk)
+        Text(tag.shown).font(Typography.scaled(11.5, .medium, relativeTo: .caption2)).foregroundStyle(Palette.primaryInk)
           .padding(.horizontal, 7)
           .frame(height: 20)
           .raised(.card, in: Capsule())

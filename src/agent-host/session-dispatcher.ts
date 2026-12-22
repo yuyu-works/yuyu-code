@@ -505,8 +505,12 @@ export class SessionDispatcher {
     repositories?: string[]
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
+    const harness = harnessOf(params.agentId)
     const ownerInitiated =
-      harnessOf(params.agentId) === 'antigravity' &&
+      (harness === 'antigravity' ||
+        harness === 'trae' ||
+        harness === 'codex' ||
+        harness === 'claude-code') &&
       params.permissionMode === 'full-access' &&
       this.deps.isOwnerDelegationSource?.(params.originSessionId)
     await this.load()

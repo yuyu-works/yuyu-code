@@ -111,7 +111,9 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
         host.agents.map { agents in agents.listedAgents.compactMap { Account(hostId: host.id, agent: $0, now: now) } }
         ?? previous?.accounts.filter { $0.hostId == host.id } ?? []
       for account in accounts {
-        if let kept = latest[account.key], kept.limit.observedAt >= account.limit.observedAt { continue }
+        let keptAt = latest[account.key].map { $0.allLimits.map(\.observedAt).max() ?? $0.limit.observedAt }
+        let nextAt = account.allLimits.map(\.observedAt).max() ?? account.limit.observedAt
+        if let keptAt, keptAt >= nextAt { continue }
         latest[account.key] = account
       }
     }
@@ -154,27 +156,34 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     let work5h = PlanLimit(
       window: "five_hour", label: "5-hour", usedPercent: 5, resetsAt: ms + 4 * hour, state: .ok,
       observedAt: ms)
-    let agy7d = PlanLimit(
-      window: "seven_day", label: "weekly", usedPercent: 18, resetsAt: ms + 120 * hour, state: .ok,
-      observedAt: ms)
-    let agy5h = PlanLimit(
-      window: "five_hour", label: "5-hour", usedPercent: 42, resetsAt: ms + 2.5 * hour, state: .ok,
-      observedAt: ms)
+    let agyGemini7d = PlanLimit(
+      window: "seven_day_gemini_models", label: "Weekly · Gemini Models", usedPercent: 18, resetsAt: ms + 120 * hour,
+      state: .ok, observedAt: ms)
+    let agyGemini5h = PlanLimit(
+      window: "five_hour_gemini_models", label: "5-hour · Gemini Models", usedPercent: 42, resetsAt: ms + 2.5 * hour,
+      state: .ok, observedAt: ms)
+    let agyClaudeGpt7d = PlanLimit(
+      window: "seven_day_claude_and_gpt_models", label: "Weekly · Claude and GPT models", usedPercent: 12,
+      resetsAt: ms + 120 * hour, state: .ok, observedAt: ms)
+    let agyClaudeGpt5h = PlanLimit(
+      window: "five_hour_claude_and_gpt_models", label: "5-hour · Claude and GPT models", usedPercent: 25,
+      resetsAt: ms + 2.5 * hour, state: .ok, observedAt: ms)
 
     var snapshot = UsageSnapshot(
       accounts: [
         Account(
-          hostId: "", agentId: "codex", agentName: "Codex", account: nil, plan: "ChatGPT Plus", tier: "Plus",
-          limit: codex5h, limits: [codex7d, codex5h], resetsCount: 1),
+          hostId: "", agentId: "codex", agentName: "Codex", harnessId: "codex", account: nil, plan: "ChatGPT Plus",
+          tier: "Plus", limit: codex5h, limits: [codex7d, codex5h], resetsCount: 1),
         Account(
-          hostId: "", agentId: "claude-code", agentName: "Personal", account: "Personal", plan: "Claude Max",
-          tier: "Max", limit: claude7d, limits: [claude7d, claude5h]),
+          hostId: "", agentId: "claude-code", agentName: "Personal", harnessId: "claude-code", account: "Personal",
+          plan: "Claude Max", tier: "Max", limit: claude7d, limits: [claude7d, claude5h]),
         Account(
-          hostId: "", agentId: "claude-code~work", agentName: "Company", account: "Company", plan: "Claude Ultra",
-          tier: "Ultra", limit: work7d, limits: [work7d, work5h]),
+          hostId: "", agentId: "claude-code~work", agentName: "Company", harnessId: "claude-code", account: "Company",
+          plan: "Claude Ultra", tier: "Ultra", limit: work7d, limits: [work7d, work5h]),
         Account(
-          hostId: "", agentId: "antigravity", agentName: "Antigravity", account: nil, plan: "Google AI Pro",
-          tier: "Pro", limit: agy5h, limits: [agy7d, agy5h]),
+          hostId: "", agentId: "antigravity", agentName: "Antigravity", harnessId: "antigravity", account: nil,
+          plan: "Google AI Pro", tier: "Pro", limit: agyGemini5h,
+          limits: [agyGemini7d, agyGemini5h, agyClaudeGpt7d, agyClaudeGpt5h]),
       ],
       todayTokens: 398_200_000)
     snapshot.hostNames = ["": "MacBook Pro"]

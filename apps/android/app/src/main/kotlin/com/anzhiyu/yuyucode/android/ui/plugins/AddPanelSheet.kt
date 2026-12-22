@@ -24,9 +24,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -51,8 +53,9 @@ fun AddPanelSheetContent(
     onSelectPanel: (PluginPanelEntry) -> Unit,
     onOpenMarketplace: () -> Unit,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
-    val locale = remember { Locale.getDefault().toLanguageTag() }
+    val locale = remember(langVersion) { YuyuStrings.activeLocale().toLanguageTag() }
     val entries = remember(plugins) { collectPluginPanels(plugins) }
 
     Column(

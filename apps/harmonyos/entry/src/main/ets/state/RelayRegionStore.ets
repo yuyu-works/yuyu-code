@@ -9,11 +9,14 @@ import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
-  AccountHostRelay, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
+  AccountHostRelay, CancelSignal, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url, effectiveRtt,
+  EffectiveRelayPolicy, failurePenalty, effectiveHostRelayPreference, effectiveRelayPreference,
+  isCloudRelayGroupAllowed,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
-  ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, measureRoundTrips, normalizeHostRelayRoute,
+  ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
-  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, RelayAttempt, RelayEndpoint, RelayGroup, RelayOwnEndpoint,
+  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS, RelayAttempt,
+  RelayEndpoint, RelayGroup, RelayMeasureRecord, RelayMeasureScheduler, RelayMeasureTarget, RelayOwnEndpoint,
   RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints, REGIONS_FEATURE,
   RELAY_TOKENS_FEATURE, regionGroupOf, relayRegionLabel, relaySlotTierIndex, resolveEffectiveRelayPolicy,
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
@@ -87,17 +90,6 @@ interface RegisteredHostRelay {
   usesOfficial: boolean;
 }
 
-interface MeasuredTime {
-  rtt: number | null;
-  at: number;
-}
-
-interface MeasureTarget {
-  origin: string;
-  pin: string | null;
-  own: boolean;
-}
-
 interface DiscoveryCandidate {
   url: string;
   pin?: string;
@@ -162,7 +154,11 @@ class RelayRegionStore {
   private list: RegionList | null = null;
   private serial: number = -1;
   private etag: string | null = null;
-  private times: Map<string, MeasuredTime> = new Map();
+  private sponsorList: RegionList | null = null;
+  private sponsorSerial: number = -1;
+  private sponsorKnown: Map<string, KnownRegionEntry> = new Map();
+  private needsSponsorPoolRefresh: boolean = false;
+  private times: Map<string, RelayMeasureRecord> = new Map();
   private drainedUntil: Map<string, number> = new Map();
   private readonly failureTracker: PathTimes = new PathTimes((): number => this.now());
   private legsByHost: Map<string, HostLegRegion[]> = new Map();
@@ -178,7 +174,7 @@ class RelayRegionStore {
   private hostOwns: Map<string, RelayOwnEndpoint[]> = new Map();
   private hostGroups: Map<string, RelayGroup[]> = new Map();
   private hostPolicies: Map<string, RelayPolicy> = new Map();
-  private ownTimes: Map<string, MeasuredTime> = new Map();
+  private ownTimes: Map<string, RelayMeasureRecord> = new Map();
   private relayTokensFeature: boolean | null = null;
   private regionsFeature: boolean | null = null;
   private featuresAt: number | null = null;
@@ -189,10 +185,21 @@ class RelayRegionStore {
   private refreshing: Promise<void> | null = null;
   private loading: Promise<void> = Promise.resolve();
   private initialized: boolean = false;
-  private measuring: Promise<void> | null = null;
   private manualMeasurement: Promise<void> | null = null;
-  private pendingMeasurements: Map<string, MeasureTarget> = new Map();
-  private measuringOrigins: Set<string> = new Set();
+  private manualMeasurementToken: number = 0;
+  private manualCancelResolve: (() => void) | null = null;
+  private lastOfficialSession: number = -1;
+  private readonly measureScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
+    now: (): number => this.now(),
+    canMeasure: (target: RelayMeasureTarget): boolean => this.canMeasure(target),
+    lastMeasured: (target: RelayMeasureTarget): RelayMeasureRecord | undefined =>
+      (target.own ? this.ownTimes : this.times).get(target.origin),
+    probe: (target: RelayMeasureTarget, signal: CancelSignal): Promise<number | null> =>
+      this.ping(target.origin, target.pin, signal),
+    record: (target: RelayMeasureTarget, rtt: number | null, at: number): void =>
+      this.recordMeasurement(target, rtt, at),
+    onMeasuringChange: (): void => this.publish(),
+  });
   relayOn: boolean = true;
   officialOnly: boolean = false;
   private readonly rdListeners: Set<() => void> = new Set();
@@ -374,11 +381,49 @@ class RelayRegionStore {
     this.rd.sync();
     if (foreground) {
       void this.tick();
+    } else {
+      this.cancelMeasurements();
     }
+  }
+
+  /** Cancels in-flight relay probes on network switches so stale sockets never block retries. */
+  networkChanged(): void {
+    this.cancelMeasurements();
+  }
+
+  /** Cancels any pending or active speed test and clears in-flight state immediately. */
+  cancelMeasurements(): void {
+    const hadManual = this.manualMeasurement !== null;
+    const cancelResolve = this.manualCancelResolve;
+    this.manualMeasurementToken++;
+    this.manualMeasurement = null;
+    this.manualCancelResolve = null;
+    const cancelledScheduler = this.measureScheduler.cancel();
+    if (cancelResolve !== null) {
+      cancelResolve();
+    }
+    if (hadManual && !cancelledScheduler) {
+      this.publish();
+    }
+  }
+
+  private cancelOfficialMeasurements(): void {
+    this.measureScheduler.cancelWhere((target: RelayMeasureTarget): boolean => !target.own);
   }
 
   /** Syncs official relay activity when the user signs in, switches account, or signs out. */
   accountChanged(): void {
+    const generation = accountSession.sessionGeneration;
+    if (!this.officialActive() || (this.lastOfficialSession !== -1 && this.lastOfficialSession !== generation)) {
+      this.cancelOfficialMeasurements();
+    }
+    this.lastOfficialSession = generation;
+    const previous = this.sponsorList;
+    if (previous !== null) {
+      this.sponsorList = clearRegionListPoolPreference(previous);
+    }
+    this.etag = null;
+    this.needsSponsorPoolRefresh = true;
     this.rd.sync();
     this.publish();
     if (this.officialActive() && this.foreground) {
@@ -391,6 +436,9 @@ class RelayRegionStore {
       return;
     }
     this.relayOn = on;
+    if (!on) {
+      this.cancelOfficialMeasurements();
+    }
     this.rd.sync();
     this.writePref(KEY_RELAY_ON, on);
     this.publish();
@@ -411,6 +459,13 @@ class RelayRegionStore {
   setOfficialOnly(value: boolean): void {
     if (value === this.officialOnly) return;
     this.officialOnly = value;
+    if (value && this.sponsorList !== null) {
+      this.sponsorList = clearRegionListPoolPreference(this.sponsorList);
+    }
+    if (!value) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
+    }
     this.writePref(KEY_OFFICIAL_ONLY, value);
     this.rd.sync();
     this.publish();
@@ -424,7 +479,86 @@ class RelayRegionStore {
   }
 
   isSponsorOrigin(origin: string): boolean {
-    return this.rd.isSponsor(origin);
+    const normalized = this.normalizeOrigin(origin);
+    if (this.rd.isSponsor(normalized)) {
+      return true;
+    }
+    if (this.sponsorList !== null && regionListRegionByOrigin(this.sponsorList, normalized) !== null) {
+      return true;
+    }
+    return this.sponsorKnown.has(normalized);
+  }
+
+  /** Pro routing pool for `origin`, strictly from this device's own authenticated sponsor view. */
+  proPool(origin: string): ProSponsorPool | undefined {
+    const normalized = this.normalizeOrigin(origin);
+    const current = this.sponsorList;
+    if (current === null) {
+      return undefined;
+    }
+    const local = regionListRegionByOrigin(current, normalized);
+    if (local !== null) {
+      return local.proPool;
+    }
+    if (this.sponsorKnown.has(normalized)) {
+      for (let i = 0; i < current.regions.length; i++) {
+        if (current.regions[i].proPool !== undefined) {
+          return 'sponsor';
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Verified sponsor list from this device's own catalog reads, with Pro pools cleared when unauthenticated. */
+  verifiedSponsorList(): RegionList | null {
+    return this.sponsorList;
+  }
+
+  private proPoolForRegion(region: ListedRegion): ProSponsorPool | undefined {
+    if (region.operator !== 'sponsor') {
+      return undefined;
+    }
+    const current = this.sponsorList;
+    if (current === null) {
+      return undefined;
+    }
+    const local = regionListRegionById(current, region.id);
+    if (local !== null && local.origin === region.origin && local.pin === region.pin) {
+      return local.proPool;
+    }
+    for (let i = 0; i < current.regions.length; i++) {
+      if (current.regions[i].proPool !== undefined) {
+        return 'sponsor';
+      }
+    }
+    return undefined;
+  }
+
+  private rememberSponsorRegions(list: RegionList): void {
+    for (let i = 0; i < list.regions.length; i++) {
+      const region = list.regions[i];
+      const existing = this.sponsorKnown.get(region.origin);
+      if (existing === undefined || list.serial >= existing.serial) {
+        this.sponsorKnown.set(region.origin, { region, serial: list.serial });
+      }
+    }
+  }
+
+  private verifiedSponsorRegion(origin: string): ListedRegion | null {
+    const normalized = this.normalizeOrigin(origin);
+    const list = this.sponsorList;
+    if (list !== null && list.serial >= this.sponsorSerial) {
+      const listed = regionListRegionByOrigin(list, normalized);
+      if (listed !== null) {
+        return listed;
+      }
+    }
+    const known = this.sponsorKnown.get(normalized);
+    if (known !== undefined && known.serial >= this.sponsorSerial) {
+      return known.region;
+    }
+    return null;
   }
 
   onRdChange(callback: () => void): () => void {
@@ -455,6 +589,12 @@ class RelayRegionStore {
     const signed = parseSignedRegionList(message['list']);
     const catalog = signed && await verifyRdSponsors(signed, RELAY_URL);
     if (catalog) await this.rd.remember(catalog);
+    const verified = signed && await verifySignedRegionList(signed, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors');
+    if (verified !== null && verified.serial >= this.sponsorSerial) {
+      this.sponsorSerial = verified.serial;
+      // Host-forwarded sponsor catalogs identify nodes, never this account's Pro pool plan.
+      this.rememberSponsorRegions(clearRegionListPoolPreference(verified));
+    }
   }
 
   setPreference(preference: RelayPreference): void {
@@ -467,7 +607,8 @@ class RelayRegionStore {
   }
 
   get preferring(): RelayPreference {
-    return this.preference;
+    if (this.preference.kind !== 'official' || this.preference.id === 'main') return this.preference;
+    return effectiveRelayPreference(this.preference, this.knownRegionRows());
   }
 
   setHostRoutePreference(hostId: string, preference: HostRelayRoutePreference): void {
@@ -481,7 +622,7 @@ class RelayRegionStore {
   }
 
   hostRoutePreference(hostId: string): HostRelayRoutePreference {
-    return this.hostRoutePreferences.get(hostId) ?? 'follow';
+    return effectiveHostRelayPreference(this.hostRoutePreferences.get(hostId));
   }
 
   /** Returns the cloud tier (`'official'`, `'community'`, or `'main'`) for an official relay origin. */
@@ -547,7 +688,7 @@ class RelayRegionStore {
   }
 
   matchesPreference(origin: string, relay: HostRelay): boolean {
-    const preference = this.preference;
+    const preference = this.preferring;
     const owns = hostOwnRelays(relay, RELAY_URL);
     const matchesOwn = owns.some((ep: OwnRelayEndpoint): boolean => ep.url === origin);
     if (preference.kind === 'own') return origin === preference.origin && matchesOwn;
@@ -577,7 +718,7 @@ class RelayRegionStore {
     if (resolvedRelay === null) {
       return null;
     }
-    const routePref: HostRelayRoutePreference = normalizeHostRelayRoute(routePreference ?? this.hostRoutePreferences.get(hostId)) ?? 'follow';
+    const routePref = effectiveHostRelayPreference(routePreference ?? this.hostRoutePreferences.get(hostId));
     const owns = hostOwnRelays(resolvedRelay, RELAY_URL);
     const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(resolvedRelay, RELAY_URL);
     if (routePref.startsWith('prefer:own:')) {
@@ -600,15 +741,16 @@ class RelayRegionStore {
         return null;
       }
     }
-    if (this.preference.kind === 'auto') {
+    const preference = this.preferring;
+    if (preference.kind === 'auto') {
       return null;
     }
     if ((routePref === 'official' || routePref === 'prefer:official' || routePref === 'prefer:community') &&
-      this.preference.kind === 'own') {
+      preference.kind === 'own') {
       return null;
     }
-    if (this.preference.kind === 'own') {
-      const preferredOrigin = this.preference.origin;
+    if (preference.kind === 'own') {
+      const preferredOrigin = preference.origin;
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === preferredOrigin);
       if (matched === undefined || this.isDrained(matched.url) || this.isCoolingDown(matched.url)) {
         return null;
@@ -706,9 +848,10 @@ class RelayRegionStore {
   }
 
   private withLatestRegionPenalty(region: ListedRegion): ListedRegion {
-    const latest = this.verifiedRegion(region.origin);
+    const latest = this.verifiedRegion(region.origin) ?? this.verifiedSponsorRegion(region.origin);
     const nextPenalty = latest !== null ? latest.penaltyMs : region.penaltyMs;
-    if (nextPenalty === region.penaltyMs) {
+    const nextPool = this.proPoolForRegion(region);
+    if (nextPenalty === region.penaltyMs && nextPool === region.proPool) {
       return region;
     }
     const updated: ListedRegion = {
@@ -722,6 +865,8 @@ class RelayRegionStore {
     };
     if (region.bulk === true) updated.bulk = true;
     if (region.group !== undefined) updated.group = region.group;
+    if (region.operator !== undefined) updated.operator = region.operator;
+    if (nextPool !== undefined) updated.proPool = nextPool;
     return updated;
   }
 
@@ -947,6 +1092,8 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return token !== null ? token.token : null;
@@ -968,6 +1115,8 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return credential;
@@ -997,9 +1146,34 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return credential;
+  }
+
+  private officialOriginForId(id: string): string | null {
+    if (id === 'main') {
+      return RELAY_URL;
+    }
+    const listed = this.list !== null && this.list.serial >= this.serial
+      ? regionListRegionById(this.list, id)
+      : null;
+    if (listed !== null) {
+      return listed.origin;
+    }
+    const forwarded = this.forwardedRegionById(id);
+    if (forwarded !== null) {
+      return forwarded.origin;
+    }
+    let best: KnownRegionEntry | null = null;
+    for (const entry of this.known.values()) {
+      if (entry.region.id === id && (best === null || entry.serial > best.serial)) {
+        best = entry;
+      }
+    }
+    return best !== null ? best.region.origin : null;
   }
 
   /** The endpoints to dial, using the account's current scoped-token availability. */
@@ -1068,49 +1242,36 @@ class RelayRegionStore {
       hostGroups,
       hostPolicy,
       regionGroup: (origin: string): RelayGroup | 'main' => this.cloudRelayGroup(origin),
+      proPool: (origin: string): ProSponsorPool | undefined => this.proPool(origin),
+      isSponsor: (origin: string): boolean => this.isSponsorOrigin(origin),
       lastRelay,
       lastRelayRegion,
       coldStartRegions: coldStartRegions.length > 0 ? coldStartRegions : undefined,
       excluding,
       routePreference,
-      preference: this.preference,
-      officialOrigin: (id: string): string | null => {
-        if (id === 'main') {
-          return RELAY_URL;
-        }
-        const listed = this.list !== null && this.list.serial >= this.serial
-          ? regionListRegionById(this.list, id)
-          : null;
-        if (listed !== null) {
-          return listed.origin;
-        }
-        const forwarded = this.forwardedRegionById(id);
-        if (forwarded !== null) {
-          return forwarded.origin;
-        }
-        let best: KnownRegionEntry | null = null;
-        for (const entry of this.known.values()) {
-          if (entry.region.id === id && (best === null || entry.serial > best.serial)) {
-            best = entry;
-          }
-        }
-        return best !== null ? best.region.origin : null;
-      },
+      preference: this.preferring,
+      officialOrigin: (id: string): string | null => this.officialOriginForId(id),
     });
   }
 
   private coldStartActiveRegions(list: RegionList): ListedRegion[] {
     const out: ListedRegion[] = [];
     const pushUnique = (region: ListedRegion | null): void => {
-      if (region === null || region.state !== 'active' || region.origin === RELAY_URL) {
+      if (
+        region === null ||
+        region.state !== 'active' ||
+        region.origin === RELAY_URL ||
+        !isCloudRelayGroupAllowed(regionGroupOf(region))
+      ) {
         return;
       }
       if (!out.some((existing: ListedRegion): boolean => existing.origin === region.origin)) {
         out.push(this.withLatestRegionPenalty(region));
       }
     };
-    if (this.preference.kind === 'official' && this.preference.id !== 'main') {
-      const chosen = regionListRegionById(list, this.preference.id);
+    const preference = this.preferring;
+    if (preference.kind === 'official' && preference.id !== 'main') {
+      const chosen = regionListRegionById(list, preference.id);
       if (chosen !== null && !this.isDrained(chosen.origin) && !this.isCoolingDown(chosen.origin)) {
         pushUnique(chosen);
       }
@@ -1118,7 +1279,8 @@ class RelayRegionStore {
     const regionalList: RegionList = {
       serial: list.serial,
       regions: list.regions
-        .filter((region: ListedRegion): boolean => region.origin !== RELAY_URL)
+        .filter((region: ListedRegion): boolean =>
+          region.origin !== RELAY_URL && isCloudRelayGroupAllowed(regionGroupOf(region)))
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
     const fastestIds = fastestRegions(
@@ -1162,6 +1324,10 @@ class RelayRegionStore {
       RELAY_URL,
     );
     const origins = this.resolveEndpoints(relay, options?.lastRelay, options?.excluding, options?.includeOfficial, routePref);
+    const preference = this.preferring;
+    const preferredOfficialOrigin = preference.kind === 'official'
+      ? this.officialOriginForId(preference.id)
+      : null;
     return origins.map((origin: string): RelayEndpoint => {
       const matchedOwn = ownByUrl.get(origin);
       const cooling = this.isCoolingDown(origin);
@@ -1184,6 +1350,16 @@ class RelayRegionStore {
         sendsToken: true,
         penaltyMs: this.regionPenalty(origin),
       };
+      if (this.isSponsorOrigin(origin)) {
+        ep.isSponsor = true;
+      }
+      const pool = this.proPool(origin);
+      if (pool !== undefined) {
+        ep.proPool = pool;
+      }
+      if (preferredOfficialOrigin !== null && origin === preferredOfficialOrigin) {
+        ep.isPicked = true;
+      }
       if (effective.mode === 'priority') {
         ep.tier = relaySlotTierIndex(origin, false, this.cloudRelayGroup(origin), effective.order);
       }
@@ -1202,7 +1378,8 @@ class RelayRegionStore {
     const regionalList: RegionList = {
       serial: list.serial,
       regions: list.regions
-        .filter((region: ListedRegion): boolean => region.origin !== RELAY_URL && region.id !== 'main')
+        .filter((region: ListedRegion): boolean =>
+          region.origin !== RELAY_URL && region.id !== 'main' && isCloudRelayGroupAllowed(regionGroupOf(region)))
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
     const fastest = fastestRegions(
@@ -1211,10 +1388,17 @@ class RelayRegionStore {
       PREFERRED_REGIONS,
       (region: ListedRegion): boolean => this.isRepeatedFailureCoolingDown(region.origin)
     );
-    if (this.preference.kind === 'official' && this.preference.id !== 'main') {
-      const chosen = regionListRegionById(list, this.preference.id);
-      if (chosen !== null && chosen.state === 'active' && chosen.origin !== RELAY_URL && chosen.id !== 'main' &&
-        !this.isRepeatedFailureCoolingDown(chosen.origin)) {
+    const preference = this.preferring;
+    if (preference.kind === 'official' && preference.id !== 'main') {
+      const chosen = regionListRegionById(list, preference.id);
+      if (
+        chosen !== null &&
+        chosen.state === 'active' &&
+        chosen.origin !== RELAY_URL &&
+        chosen.id !== 'main' &&
+        isCloudRelayGroupAllowed(regionGroupOf(chosen)) &&
+        !this.isRepeatedFailureCoolingDown(chosen.origin)
+      ) {
         const rest = fastest.filter((entry: string): boolean => entry !== chosen.id);
         return [chosen.id].concat(rest).slice(0, PREFERRED_REGIONS);
       }
@@ -1241,7 +1425,8 @@ class RelayRegionStore {
 
   /** Active official origins for discovery, including pinned nodes, main first. */
   regionOrigins(): string[] {
-    const active = this.list?.regions.filter((region: ListedRegion): boolean => region.state === 'active') ?? [];
+    const active = this.list?.regions.filter((region: ListedRegion): boolean =>
+      region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) ?? [];
     return [RELAY_URL].concat(active.map((region: ListedRegion): string => region.origin)
       .filter((origin: string): boolean => origin !== RELAY_URL));
   }
@@ -1266,7 +1451,7 @@ class RelayRegionStore {
     if (list !== null && list.serial >= this.serial) {
       for (let i = 0; i < list.regions.length; i++) {
         const region = list.regions[i];
-        if (region.state === 'active') {
+        if (region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) {
           add(region.origin, region.pin);
         }
       }
@@ -1278,7 +1463,7 @@ class RelayRegionStore {
       }
       for (let j = 0; j < entry.list.regions.length; j++) {
         const region = entry.list.regions[j];
-        if (region.state === 'active') {
+        if (region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) {
           add(region.origin, region.pin);
         }
       }
@@ -1353,7 +1538,12 @@ class RelayRegionStore {
     if (!accountSession.hasRelayToken) {
       await this.ensureRelayToken();
     }
-    await this.measureOrigins(legs.map((leg: HostLegRegion): string => leg.region.origin));
+    const measurableLegs = legs
+      .filter((leg: HostLegRegion): boolean => isCloudRelayGroupAllowed(regionGroupOf(leg.region)))
+      .map((leg: HostLegRegion): string => leg.region.origin);
+    if (measurableLegs.length > 0) {
+      await this.measureOrigins(measurableLegs);
+    }
   }
 
   /** Register the complete set from paired computers, including multi-own and legacy own-only relays. */
@@ -1387,9 +1577,9 @@ class RelayRegionStore {
         clonedRelay.policy = { mode: relay.policy.mode, order: relay.policy.order.slice() };
       }
       const cloudUrls = officialRelayUrls(relay, RELAY_URL);
-      const usesOfficial = (relay.groups !== undefined && relay.groups.length > 0) ||
-        clonedOwns.length === 0 ||
-        cloudUrls.length > 0;
+      const usesOfficial = relay.groups !== undefined
+        ? relay.groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group))
+        : (clonedOwns.length === 0 || cloudUrls.length > 0);
       next.set(relay.id, {
         relay: clonedRelay,
         own: clonedOwn ?? null,
@@ -1440,7 +1630,9 @@ class RelayRegionStore {
     const policy = this.hostPolicies.get(id) ?? relay?.policy;
     const status: RelayHostStatus = {
       ownOrigin: primaryOwn?.url ?? null,
-      usesOfficial: groups !== undefined ? groups.length > 0 : (relay?.usesOfficial ?? primaryOwn === null),
+      usesOfficial: groups !== undefined
+        ? groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group))
+        : (relay?.usesOfficial ?? primaryOwn === null),
     };
     if (owns.length > 1 || this.hostOwns.has(id) || relay?.relay.owns !== undefined) {
       status.ownRelays = owns.slice();
@@ -1506,7 +1698,7 @@ class RelayRegionStore {
       this.hostGroups.set(relayHostId, message.groups.slice());
       if (registered !== undefined) {
         registered.groups = message.groups.slice();
-        registered.usesOfficial = message.groups.length > 0;
+        registered.usesOfficial = message.groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group));
       }
     }
     if (message.policy !== undefined) {
@@ -1578,17 +1770,33 @@ class RelayRegionStore {
       return;
     }
     await this.loading;
+    const epoch = this.measureScheduler.currentEpoch;
+    if (!this.foreground) {
+      return;
+    }
     if (this.officialActive()) {
       await this.refreshRelayFeatures();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       // Hold a scoped relay token while foregrounded so regional/pinned nodes and relay.prefer work immediately.
       await this.ensureRelayToken();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       const now = this.now();
       const due = (this.lastListSuccess === null || now - this.lastListSuccess >= REGION_TIMING.check) &&
         (this.lastListAttempt === null || now - this.lastListAttempt >= REGION_TIMING.retryGap);
       if (due) {
         await this.refreshList();
       }
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       await this.measureStale();
+    }
+    if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+      return;
     }
     await this.measureOwn();
   }
@@ -1622,11 +1830,18 @@ class RelayRegionStore {
     }
     this.lastListAttempt = this.now();
     const session = accountSession.sessionGeneration;
-    const credential = this.rdAccount() && accountSession.hasRelayToken ? await accountSession.relayToken() : null;
+    const credential = accountSession.hasRelayToken ? await accountSession.relayToken() : null;
     if (session !== accountSession.sessionGeneration || !this.foreground || !this.officialActive()) return;
-    const read = this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null);
-    const mainEtag = read ? read.etag : this.list !== null ? this.etag : null;
-    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true, read ?? undefined)) {
+    const read = this.rdAccount()
+      ? this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null)
+      : null;
+    const authToken = read ? read.credential.token : (!this.officialOnly && credential ? credential.token : null);
+    const mainEtag = read
+      ? read.etag
+      : this.list !== null && !this.needsSponsorPoolRefresh
+        ? this.etag
+        : null;
+    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true, read ?? undefined, authToken)) {
       return;
     }
     if (!this.foreground || !this.officialActive()) {
@@ -1648,7 +1863,12 @@ class RelayRegionStore {
     const mirrors: MirrorCandidate[] = [];
     const seenOrigins: Set<string> = new Set();
     const consider = (region: ListedRegion, pinsValid: boolean): void => {
-      if (region.state !== 'active' || region.origin === RELAY_URL || seenOrigins.has(region.origin)) {
+      if (
+        region.state !== 'active' ||
+        region.origin === RELAY_URL ||
+        !isCloudRelayGroupAllowed(regionGroupOf(region)) ||
+        seenOrigins.has(region.origin)
+      ) {
         return;
       }
       if (region.pin !== null && !pinsValid) {
@@ -1709,10 +1929,14 @@ class RelayRegionStore {
     ifNoneMatch: string | null,
     isMain: boolean,
     read?: RdRead,
+    authToken?: string | null,
   ): Promise<boolean> {
     const generation = accountSession.sessionGeneration;
     if (read?.viewer) this.lastListAttempt = this.now();
-    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read);
+    const effectiveAuthToken = read
+      ? read.credential.token
+      : (isMain && pin === null && authToken !== undefined ? authToken : null);
+    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read, effectiveAuthToken);
     const current = (): boolean => this.foreground && this.officialActive() &&
       generation === accountSession.sessionGeneration && (!read || this.rd.live(read));
     if (answer === null || !current()) return false;
@@ -1732,10 +1956,25 @@ class RelayRegionStore {
       return false;
     }
     const signed = parseSignedRegionList(body);
-    const offered = parseSignedRegionList(body?.['sponsors']);
+    const hasSponsorsField = body['sponsors'] !== undefined;
+    const offered = hasSponsorsField ? parseSignedRegionList(body['sponsors']) : null;
     const sponsors = offered && await verifyRdSponsors(offered, RELAY_URL);
     if (!current()) return false;
     const fresh = sponsors !== null && await this.rd.remember(sponsors);
+    const verifiedSponsors = offered
+      ? await verifySignedRegionList(offered, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors')
+      : null;
+    if (!current()) return false;
+    if (verifiedSponsors !== null && verifiedSponsors.serial >= this.sponsorSerial) {
+      const personalized = isMain && !this.officialOnly && effectiveAuthToken !== null &&
+        (read !== undefined || accountSession.hasRelayToken);
+      const nextSponsors = personalized ? verifiedSponsors : clearRegionListPoolPreference(verifiedSponsors);
+      this.sponsorSerial = verifiedSponsors.serial;
+      this.sponsorList = nextSponsors;
+      this.rememberSponsorRegions(nextSponsors);
+      this.needsSponsorPoolRefresh = false;
+    }
+    const sponsorsGood = !hasSponsorsField || verifiedSponsors !== null;
     const verified = signed && await verifySignedRegionList(signed, RELAY_URL);
     if (!signed || !verified || verified.serial < this.serial || !current()) {
       if (read) this.rd.invalidate(read);
@@ -1754,14 +1993,18 @@ class RelayRegionStore {
     if (!read && changed) this.rd.narrowOfficial(verified);
     this.pruneStaleForwardedLists();
     this.rememberRegions(verified);
-    // An authenticated view's validator lives only in this login's in-memory grant store.
-    this.etag = isMain && !read ? answer.etag : null;
+    // An authenticated RD view's validator lives only in this login's in-memory grant store.
+    this.etag = isMain && !read && sponsorsGood ? answer.etag : null;
     this.lastListSuccess = this.now();
     this.saveCache();
     this.publish();
     if (changed && this.manualMeasurement === null) {
       const measurement = this.measureOrigins(this.measurableOrigins(), true);
-      if (!read?.viewer) await measurement;
+      if (!read?.viewer) {
+        await measurement;
+      } else {
+        void measurement.catch((): void => {});
+      }
     }
     return !read?.viewer || authorized;
   }
@@ -1771,11 +2014,16 @@ class RelayRegionStore {
     pin: string | null,
     ifNoneMatch: string | null,
     read?: RdRead,
+    authToken?: string | null,
   ): Promise<RegionsFetchAnswer | null> {
     const headers: Record<string, string> = { 'Accept': 'application/json' };
     if (read) {
       if (origin !== RELAY_URL || pin !== null || !this.rd.live(read)) return null;
       headers['Authorization'] = 'Bearer ' + read.credential.token;
+    } else if (authToken !== undefined && authToken !== null && authToken.length > 0) {
+      if (origin === RELAY_URL && pin === null) {
+        headers['Authorization'] = 'Bearer ' + authToken;
+      }
     }
     if (ifNoneMatch !== null) {
       headers['If-None-Match'] = ifNoneMatch;
@@ -1879,19 +2127,45 @@ class RelayRegionStore {
     if (this.manualMeasurement !== null) {
       return this.manualMeasurement;
     }
-    this.manualMeasurement = this.refreshAndMeasure();
+    const manualToken = ++this.manualMeasurementToken;
+    const epoch = this.measureScheduler.currentEpoch;
+    let cancelResolve: (() => void) | null = null;
+    const cancelled = new Promise<void>((resolve): void => {
+      cancelResolve = resolve;
+    });
+    const run = this.refreshAndMeasure(manualToken, epoch);
+    // Avoid unhandled rejection if a cancelled run later throws after measureAll() settled.
+    void run.catch((): void => {});
+    const tracked = Promise.race([run, cancelled]);
+    this.manualMeasurement = tracked;
+    this.manualCancelResolve = cancelResolve;
     this.publish();
     try {
-      await this.manualMeasurement;
+      await tracked;
     } finally {
-      this.manualMeasurement = null;
-      this.publish();
+      if (this.manualMeasurementToken === manualToken) {
+        this.manualMeasurement = null;
+        this.manualCancelResolve = null;
+        this.publish();
+      }
     }
   }
 
-  private async refreshAndMeasure(): Promise<void> {
+  private isManualCurrent(manualToken: number, epoch: number): boolean {
+    return this.foreground &&
+      this.manualMeasurementToken === manualToken &&
+      this.measureScheduler.currentEpoch === epoch;
+  }
+
+  private async refreshAndMeasure(manualToken: number, epoch: number): Promise<void> {
     await this.refreshList();
+    if (!this.isManualCurrent(manualToken, epoch)) {
+      return;
+    }
     await this.measureOrigins(this.measurableOrigins(), true);
+    if (!this.isManualCurrent(manualToken, epoch)) {
+      return;
+    }
     await this.measureOwn(true);
   }
 
@@ -1900,7 +2174,7 @@ class RelayRegionStore {
     const list = this.list;
     if (list !== null) {
       for (const region of list.regions) {
-        if (!origins.includes(region.origin)) {
+        if (isCloudRelayGroupAllowed(regionGroupOf(region)) && !origins.includes(region.origin)) {
           origins.push(region.origin);
         }
       }
@@ -1934,71 +2208,49 @@ class RelayRegionStore {
   }
 
   private async measureOrigins(origins: string[], all: boolean = false): Promise<void> {
-    await this.measureTargets(origins.map((origin: string): MeasureTarget => ({
+    await this.measureTargets(origins.map((origin: string): RelayMeasureTarget => ({
       origin, pin: this.officialPinOf(origin), own: false,
     })), all);
   }
 
   private async measureOwn(all: boolean = false): Promise<void> {
-    await this.measureTargets(Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): MeasureTarget => ({
+    await this.measureTargets(Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): RelayMeasureTarget => ({
       origin: own.url, pin: own.pin ?? null, own: true,
     })), all);
   }
 
-  private canMeasure(target: MeasureTarget): boolean {
-    return this.foreground && (target.own || (this.officialActive() && this.officialPinOf(target.origin) === target.pin));
+  private canMeasure(target: RelayMeasureTarget): boolean {
+    return this.foreground && (target.own || (
+      this.officialActive() &&
+      isCloudRelayGroupAllowed(this.cloudRelayGroup(target.origin)) &&
+      this.officialPinOf(target.origin) === target.pin
+    ));
   }
 
-  private async measureTargets(targets: MeasureTarget[], all: boolean): Promise<void> {
-    const now = this.now();
-    for (const target of targets) {
-      const key = `${target.own ? 'own' : 'official'}:${target.origin}:${target.pin ?? ''}`;
-      const measured = (target.own ? this.ownTimes : this.times).get(target.origin);
-      const gap = measured?.rtt === null ? REGION_TIMING.retryMeasure : REGION_TIMING.measureEvery;
-      if (this.canMeasure(target) && !this.measuringOrigins.has(key) &&
-        (all || measured === undefined || now - measured.at >= gap)) {
-        this.pendingMeasurements.set(key, target);
-        this.measuringOrigins.add(key);
-      }
+  private recordMeasurement(target: RelayMeasureTarget, rtt: number | null, at: number): void {
+    if (!this.canMeasure(target)) {
+      return;
     }
-    if (this.measuring === null && this.pendingMeasurements.size > 0) {
-      this.measuring = this.drainMeasurements().finally((): void => {
-        this.measuring = null;
-        this.publish();
-      });
-      this.publish();
+    const currentPin = target.own ? this.ownRelays.get(target.origin)?.pin ?? null :
+      this.officialPinOf(target.origin);
+    if (target.pin === currentPin && (!target.own || this.ownRelays.has(target.origin))) {
+      (target.own ? this.ownTimes : this.times).set(target.origin, { rtt, at });
     }
-    await this.measuring;
   }
 
-  private async drainMeasurements(): Promise<void> {
-    while (this.pendingMeasurements.size > 0) {
-      const batch = new Map(this.pendingMeasurements);
-      this.pendingMeasurements.clear();
-      await measureRoundTrips(Array.from(batch.keys()), async (key: string): Promise<number | null> => {
-        const target = batch.get(key);
-        if (target === undefined || !this.canMeasure(target)) {
-          this.measuringOrigins.delete(key);
-          return null;
-        }
-        const rtt = await this.ping(target.origin, target.pin);
-        const currentPin = target.own ? this.ownRelays.get(target.origin)?.pin ?? null :
-          this.officialPinOf(target.origin);
-        if (target.pin === currentPin && (!target.own || this.ownRelays.has(target.origin))) {
-          (target.own ? this.ownTimes : this.times).set(target.origin, { rtt, at: this.now() });
-        }
-        this.measuringOrigins.delete(key);
-        return rtt;
-      });
-    }
+  private async measureTargets(targets: RelayMeasureTarget[], all: boolean): Promise<void> {
+    await this.measureScheduler.schedule(targets, all);
   }
 
   /** Two consecutive GETs of /v1/ping (separate HttpRequest instances per HarmonyOS HTTP contract). */
-  private async ping(origin: string, pin: string | null): Promise<number | null> {
+  private async ping(origin: string, pin: string | null, signal?: CancelSignal): Promise<number | null> {
+    if (signal?.aborted) {
+      return null;
+    }
     if (pin !== null) {
       // A certificate-pinned node answers no trusted CA: its ping runs over the pinned socket.
       try {
-        return await pinnedPing(origin, pin, REGION_TIMING.pingTimeout);
+        return await pinnedPing(origin, pin, REGION_TIMING.pingTimeout, signal);
       } catch {
         return null;
       }
@@ -2011,28 +2263,61 @@ class RelayRegionStore {
       readTimeout: REGION_TIMING.pingTimeout,
     };
     const warmRequest = http.createHttp();
+    let warmDestroyed = false;
+    const destroyWarm = (): void => {
+      if (!warmDestroyed) {
+        warmDestroyed = true;
+        try {
+          warmRequest.destroy();
+        } catch {
+          // Ignore teardown errors if the native request is already gone.
+        }
+      }
+    };
+    const unsubWarm: (() => void) | null = signal !== undefined ? signal.onCancel(destroyWarm) : null;
     try {
       const warm = await warmRequest.request(origin + PING_PATH, options);
-      if (warm.responseCode < 200 || warm.responseCode >= 300) {
+      if (signal?.aborted || warm.responseCode < 200 || warm.responseCode >= 300) {
         return null;
       }
     } catch {
       return null;
     } finally {
-      warmRequest.destroy();
+      if (unsubWarm !== null) {
+        unsubWarm();
+      }
+      destroyWarm();
+    }
+    if (signal?.aborted) {
+      return null;
     }
     const timedRequest = http.createHttp();
+    let timedDestroyed = false;
+    const destroyTimed = (): void => {
+      if (!timedDestroyed) {
+        timedDestroyed = true;
+        try {
+          timedRequest.destroy();
+        } catch {
+          // Ignore teardown errors if the native request is already gone.
+        }
+      }
+    };
+    const unsubTimed: (() => void) | null = signal !== undefined ? signal.onCancel(destroyTimed) : null;
     try {
       const started = this.now();
       const timed = await timedRequest.request(origin + PING_PATH, options);
-      if (timed.responseCode < 200 || timed.responseCode >= 300) {
+      if (signal?.aborted || timed.responseCode < 200 || timed.responseCode >= 300) {
         return null;
       }
       return Math.max(0, this.now() - started);
     } catch {
       return null;
     } finally {
-      timedRequest.destroy();
+      if (unsubTimed !== null) {
+        unsubTimed();
+      }
+      destroyTimed();
     }
   }
 
@@ -2091,7 +2376,7 @@ class RelayRegionStore {
     });
     AppStorage.setOrCreate<RelayRegionSnapshot>(RELAY_REGION_STATE_KEY, {
       loaded: this.list !== null || this.forwardedLists.length > 0,
-      measuring: this.measuring !== null || this.manualMeasurement !== null,
+      measuring: this.measureScheduler.isMeasuring || this.manualMeasurement !== null,
       relayOn: this.relayOn,
       officialOnly: this.officialOnly,
       rdNodes: this.rd.visible(),

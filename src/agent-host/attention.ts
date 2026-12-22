@@ -1,6 +1,7 @@
 // What a notification says about a session: what a waiting request asks for, and what a finished
 // turn's reply says and changed.
 
+import { template } from '@shared/message-templates'
 import path from 'node:path'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { diffHunkStats } from '@shared/diff-hunks'
@@ -15,7 +16,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
-import { currentLocale, t } from './i18n'
+import { currentLocale, translate } from './i18n'
 
 /** A path inside the project as relative to it; one elsewhere as it is. */
 function shown(file: string, projectPath: string): string {
@@ -25,22 +26,28 @@ function shown(file: string, projectPath: string): string {
 
 /** A request's line under the session's title: what the agent wants to do. */
 export function requestText(tool: ToolEntry | undefined, projectPath: string): string {
-  if (!tool) return t('attention.permission')
-  if (tool.question !== undefined) return t('attention.asks', { question: tool.question })
+  return translate(requestMessage(tool, projectPath))
+}
+
+export function requestMessage(tool: ToolEntry | undefined, projectPath: string) {
+  if (!tool) return template('attention.permission')
+  if (tool.question !== undefined) return template('attention.asks', { question: tool.question })
   const location = tool.locations[0]?.path
   const title = displayToolTitle(tool.title, currentLocale())
   const target = location ? shown(location, projectPath) : title
   switch (tool.toolKind) {
     case 'execute':
-      return t('attention.wantsToRun', { command: (tool.rawInput ?? tool.title).split('\n')[0] })
+      return template('attention.wantsToRun', {
+        command: (tool.rawInput ?? tool.title).split('\n')[0],
+      })
     case 'edit':
-      return t('attention.wantsToEdit', { target })
+      return template('attention.wantsToEdit', { target })
     case 'delete':
-      return t('attention.wantsToDelete', { target })
+      return template('attention.wantsToDelete', { target })
     case 'move':
-      return t('attention.wantsToMove', { target })
+      return template('attention.wantsToMove', { target })
     default:
-      return t('attention.wantsToUse', { tool: title })
+      return template('attention.wantsToUse', { tool: title })
   }
 }
 

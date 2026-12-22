@@ -1,8 +1,10 @@
 // Shared Swarm visual primitives: member marks, account "You" mark, working ring spinner,
 // top-bar activity chip, thread-end approval row, and indented session-list member rows.
 
+import { image } from '@kit.ImageKit';
 import { accountInitialLetter } from '@yuyu/kit';
 import type { AccountViewState, SwarmMemberColorKey, SwarmPendingApproval } from '@yuyu/kit';
+import { ACCOUNT_AVATAR_REV_KEY, accountAvatarStore } from '../state/AccountAvatarStore';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import { swarmMemberInitial } from '../state/SwarmProtocol';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
@@ -98,13 +100,29 @@ export struct SwarmMemberMark {
 @Component
 export struct SwarmYouMark {
   @StorageProp(ACCOUNT_STATE_KEY) accountState: AccountViewState | undefined = undefined;
+  @StorageProp(ACCOUNT_AVATAR_REV_KEY) private avatarRev: number = 0;
   @Prop markSize: number = 16;
   @Prop palette: ThemePalette;
-  @State private imageFailed: boolean = false;
+
+  private accountId(): string {
+    if (this.accountState?.status !== 'signedIn') return '';
+    return this.accountState.reading?.account.id ?? '';
+  }
 
   private avatarUrl(): string {
     if (this.accountState?.status !== 'signedIn') return '';
     return this.accountState.reading?.account.avatarUrl ?? '';
+  }
+
+  private readyImage(): image.PixelMap | undefined {
+    if (this.avatarRev < 0) return undefined;
+    const display = accountAvatarStore.resolve(this.accountId(), this.avatarUrl());
+    return display.kind === 'ready' ? display.image : undefined;
+  }
+
+  private showFallback(): boolean {
+    if (this.avatarRev < 0) return true;
+    return accountAvatarStore.resolve(this.accountId(), this.avatarUrl()).kind === 'fallback';
   }
 
   private displayInitial(): string {
@@ -117,23 +135,23 @@ export struct SwarmYouMark {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.avatarUrl().length > 0 && !this.imageFailed) {
-        Image(this.avatarUrl())
+      if (this.readyImage() !== undefined) {
+        Image(this.readyImage()!)
+          .syncLoad(true)
           .width(this.markSize)
           .height(this.markSize)
           .borderRadius(this.markSize / 2)
-          .objectFit(ImageFit.Cover)
-          .onError((): void => {
-            this.imageFailed = true;
-          });
-      } else if (this.displayInitial().length > 0) {
-        Text(this.displayInitial())
-          .fontSize(Math.max(8.5, Math.round(this.markSize * 0.56)))
-          .fontWeight(600)
-          .fontColor('#FFFFFF')
-          .maxLines(1);
-      } else {
-        YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });
+          .objectFit(ImageFit.Cover);
+      } else if (this.showFallback()) {
+        if (this.displayInitial().length > 0) {
+          Text(this.displayInitial())
+            .fontSize(Math.max(8.5, Math.round(this.markSize * 0.56)))
+            .fontWeight(600)
+            .fontColor('#FFFFFF')
+            .maxLines(1);
+        } else {
+          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });
+        }
       }
     }
     .width(this.markSize)

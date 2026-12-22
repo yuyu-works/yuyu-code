@@ -23,12 +23,15 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+const val RD_APPROVAL_TIMEOUT_MS: Long = 120_000L
+
 /** Supplied only by a single viewer. Consent may suspend until the user answers. */
 class RdRelayRequest(
     val viewerId: String,
     val consent: suspend (String) -> Boolean,
     val languageTag: String = Locale.getDefault().toLanguageTag(),
     val purpose: String? = null,
+    val consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
     val lost: (HostRpcException) -> Unit,
 ) {
     init {
@@ -64,6 +67,16 @@ internal fun rdRelayFailure(error: Throwable): RelayResult {
         4401, 4403 -> RelayResult.FORBIDDEN
         else -> RelayResult.NODE_FAILED
     }
+}
+
+internal fun rdPreparedRefusal(reason: String): RelayResult = when (reason) {
+    "signed-out" -> RelayResult.HOST_SIGNED_OUT
+    "policy" -> RelayResult.HOST_DISABLED
+    "forbidden" -> RelayResult.FORBIDDEN
+    "busy" -> RelayResult.BUSY
+    "account-limit" -> RelayResult.ACCOUNT_LIMIT
+    "approval-timeout" -> RelayResult.APPROVAL_TIMEOUT
+    else -> RelayResult.NODE_FAILED
 }
 
 /** Only a locally validated node grant may reach either credential-bearing message. */
@@ -169,7 +182,11 @@ internal class RdRelayTransport(
                 }
             }
         }
-        throw HostRpcException("forbidden", "Stream is outside this viewer's dedicated connection")
+        throw HostRpcException(
+            "forbidden",
+            "Stream is outside this viewer's dedicated connection",
+            reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+        )
     }
 
     @Synchronized
@@ -274,20 +291,17 @@ internal suspend fun dialRdRelay(
                 }
             }
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
-            if (!request.consent(name)) throw failure(RelayResult.DECLINED)
+            val accepted = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
+                ?: throw failure(RelayResult.APPROVAL_TIMEOUT)
+            if (!accepted) throw failure(RelayResult.DECLINED)
             coroutineContext.ensureActive()
             if (!current()) return@coroutineScope unavailable("host_offline")
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             onStage?.invoke(ClientDataLane.DialStage.DIALING_RELAY)
-            when (via.prepareRdRelay(binding, session, ::revoked)) {
+            when (val reply = via.prepareRdRelay(binding, session, ::revoked)) {
                 null -> prepared.set(true)
                 "unavailable" -> return@coroutineScope null
-                "signed-out" -> throw failure(RelayResult.HOST_SIGNED_OUT)
-                "policy" -> throw failure(RelayResult.HOST_DISABLED)
-                "forbidden" -> throw failure(RelayResult.FORBIDDEN)
-                "busy" -> throw failure(RelayResult.BUSY)
-                "account-limit" -> throw failure(RelayResult.ACCOUNT_LIMIT)
-                else -> throw failure(RelayResult.NODE_FAILED)
+                else -> throw failure(rdPreparedRefusal(reply))
             }
             // The notice and paired preparation can outlive the original catalog.
             val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant(offered) } ?: return@coroutineScope null

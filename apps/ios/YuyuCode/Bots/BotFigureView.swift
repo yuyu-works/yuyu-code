@@ -4,9 +4,16 @@ import YuyuKit
 extension BotAvatarPreset {
   /// The character's name in a set: each set fills the twelve presets with its own cast.
   func displayLabel(in set: BotAvatarSet) -> String {
-    let id = resolvedAnimal.rawValue
-    return ShownLanguage.resources(of: .main)
-      .localizedString(forKey: set == .blob ? "bot.avatar.plush.\(id)" : "bot.avatar.\(id)", value: nil, table: "Yuyu")
+    ShownLanguage.resources(of: .main)
+      .localizedString(forKey: labelKey(in: set), value: nil, table: "Yuyu")
+  }
+}
+
+extension BotAvatarPalette {
+  /// The palette's localized name, matching the desktop catalog.
+  var displayLabel: String {
+    ShownLanguage.resources(of: .main)
+      .localizedString(forKey: labelKey, value: nil, table: "Yuyu")
   }
 }
 

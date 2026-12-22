@@ -28,28 +28,27 @@ export const FIX_URLS = {
 
 /** The short state of a reason. */
 export function reasonLabel(reason: HarnessReason): string {
-  const t = i18n.t.bind(i18n)
   switch (reason.kind) {
     case 'not-installed':
-      return t('agents:problem.notInstalled')
+      return i18n.t('agents:problem.notInstalled')
     case 'needs-node':
       return reason.minimum
-        ? t('agents:problem.needsNodeAt', { version: reason.minimum })
-        : t('agents:problem.needsNode')
+        ? i18n.t('agents:problem.needsNodeAt', { version: reason.minimum })
+        : i18n.t('agents:problem.needsNode')
     case 'needs-npm':
-      return t('agents:problem.needsNpm')
+      return i18n.t('agents:problem.needsNpm')
     case 'needs-uv':
       return reason.minimum
-        ? t('agents:problem.needsUvAt', { version: reason.minimum })
-        : t('agents:problem.needsUv')
+        ? i18n.t('agents:problem.needsUvAt', { version: reason.minimum })
+        : i18n.t('agents:problem.needsUv')
     case 'too-old':
       return reason.minimum
-        ? t('agents:problem.tooOldAt', { version: reason.minimum })
-        : t('agents:problem.tooOld')
+        ? i18n.t('agents:problem.tooOldAt', { version: reason.minimum })
+        : i18n.t('agents:problem.tooOld')
     case 'cannot-run':
-      return t('agents:problem.cannotRun')
+      return i18n.t('agents:problem.cannotRun')
     case 'no-version':
-      return t('agents:problem.noVersion')
+      return i18n.t('agents:problem.noVersion')
   }
 }
 
@@ -138,17 +137,16 @@ function newer(a: string, b: string): boolean {
  * user's own with how it was installed, or Kettu's. Null while there is none.
  */
 export function programCopy(status: AgentStatus): string | null {
-  const t = i18n.t.bind(i18n)
-  if (status.binaryOverride) return t('agents:copy.chosen')
+  if (status.binaryOverride) return i18n.t('agents:copy.chosen')
   if (status.cli?.installed) {
     const method = status.cli.method
     return method
-      ? t('agents:copy.ownWith', { method: t(`settings:harnesses.methods.${method}`) })
-      : t('agents:copy.own')
+      ? i18n.t('agents:copy.ownWith', { method: i18n.t(`settings:harnesses.methods.${method}`) })
+      : i18n.t('agents:copy.own')
   }
-  if (status.release) return t('agents:copy.kettu')
+  if (status.release) return i18n.t('agents:copy.kettu')
   if (status.package && !status.package.isSdk) {
-    return status.package.installed ? t('agents:copy.kettu') : null
+    return status.package.installed ? i18n.t('agents:copy.kettu') : null
   }
-  return status.binaryCommand && status.binaryPath ? t('agents:copy.own') : null
+  return status.binaryCommand && status.binaryPath ? i18n.t('agents:copy.own') : null
 }

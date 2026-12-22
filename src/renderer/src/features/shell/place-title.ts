@@ -7,6 +7,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { teamText } from '@renderer/features/team/team-i18n'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
@@ -65,6 +66,12 @@ export function placeTitle(place: HistoryPlace): string {
       return place.hostName
         ? `${i18n.t('remoteDesktop:title')} · ${place.hostName}`
         : i18n.t('remoteDesktop:title')
+    case 'team-server-add':
+      return teamText('teamInstances.addServer.title')
+    case 'team-server-info':
+      return teamText('teamInstances.addServer.serverCard')
+    case 'team-invite':
+      return teamText('teamInstances.invite.title')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)

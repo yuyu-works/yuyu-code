@@ -75,6 +75,11 @@ public enum BotAvatarPreset: Hashable, Sendable, Codable {
     resolvedAnimal.rawValue
   }
 
+  /// Key in the `Yuyu` string catalog for this character's localized name in a set.
+  public func labelKey(in set: BotAvatarSet) -> String {
+    set == .blob ? "bot.avatar.plush.\(animalName)" : "bot.avatar.\(animalName)"
+  }
+
   /// 旧版宿主机（尚未升级 12 折纸预设前）可识别的旧预设 ID 映射。
   public var legacyRawValue: String {
     switch resolvedAnimal {
@@ -133,6 +138,12 @@ public enum BotAvatarPreset: Hashable, Sendable, Codable {
 public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable {
   case fox, slate, sage, indigo, amber, rose, cyan, plum
 
+  /// Key in the `Yuyu` string catalog for the palette group heading.
+  public static let groupLabelKey = "bot.avatar.palette"
+
+  /// Key in the `Yuyu` string catalog for this palette's accessible name.
+  public var labelKey: String { "bot.avatar.palettes.\(rawValue)" }
+
   public init(from decoder: any Decoder) throws {
     let value = try decoder.singleValueContainer().decode(String.self)
     self = BotAvatarPalette(rawValue: value) ?? .fox
@@ -142,11 +153,23 @@ public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable 
 /// The sets this app draws a preset in; each fills the twelve preset ids with its own cast.
 public enum BotAvatarSet: String, Hashable, Sendable, CaseIterable {
   case geo, blob
+
+  /// Key in the `Yuyu` string catalog for the set picker heading.
+  public static let groupLabelKey = "bot.avatar.set"
+
+  /// Key in the `Yuyu` string catalog for this set's name.
+  public var labelKey: String { "bot.avatar.sets.\(rawValue)" }
 }
 
 /// What a geometric monster can wear.
 public enum BotAvatarOutfit: String, Hashable, Sendable, CaseIterable {
   case none, glasses, phones, party, crown, bowtie
+
+  /// Key in the `Yuyu` string catalog for the outfit picker heading.
+  public static let groupLabelKey = "bot.avatar.outfit"
+
+  /// Key in the `Yuyu` string catalog for this outfit's name.
+  public var labelKey: String { "bot.avatar.outfits.\(rawValue)" }
 }
 
 /// Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image.
@@ -1165,8 +1188,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     // 没有任何未归档对话时，由 `allChats` 补齐空白默认槽位；若只有外部渠道对话则无默认个人对话。
     if !raw.contains(where: { !$0.archived }) {
       return BotChat(
-        id: Self.unusedMainChatId(in: raw), kind: .main, sessionId: mainSessionId, title: "",
-        archived: false, createdAt: createdAt, updatedAt: lastActivityAt ?? updatedAt)
+        id: Self.unusedMainChatId(in: raw), kind: .main, sessionId: legacyUnassignedMainSessionId(in: raw),
+        title: "", archived: false, createdAt: createdAt, updatedAt: lastActivityAt ?? updatedAt)
     }
     return nil
   }
@@ -1175,6 +1198,14 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public func isDefaultChat(_ chat: BotChat?) -> Bool {
     guard let chat, let current = defaultChat else { return false }
     return current.id == chat.id
+  }
+
+  /// Returns `mainSessionId` only when non-empty and not already owned by any chat (open or archived)
+  /// in `list`, so a stale or archived `mainSessionId` never leaks onto a newly created blank chat.
+  internal func legacyUnassignedMainSessionId(in list: [BotChat]) -> String? {
+    guard let mainSessionId, !mainSessionId.isEmpty else { return nil }
+    guard !list.contains(where: { $0.sessionId == mainSessionId }) else { return nil }
+    return mainSessionId
   }
 
   private static func unusedMainChatId(in chats: [BotChat]) -> String {
@@ -1197,22 +1228,21 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
       ]
     }
     var list = raw
+    let legacyMainSession = legacyUnassignedMainSessionId(in: list)
     if !list.contains(where: { !$0.archived }) {
       let blank = BotChat(
-        id: Self.unusedMainChatId(in: list), kind: .main, sessionId: mainSessionId, title: "",
+        id: Self.unusedMainChatId(in: list), kind: .main, sessionId: legacyMainSession, title: "",
         archived: false, createdAt: createdAt, updatedAt: lastActivityAt ?? updatedAt)
       return [blank] + list
     }
-    // 兼容旧主机：若 `mainSessionId` 非空但未出现在任何未归档对话中，对齐到未归档 `main` 或补首项。
-    if let mainSessionId, !mainSessionId.isEmpty,
-      !list.contains(where: { !$0.archived && $0.sessionId == mainSessionId })
-    {
-      if let idx = list.firstIndex(where: { !$0.archived && $0.kind == .main }) {
-        list[idx].sessionId = mainSessionId
-      } else {
+    // 兼容旧主机：仅当 `mainSessionId` 尚未归属任何对话（含已归档）时，对齐到未归档空白 `main` 或补首项。
+    if let legacyMainSession {
+      if let idx = list.firstIndex(where: { !$0.archived && $0.kind == .main && ($0.sessionId?.isEmpty ?? true) }) {
+        list[idx].sessionId = legacyMainSession
+      } else if !list.contains(where: { !$0.archived && $0.kind == .main }) {
         list.insert(
           BotChat(
-            id: Self.unusedMainChatId(in: list), kind: .main, sessionId: mainSessionId, title: "",
+            id: Self.unusedMainChatId(in: list), kind: .main, sessionId: legacyMainSession, title: "",
             archived: false, createdAt: createdAt, updatedAt: lastActivityAt ?? updatedAt),
           at: 0)
       }

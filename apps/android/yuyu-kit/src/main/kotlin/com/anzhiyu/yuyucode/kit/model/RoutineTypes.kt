@@ -137,8 +137,23 @@ sealed class Schedule {
             val time = onceCivil(at)
             if (time == null) {
                 val badTime = at.length > 11 && onceCivil(at.take(11) + "00:00") != null
-                if (badTime) ScheduleProblem(ScheduleProblem.Reason.Format("use HH:mm"), ScheduleField.TIME)
-                else ScheduleProblem(ScheduleProblem.Reason.Format("choose a date"), ScheduleField.DATE)
+                if (badTime) {
+                    ScheduleProblem(
+                        ScheduleProblem.Reason.Format(
+                            code = ScheduleProblem.FormatCode.USE_HH_MM,
+                            detail = "use HH:mm",
+                        ),
+                        ScheduleField.TIME,
+                    )
+                } else {
+                    ScheduleProblem(
+                        ScheduleProblem.Reason.Format(
+                            code = ScheduleProblem.FormatCode.CHOOSE_DATE,
+                            detail = "choose a date",
+                        ),
+                        ScheduleField.DATE,
+                    )
+                }
             } else if (resolve(zoneId, time).at > now) {
                 null
             } else {
@@ -151,19 +166,37 @@ sealed class Schedule {
                 ScheduleProblem.Reason.Range("$minutes", EVERY_RANGE.first, EVERY_RANGE.last),
                 ScheduleField.EVERY,
             )
-            !from.isFinite() || from < 0.0 -> ScheduleProblem(ScheduleProblem.Reason.Format("a start time"), ScheduleField.EVERY)
+            !from.isFinite() || from < 0.0 -> ScheduleProblem(
+                ScheduleProblem.Reason.Format(
+                    code = ScheduleProblem.FormatCode.START_TIME,
+                    detail = "a start time",
+                ),
+                ScheduleField.EVERY,
+            )
             nextRuns(after = now, until = now + HORIZON_MS, zoneId = zoneId).isEmpty() ->
                 ScheduleProblem(ScheduleProblem.Reason.Never, ScheduleField.EVERY)
             else -> null
         }
         is Weekly -> when {
             days.isEmpty() -> ScheduleProblem(ScheduleProblem.Reason.Empty, ScheduleField.DAYS)
-            days.toSet().size != days.size -> ScheduleProblem(ScheduleProblem.Reason.Format("each day once"), ScheduleField.DAYS)
+            days.toSet().size != days.size -> ScheduleProblem(
+                ScheduleProblem.Reason.Format(
+                    code = ScheduleProblem.FormatCode.EACH_DAY_ONCE,
+                    detail = "each day once",
+                ),
+                ScheduleField.DAYS,
+            )
             days.any { it !in 0..6 } -> {
                 val bad = days.first { it !in 0..6 }
                 ScheduleProblem(ScheduleProblem.Reason.Range("$bad", 0, 6), ScheduleField.DAYS)
             }
-            clockCivil(time) == null -> ScheduleProblem(ScheduleProblem.Reason.Format("use HH:mm"), ScheduleField.TIME)
+            clockCivil(time) == null -> ScheduleProblem(
+                ScheduleProblem.Reason.Format(
+                    code = ScheduleProblem.FormatCode.USE_HH_MM,
+                    detail = "use HH:mm",
+                ),
+                ScheduleField.TIME,
+            )
             else -> null
         }
         is CronExpr -> {
@@ -180,7 +213,13 @@ sealed class Schedule {
                 if (tooClose) ScheduleProblem(ScheduleProblem.Reason.Frequent, cron.frequentField) else null
             }
         }
-        is Unknown -> ScheduleProblem(ScheduleProblem.Reason.Format("an unknown kind of schedule"), ScheduleField.EXPRESSION)
+        is Unknown -> ScheduleProblem(
+            ScheduleProblem.Reason.Format(
+                code = ScheduleProblem.FormatCode.UNKNOWN_SCHEDULE_KIND,
+                detail = "an unknown kind of schedule",
+            ),
+            ScheduleField.EXPRESSION,
+        )
     }
 
     /** 生成人类可读的计划描述文案（支持简体中文与英文）。 */
@@ -293,8 +332,29 @@ data class ScheduleProblem(
     val reason: Reason,
     val field: ScheduleField,
 ) : Exception("Schedule problem in ${field.rawValue}: $reason") {
+    /** Machine-readable schedule format validation codes for localized UI presentation. */
+    enum class FormatCode {
+        USE_HH_MM,
+        CHOOSE_DATE,
+        START_TIME,
+        EACH_DAY_ONCE,
+        UNKNOWN_SCHEDULE_KIND,
+        INVALID_CRON_MACRO,
+        USE_FIVE_FIELDS,
+        INVALID_CRON_TERM,
+        RANGE_ENDS_BEFORE_START,
+        EMPTY_CRON_ITEM,
+        OTHER,
+    }
+
     sealed class Reason {
-        data class Format(val detail: String) : Reason()
+        data class Format(
+            val code: FormatCode,
+            val argument: String? = null,
+            val detail: String = "",
+        ) : Reason() {
+            constructor(detail: String) : this(code = FormatCode.OTHER, argument = null, detail = detail)
+        }
         data class Range(val value: String, val min: Int, val max: Int) : Reason()
         data object Past : Reason()
         data object Never : Reason()
@@ -471,11 +531,24 @@ data class Cron(
             val trimmed = expression.trim()
             val expanded = MACROS[trimmed.lowercase()] ?: trimmed
             if (expanded.startsWith("@")) {
-                throw ScheduleProblem(ScheduleProblem.Reason.Format("\"$trimmed\" is not a cron macro"), ScheduleField.EXPRESSION)
+                throw ScheduleProblem(
+                    ScheduleProblem.Reason.Format(
+                        code = ScheduleProblem.FormatCode.INVALID_CRON_MACRO,
+                        argument = trimmed,
+                        detail = "\"$trimmed\" is not a cron macro",
+                    ),
+                    ScheduleField.EXPRESSION,
+                )
             }
             val fields = expanded.split(Regex("""\s+""")).filter { it.isNotEmpty() }
             if (fields.size != 5) {
-                throw ScheduleProblem(ScheduleProblem.Reason.Format("use five fields"), ScheduleField.EXPRESSION)
+                throw ScheduleProblem(
+                    ScheduleProblem.Reason.Format(
+                        code = ScheduleProblem.FormatCode.USE_FIVE_FIELDS,
+                        detail = "use five fields",
+                    ),
+                    ScheduleField.EXPRESSION,
+                )
             }
             val parsed = SPECS.mapIndexed { idx, spec -> parseField(fields[idx], spec) }
             return Cron(
@@ -490,7 +563,14 @@ data class Cron(
         }
 
         private fun badTerm(term: String, spec: Spec) =
-            ScheduleProblem(ScheduleProblem.Reason.Format("\"$term\" is not a number, name, range or step"), spec.field)
+            ScheduleProblem(
+                ScheduleProblem.Reason.Format(
+                    code = ScheduleProblem.FormatCode.INVALID_CRON_TERM,
+                    argument = term,
+                    detail = "\"$term\" is not a number, name, range or step",
+                ),
+                spec.field,
+            )
 
         private fun parseValue(raw: String, spec: Spec): Int {
             spec.names?.get(raw.lowercase())?.let { return it }
@@ -532,7 +612,14 @@ data class Cron(
                 val from = parseValue(range[0], spec)
                 val to = parseValue(range[1], spec)
                 if (from > to) {
-                    throw ScheduleProblem(ScheduleProblem.Reason.Format("\"$term\" ends before it starts"), spec.field)
+                    throw ScheduleProblem(
+                        ScheduleProblem.Reason.Format(
+                            code = ScheduleProblem.FormatCode.RANGE_ENDS_BEFORE_START,
+                            argument = term,
+                            detail = "\"$term\" ends before it starts",
+                        ),
+                        spec.field,
+                    )
                 }
                 return rangeValues(from, to, step)
             }
@@ -544,7 +631,14 @@ data class Cron(
             val found = HashSet<Int>()
             for (item in text.split(',')) {
                 if (item.isEmpty()) {
-                    throw ScheduleProblem(ScheduleProblem.Reason.Format("\"$text\" has an empty item"), spec.field)
+                    throw ScheduleProblem(
+                        ScheduleProblem.Reason.Format(
+                            code = ScheduleProblem.FormatCode.EMPTY_CRON_ITEM,
+                            argument = text,
+                            detail = "\"$text\" has an empty item",
+                        ),
+                        spec.field,
+                    )
                 }
                 for (v in parseTerm(item, spec)) {
                     found.add(if (spec.field == ScheduleField.DAY_OF_WEEK && v == 7) 0 else v)

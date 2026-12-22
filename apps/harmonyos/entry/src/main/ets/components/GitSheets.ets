@@ -10,6 +10,7 @@ import {
   formatCommitMessage,
   isValidBranchName,
   isValidGitHubRepoName,
+  pullRequestStateLabel,
   splitCommitMessage,
   suggestPullRequestDraft,
 } from '@yuyu/kit';
@@ -809,7 +810,7 @@ export struct FullPullRequestSheet {
             .fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3).width('100%');
 
           Row({ space: 8 }) {
-            Text(this.pr.state.toUpperCase())
+            Text(pullRequestStateLabel(this.pr.state, this.language))
               .fontSize(11).fontWeight(600)
               .fontColor(this.pr.state === 'merged' ? this.palette.violet : this.pr.state === 'closed' ? this.palette.danger : this.palette.success)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })

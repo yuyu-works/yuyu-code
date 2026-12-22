@@ -24,6 +24,7 @@ import {
   type HttpTransport,
 } from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import { profileCalls, supportsProfiles, type PluginProfileDeps } from './profiles-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
@@ -98,6 +99,8 @@ export interface PluginApiDeps {
   projects?: PluginProjectsDeps
   /** What `yuyu.api.info` tells of the app and of the plugin that asks. */
   info?: PluginInfoDeps
+  /** The bridge to protected local settings on desktop hosts. */
+  profiles?: PluginProfileDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -168,6 +171,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       : { permission: 'network', run: unavailable('network.download') },
     ...socketCalls,
     ...ownCalls(deps.own),
+    ...profileCalls(deps.profiles),
     'requests.answer': relayCall(deps.channels),
     ...sessionCalls(deps.sessions),
     ...botCalls,
@@ -182,5 +186,8 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
         : unavailable('yuyu.pages.invalidate'),
     },
   }
-  return Object.freeze({ ...calls, ...yuyuCalls(Object.keys(calls), deps.info) })
+  return Object.freeze({
+    ...calls,
+    ...yuyuCalls(Object.keys(calls), deps.info, () => supportsProfiles(deps.profiles)),
+  })
 }

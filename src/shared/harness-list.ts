@@ -5,6 +5,15 @@ export interface HarnessListEntry {
   readonly harnessName: string
 }
 
+const HARNESS_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  trae: ['doubao', '豆包', 'bytedance', '字节跳动', '字节'],
+}
+
+/** Extra searchable aliases (such as vendor or brand names) for a harness id. */
+export function harnessSearchAliases(harnessId: string): readonly string[] {
+  return HARNESS_SEARCH_ALIASES[harnessId] ?? []
+}
+
 const collators = new Map<string, Intl.Collator>()
 
 function nameCollatorFor(locale: string | undefined): Intl.Collator {
@@ -40,13 +49,15 @@ export function sortHarnessesByName<T extends HarnessListEntry>(
 }
 
 /**
- * Case-insensitive substring match against a harness's display name and id.
+ * Case-insensitive substring match against a harness's display name, id, and search aliases.
  * Blank or whitespace-only queries match every harness.
  */
 export function matchesHarnessQuery(item: HarnessListEntry, query: string): boolean {
   const needle = query.trim().toLowerCase()
   if (needle === '') return true
   return (
-    item.harnessName.toLowerCase().includes(needle) || item.harnessId.toLowerCase().includes(needle)
+    item.harnessName.toLowerCase().includes(needle) ||
+    item.harnessId.toLowerCase().includes(needle) ||
+    harnessSearchAliases(item.harnessId).some((alias) => alias.toLowerCase().includes(needle))
   )
 }

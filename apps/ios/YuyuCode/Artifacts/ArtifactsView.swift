@@ -103,18 +103,19 @@ struct ArtifactsView: View {
     }
   }
 
-  /// When each artifact was opened here or written, whichever is later.
-  private var recency: [String: Double] {
+  /// When each artifact was opened here or written, whichever is later (reads UserDefaults once).
+  private func recencyMap(for all: [Item]) -> [String: Double] {
+    let openedAt = ArtifactOpens.snapshot()
     var recency: [String: Double] = [:]
-    for host in hosts {
-      let rank = ArtifactOpens.recency(host.id)
-      for item in allItems where item.host.id == host.id { recency[item.id] = rank(item.artifact) }
+    recency.reserveCapacity(all.count)
+    for item in all {
+      recency[item.id] = max(openedAt[item.id] ?? 0, item.artifact.updatedAt)
     }
     return recency
   }
 
-  private func items(_ recency: [String: Double]) -> [Item] {
-    let shown = allItems.filter { item in
+  private func items(from all: [Item], recency: [String: Double]) -> [Item] {
+    let shown = all.filter { item in
       if let kindFilter, item.artifact.kind != kindFilter { return false }
       if !agentFilter.isEmpty, !agentFilter.contains(agentId(item) ?? "") { return false }
       if !projectFilter.isEmpty, !projectFilter.contains(projectKey(item)) { return false }
@@ -128,7 +129,7 @@ struct ArtifactsView: View {
     }
   }
 
-  private func agentId(_ item: Item) -> String? { item.host.summaries[item.artifact.sessionId]?.agentId }
+  private func agentId(_ item: Item) -> String? { item.host.summary(item.artifact.sessionId)?.agentId }
 
   private func projectKey(_ item: Item) -> String {
     item.host.id + "\n" + (item.artifact.scratch ? "" : item.artifact.project)
@@ -172,7 +173,7 @@ struct ArtifactsView: View {
   }
 
   private var loading: Bool { connected.contains { !model.loaded.contains($0.id) } }
-  private var nothingAnywhere: Bool { !loading && allItems.isEmpty && !connected.isEmpty }
+  private func isNothingAnywhere(all: [Item]) -> Bool { !loading && all.isEmpty && !connected.isEmpty }
   private var deletedCount: Int {
     connected.reduce(0) { total, host in
       total
@@ -184,8 +185,10 @@ struct ArtifactsView: View {
   }
 
   var body: some View {
-    let recency = recency
-    let items = items(recency)
+    let all = allItems
+    let nothingAnywhere = isNothingAnywhere(all: all)
+    let recency = recencyMap(for: all)
+    let items = items(from: all, recency: recency)
     let selectableItems = items.filter { !$0.copy }
     let activeSelected = activeSelectedItems(in: selectableItems)
     let allVisibleSelected = !selectableItems.isEmpty && activeSelected.count == selectableItems.count
@@ -198,7 +201,7 @@ struct ArtifactsView: View {
           if nothingAnywhere {
             ArtifactsEmpty()
           } else {
-            hello
+            hello(all: all)
             tools
             if searching { searchField }
             if grouped {
@@ -209,7 +212,7 @@ struct ArtifactsView: View {
             } else {
               grid(items, recency, hostNames: hosts.count > 1).padding(.top, 14)
             }
-            notes(empty: items.isEmpty)
+            notes(empty: items.isEmpty, allEmpty: all.isEmpty)
             if !connected.isEmpty && !selecting { libraryDeletedLink }
           }
         } else {
@@ -222,7 +225,7 @@ struct ArtifactsView: View {
           }
           // The project's newest first, whatever order the tab keeps.
           grid(items.sorted { $0.artifact.updatedAt > $1.artifact.updatedAt }, [:], hostNames: false)
-          notes(empty: items.isEmpty)
+          notes(empty: items.isEmpty, allEmpty: all.isEmpty)
           if deletedCount > 0 && !selecting { libraryDeletedLink }
         }
       }
@@ -312,8 +315,12 @@ struct ArtifactsView: View {
       toolMenu = nil
       if selecting { exitSelection() }
     }
-    .task(id: connected.map(\.id)) { await model.follow(connected) }
-    .onChange(of: offline.map(\.id), initial: true) { model.readCopies(offline) }
+    .task(id: connected.map(\.id)) {
+      model.seedFromCache(for: connected)
+      await Task.yield()
+      await model.follow(connected)
+    }
+    .task(id: offline.map(\.id)) { await model.readCopiesAsync(offline) }
     .textAlert("Rename artifact", isPresented: renamingShown, text: newTitle, placeholder: "Title", confirm: "Rename") {
       rename($0)
     }
@@ -366,8 +373,7 @@ struct ArtifactsView: View {
   }
 
   /// The tab's opening sentence: how many artifacts there are, then which are being written and where.
-  private var hello: some View {
-    let all = allItems
+  private func hello(all: [Item]) -> some View {
     let counted = all.count { kindFilter == nil || $0.artifact.kind == kindFilter }
     let writing = all.filter { !$0.copy && !$0.artifact.editing.isEmpty }
     let reading = loading && all.isEmpty
@@ -823,7 +829,7 @@ struct ArtifactsView: View {
     }
   }
 
-  @ViewBuilder private func notes(empty: Bool) -> some View {
+  @ViewBuilder private func notes(empty: Bool, allEmpty: Bool) -> some View {
     if empty {
       Group {
         if loading {
@@ -846,7 +852,7 @@ struct ArtifactsView: View {
               .padding(.horizontal, 24)
               .padding(.top, 8)
           }
-        } else if let host = hosts.first, hosts.count == 1, !host.state.isConnected, allItems.isEmpty {
+        } else if let host = hosts.first, hosts.count == 1, !host.state.isConnected, allEmpty {
           footnote(Text("\(host.displayName) is offline. Its artifacts show here once it is back."))
         }
       }

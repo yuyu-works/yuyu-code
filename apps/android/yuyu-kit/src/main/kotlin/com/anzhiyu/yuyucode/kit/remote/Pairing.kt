@@ -489,33 +489,33 @@ data class PairingCode(
     }
 }
 
-/** 扫码配对失败异常（对照 iOS `PairingError`）。 */
-sealed class PairingException(message: String) : Exception(message) {
-    /** 超时未能完成任何一次握手（不在同网络、远程访问关闭或无网络权限）。 */
-    class Unreachable : PairingException("无法连通主机")
+/** Pairing failure carrying a stable error [code] for app-layer localization. */
+sealed class PairingException(val code: String, message: String) : Exception(message) {
+    /** Timed out before any pairing handshake completed. */
+    class Unreachable : PairingException("unreachable", "Could not reach the computer")
 
-    /** 主机直接断开握手（配对码已过期、已使用或已被新码覆盖）。 */
-    class CodeNotValid : PairingException("配对码无效或已过期")
+    /** Host refused the handshake because the code expired, was used, or was replaced. */
+    class CodeNotValid : PairingException("code_not_valid", "Pairing code is invalid or expired")
 
-    /** 主机在发送 welcome 前发来 `closing`（例如所有者点击拒绝）。 */
-    class Closing(val reason: ClosingReason) : PairingException("主机关闭连接: ${reason.rawValue}")
+    /** Host sent `closing` before `welcome` (for example the owner declined pairing). */
+    class Closing(val reason: ClosingReason) : PairingException("closing", "Host closed connection: ${reason.rawValue}")
 
-    /** 等待主机所有者确认期间连接意外断开。 */
-    class Dropped : PairingException("等待确认期间连接断开")
+    /** Connection dropped while waiting for confirmation on the host. */
+    class Dropped : PairingException("dropped", "Connection dropped while waiting for confirmation")
 
-    /** 该配对码仅支持官方中继，本设备需要先登录主机所有者的 Kettu 账号。 */
-    class SignedOut : PairingException("需要登录鱼鱼 Code 账号才能通过中继配对")
+    /** Pairing code requires the official relay while the device is signed out. */
+    class SignedOut : PairingException("signed_out", "Sign-in required to pair over the relay")
 
-    class Handoff(val problem: Problem) : PairingException(problem.name) {
+    class Handoff(val problem: Problem) : PairingException("handoff", problem.name) {
         enum class Problem { CONFLICT, REVOKED, EXPIRED, SERVICE_OUTDATED, LOGIN_REQUIRED, DELIVERY_UNKNOWN, ATTACH_UNKNOWN, UNSUPPORTED }
     }
 
-    /** 当前登录账号与主机账号不一致。 */
-    class WrongAccount : PairingException("当前登录的账号与目标主机不一致")
+    /** Signed in to a different account than the target host. */
+    class WrongAccount : PairingException("wrong_account", "Signed in to a different account than the host")
 
-    /** 账号设备数已达套餐上限，无法接入新的 daemon。 */
+    /** Account device quota reached; cannot attach another daemon. */
     class DeviceLimit(val devices: Int? = null, val maxDevices: Int? = null) :
-        PairingException("账号设备数已达上限")
+        PairingException("device_limit", "Account device limit reached")
 }
 
 /**
@@ -608,7 +608,7 @@ object Discovery {
      *   确保任意一台主机发生中间人替换都会导致整体比对码变化。
      */
     fun combinedCode(codes: List<String>): String {
-        require(codes.isNotEmpty()) { "比对码列表不能为空" }
+        require(codes.isNotEmpty()) { "Verification code list must not be empty" }
         if (codes.size == 1) return codes.first()
         val sorted = codes.sorted()
         val parts = ArrayList<ByteArray>(sorted.size * 2 + 1)

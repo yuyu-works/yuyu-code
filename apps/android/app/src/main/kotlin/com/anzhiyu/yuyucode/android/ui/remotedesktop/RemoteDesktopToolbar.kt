@@ -393,10 +393,10 @@ internal fun RemoteDesktopFloatingToolbar(
                         ToolbarKeyCap(label = "Tab", onClick = { onSendKey("Tab", emptyList()) })
                         ToolbarKeyCap(label = "⏎", onClick = { onSendKey("Enter", emptyList()) })
                         ToolbarKeyCap(label = "⌫", onClick = { onSendKey("Backspace", emptyList()) })
-                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowLeft, contentDescription = "Left", onClick = { onSendKey("ArrowLeft", emptyList()) })
-                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowUp, contentDescription = "Up", onClick = { onSendKey("ArrowUp", emptyList()) })
-                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowDown, contentDescription = "Down", onClick = { onSendKey("ArrowDown", emptyList()) })
-                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowRight, contentDescription = "Right", onClick = { onSendKey("ArrowRight", emptyList()) })
+                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowLeft, contentDescription = YuyuStrings.t("Left"), onClick = { onSendKey("ArrowLeft", emptyList()) })
+                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowUp, contentDescription = YuyuStrings.t("Up"), onClick = { onSendKey("ArrowUp", emptyList()) })
+                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowDown, contentDescription = YuyuStrings.t("Down"), onClick = { onSendKey("ArrowDown", emptyList()) })
+                        ToolbarIconKeyCap(icon = YuyuIcon.ArrowRight, contentDescription = YuyuStrings.t("Right"), onClick = { onSendKey("ArrowRight", emptyList()) })
                     }
                 }
 

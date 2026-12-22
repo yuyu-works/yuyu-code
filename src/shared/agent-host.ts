@@ -1,3 +1,4 @@
+import type { ErrorTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -103,6 +104,10 @@ import type {
   BotList,
   BotMoveBundle,
   BotPairingCode,
+  BotPersonalState,
+  BotReassignParams,
+  BotReassignResult,
+  BotRoutingMode,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -975,6 +980,7 @@ export interface AgentStatus {
   resets?: PlanResets
   resetsError?: ResetsError
   detail: string | null // install hint or error message
+  detailTemplate?: import('./message-templates').MessageTemplate
   // Why it cannot run while `state` is `not-installed`, `node-missing` or `node-outdated`; null
   // otherwise, and absent on older hosts, which say it in `detail` alone.
   reason?: HarnessReason | null
@@ -2575,6 +2581,16 @@ export interface HostContract {
   /** A zip of the Bot's definition, ROLE.md, chats, memory and space, for keeping before a delete. */
   'bots.export': { params: { botId: string }; result: { fileName: string; bytes: ArrayBuffer } }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
+  /** Sets or clears the default Personal Agent Bot and optional routing mode on this host. */
+  'bots.setPersonal': {
+    params: { botId: string | null; routingMode?: BotRoutingMode }
+    result: BotPersonalState
+  }
+  /** Reassigns a Bot work request or handoff to another Bot or to self work, optionally saving a routing rule. */
+  'bots.reassign': {
+    params: BotReassignParams
+    result: BotReassignResult
+  }
   'bots.sendMain': {
     params: {
       botId: string
@@ -2752,7 +2768,7 @@ export interface HostContract {
    */
   'bots.channelTest': {
     params: { channelKey: string; botId?: string }
-    result: { ok: boolean; label?: string; error?: string; conflict?: boolean }
+    result: ErrorTemplate & { ok: boolean; label?: string; error?: string; conflict?: boolean }
   }
   /** Makes a 6-digit `/pair <code>` code for that Bot's own connection, or for a shared app. */
   'bots.channelPairStart': {
@@ -3514,7 +3530,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
-    params: { sessionId: string; cascade?: boolean }
+    params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
@@ -3595,6 +3611,10 @@ export interface HostContract {
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
     result: void
+  }
+  'sessions.moveQueued': {
+    params: { sessionId: string; itemId: string; beforeItemId: string | null }
+    result: { moved: boolean }
   }
   'sessions.restoreUnqueued': {
     params: { sessionId: string; itemId: string }
@@ -3960,11 +3980,21 @@ export interface HostContract {
   'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
-  // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  // The latest version without `version`. Passing `hostId` proxies a read-only Bot deliverable from
+  // a paired remote host (strictly allowlisted by registered Bot deliverables).
+  'artifacts.read': {
+    params: { id: string; version?: number; hostId?: string | null; sessionId?: string }
+    result: ArtifactContent
+  }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
-    params: { id: string; version: number; path: string }
+    params: {
+      id: string
+      version: number
+      path: string
+      hostId?: string | null
+      sessionId?: string
+    }
     result: { type: string; bytes: ArrayBuffer }
   }
   // Where a version's files lie on disk, for a paired device's remote host to serve them to its
@@ -3981,7 +4011,10 @@ export interface HostContract {
     }
   }
   // Newest first.
-  'artifacts.versions': { params: { id: string }; result: VersionSummary[] }
+  'artifacts.versions': {
+    params: { id: string; hostId?: string | null; sessionId?: string }
+    result: VersionSummary[]
+  }
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
@@ -4137,6 +4170,8 @@ export interface HostContract {
       format: ArtifactExportFormat
       sheet?: number
       results?: SheetResults
+      hostId?: string | null
+      sessionId?: string
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
@@ -4584,6 +4619,15 @@ export interface HostContract {
 }
 
 export type HostMethod = keyof HostContract
+/** Only attach locale to market calls with parameters. Older hosts reject nonempty void calls. */
+export type HostRequestParams<M extends HostMethod> =
+  | HostParams<M>
+  | (M extends `market.${string}`
+      ? (HostParams<M> extends void ? never : HostParams<M>) & {
+          locale: import('./locale').Locale
+        }
+      : never)
+
 export type HostParams<M extends HostMethod> = HostContract[M]['params']
 export type HostResult<M extends HostMethod> = HostContract[M]['result']
 /** What a paired device's port gets: a method's `deviceResult` where it has one, else its result. */
@@ -4858,6 +4902,7 @@ export const HOST_METHODS = [
   'sessions.runCommand',
   'sessions.runProjectScript',
   'sessions.unqueue',
+  'sessions.moveQueued',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
@@ -4900,6 +4945,8 @@ export const HOST_METHODS = [
   'bots.delete',
   'bots.export',
   'bots.setPaused',
+  'bots.setPersonal',
+  'bots.reassign',
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
@@ -5398,6 +5445,11 @@ export type HostEvent =
   | { type: 'routine.run'; run: RoutineRun } // a run's status changed
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
+  | {
+      type: 'bot.personalChanged'
+      personalBotId: string | null
+      routingMode: BotRoutingMode
+    } // Default Personal Agent or routing mode changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
@@ -5447,7 +5499,7 @@ export interface TaskLogResult {
 }
 
 export interface AgentsApi {
-  request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+  request<M extends HostMethod>(method: M, params: HostRequestParams<M>): Promise<HostResult<M>>
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

@@ -522,6 +522,15 @@ export class SettingsStore {
     return this.replace(withAgentBinary(this.current, harnessId, binaryPath))
   }
 
+  /** Only the native folder picker can add a directory that programs may run from. */
+  setAgentInstallLocation(location: string | null): SettingsFile {
+    const old = this.current.agentInstall
+    const previous = [old.location, ...old.previous].filter(
+      (dir): dir is string => dir !== null && dir !== location,
+    )
+    return this.replace({ ...this.current, agentInstall: { location, previous } })
+  }
+
   addAgent(agent: AddedAgent): SettingsFile {
     return this.replace(withAddedAgent(this.current, agent))
   }

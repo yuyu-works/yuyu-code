@@ -86,7 +86,7 @@ struct InboxRunningSheet: View {
   }
 
   private func sectionHeader(_ title: LocalizedStringResource) -> some View {
-    Text(title)
+    Text(title.shown)
       .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
       .foregroundStyle(Palette.ink3)
       .padding(.horizontal, 20)
@@ -135,7 +135,7 @@ struct InboxRunningSheet: View {
         Spacer(minLength: 8)
         if item.group == .needsYou {
           InboxTagPill(
-            text: String(localized: LocalizedStringResource("Inbox pill: Needs you", defaultValue: "Needs you")),
+            text: String(shown: LocalizedStringResource("Inbox pill: Needs you", defaultValue: "Needs you")),
             tone: .wait
           )
         } else if let progress = item.stepProgressText {

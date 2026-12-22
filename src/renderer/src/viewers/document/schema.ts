@@ -32,7 +32,7 @@ function quoteLines(src: string): string {
 
 /** How the editor draws a callout's head: its kind's word and icon, which writing never sees. */
 export interface CalloutOptions {
-  heads: Partial<Record<CalloutKind, { label: string; icon: DOMOutputSpec }>>
+  heads: Partial<Record<CalloutKind, { label: string | (() => string); icon: DOMOutputSpec }>>
 }
 
 /** A callout: a quote that opens with `[!NOTE]` or another kind, drawn as a tinted box. */
@@ -70,6 +70,7 @@ export const Callout = Node.create<CalloutOptions>({
     const attrs = { 'data-callout': node.attrs.kind, 'data-title': node.attrs.title || undefined }
     const head = this.options.heads[node.attrs.kind as CalloutKind]
     if (!head) return ['div', attrs, 0]
+    const fallbackLabel = typeof head.label === 'function' ? head.label() : head.label
     return [
       'div',
       attrs,
@@ -77,7 +78,7 @@ export const Callout = Node.create<CalloutOptions>({
         'div',
         { class: 'kd-callout-head', contenteditable: 'false' },
         head.icon,
-        ['span', {}, (node.attrs.title as string) || head.label],
+        ['span', {}, (node.attrs.title as string) || fallbackLabel],
       ],
       ['div', { class: 'kd-callout-body' }, 0],
     ]

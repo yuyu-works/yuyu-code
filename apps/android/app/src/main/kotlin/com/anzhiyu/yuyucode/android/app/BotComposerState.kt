@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
@@ -231,6 +233,10 @@ data class BotPreSessionState(
     val draft: String = "",
     val attachments: List<Attachment> = emptyList(),
     val uploading: Int = 0,
+    /** Lightweight metadata for in-flight uploads so images can open before upload finishes. */
+    val uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    /** Optional local content URIs for uploaded draft images (never retains raw image bytes). */
+    val attachmentPreviewUris: Map<String, String> = emptyMap(),
     val attachmentErrors: List<String> = emptyList(),
     /** Failed first-message attempts preserved when the composer already holds a new draft. */
     val unsent: List<UnsentMessage> = emptyList(),
@@ -266,8 +272,7 @@ class BotComposerController(
 ) {
     private data class PendingFirstSend(
         val chatId: String?,
-        val bot: BotView?,
-        val agentOptions: List<AgentOptions>,
+        val startPlan: BotChatStartPlan,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
@@ -276,6 +281,11 @@ class BotComposerController(
     private val uploadHandoffLock = Any()
     private var uploadHandoffSessionId: String? = null
     private val pendingUnsent = LinkedHashMap<String, PendingFirstSend>()
+    private val completedUploads = LinkedHashMap<String, Attachment>()
+
+    /** Returns the uploaded [Attachment] for an in-flight upload that finished while the viewer was open. */
+    fun completedAttachmentForUpload(localId: String): Attachment? =
+        synchronized(uploadHandoffLock) { completedUploads[localId] }
 
     fun updateDraft(text: String) {
         _state.update { it.copy(draft = text) }
@@ -297,6 +307,7 @@ class BotComposerController(
                     cur.copy(
                         draft = "",
                         attachments = emptyList(),
+                        attachmentPreviewUris = emptyMap(),
                         attachmentErrors = emptyList(),
                         unsent = emptyList(),
                     )
@@ -315,6 +326,7 @@ class BotComposerController(
                 text = pending.draft,
                 attachments = pending.attachments,
                 unsent = pending.unsent,
+                previewUris = pending.attachmentPreviewUris,
             )
         }
     }
@@ -432,8 +444,23 @@ class BotComposerController(
         loads: List<suspend () -> Triple<ByteArray, String, String>>,
         onAdded: () -> Unit = {},
     ) {
-        if (loads.isEmpty()) return
+        attachPicked(
+            requests = loads.map { load -> ComposerAttachmentUploadRequest(load = load) },
+            onAdded = onAdded,
+        )
+    }
+
+    /**
+     * Uploads picked attachment requests sequentially while exposing lightweight preview metadata
+     * so images can be opened in the full-screen viewer before upload completes.
+     */
+    fun attachPicked(
+        requests: List<ComposerAttachmentUploadRequest>,
+        onAdded: () -> Unit = {},
+    ) {
+        if (requests.isEmpty()) return
         if (!host.isOnline) {
+            requests.forEach { runCatching { it.onFinished() } }
             val offlineMsg = YuyuStrings.t("Computer is offline")
             _state.update { it.copy(attachmentErrors = listOf(offlineMsg)) }
             host.reportActionError(offlineMsg)
@@ -441,10 +468,11 @@ class BotComposerController(
         }
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = requests,
             existingCount = cur.attachments.size,
             uploadingCount = cur.uploading,
         )
+        requests.drop(plan.accepted.size).forEach { runCatching { it.onFinished() } }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -453,6 +481,10 @@ class BotComposerController(
             }
             return
         }
+        val trackedPending = plan.accepted.mapNotNull { req ->
+            if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
+        }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         synchronized(uploadHandoffLock) {
             if (_state.value.uploading == 0) {
                 uploadHandoffSessionId = null
@@ -460,6 +492,7 @@ class BotComposerController(
             _state.update {
                 it.copy(
                     uploading = it.uploading + plan.accepted.size,
+                    uploadingAttachments = it.uploadingAttachments + trackedPending,
                     attachmentErrors = initialErrors,
                 )
             }
@@ -469,20 +502,30 @@ class BotComposerController(
             var addedCount = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadSingle(load)
+                for (request in plan.accepted) {
+                    val failure = uploadSingle(request)
                     if (failure == null) {
                         addedCount += 1
                     } else {
                         errors += failure
                     }
                     left -= 1
-                    _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - 1).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
                 synchronized(uploadHandoffLock) {
                     val updated = if (left > 0) {
-                        _state.updateAndGet { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                        _state.updateAndGet { state ->
+                            state.copy(
+                                uploading = (state.uploading - left).coerceAtLeast(0),
+                                uploadingAttachments = state.uploadingAttachments.filterNot { it.localId in batchLocalIds },
+                            )
+                        }
                     } else {
                         _state.value
                     }
@@ -502,19 +545,54 @@ class BotComposerController(
         }
     }
 
-    private suspend fun uploadSingle(load: suspend () -> Triple<ByteArray, String, String>): String? =
+    private suspend fun uploadSingle(request: ComposerAttachmentUploadRequest): String? =
         try {
-            val (bytes, mimeType, name) = load()
+            val (bytes, mimeType, name) = request.load()
             val thumb = if (host.dispatcher == Dispatchers.Unconfined) {
                 createImageThumbnailDataUrl(bytes, mimeType)
             } else {
                 withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
             }
+            if (mimeType.startsWith("image/", ignoreCase = true) && (thumb != null || !request.previewUri.isNullOrBlank())) {
+                _state.update { state ->
+                    val existing = state.uploadingAttachments.indexOfFirst { it.localId == request.localId }
+                    val updatedEntry = PendingComposerUpload(
+                        localId = request.localId,
+                        name = name,
+                        mimeType = mimeType,
+                        isImage = true,
+                        previewUri = request.previewUri,
+                        thumb = thumb,
+                    )
+                    val nextList = if (existing >= 0) {
+                        state.uploadingAttachments.toMutableList().apply { set(existing, updatedEntry) }
+                    } else {
+                        state.uploadingAttachments + updatedEntry
+                    }
+                    state.copy(uploadingAttachments = nextList)
+                }
+            }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
+            val savedUri = request.previewUri?.takeIf { request.persistPreviewUri && it.isNotBlank() }
             val handoffSessionId = synchronized(uploadHandoffLock) {
+                completedUploads[request.localId] = record
+                while (completedUploads.size > 32) {
+                    val eldest = completedUploads.entries.iterator().next().key
+                    completedUploads.remove(eldest)
+                }
                 val target = uploadHandoffSessionId
                 if (target == null) {
-                    _state.update { it.copy(attachments = it.attachments + record) }
+                    _state.update { state ->
+                        val nextUris = if (savedUri != null) {
+                            state.attachmentPreviewUris + (record.id to savedUri)
+                        } else {
+                            state.attachmentPreviewUris
+                        }
+                        state.copy(
+                            attachments = state.attachments + record,
+                            attachmentPreviewUris = nextUris,
+                        )
+                    }
                 }
                 target
             }
@@ -523,6 +601,7 @@ class BotComposerController(
                     text = "",
                     attachments = listOf(record),
                     prepend = false,
+                    previewUris = if (savedUri != null) mapOf(record.id to savedUri) else emptyMap(),
                 )
             }
             null
@@ -530,6 +609,13 @@ class BotComposerController(
             throw e
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
+        } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                )
+            }
+            runCatching { request.onFinished() }
         }
 
     /** Removes a single uploaded pre-session attachment locally and on the host. */
@@ -538,7 +624,10 @@ class BotComposerController(
             var referencedInUnsent = false
             _state.update { cur ->
                 referencedInUnsent = cur.unsent.any { msg -> id in msg.attachmentIds() }
-                cur.copy(attachments = cur.attachments.filterNot { it.id == id })
+                cur.copy(
+                    attachments = cur.attachments.filterNot { it.id == id },
+                    attachmentPreviewUris = cur.attachmentPreviewUris - id,
+                )
             }
             !referencedInUnsent
         }
@@ -587,17 +676,14 @@ class BotComposerController(
         )
     }
 
-    /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route. */
+    /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route and start plan. */
     fun retryUnsent(
         id: String,
-        bot: BotView? = null,
-        agentOptions: List<AgentOptions>? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
         var target: UnsentMessage? = null
         var pending: PendingFirstSend? = null
-        var snapshot: BotPreSessionState? = null
         var offline = false
         synchronized(uploadHandoffLock) {
             val cur = _state.value
@@ -611,7 +697,6 @@ class BotComposerController(
                 pending = request
                 pendingUnsent.remove(id)
                 _state.update { latest ->
-                    snapshot = latest
                     latest.copy(
                         unsent = latest.unsent.filterNot { it.id == id },
                         sending = true,
@@ -625,19 +710,13 @@ class BotComposerController(
         }
         val message = target ?: return
         val request = pending ?: return
-        val stateSnapshot = snapshot ?: return
-        val effectiveBot = bot ?: host.state.value.bots.firstOrNull { it.id == botId } ?: request.bot
-        val effectiveAgentOptions = agentOptions?.takeIf { it.isNotEmpty() }
-            ?: host.state.value.agentOptions.takeIf { it.isNotEmpty() }
-            ?: request.agentOptions
-        val startPlan = resolveStartPlan(stateSnapshot, effectiveBot, effectiveAgentOptions)
         executeFirstSend(
             chatId = request.chatId,
             text = message.text,
             content = message.content,
-            startPlan = startPlan,
+            startPlan = request.startPlan,
             unsentMessage = message,
-            pendingRequest = request.copy(bot = effectiveBot, agentOptions = effectiveAgentOptions),
+            pendingRequest = request,
             restoreDraftIfEmpty = null,
             restoreAttachmentsIfEmpty = emptyList(),
             onSuccess = onSuccess,
@@ -647,8 +726,6 @@ class BotComposerController(
 
     /** Retries the oldest pre-session unsent message (used by the strip's Send now action). */
     fun retryNextUnsent(
-        bot: BotView? = null,
-        agentOptions: List<AgentOptions>? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
@@ -657,8 +734,6 @@ class BotComposerController(
             ?: return
         retryUnsent(
             id = next.id,
-            bot = bot,
-            agentOptions = agentOptions,
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
@@ -748,6 +823,7 @@ class BotComposerController(
                     cur.copy(
                         draft = "",
                         attachments = emptyList(),
+                        attachmentPreviewUris = emptyMap(),
                         attachmentErrors = emptyList(),
                         sending = true,
                     )
@@ -780,8 +856,7 @@ class BotComposerController(
             unsentMessage = unsentMessage,
             pendingRequest = PendingFirstSend(
                 chatId = chatId,
-                bot = bot,
-                agentOptions = agentOptions,
+                startPlan = startPlan,
             ),
             restoreDraftIfEmpty = savedDraft,
             restoreAttachmentsIfEmpty = savedAttachments,
@@ -912,7 +987,12 @@ class BotComposerController(
             uploadHandoffSessionId = null
             pendingUnsent.clear()
             val snapshot = _state.getAndUpdate {
-                it.copy(attachments = emptyList(), unsent = emptyList())
+                it.copy(
+                    attachments = emptyList(),
+                    uploadingAttachments = emptyList(),
+                    attachmentPreviewUris = emptyMap(),
+                    unsent = emptyList(),
+                )
             }
             buildSet {
                 snapshot.attachments.forEach { add(it.id) }

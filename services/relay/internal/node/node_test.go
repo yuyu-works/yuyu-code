@@ -130,7 +130,7 @@ func freePort(t *testing.T) int {
 func newWorld(t *testing.T, operator string) *world {
 	t.Helper()
 	w := &world{
-		t: t, api: fakeapi.New(), dir: t.TempDir(), port: freePort(t), log: &logs{}, ahead: &atomic.Int64{},
+		t: t, api: fakeapi.New(), dir: t.TempDir(), log: &logs{}, ahead: &atomic.Int64{},
 		timing: Timing{
 			JoinRetry: 20 * time.Millisecond, JoinPatience: time.Minute, Heartbeat: 30 * time.Millisecond, Jitter: time.Millisecond,
 			Distrust: 50 * time.Millisecond, Leave: 100 * time.Millisecond, Tick: 10 * time.Millisecond, Save: 20 * time.Millisecond,
@@ -152,6 +152,9 @@ func (w *world) putCode(code string) {
 // start runs the node; stop ends it and returns what Run did.
 func (w *world) start() (n *Node, stop func() error) {
 	w.t.Helper()
+	if w.port == 0 {
+		w.port = freePort(w.t)
+	}
 	n, err := New(Options{
 		STUNListen: w.stunListen,
 		Account:    w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
@@ -184,10 +187,18 @@ func (w *world) start() (n *Node, stop func() error) {
 // ended waits for a node that stops by itself.
 func (w *world) ended() error {
 	w.t.Helper()
-	n, _ := New(Options{
-		Account: w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
+	port := w.port
+	if port == 0 {
+		port = 8443
+	}
+	// Bind an ephemeral port directly because these tests stop before any callback dials the node.
+	n, err := New(Options{
+		Account: w.srv.URL, Dir: w.dir, Listen: "127.0.0.1:0", Port: port,
 		Version: "0.2.0", Logf: w.log.logf, Timing: w.timing,
 	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return n.Run(ctx)
@@ -666,21 +677,25 @@ func TestJoinStopsOnEveryLastingRefusal(t *testing.T) {
 	for _, f := range []fakeapi.Failure{
 		{Status: 400, Code: "invalid_request"}, {Status: 409, Code: "address_changed"}, {Status: 409, Code: "address_in_use"}, {Status: 422, Code: "bad_address"},
 	} {
-		w := newWorld(t, "sponsor")
-		w.api.Fail("join", f)
-		w.putCode(w.api.Code(nodeID))
-		if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "error="+f.Code+"\n") {
-			t.Errorf("%s: %v, status %q", f.Code, err, w.status())
-		}
+		t.Run(f.Code, func(t *testing.T) {
+			w := newWorld(t, "sponsor")
+			w.api.Fail("join", f)
+			w.putCode(w.api.Code(nodeID))
+			if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "error="+f.Code+"\n") {
+				t.Errorf("%s: %v, status %q", f.Code, err, w.status())
+			}
+		})
 	}
 	// One that could pass ends too, once the patience is over.
-	w := newWorld(t, "sponsor")
-	w.timing.JoinPatience = 50 * time.Millisecond
-	w.api.Fail("join", fakeapi.Failure{Status: 424, Code: "pin_mismatch"})
-	w.putCode(w.api.Code(nodeID))
-	if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "state=failed\nerror=pin_mismatch\n") {
-		t.Errorf("%v, status %q", err, w.status())
-	}
+	t.Run("pin_mismatch", func(t *testing.T) {
+		w := newWorld(t, "sponsor")
+		w.timing.JoinPatience = 50 * time.Millisecond
+		w.api.Fail("join", fakeapi.Failure{Status: 424, Code: "pin_mismatch"})
+		w.putCode(w.api.Code(nodeID))
+		if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "state=failed\nerror=pin_mismatch\n") {
+			t.Errorf("%v, status %q", err, w.status())
+		}
+	})
 }
 
 func TestN14Reinstall(t *testing.T) {
@@ -711,7 +726,7 @@ func TestN14Reinstall(t *testing.T) {
 	w.api.SetSource(func(*http.Request) string { return "127.0.0.2" })
 	before := w.api.Update(nodeID, nil)
 	third := *w
-	third.dir, third.port = t.TempDir(), freePort(t)
+	third.dir, third.port = t.TempDir(), 0
 	third.putCode(w.api.Code(nodeID))
 	if err := third.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(third.status(), "error=address_changed") {
 		t.Errorf("%v, status %q", err, third.status())

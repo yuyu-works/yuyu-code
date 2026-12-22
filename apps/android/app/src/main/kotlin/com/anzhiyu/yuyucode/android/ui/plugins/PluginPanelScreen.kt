@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,11 +56,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -68,6 +70,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -128,10 +131,11 @@ fun PluginPanelScreen(
     onRemovedFromWorkbench: (() -> Unit)? = null,
     embedded: Boolean = false,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val locale = remember { Locale.getDefault().toLanguageTag() }
+    val locale = remember(langVersion) { YuyuStrings.activeLocale().toLanguageTag() }
 
     val viewStack = remember(host.id, panelId) {
         mutableStateListOf(PluginViewFrame(panelId = panelId))
@@ -430,6 +434,10 @@ private fun PluginListViewBody(
         }
     }
 
+    val filteredRowKeys = remember(filteredRows) {
+        LazyListKeyUtils.uniqueScopedKeys("row", filteredRows) { it.id }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -520,7 +528,7 @@ private fun PluginListViewBody(
                 }
             }
         } else {
-            items(filteredRows, key = { it.id }) { row ->
+            itemsIndexed(filteredRows, key = { idx, _ -> filteredRowKeys[idx] }) { _, row ->
                 PluginListRowCard(
                     row = row,
                     runningActionId = runningActionId,

@@ -219,6 +219,301 @@ describe('Outbox 送达计时与前方队列字节统计', () => {
 })
 
 describe('Outbox 按字节流控与高优插队调度', () => {
+  function patch(sessionId: string, length: number) {
+    return {
+      kind: 'json' as const,
+      value: {
+        type: 'event',
+        event: {
+          type: 'session.patches',
+          batch: {
+            sessionId,
+            seq: 1,
+            patches: [{ op: 'entry.appendText', id: 'a', text: 'x'.repeat(length) }],
+          },
+        },
+      },
+    }
+  }
+
+  it('keeps a busy host from queuing RPC answers behind hidden sessions', async () => {
+    async function measure(reportVisibility: boolean) {
+      const conn = fakeConnection()
+      const written: OutboxWriteTiming[] = []
+      let clock = 0
+      const outbox = new Outbox({
+        acks: true,
+        now: () => clock,
+        dropped: () => {},
+        overflowed: () => {},
+        onWritten: (timing) => written.push(timing),
+      })
+      outbox.attach(conn.connection)
+      if (reportVisibility) outbox.showSessions(new Set(['front']))
+      for (let i = 0; i < 32; i++) {
+        const id = `session-${i}`
+        await outbox.push(patch(id, 128 * 1024))
+        await outbox.push({
+          kind: 'json',
+          value: { type: 'event', event: { type: 'session.summary', summary: { id } } },
+        })
+      }
+      // A normal-sized reply, outside the small-answer reserve. Drain at 1 KiB/ms,
+      // acknowledging each message after its last byte, with no wall-clock sleeps.
+      await outbox.push(
+        { kind: 'json', value: { type: 'response', id: 1, result: 'r'.repeat(24 * 1024) } },
+        { kind: 'answer', method: 'sessions.list', startedAt: clock },
+      )
+      for (const [index, item] of conn.sent.entries()) {
+        if (item.message.kind !== 'json') throw new Error('Expected JSON')
+        clock += Buffer.byteLength(JSON.stringify(item.message.value)) / 1024
+        item.resolve()
+        await Promise.resolve()
+        outbox.ack(index + 1)
+      }
+      expect(written).toHaveLength(1)
+      const { enqueuedAt, sendStartedAt, writtenAt, queuedBytes } = written[0]!
+      return {
+        queuedBytes,
+        queueMs: Math.round(sendStartedAt - enqueuedAt),
+        writeMs: Math.round(writtenAt - sendStartedAt),
+      }
+    }
+    const before = await measure(false)
+    const after = await measure(true)
+    console.info('RPC behind 32 session updates at 1 KiB/ms', { before, after })
+    expect(before.writeMs).toBeGreaterThan(350)
+    expect(before.queuedBytes).toBeGreaterThan(4 * 1024 * 1024)
+    expect(before.queueMs).toBeGreaterThan(3500)
+    expect(after.queueMs).toBe(0)
+    expect(after.queuedBytes).toBeLessThan(4096)
+    expect(after.writeMs).toBeLessThan(30)
+  })
+
+  it('replaces even one oversized visible patch with a resync barrier', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(conn.connection)
+    outbox.showSessions(new Set(['front']))
+    const huge = patch('front', 0)
+    huge.value.event.batch.patches[0]!.text = '\u20ac'.repeat(90 * 1024)
+    await outbox.push(huge)
+    expect(conn.sent[0]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'front', seq: 1 },
+    })
+    const next = patch('front', 42)
+    next.value.event.batch.seq = 2
+    await outbox.push(next)
+    expect(conn.sent[1]?.message).toEqual(next)
+  })
+
+  it('coalesces queued resyncs by session without losing a higher sequence', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.showSessions(new Set(['a', 'b']))
+    for (const [id, seq] of [
+      ['a', 1],
+      ['b', 1],
+      ['a', 3],
+      ['a', 2],
+    ] as const) {
+      const next = patch(id, 300 * 1024)
+      next.value.event.batch.seq = seq
+      await outbox.push(next)
+    }
+    outbox.attach(conn.connection)
+    expect(conn.sent.map((item) => item.message)).toEqual([
+      { kind: 'json', value: { type: 'resync', sessionId: 'a', seq: 3 } },
+      { kind: 'json', value: { type: 'resync', sessionId: 'b', seq: 1 } },
+    ])
+  })
+
+  it('keeps patches intact without visibility reports or resync support', async () => {
+    for (const acks of [false, true]) {
+      const conn = fakeConnection()
+      const outbox = new Outbox({ acks, dropped: () => {}, overflowed: () => {} })
+      outbox.attach(conn.connection)
+      if (!acks) outbox.showSessions(new Set())
+      const large = patch('old', 300 * 1024)
+      const sent = outbox.push(large)
+      expect(conn.sent[0]?.message).toEqual(large)
+      conn.sent[0]!.resolve()
+      await sent
+    }
+  })
+
+  it('removes queued large patches on leaving a session but preserves replay', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection)
+    outbox.showSessions(new Set(['a']))
+    const first = patch('a', 96 * 1024)
+    await outbox.push(first)
+    const second = patch('a', 96 * 1024)
+    second.value.event.batch.seq = 2
+    await outbox.push(second)
+    outbox.showSessions(new Set())
+    outbox.detach()
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection)
+    expect(resumed.sent[0]?.message).toEqual(first)
+    outbox.ack(1)
+    expect(resumed.sent).toHaveLength(1)
+    outbox.showSessions(new Set(['a']))
+    expect(resumed.sent[1]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'a', seq: 2 },
+    })
+  })
+
+  it('keeps small hidden deltas in order without merging them into a bulk message', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.showSessions(new Set())
+    const first = patch('a', 40 * 1024)
+    const second = patch('a', 40 * 1024)
+    second.value.event.batch.seq = 2
+    await outbox.push(first)
+    await outbox.push(second)
+    const merged = patch('b', 80 * 1024)
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'session.patches', batch: { ...merged.value.event.batch, from: 1, seq: 2 } },
+      },
+    })
+    outbox.attach(conn.connection)
+    expect(conn.sent.map((item) => item.message)).toEqual([first, second])
+    outbox.showSessions(new Set(['b']))
+    expect(conn.sent[2]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'b', seq: 2 },
+    })
+  })
+
+  it('sends desktop signals immediately with both byte windows full', async () => {
+    const conn = fakeConnection()
+    const small = patch('small', 1)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: Buffer.byteLength(JSON.stringify(small.value)),
+        smallMessageBytes: 512,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    await outbox.push(patch('large', 2048))
+    await outbox.push(small)
+    await outbox.push(patch('waiting', 1))
+    expect(conn.sent).toHaveLength(2)
+
+    const signals = [
+      { type: 'p2p.answer', id: 'a', sdp: 'answer' },
+      { type: 'p2p.candidate', id: 'a', candidate: 'candidate', mid: '0' },
+      { type: 'p2p.close', id: 'a', reason: 'timeout' },
+      { type: 'rd.prepared' },
+      { type: 'computer.live.status' },
+    ]
+    // No ACK or timer tick should be needed to dispatch the signals.
+    for (const value of signals) await outbox.push({ kind: 'json', value })
+    expect(conn.sent.slice(2).map((item) => item.message)).toEqual(
+      signals.map((value) => ({ kind: 'json', value })),
+    )
+  })
+
+  it('keeps smaller candidates and close behind a blocked answer', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlightBytes: 1024, controlPriorityReserveBytes: 128 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    await outbox.push(patch('large', 2048))
+    const signals = [
+      { type: 'p2p.answer', id: 'a', sdp: 'x'.repeat(256) },
+      { type: 'p2p.candidate', id: 'a', candidate: 'candidate', mid: '0' },
+      { type: 'p2p.close', id: 'a' },
+    ]
+    for (const value of signals) await outbox.push({ kind: 'json', value })
+    expect(conn.sent).toHaveLength(1)
+    outbox.ack(1)
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual(
+      signals.map((value) => ({ kind: 'json', value })),
+    )
+  })
+
+  it('returns signaling credit on ack so queued candidates can go', async () => {
+    const conn = fakeConnection()
+    const answer = { type: 'p2p.answer', id: 'a', sdp: 'x'.repeat(200) }
+    const candidate = { type: 'p2p.candidate', id: 'a', candidate: 'candidate', mid: '0' }
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: 2048,
+        smallMessageBytes: 2048,
+        controlPriorityReserveBytes: Buffer.byteLength(JSON.stringify(answer)),
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Keep a second unacked message occupying inFlightBytes so ack(1) frees only signaling credit.
+    await outbox.push({ kind: 'json', value: answer })
+    await outbox.push(patch('fill', 1024))
+    await outbox.push({ kind: 'json', value: candidate })
+    expect(conn.sent).toHaveLength(2)
+
+    outbox.ack(1)
+    expect(conn.sent).toHaveLength(3)
+    expect(conn.sent[2]!.message).toEqual({ kind: 'json', value: candidate })
+  })
+
+  it('holds later signaling for an ack once signaling credit is full', async () => {
+    const conn = fakeConnection()
+    const answer = { type: 'p2p.answer', id: 'a', sdp: 'x'.repeat(120) }
+    const firstCandidate = { type: 'p2p.candidate', id: 'a', candidate: 'cand-1', mid: '0' }
+    const secondCandidate = { type: 'p2p.candidate', id: 'a', candidate: 'cand-2', mid: '0' }
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlightBytes: 1024,
+        controlPriorityReserveBytes:
+          Buffer.byteLength(JSON.stringify(answer)) +
+          Buffer.byteLength(JSON.stringify(firstCandidate)),
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    await outbox.push(patch('large', 2048))
+    await outbox.push({ kind: 'json', value: answer })
+    await outbox.push({ kind: 'json', value: firstCandidate })
+    await outbox.push({ kind: 'json', value: secondCandidate })
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: answer },
+      { kind: 'json', value: firstCandidate },
+    ])
+
+    outbox.ack(1)
+    expect(conn.sent).toHaveLength(4)
+    expect(conn.sent[3]!.message).toEqual({ kind: 'json', value: secondCandidate })
+  })
+
   it('按 inFlightBytes 限流，允许高优小消息越过排队大快照且严守同会话补丁不越过自身回答', async () => {
     const conn = fakeConnection(0)
     const outbox = new Outbox({

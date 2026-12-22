@@ -78,6 +78,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -108,6 +109,7 @@ import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.ConcentricLimitRings
@@ -119,6 +121,8 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
+import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
@@ -478,6 +482,7 @@ fun ModelPickerSheet(
                 else -> null
             }
     }
+    val langVersion = LocalLanguageVersion.current
     val groupedSections = remember(
         useGroupedMenu,
         officialDisabled,
@@ -496,6 +501,7 @@ fun ModelPickerSheet(
         isOnline,
         running,
         modelOption?.idleOnly,
+        langVersion,
     ) {
         if (!useGroupedMenu) {
             emptyList()
@@ -1836,9 +1842,9 @@ fun ModelPickerSheet(
                                         item.signIn == "required" && !itemHasBoundProviders && !itemOfficialDisabled ->
                                             YuyuStrings.t("Sign in") to false
                                         tightest != null && (tightest.reached || tightest.percent >= 100) ->
-                                            YuyuStrings.tf("%@ used up", tightest.limit.label) to true
+                                            YuyuStrings.tf("%@ used up", localizedPlanLimitLabel(tightest.limit)) to true
                                         tightest != null && tightest.percent >= 90 ->
-                                            "${tightest.limit.label} ${tightest.percent}%" to false
+                                            "${localizedPlanLimitLabel(tightest.limit)} ${tightest.percent}%" to false
                                         else -> null
                                     }
                                     val agentInteraction = remember { MutableInteractionSource() }
@@ -2569,6 +2575,7 @@ fun SessionInfoSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
     val sessionState by sessionModel.state.collectAsState()
     val hostState by host.state.collectAsState()
     val planDisplayMode = host.app?.state?.collectAsState()?.value?.planLimitDisplayMode ?: PlanLimitDisplayMode.USED
@@ -2969,36 +2976,62 @@ fun SessionInfoSheet(
                     }
                 }
 
-                // 4. This session 会话 Token 汇总与元信息
-                if (usage?.tokens != null) {
-                    val t = usage.tokens!!
-                    val totalIn = t.input + (t.cacheRead ?: 0L) + (t.cacheWrite ?: 0L)
-                    val costLabel = usage.billedCost(subscribed = agent?.account?.planTier != null)?.formatted()
-                        ?: overview?.costUsd?.let { String.format(Locale.US, "$%.3f", it) }
-                        ?: ""
+                // 4. This session: token summary and session metadata
+                val kettuSessionId = SessionIdCopyActions.sessionIdToCopy(
+                    sessionId = sessionModel.ref.sessionId,
+                    view = view,
+                    summary = summary,
+                )
+                val projectPath = formatSessionInfoProjectPath(
+                    view?.projectPath?.takeIf { it.isNotBlank() }
+                        ?: summary?.projectPath
+                        ?: "",
+                )
+                val tokens = usage?.tokens
+                if (tokens != null || kettuSessionId != null || projectPath.isNotEmpty()) {
+                    val costLabel = if (tokens != null) {
+                        usage.billedCost(subscribed = agent?.account?.planTier != null)?.formatted()
+                            ?: overview?.costUsd?.let { String.format(Locale.US, "$%.3f", it) }
+                            ?: ""
+                    } else {
+                        ""
+                    }
                     InfoSectionBlock(
                         title = YuyuStrings.t("This session"),
                         detail = costLabel,
                         leading = { YuyuIconView(icon = YuyuIcon.Info, size = 15.dp, tint = colors.ink2) },
                     ) {
-                        val parts = buildList {
-                            add(YuyuStrings.tf("%@ in", formatCompactTokenCount(totalIn)))
-                            if ((t.cacheRead ?: 0L) > 0L) {
-                                add(YuyuStrings.tf("%@ cached", formatCompactTokenCount(t.cacheRead!!)))
+                        if (tokens != null) {
+                            val totalIn = tokens.input + (tokens.cacheRead ?: 0L) + (tokens.cacheWrite ?: 0L)
+                            val parts = buildList {
+                                add(YuyuStrings.tf("%@ in", formatCompactTokenCount(totalIn)))
+                                if ((tokens.cacheRead ?: 0L) > 0L) {
+                                    add(YuyuStrings.tf("%@ cached", formatCompactTokenCount(tokens.cacheRead!!)))
+                                }
+                                add(YuyuStrings.tf("%@ out", formatCompactTokenCount(tokens.output)))
                             }
-                            add(YuyuStrings.tf("%@ out", formatCompactTokenCount(t.output)))
+                            Text(parts.joinToString(" · "), style = YuyuType.facts, color = colors.ink2)
                         }
-                        Text(parts.joinToString(" · "), style = YuyuType.facts, color = colors.ink2)
-                        if (view != null) {
-                            InfoKeyValRow(YuyuStrings.t("Session ID"), view.id.take(12))
-                            val projectPath = formatSessionInfoProjectPath(view.projectPath)
-                            if (projectPath.isNotEmpty()) {
-                                InfoKeyValRow(
-                                    label = YuyuStrings.t("Project"),
-                                    value = projectPath,
-                                    stacked = true,
-                                )
-                            }
+                        if (kettuSessionId != null) {
+                            InfoKeyValRow(
+                                label = YuyuStrings.t("Session ID"),
+                                value = kettuSessionId,
+                                onCopy = {
+                                    copySessionIdToClipboard(
+                                        context = context,
+                                        app = host.app,
+                                        sessionId = kettuSessionId,
+                                    )
+                                },
+                                copyActionLabel = YuyuStrings.t("Copy session ID"),
+                            )
+                        }
+                        if (projectPath.isNotEmpty()) {
+                            InfoKeyValRow(
+                                label = YuyuStrings.t("Project"),
+                                value = projectPath,
+                                stacked = true,
+                            )
                         }
                     }
                 }
@@ -3508,24 +3541,66 @@ private fun InfoKeyValRow(
     label: String,
     value: String,
     stacked: Boolean = false,
+    onCopy: (() -> Unit)? = null,
+    copyActionLabel: String? = null,
 ) {
     val colors = Palette.colors
     val displayValue = remember(value) { formatWrappablePathForDisplay(value) }
     val measurePolicy = remember(stacked) { infoKeyValMeasurePolicy(forceStacked = stacked) }
+    var copied by remember(value) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
+        }
+    }
+
+    val rowModifier = if (onCopy != null) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = copyActionLabel) {
+                onCopy()
+                copied = true
+            }
+            .padding(vertical = 2.dp)
+    } else {
+        Modifier.fillMaxWidth()
+    }
 
     Layout(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = rowModifier,
         content = {
             Text(
                 text = label,
                 style = YuyuType.facts,
                 color = colors.ink3,
             )
-            Text(
-                text = displayValue,
-                style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                color = colors.ink,
-            )
+            if (onCopy != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = displayValue,
+                        style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    YuyuIconView(
+                        icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+                        size = 14.dp,
+                        tint = if (copied) colors.control else colors.ink3,
+                    )
+                }
+            } else {
+                Text(
+                    text = displayValue,
+                    style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                    color = colors.ink,
+                )
+            }
         },
         measurePolicy = measurePolicy,
     )
@@ -3684,6 +3759,51 @@ internal sealed interface SessionPlanLimitsPresentation {
  * Formats a concise localized period label for a window inside a titled model group section in
  * [SessionInfoSheet] (e.g. "7-day" or "5-hour").
  */
+/**
+ * Localizes host-reported plan limit window labels such as "5-hour", "Weekly", "Session",
+ * "Extra usage", or scoped forms like "Weekly · Sonnet", while preserving unknown labels.
+ */
+internal fun localizedPlanLimitLabel(rawLabel: String, window: String = ""): String {
+    val trimmed = rawLabel.trim()
+    if (trimmed.isEmpty()) return localizedPlanLimitSegment(window.trim())
+    val sep = " · "
+    if (sep in trimmed) {
+        val head = trimmed.substringBefore(sep).trim()
+        val tail = trimmed.substringAfter(sep).trim()
+        return "${localizedPlanLimitSegment(head)}$sep${localizedPlanLimitSegment(tail)}"
+    }
+    return localizedPlanLimitSegment(trimmed)
+}
+
+internal fun localizedPlanLimitLabel(limit: PlanLimit): String =
+    localizedPlanLimitLabel(limit.label, limit.window)
+
+private fun localizedPlanLimitSegment(raw: String): String {
+    if (raw.isEmpty()) return raw
+    return when (raw.lowercase(Locale.US)) {
+        "5-hour", "five_hour", "rolling" -> YuyuStrings.t("5-hour")
+        "7-day", "seven_day" -> YuyuStrings.t("7-day")
+        "weekly" -> YuyuStrings.t("Weekly")
+        "daily", "1_day" -> YuyuStrings.t("Daily")
+        "monthly" -> YuyuStrings.t("Monthly")
+        "annual" -> YuyuStrings.t("Annual")
+        "session" -> YuyuStrings.t("Session")
+        "extra usage", "overage" -> {
+            val translated = YuyuStrings.t("Extra usage")
+            if (YuyuStrings.isChinese() && translated == "Extra usage") "额外用量" else translated
+        }
+        "5-hour limit" -> YuyuStrings.t("5-hour limit")
+        "weekly limit" -> YuyuStrings.t("Weekly limit")
+        "monthly limit" -> YuyuStrings.t("Monthly limit")
+        "5h" -> YuyuStrings.t("5h")
+        "7d" -> YuyuStrings.t("7d")
+        "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
+        "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
+        "all models" -> YuyuStrings.t("All models")
+        else -> raw
+    }
+}
+
 internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
     limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
         YuyuStrings.t("5-hour")
@@ -3695,7 +3815,7 @@ internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
         YuyuStrings.t("Monthly")
     limit.window == "annual" ->
         YuyuStrings.t("Annual")
-    else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
+    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
 }
 
 /**
@@ -3718,7 +3838,7 @@ internal fun buildSessionPlanLimitsPresentation(
             rows = windows.map { window ->
                 SessionPlanLimitRow(
                     window = window,
-                    label = window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) },
+                    label = localizedPlanLimitLabel(window.limit).ifBlank { sessionPlanWindowPeriodLabel(window.limit) },
                 )
             },
         )
@@ -3735,7 +3855,7 @@ internal fun buildSessionPlanLimitsPresentation(
             val label = if (title != null) {
                 sessionPlanWindowPeriodLabel(window.limit)
             } else {
-                window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) }
+                localizedPlanLimitLabel(window.limit).ifBlank { sessionPlanWindowPeriodLabel(window.limit) }
             }
             SessionPlanLimitRow(window = window, label = label)
         }

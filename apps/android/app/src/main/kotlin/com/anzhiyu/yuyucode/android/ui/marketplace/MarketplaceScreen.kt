@@ -44,6 +44,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -88,7 +90,6 @@ import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import com.anzhiyu.yuyucode.kit.client.builtinSkills
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
-import com.anzhiyu.yuyucode.kit.client.cancelConnect
 import com.anzhiyu.yuyucode.kit.client.checkPluginUpdates
 import com.anzhiyu.yuyucode.kit.client.checkSkillUpdates
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
@@ -159,6 +160,7 @@ private data class DeviceAuthSession(
     val serverId: String,
     val title: String,
     val device: ConnectStart.Device,
+    val pendingLogin: PendingMcpLoginHandle,
 )
 
 /** MCP import/paste modal payload. */
@@ -231,6 +233,13 @@ fun MarketplaceScreen(
     val revision = hostUi.marketPublishedRevision
     val keptState by marketStore.state.collectAsState()
     val marketState = remember(keptState, routes) { keptState.keptFor(routes) }
+    val latestActiveHostId = rememberUpdatedState(activeHost.id)
+
+    DisposableEffect(activeHost.id) {
+        onDispose {
+            marketStore.cancelCommunityPagination()
+        }
+    }
 
     val selectedTab = marketState.selectedTab
     val searchQuery = marketState.searchQuery
@@ -362,6 +371,7 @@ fun MarketplaceScreen(
     }
 
     suspend fun reloadCore(refreshRemote: Boolean = false) {
+        marketStore.cancelCommunityPagination()
         marketStore.updateFor(routes) { cur ->
             cur.copy(
                 loading = if (refreshRemote) false else !cur.hasLoadedOnce,
@@ -436,6 +446,8 @@ fun MarketplaceScreen(
                     communityItems = comm?.items?.takeIf { asked } ?: cur.communityItems,
                     communityYours = comm?.yours?.takeIf { asked } ?: cur.communityYours,
                     communityNext = if (comm != null && asked) comm.next else cur.communityNext,
+                    loadingMoreCommunity = false,
+                    communityQueryEpoch = cur.communityQueryEpoch + 1L,
                     hasLoadedOnce = true,
                     loading = false,
                     refreshing = false,
@@ -447,6 +459,7 @@ fun MarketplaceScreen(
                     lastFetchedSearchQuery = trimmedQuery.ifEmpty { null },
                 )
             }
+            marketStore.cancelInFlightCommunityLoadMore()
             routes.seedFromCatalog(
                 hostId = activeHost.id,
                 catalog = nextCatalog,
@@ -506,8 +519,15 @@ fun MarketplaceScreen(
         val expectedQuery = marketStore.desiredCommunityQuery(q, discoverFilter)
         delay(220L)
         if (!marketStore.shouldFetchDiscoverQuery(searchQuery, discoverFilter)) return@LaunchedEffect
+        marketStore.cancelCommunityPagination()
         val nextSearchResults = if (q.isNotEmpty()) {
-            runCatching { activeHost.client.marketSearch(q).items }.getOrNull()
+            try {
+                activeHost.client.marketSearch(q).items
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         } else {
             null
         }
@@ -517,23 +537,26 @@ fun MarketplaceScreen(
                 lastFetchedSearchQuery = q.ifEmpty { null },
             )
         }
-        runCatching {
+        val res = try {
             activeHost.client.marketCommunity(
                 query = q.ifBlank { null },
                 // Keep all kinds fetched during search so per-kind chip counts are accurate.
                 kind = expectedQuery.kind,
             )
-        }.onSuccess { res ->
-            marketStore.updateFor(routes) { cur ->
-                if (!cur.asksFor(q, discoverFilter)) cur else cur.copy(
-                    community = res,
-                    communityItems = res.items,
-                    communityYours = res.yours,
-                    communityNext = res.next,
-                    lastFetchedCommunityQuery = expectedQuery,
-                    lastFetchedSearchQuery = q.ifEmpty { null },
-                )
-            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (
+            res != null &&
+            marketStore.applyCommunityPrimaryPage(
+                query = expectedQuery,
+                searchQuery = q.ifEmpty { null },
+                page = res,
+                routes = routes,
+            )
+        ) {
             val latest = marketStore.state.value
             routes.seedFromCatalog(
                 hostId = activeHost.id,
@@ -556,6 +579,7 @@ fun MarketplaceScreen(
                 if (active != null && active.serverId == change.serverId) {
                     when (val conn = change.connection) {
                         is MarketConnection.Connected -> {
+                            active.pendingLogin.markCompleted()
                             modals.deviceAuth = null
                             app.showToast(YuyuStrings.tf("%@ connected", active.title))
                         }
@@ -592,6 +616,7 @@ fun MarketplaceScreen(
             val refreshed = runCatching { activeHost.client.marketConnections() }.getOrNull() ?: continue
             marketStore.update { it.copy(connections = refreshed) }
             if (refreshed[active.serverId] is MarketConnection.Connected) {
+                active.pendingLogin.markCompleted()
                 modals.deviceAuth = null
                 app.showToast(YuyuStrings.tf("%@ connected", active.title))
                 break
@@ -619,7 +644,15 @@ fun MarketplaceScreen(
             runCatching { activeHost.client.marketConnect(serverId, openOnHost = true) }
                 .onSuccess { start ->
                     when (start) {
-                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(serverId = serverId, title = title, device = start)
+                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(
+                            serverId = serverId,
+                            title = title,
+                            device = start,
+                            pendingLogin = PendingMcpLoginHandle(
+                                loginId = start.loginId,
+                                dispatchCancel = activeHost::cancelMarketConnect,
+                            ),
+                        )
                         is ConnectStart.Browser -> {
                             modals.installFlowStage = McpInstallFlowStage.WaitingBrowser(
                                 serverId = serverId,
@@ -982,6 +1015,7 @@ fun MarketplaceScreen(
                             avatarUrl = phoneProfile?.avatarUrl,
                             showDot = yourPageAttentionCount > 0,
                             onClick = { navigateFromMarketplace(AppRoute.MarketYou(activeHost.id)) },
+                            accountId = phoneProfile?.id,
                         )
                     }
                 },
@@ -1115,36 +1149,24 @@ fun MarketplaceScreen(
                                 },
                                 onAddManually = { modals.addSheetMode = "mcp" },
                                 onLoadMoreCommunity = {
-                                    val cursor = communityNext ?: return@discoverSectionItems
-                                    val query = searchQuery.trim()
-                                    val filter = discoverFilter
-                                    marketStore.update { it.copy(loadingMoreCommunity = true) }
-                                    scope.launch {
-                                        runCatching {
-                                            activeHost.client.marketCommunity(
-                                                query = query.ifBlank { null },
-                                                kind = if (query.isEmpty()) discoverKindQueryParam(filter) else null,
+                                    val requestHost = activeHost
+                                    val requestRoutes = routes
+                                    marketStore.loadMoreCommunity(
+                                        scope = scope,
+                                        hostId = requestHost.id,
+                                        activeHostId = { latestActiveHostId.value },
+                                        fetchPage = { query, kind, cursor ->
+                                            requestHost.client.marketCommunity(
+                                                query = query,
+                                                kind = kind,
                                                 cursor = cursor,
                                             )
-                                        }.onSuccess { more ->
-                                            marketStore.updateFor(routes) { cur ->
-                                                if (!cur.asksFor(query, filter)) cur else cur.copy(
-                                                    communityItems = (cur.communityItems + more.items).distinctBy { it.id },
-                                                    communityYours = if (more.yours.isNotEmpty()) {
-                                                        (cur.communityYours + more.yours).distinctBy { it.id }
-                                                    } else {
-                                                        cur.communityYours
-                                                    },
-                                                    communityNext = more.next,
-                                                )
-                                            }
-                                            more.yours.forEach { routes.putCommunity(activeHost.id, it) }
-                                            more.items.forEach { routes.putCommunity(activeHost.id, it) }
-                                        }.onFailure { err ->
-                                            marketStore.update { it.copy(error = err.message) }
-                                        }
-                                        marketStore.update { it.copy(loadingMoreCommunity = false) }
-                                    }
+                                        },
+                                        onPageApplied = { more ->
+                                            more.yours.forEach { requestRoutes.putCommunity(requestHost.id, it) }
+                                            more.items.forEach { requestRoutes.putCommunity(requestHost.id, it) }
+                                        },
+                                    )
                                 },
                                 onRetryCatalog = { scope.launch { reloadCore(refreshRemote = true) } },
                             )
@@ -1391,10 +1413,12 @@ fun MarketplaceScreen(
         hostName = hostUi.name,
         agentNames = agentNames,
         settings = settings,
-        connections = connections,
         externalCandidates = externalCandidates,
         modals = modals,
         onSwitchHost = { nextHost ->
+            if (nextHost.id != activeHost.id) {
+                marketStore.cancelCommunityPagination()
+            }
             marketStore.saveScrollPosition(
                 tab = selectedTab,
                 index = listState.firstVisibleItemIndex,
@@ -1554,7 +1578,6 @@ private fun MarketplaceModalHost(
     hostName: String,
     agentNames: Map<String, String>,
     settings: MarketSettings,
-    connections: Map<String, MarketConnection>,
     externalCandidates: List<ExternalImportCandidate>,
     modals: MarketplaceModalState,
     onSwitchHost: (HostModel) -> Unit,
@@ -1706,15 +1729,16 @@ private fun MarketplaceModalHost(
     }
 
     modals.deviceAuth?.let { auth ->
-        DisposableEffect(auth.device.loginId) {
+        DisposableEffect(auth.pendingLogin) {
             onDispose {
-                if (connections[auth.serverId] !is MarketConnection.Connected) {
-                    scope.launch { runCatching { activeHost.client.cancelConnect(auth.device.loginId) } }
-                }
+                auth.pendingLogin.cancelIfPending()
             }
         }
         ModalBottomSheet(
-            onDismissRequest = { modals.deviceAuth = null },
+            onDismissRequest = {
+                auth.pendingLogin.cancelIfPending()
+                modals.deviceAuth = null
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card,
         ) {

@@ -48,10 +48,14 @@ const MAX_ID = 64
 const MAX_MID = 64
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
-/** Structured failure reason surfaced when a P2P punch fails or is rejected. */
+/**
+ * Structured failure reason surfaced when a P2P punch fails or is rejected. `no_stun` is the
+ * device's own finding that it had no STUN servers, so only devices on one network can meet.
+ */
 export type P2pFailureReason =
   | 'symmetric_nat'
   | 'udp_blocked'
+  | 'no_stun'
   | 'timeout'
   | 'ice_failed'
   | 'rate_limited'
@@ -61,6 +65,7 @@ export type P2pFailureReason =
 const P2P_FAILURE_REASONS: ReadonlySet<string> = new Set<P2pFailureReason>([
   'symmetric_nat',
   'udp_blocked',
+  'no_stun',
   'timeout',
   'ice_failed',
   'rate_limited',
@@ -379,7 +384,8 @@ function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
  * - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
  *   indicate Endpoint-Dependent Mapping (`'symmetric_nat'`).
  * - Zero `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
- *   (`'udp_blocked'`).
+ *   (`'udp_blocked'`); with none configured, no device off this network can be reached
+ *   (`'no_stun'`), which is no timeout or ICE failure of the network's making.
  * - Otherwise returns the caller's transport fallback (`'timeout'` or `'ice_failed'`).
  */
 export function diagnoseNatFromCandidates(
@@ -394,7 +400,7 @@ export function diagnoseNatFromCandidates(
   }
 
   if (srflx.length === 0) {
-    return hadStunServers ? 'udp_blocked' : fallback
+    return hadStunServers ? 'udp_blocked' : 'no_stun'
   }
 
   const mappedByBase = new Map<string, Set<string>>()
@@ -695,7 +701,7 @@ export class PeerOffer {
         }
         break
       case 'p2p.close':
-        this.fail(message.reason ?? 'closed', false)
+        this.fail(this.peerReason(message.reason ?? 'closed'), false)
         break
       case 'p2p.offer':
         // Initiators never accept an offer on an outbound offer id.
@@ -808,6 +814,16 @@ export class PeerOffer {
     } catch {
       this.fail('ice_failed', true)
     }
+  }
+
+  /**
+   * The host's reason for ending an attempt as this device tells it. Without STUN servers here, a
+   * timeout or ICE failure there most likely means the devices are on different networks, which
+   * P2P cannot cross without them.
+   */
+  private peerReason(reason: P2pFailureReason): P2pFailureReason {
+    if (this.hadStunServers) return reason
+    return reason === 'timeout' || reason === 'ice_failed' ? 'no_stun' : reason
   }
 
   private fail(reason: P2pFailureReason, notifyPeer: boolean): void {

@@ -6,8 +6,9 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // the agent host only: a client learns which inputs are set, never what they hold, and nothing of
 // a sign-in.
 
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { stamped } from '@shared/file-stamp'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -22,13 +23,20 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
-import { isAwaited, removeEmptiedFile } from './sync/synced-files'
+import {
+  acceptPluginClears,
+  isAwaited,
+  removeEmptiedFile,
+  reservePluginClearRevision,
+} from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
 /** The values of each server's inputs, by server id and input name, for the agent host alone. */
 export type MarketKeyValues = Record<string, Record<string, string>>
+
+export type PluginVersionCheck = (pluginId: string) => boolean
 
 /** The whole store as `host:market-keys` carries it: input values, and OAuth sign-ins by server id. */
 export interface MarketKeysPush {
@@ -117,6 +125,82 @@ function valueProblem(value: string, header: boolean): ValueProblem | null {
   if (value.includes('\0')) return 'nul'
   if (header && /[\r\n]/.test(value)) return 'lineBreak'
   return null
+}
+
+function profileField(name: string, value: string) {
+  const match = /^(:v2:[0-9a-f]{64}:)([0-9]{16})-[0-9a-f-]{36}$/.exec(name)
+  if (!match || typeof value !== 'string' || !value.trim() || valueProblem(value, true)) return
+  const version = Number(match[2])
+  if (!Number.isSafeInteger(version) || version <= 0 || version >= Number.MAX_SAFE_INTEGER) return
+  return { prefix: match[1]!, name, version, value }
+}
+
+function profileFields(values: Record<string, string>) {
+  const fields = new Map<string, NonNullable<ReturnType<typeof profileField>>>()
+  for (const [name, value] of Object.entries(values)) {
+    if (!name.startsWith(':v2:')) continue
+    const field = profileField(name, value)
+    if (!field || fields.has(field.prefix)) throw new Error(t('marketKeys.pluginConflict'))
+    fields.set(field.prefix, field)
+  }
+  return fields
+}
+
+// The choice selects legacy keys and overlapping fields. Independent fields
+// travel with the snapshot, but only local profile receipts grant read access.
+export function resolveProfileFields(
+  local: Record<string, string>,
+  remote: Record<string, string>,
+  choice: 'local' | 'remote',
+) {
+  const chosen = { ...(choice === 'local' ? local : remote) }
+  const selected = profileFields(chosen)
+  for (const peer of profileFields(choice === 'local' ? remote : local).values()) {
+    const current = selected.get(peer.prefix)
+    if (!current) {
+      chosen[peer.name] = peer.value
+      continue
+    }
+    // Reissue only an explicit local edit. The vault checks remote versions
+    // against the live snapshot in its write queue.
+    if (
+      choice === 'remote' ||
+      current.version > peer.version ||
+      (current.name === peer.name && current.value === peer.value)
+    )
+      continue
+    const version = Math.max(Date.now(), peer.version + 1)
+    if (version >= Number.MAX_SAFE_INTEGER) throw new Error(t('marketKeys.pluginConflict'))
+    delete chosen[current.name]
+    chosen[current.prefix + String(version).padStart(16, '0') + '-' + randomUUID()] = current.value
+  }
+  return chosen
+}
+
+// Persist each accepted version in the encrypted vault as soon as it arrives.
+// A script may not read the field before the next snapshot or restart.
+function mergeProfileSecrets(
+  previous: Map<string, string> | undefined,
+  incoming: Record<string, string>,
+): Record<string, string> {
+  const fields = new Map<string, { name: string; version: number; value: string }>()
+  const ordinary: [string, string][] = []
+  const accept = (name: string, value: string) => {
+    const field = profileField(name, value)
+    if (!field) return
+    const current = fields.get(field.prefix)
+    if (!current || field.version > current.version) fields.set(field.prefix, field)
+  }
+  for (const [name, value] of previous ?? []) if (name.startsWith(':v2:')) accept(name, value)
+  for (const [name, value] of Object.entries(incoming)) {
+    if (name.startsWith(':v2:')) accept(name, value)
+    else ordinary.push([name, value])
+  }
+  if (fields.size + ordinary.length > MAX_INPUTS && fields.size)
+    return Object.fromEntries(previous ?? [])
+  const merged = Object.fromEntries(ordinary)
+  for (const { name, value } of fields.values()) merged[name] = value
+  return merged
 }
 
 /** A value's problem as the error says it, for the input it was meant for. */
@@ -467,6 +551,12 @@ function changedInputs(
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
   private readonly pendingProviderRemovals = new Set<string>()
+  private readonly previewVersions = new Map<string, string>()
+  private writingPlugin: string | undefined
+  private readonly pendingPluginRemovals = new Set<string>()
+  // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
+  private clearedPlugins = new Set<string>()
+  private clearRevision?: string
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -495,6 +585,12 @@ export class MarketKeys {
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
     let resave = false
+    let storedClears: unknown
+    const parse = (raw: unknown, version: 1 | 2 | 3) => {
+      const parsed = parseContents(raw, version)
+      if (parsed && version === VERSION && isRecord(raw)) storedClears = raw.clearedPlugins
+      return parsed
+    }
     const quarantine = async (reason: string): Promise<void> => {
       log.warn(`${file} is invalid: ${reason}`)
       try {
@@ -522,7 +618,7 @@ export class MarketKeys {
       ) {
         await quarantine('not a keys file')
       } else if (!raw.encrypted) {
-        const parsed = parseContents(stored, version)
+        const parsed = parse(stored, version)
         if (parsed) {
           contents = parsed
           storedPlainText = true
@@ -535,7 +631,7 @@ export class MarketKeys {
           log.warn('System keyring unavailable. Keeping market-keys.json read-only.')
           readOnly = 'undecryptable'
         } else {
-          const parsed = opened.kind === 'ok' ? parseContents(opened.value, version) : null
+          const parsed = opened.kind === 'ok' ? parse(opened.value, version) : null
           if (opened.kind === 'ok' && parsed) {
             contents = parsed
             resave = opened.shouldReEncrypt || version !== VERSION
@@ -550,6 +646,25 @@ export class MarketKeys {
       storedPlainText,
       await isAwaited(dirname(file), 'settings.json'),
     )
+    const clears =
+      isRecord(storedClears) &&
+      storedClears.source === 'user' &&
+      typeof storedClears.revision === 'string' &&
+      Array.isArray(storedClears.plugins) &&
+      storedClears.plugins.length <= MAX_SECRET_PLUGINS
+        ? { revision: storedClears.revision, plugins: storedClears.plugins }
+        : undefined
+    if (!readOnly) {
+      const accepted = await acceptPluginClears(dirname(file), clears?.revision).catch(() => false)
+      if (accepted && clears) {
+        store.clearRevision = clears.revision
+        for (const id of clears.plugins) {
+          if (typeof id === 'string' && PLUGIN_ID.test(id) && !contents.pluginSecrets.has(id)) {
+            store.clearedPlugins.add(id)
+          }
+        }
+      }
+    }
     if (resave && !readOnly) {
       void store
         .run(() => store.save(store.contents))
@@ -621,7 +736,13 @@ export class MarketKeys {
    * secret of the plugin, as when it is removed. Settles once the file holds the change. Which keys
    * a plugin declares is the agent host's to check, since the store knows no plugins.
    */
-  async setPluginSecret(pluginId: unknown, key: unknown, value: unknown): Promise<void> {
+  async setPluginSecret(
+    pluginId: unknown,
+    key: unknown,
+    value: unknown,
+    current?: () => boolean,
+    source: 'user' | 'cleanup' = 'user',
+  ): Promise<void> {
     if (typeof pluginId !== 'string' || !PLUGIN_ID.test(pluginId)) throw invalid('Not a plugin')
     if (
       key !== null &&
@@ -632,12 +753,22 @@ export class MarketKeys {
     if (value !== null && typeof value !== 'string') throw invalid('A secret is a text')
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+      if (current && !current()) throw invalid('Outdated plugin credential')
       const secrets = new Map(this.contents.pluginSecrets.get(pluginId))
       if (key === null) secrets.clear()
       else if (value === null) secrets.delete(key)
       else {
         const problem = valueProblem(value, false)
         if (problem) throw invalid(valueProblemText(problem, key))
+        // The policy version is part of the name so the entire 8192 bytes belong to the value.
+        const prefix = /^:v2:[a-f0-9]{64}:/.exec(key)?.[0]
+        if (prefix) {
+          for (const name of secrets.keys()) {
+            if (!name.startsWith(prefix)) continue
+            if (name >= key) throw invalid('Outdated plugin credential')
+            secrets.delete(name)
+          }
+        }
         if (!secrets.has(key) && secrets.size >= MAX_INPUTS) {
           throw invalid(`A plugin may keep at most ${MAX_INPUTS} secrets`)
         }
@@ -649,9 +780,25 @@ export class MarketKeys {
           throw invalid('Too many plugins keep secrets')
         }
         pluginSecrets.set(pluginId, secrets)
-      } else pluginSecrets.delete(pluginId)
-      // A clearing is used at once, as a removal is; a secret only once it is written.
-      await this.commit({ ...this.contents, pluginSecrets }, value !== null && key !== null)
+      } else {
+        const removed = pluginSecrets.delete(pluginId)
+        if (removed && source === 'user') this.pendingPluginRemovals.add(pluginId)
+      }
+      // A local cleanup can revoke use of a key, but only a user clear can delete it elsewhere.
+      const clear = !secrets.size && source === 'user' && this.pendingPluginRemovals.has(pluginId)
+      const removing = value === null || key === null
+      if (removing) this.writingPlugin = pluginId
+      try {
+        await this.commit(
+          { ...this.contents, pluginSecrets },
+          !removing,
+          clear ? pluginId : undefined,
+        )
+        this.pendingPluginRemovals.delete(pluginId)
+      } finally {
+        this.writingPlugin = undefined
+        this.previewVersions.delete(pluginId)
+      }
     })
   }
 
@@ -776,9 +923,46 @@ export class MarketKeys {
     })
   }
 
-  /** Everything the agent host is sent: the values, and every OAuth sign-in. */
+  // Each write replaces the affected plugin's map. Capture its identity before
+  // the conflict ID can be looked up, without copying or exposing credentials.
+  capturePluginVersions(): PluginVersionCheck {
+    const versions = this.contents.pluginSecrets
+    return (id) =>
+      !this.readOnly &&
+      this.writingPlugin !== id &&
+      versions.get(id) === this.contents.pluginSecrets.get(id)
+  }
+
+  pluginSecretsForSync(): MarketKeyValues {
+    return toObject(this.contents.pluginSecrets)
+  }
+
+  pluginClearState(id: string) {
+    if (this.writingPlugin === id) return 'writing'
+    if (this.pendingPluginRemovals.has(id)) return 'failed'
+    if (!this.readOnly && this.clearedPlugins.has(id)) return 'cleared'
+    return undefined
+  }
+
+  /** Local only. The service masks the fields and sends just an opaque version with the choice. */
+  pluginConflictPreview(id: string) {
+    const version = this.previewVersions.get(id) ?? randomUUID()
+    this.previewVersions.set(id, version)
+    const values = this.contents.pluginSecrets.get(id)
+    return {
+      version,
+      values: !this.readOnly && values ? Object.fromEntries(values) : undefined,
+      deleted: this.pluginClearState(id) === 'cleared',
+    }
+  }
+
+  /** Readable v2 secrets travel only in replies to an active script's checked request. */
   contentsForHost(): MarketKeysPush {
     const out = contentsObject(this.contents)
+    for (const [id, values] of Object.entries(out.pluginSecrets)) {
+      for (const key of Object.keys(values)) if (key.startsWith(':v2:')) delete values[key]
+      if (Object.keys(values).length === 0) delete out.pluginSecrets[id]
+    }
     if (this.contents.providerKeys.size > 0 && this.storedPlainText) {
       out.providerKeysPlainText = true
     }
@@ -895,15 +1079,22 @@ export class MarketKeys {
   }
 
   /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
-  async applySyncSecrets(patch: {
-    providerKeys?: Record<string, string | null>
-    mcpValues?: Record<string, Record<string, string> | null>
-    mcpOauth?: Record<string, string | null>
-    agentEnv?: Record<string, Record<string, string> | null>
-    pluginSecrets?: Record<string, Record<string, string> | null>
-    botWebhookSecrets?: Record<string, string | null>
-    botChannelSecrets?: Record<string, Record<string, string> | null>
-  }): Promise<void> {
+  async applySyncSecrets(
+    patch: {
+      providerKeys?: Record<string, string | null>
+      mcpValues?: Record<string, Record<string, string> | null>
+      mcpOauth?: Record<string, string | null>
+      agentEnv?: Record<string, Record<string, string> | null>
+      pluginSecrets?: Record<string, Record<string, string> | null>
+      botWebhookSecrets?: Record<string, string | null>
+      botChannelSecrets?: Record<string, Record<string, string> | null>
+    },
+    snapshots?: {
+      expected?: MarketKeyValues
+      isCurrent?: PluginVersionCheck
+      conflicts: Set<string>
+    },
+  ): Promise<void> {
     await this.run(async () => {
       if (this.readOnly) return
       const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
@@ -911,9 +1102,8 @@ export class MarketKeys {
       const agentEnv: Keys = new Map(
         Array.from(this.contents.agentEnv, ([k, v]) => [k, new Map(v)]),
       )
-      const pluginSecrets: Keys = new Map(
-        Array.from(this.contents.pluginSecrets, ([k, v]) => [k, new Map(v)]),
-      )
+      // applyNested replaces whole entries. Keep other plugins' versions stable.
+      const pluginSecrets: Keys = new Map(this.contents.pluginSecrets)
       const botWebhookSecrets = new Map(this.contents.botWebhookSecrets)
       const botChannelSecrets: Keys = new Map(
         Array.from(this.contents.botChannelSecrets, ([k, v]) => [k, new Map(v)]),
@@ -1031,14 +1221,42 @@ export class MarketKeys {
         false,
       )
       applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      const incomingPlugins = Object.fromEntries(
+        Object.entries(patch.pluginSecrets ?? {}).map(([id, values]) => [
+          id,
+          values === null ? null : mergeProfileSecrets(pluginSecrets.get(id), values),
+        ]),
+      )
       applyNested(
         'pluginSecrets',
         pluginSecrets,
-        patch.pluginSecrets,
+        incomingPlugins,
         (id) => PLUGIN_ID.test(id),
         MAX_SECRET_PLUGINS,
         MAX_INPUTS,
       )
+      // Sync acknowledges one snapshot per plugin. Validate the whole candidate
+      // inside the write queue before publishing any of that plugin's fields.
+      if (snapshots) {
+        const { expected, conflicts } = snapshots
+        for (const [id, values] of Object.entries(patch.pluginSecrets ?? {})) {
+          const before = this.contents.pluginSecrets.get(id)
+          const matches =
+            values === null
+              ? !pluginSecrets.has(id)
+              : isDeepStrictEqual(Object.fromEntries(pluginSecrets.get(id) ?? []), values)
+          const snapshot = expected?.[id]
+          if (
+            matches &&
+            (!snapshots.isCurrent || snapshots.isCurrent(id)) &&
+            (!snapshot || isDeepStrictEqual(Object.fromEntries(before ?? []), snapshot))
+          )
+            continue
+          conflicts.add(id)
+          if (before) pluginSecrets.set(id, before)
+          else pluginSecrets.delete(id)
+        }
+      }
       applyFlat(
         'botWebhookSecrets',
         botWebhookSecrets,
@@ -1101,20 +1319,47 @@ export class MarketKeys {
    * Takes `next`. A change the user made is kept only once written; a removal is used at once, so
    * the agent host never keeps the keys of a server that is gone.
    */
-  private async commit(next: Contents, writeFirst: boolean): Promise<void> {
+  private async commit(next: Contents, writeFirst: boolean, clearedPlugin?: string): Promise<void> {
     if (writeFirst) await this.save(next)
+    if (this.contents.pluginSecrets !== next.pluginSecrets) {
+      for (const id of this.previewVersions.keys()) {
+        if (this.contents.pluginSecrets.get(id) !== next.pluginSecrets.get(id)) {
+          this.previewVersions.delete(id)
+        }
+      }
+      for (const id of next.pluginSecrets.keys()) this.pendingPluginRemovals.delete(id)
+    }
     this.contents = next
     this.options.changed(this.contentsForHost())
-    if (!writeFirst && !this.readOnly) await this.save(next)
+    if (!writeFirst && !this.readOnly) await this.save(next, clearedPlugin)
   }
 
-  private async save(contents: Contents): Promise<void> {
+  private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
     const { file, cipher, plainTextAllowed } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
       throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
     }
+    // Keep the clear in the same atomic write as the removal. Any new local or
+    // synced value invalidates it. An unrelated save cannot confirm a failed clear.
+    const cleared = new Set(this.clearedPlugins)
+    for (const id of contents.pluginSecrets.keys()) cleared.delete(id)
+    // A restored copy must never authorize a later deletion. Rotate the external revision
+    // before publishing a proof or writing a replacement key, even without another sync.
+    let revision = this.clearRevision
+    if (clearedPlugin || cleared.size !== this.clearedPlugins.size) {
+      if (clearedPlugin) {
+        if (cleared.size >= MAX_SECRET_PLUGINS) cleared.delete(cleared.values().next().value!)
+        cleared.add(clearedPlugin)
+      }
+      revision = cleared.size ? randomUUID() : undefined
+      if (!(await reservePluginClearRevision(dirname(file), revision))) {
+        cleared.clear()
+        revision = undefined
+      }
+    }
     if (
+      cleared.size === 0 &&
       contents.keys.size === 0 &&
       contents.oauth.size === 0 &&
       contents.agentEnv.size === 0 &&
@@ -1126,10 +1371,17 @@ export class MarketKeys {
       contents.providerQueries.size === 0
     ) {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
+      this.clearedPlugins = cleared
+      this.clearRevision = revision
       this.pendingProviderRemovals.clear()
       return
     }
-    const plain = contentsObject(contents)
+    const plain = {
+      ...contentsObject(contents),
+      ...(cleared.size
+        ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
+        : {}),
+    }
     const stored: KeysFile = {
       version: VERSION,
       encrypted,
@@ -1138,6 +1390,8 @@ export class MarketKeys {
         : plain,
     }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
+    this.clearedPlugins = cleared
+    this.clearRevision = revision
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted

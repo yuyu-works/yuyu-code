@@ -191,6 +191,28 @@ describe('MarketApi requests', () => {
     }
   })
 
+  it('treats incomplete review metadata as absent for the legacy marketplace', async () => {
+    for (const pluginReview of [null, { status: 'approved' }]) {
+      const { fetch } = fake(() => json(200, { files: [], pluginReview }))
+      expect(await api(fetch).version('abcdefgh23', '1.0.0')).toEqual({ files: [] })
+    }
+  })
+
+  it('carries the detached review with a plugin version, never a key from the response', async () => {
+    const pluginReview = {
+      indexVersion: 42,
+      current: '1.0.0',
+      status: 'approved',
+      signature: 'sig',
+      packageSha256: 'pkg',
+      manifestSha256: 'manifest',
+    }
+    const { fetch } = fake(() =>
+      json(200, { files: [], pluginReview: { ...pluginReview, publicKey: 'untrusted' } }),
+    )
+    expect(await api(fetch).version('abcdefgh23', '1.0.0')).toEqual({ files: [], pluginReview })
+  })
+
   it('sends the token with every request, a file download included', async () => {
     const { fetch, sent } = fake(({ url }) =>
       url.includes('/files/') ? new Response('old') : json(200, { files: [] }),
@@ -542,6 +564,30 @@ describe('MarketApi icons', () => {
 
 describe('runMarketCall', () => {
   class SignedOut extends Error {}
+
+  it('uses the requesting device language for signed-in and anonymous calls', async () => {
+    expect(marketCallOf({ kind: 'mine', locale: 'invalid' })).toBeNull()
+    const { fetch, sent } = fake(() => json(404, { error: 'not_found' }))
+    await Promise.all(
+      (['zh-CN', 'en'] as const).map((locale) =>
+        runMarketCall(
+          { kind: 'listing', id: 'abcdefgh23', locale },
+          {
+            base: BASE,
+            fetch,
+            withToken: async (run) => {
+              if (locale === 'zh-CN') throw new SignedOut()
+              return run('test')
+            },
+            signedOut: (error) => error instanceof SignedOut,
+          },
+        ),
+      ),
+    )
+    expect(sent.map(({ init }) => new Headers(init.headers).get('accept-language')).sort()).toEqual(
+      ['en', 'zh-CN'],
+    )
+  })
 
   it('refreshes a refused token once through withToken, then answers', async () => {
     const tokens: string[] = []

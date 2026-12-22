@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
@@ -327,7 +328,7 @@ fun BotMemoryView(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            items(proposals, key = { "prop_${it.id}" }) { prop ->
+            items(LazyListKeyUtils.deduplicateByKey(proposals) { it.id }, key = { "prop_${it.id}" }) { prop ->
                 BotMemoryProposalCard(
                     proposal = prop,
                     busy = answeringProposalId == prop.id,
@@ -499,7 +500,7 @@ fun BotMemoryView(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
-                items(filteredEntries, key = { "mem_${it.id}" }) { entry ->
+                items(LazyListKeyUtils.deduplicateByKey(filteredEntries) { it.id }, key = { "mem_${it.id}" }) { entry ->
                     var menuOpen by remember(entry.id) { mutableStateOf(false) }
                     val cardShape = RoundedCornerShape(14.dp)
                     val entryCanEdit = isOnline && botStatus.canUpdate && !entry.isReadOnly
