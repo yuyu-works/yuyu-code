@@ -2,8 +2,69 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { AccountError, AccountVault, decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from '@yuyu/kit';
+import { AccountError, AccountVault, decodeBase64Url, encodeBase64Url, SessionSecret, SessionVault, utf8Decode, utf8Encode } from '@yuyu/kit';
 
+function safeScope(scopeKey: string): string {
+  return scopeKey.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/**
+ * The secrets of the sign-in to one company server that renews it. Asset Store keeps them encrypted, gives them to no
+ * other app and, as asked for here, never to another device.
+ */
+export class SecureSessionVault implements SessionVault {
+  readonly scope: string;
+
+  constructor(scopeKey: string) {
+    this.scope = scopeKey.trim();
+  }
+
+  read(secret: SessionSecret): string | null {
+    const query = this.query(secret);
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    try {
+      const rows = asset.querySync(query);
+      if (rows.length > 0) {
+        return utf8Decode(rows[0].get(asset.Tag.SECRET) as Uint8Array);
+      }
+    } catch (error) {
+      if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) {
+        return null;
+      }
+    }
+    throw new AccountError('storage');
+  }
+
+  write(secret: SessionSecret, value: string): void {
+    const attributes = this.query(secret);
+    attributes.set(asset.Tag.SECRET, utf8Encode(value));
+    attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+    attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    attributes.set(asset.Tag.WRAP_TYPE, asset.WrapType.NEVER);
+    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    try {
+      asset.addSync(attributes);
+    } catch {
+      throw new AccountError('storage');
+    }
+  }
+
+  remove(secret: SessionSecret): void {
+    try {
+      asset.removeSync(this.query(secret));
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
+        throw new AccountError('storage');
+      }
+    }
+  }
+
+  private query(secret: SessionSecret): asset.AssetMap {
+    const query: asset.AssetMap = new Map();
+    query.set(asset.Tag.ALIAS, utf8Encode(`yuyu-inst-${secret === 'session' ? 'session' : 'sign-in'}-${safeScope(this.scope)}`));
+    return query;
+  }
+}
 
 export class SecureAccountVault implements AccountVault {
   private path: string = '';
@@ -20,7 +81,7 @@ export class SecureAccountVault implements AccountVault {
       this.aad = 'kettu-account-v1';
       return;
     }
-    const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safe = safeScope(clean);
     this.scopeDir = `${filesDir}/instances/${safe}`;
     this.path = `${this.scopeDir}/account-v1.sealed`;
     this.keyAlias = `yuyu-inst-account-key-${safe}`;
@@ -32,7 +93,7 @@ export class SecureAccountVault implements AccountVault {
     if (filesDir.length === 0 || clean.length === 0 || clean === 'official') {
       return;
     }
-    const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safe = safeScope(clean);
     const sealedPath = `${filesDir}/instances/${safe}/account-v1.sealed`;
     const tempPath = `${sealedPath}.tmp`;
     try {
@@ -55,6 +116,14 @@ export class SecureAccountVault implements AccountVault {
       asset.removeSync(query);
     } catch {
       // Ignore NOT_FOUND or unavailable asset store during removal.
+    }
+    const secrets: SessionSecret[] = ['session', 'signIn'];
+    for (let i = 0; i < secrets.length; i++) {
+      try {
+        new SecureSessionVault(clean).remove(secrets[i]);
+      } catch {
+        // Ignore an unavailable asset store during removal.
+      }
     }
   }
 

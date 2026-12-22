@@ -170,6 +170,7 @@ export default class EntryAbility extends UIAbility {
     securityLock.onForeground();
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
+    accountSession.setForeground(true);
     void refreshAccount();
     relayRegions.setForeground(true);
   }
@@ -180,6 +181,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
     securityLock.onBackground();
     relayRegions.setForeground(false);
+    accountSession.setForeground(false);
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
@@ -275,7 +277,11 @@ export default class EntryAbility extends UIAbility {
     } catch {
       status = '';
     }
+    const isBack = status.length > 0 && status !== AppStorage.get<string>(HOST_NETWORK_KEY);
     AppStorage.setOrCreate<string>(HOST_NETWORK_KEY, status);
+    if (isBack) {
+      accountSession.wake();
+    }
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {

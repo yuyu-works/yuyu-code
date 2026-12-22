@@ -57,6 +57,7 @@ import {
 import {
   AccountInstanceBinding,
   AccountOutboundContext,
+  accountSession,
   applyAccountInstanceBinding,
   leaveActiveSelfHostedAccount,
 } from './AccountState';
@@ -863,11 +864,15 @@ export class InstanceStore {
     if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
       this.certAlert = null;
     }
-    if (this.registry.activeInstance().id === existing.id) {
+    const isActive = this.registry.activeInstance().id === existing.id;
+    if (isActive) {
       this.serverReachability = 'reachable';
     }
     this.persistRegistry();
     this.publish();
+    if (isActive) {
+      accountSession.wake();
+    }
     return true;
   }
 
@@ -998,6 +1003,7 @@ export class InstanceStore {
         method: string,
         headers: Record<string, string>,
         body: string,
+        quiet: boolean,
       ): Promise<AccountResponse> => {
         const latest = this.registry.findById(boundRecord.id);
         const cert = latest !== null ? latest.certificate : boundCert;
@@ -1029,19 +1035,19 @@ export class InstanceStore {
             lockedFp,
           );
           if (this.registry.activeInstance().id === targetRecord.id) {
-            if (response.status >= 500 && response.status < 600) {
-              this.setServerReachability('server_error');
-            } else {
+            if (response.status < 500 || response.status >= 600) {
               this.setServerReachability('reachable');
+            } else if (!quiet) {
+              this.setServerReachability('server_error');
             }
           }
-          return { status: response.status, body: response.body };
+          return { status: response.status, body: response.body, headers: response.headers };
         } catch (error) {
           if (error instanceof PinnedCertificateError) {
             this.reportRuntimeCertificateChange(targetRecord, error.observed, error.reason);
             throw new AccountError('certificate_changed');
           }
-          if (this.registry.activeInstance().id === targetRecord.id) {
+          if (!quiet && this.registry.activeInstance().id === targetRecord.id) {
             this.setServerReachability('offline');
           }
           throw error as Error;

@@ -10,6 +10,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { DaemonRequests } from '../main/ets/state/DaemonRequests.ts';
 import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI, ACCOUNT_ORIGIN } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
 import { AccountSession, accountCallback } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
+import { SessionRenewal } from '../../../yuyu_kit/src/main/ets/protocol/SessionRenewal.ts';
 
 const client = { kind: 'harmonyos', name: 'Harmony phone', os: 'HarmonyOS 6.1', arch: 'arm64', version: '0.0.1' };
 const reading = {
@@ -97,6 +98,10 @@ function platformSetup(options = {}) {
     AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN,
     yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
     SecureAccountVault: function () { return f.vault; },
+    SecureSessionVault: class { constructor() { assert.fail('the official service has no secrets of its own to keep'); } },
+    SessionRenewal,
+    keepRunning: () => () => {},
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => 1_000_000 },
     DaemonRequests,
     DaemonRequestStore: class { initialize() {} },
     getAppVersionName: f.version.getAppVersionName,
@@ -1106,7 +1111,7 @@ test('secure vault encrypts large records, rejects tampering and preserves recor
     },
   };
   const source = readFileSync(new URL('../main/ets/state/AccountVault.ets', import.meta.url), 'utf8')
-    .replace(/^import .*;\r?\n/gm, '').replace('export class SecureAccountVault', 'class SecureAccountVault');
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const Factory = new Function('asset', 'cryptoFramework', 'fileIo', 'AccountError',
     'utf8Encode', 'utf8Decode', 'encodeBase64Url', 'decodeBase64Url',
     stripTypeScriptTypes(source) + '\nreturn SecureAccountVault;');
