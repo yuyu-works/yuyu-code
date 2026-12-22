@@ -372,12 +372,17 @@ export class PluginHostClient {
   ): void {
     if (!isPluginId(pluginId)) return
     const normalizedLevel: PluginLogLevel = LOG_LEVELS.has(level) ? level : 'info'
+    // Masking reads no more than it needs: the part that is kept, and as much again so that a
+    // secret across the cut is still masked whole.
+    const read = text.slice(0, 2 * PLUGIN_LOG_LINE_CHARS)
     const redacted = this.options.redact
-      ? this.options.redact(pluginId, text)
-      : this.defaultRedact(text)
+      ? this.options.redact(pluginId, read)
+      : this.defaultRedact(read)
+    const kept = redacted.slice(0, PLUGIN_LOG_LINE_CHARS)
     const bounded =
-      redacted.length > PLUGIN_LOG_LINE_CHARS
-        ? `${redacted.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
+      redacted.length > PLUGIN_LOG_LINE_CHARS || text.length > read.length
+        ? // A copy, because a slice keeps all of the text it was cut from in memory.
+          `${Buffer.from(kept, 'utf16le').toString('utf16le')}...`
         : redacted
     let buffer = this.logBuffers.get(pluginId)
     if (!buffer) {

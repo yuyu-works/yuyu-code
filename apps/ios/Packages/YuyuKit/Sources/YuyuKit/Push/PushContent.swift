@@ -297,6 +297,14 @@ public struct ActivityFacts: Hashable, Sendable {
   public var dismissKey: String?
   /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
   public var soundScenario: YuyuNotificationSoundScenario?
+  /// Bot identifier for Bot-originated completion pushes (`turn-ended`); nil on older hosts.
+  public var botId: String?
+  /// Display name of the Bot that completed or returned work; nil on older hosts.
+  public var botName: String?
+  /// Number of deliverables attached to a completed Bot work request; nil on older hosts.
+  public var deliverableCount: Int?
+  /// Primary deliverable summary for quick deep-linking from a completion notification.
+  public var primaryDeliverable: PushDeliverable?
 
   public init() {}
 
@@ -341,6 +349,12 @@ public struct ActivityFacts: Hashable, Sendable {
     activityKind = json["activityKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     soundScenario = json["soundScenario"]?.stringValue.flatMap(YuyuNotificationSoundScenario.init(rawValue:))
+    botId = json["botId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
+    botName = json["botName"]?.stringValue
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+    deliverableCount = json["deliverableCount"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
+    primaryDeliverable = PushDeliverable(json: json["primaryDeliverable"])
   }
 
   private static func date(_ json: JSONValue?) -> Date? {

@@ -155,6 +155,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
   botPanelWidth,
+  closeBotArtifactPreview,
   closeBotBrowser,
   closeBotMemoryDoc,
   closeBotRightDrawer,
@@ -179,6 +180,7 @@ import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sid
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   botEmptyStartKey,
+  botsOn,
   isDefaultBotEmptyStart,
   resolveBotEmptyStart,
   useBotsStore,
@@ -206,6 +208,7 @@ import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import {
   botPanel,
   closeBotManage,
+  openBot,
   openBotEditor,
   openBotManage,
   setBotPagePanel,
@@ -213,6 +216,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
+import { BotArtifactDrawer } from './bot-artifact-drawer'
 import { BotAvatar } from './bot-avatar'
 import { BotBrowserDrawer } from './bot-browser-drawer'
 import { BotDiffDialog } from './bot-diff-dialog'
@@ -223,12 +227,16 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
+import { botScene } from './bot-scene'
 import { useBotColumnCounts } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
+import { partitionAutoRoutePeers, useIsPersonalBot } from './personal-agent'
+import type { Scene } from './yuyu/cues'
 import './bot-pages.css'
+import './personal-agent.css'
 
 const NO_COMMANDS: SlashCommand[] = []
 /** 传入 `useStartConfig` 的稳定空对象，隔离常规「新会话」的临时 picks，避免污染 Bot 空对话权限模式。 */
@@ -280,6 +288,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+  const chatId = chat?.id ?? null
   const chatSessionId = chat?.sessionId ?? null
   const mainSessionId = bot?.mainSessionId ?? null
   const hasChatSummary = useSessionsStore((s) =>
@@ -322,6 +331,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     chatColRef.current = node
     setChatColEl(node)
   }, [])
+  const scene = useMemo(
+    () =>
+      chatColEl && chatId
+        ? botScene({ botId, chatId, sessionId: chatSessionId, page: chatColEl })
+        : null,
+    [botId, chatId, chatSessionId, chatColEl],
+  )
   const slotRef = useRef<HTMLDivElement>(null)
   const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
   const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
@@ -376,7 +392,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const swarmOpen = useViewStore(
     (s) => showColumnArea && chatSessionId !== null && s.sidePane[chatSessionId] === 'swarm',
   )
-  const rightDrawerOpen = browserOpen || swarmOpen
+  const artifactPreview = useBotPanelStore((s) =>
+    showColumnArea && s.artifactPreview?.botId === botId ? s.artifactPreview : null,
+  )
+  const artifactOpen = artifactPreview !== null
+  const rightDrawerOpen = browserOpen || swarmOpen || artifactOpen
   const showProfileArea = showColumnArea && !rightDrawerOpen
   useToastArea(
     'content',
@@ -694,6 +714,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const topBar = (
     <BotTopBar
       bot={bot}
+      scene={scene}
       chatSessionId={chatSessionId}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
@@ -785,6 +806,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <BotEmptyComposer
           key={`${bot.id}:${chat.id}`}
           bot={bot}
+          scene={scene}
           chat={chat}
           soleEmpty={openChats.length <= 1 && chat.sessionId === null}
           offline={offline}
@@ -862,6 +884,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           />
         )}
 
+        {artifactPreview && (
+          <BotArtifactDrawer
+            target={artifactPreview}
+            panel={panel}
+            containerRef={oneRef}
+            onClose={() => closeBotArtifactPreview(bot.id)}
+          />
+        )}
+
         {showProfileArea && !floating && (
           <div
             key={bot.id}
@@ -890,6 +921,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                 />
                 <BotProfileColumn
                   bot={bot}
+                  scene={scene}
                   hostName={hostName}
                   offlineHost={offline ? hostName : null}
                   floating={false}
@@ -919,6 +951,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             >
               <BotProfileColumn
                 bot={bot}
+                scene={scene}
                 hostName={hostName}
                 offlineHost={offline ? hostName : null}
                 floating
@@ -941,6 +974,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
  */
 export function BotTopBar({
   bot,
+  scene = null,
   chatSessionId = null,
   browserOpen = false,
   onToggleBrowser,
@@ -956,6 +990,7 @@ export function BotTopBar({
   historyTrigger = null,
 }: {
   bot: BotView
+  scene?: Scene | null
   chatSessionId?: string | null
   browserOpen?: boolean
   onToggleBrowser?: () => void
@@ -970,8 +1005,9 @@ export function BotTopBar({
   onCloseColumn?: () => void
   historyTrigger?: ReactNode
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const newChat = useNewChat(bot.id)
+  const isPersonal = useIsPersonalBot(bot.id)
 
   const toggleSettings = () => {
     guardMainNavigation(() => {
@@ -1003,8 +1039,14 @@ export function BotTopBar({
             botId={bot.id}
             size={22}
             status={bot.status}
+            scene={scene}
           />
           <h1 className="kbw-ident__name">{bot.name}</h1>
+          {isPersonal && (
+            <span className="kpa-tag kpa-tag--topbar" data-personal-badge="">
+              {t('yuyu:personalAgent.badge')}
+            </span>
+          )}
           {isBotPrivate(bot) && (
             <span className="kbw-ident__lock" title={t('collab.privateMark')}>
               <Glyph icon={SquareLock01Icon} size={13} />
@@ -1043,7 +1085,7 @@ export function BotTopBar({
               onClick={newChat.open}
             >
               <Glyph icon={Add01Icon} size={15} />
-              <span className="@max-[520px]/top-bar:hidden">{t('newChat')}</span>
+              <span className="@max-[640px]/top-bar:hidden">{t('newChat')}</span>
             </Button>
           </>
         )}
@@ -1150,7 +1192,7 @@ function BotTopBarBrowserButton({
         ) : (
           <Glyph icon={Globe02Icon} size={14} />
         )}
-        <span className="@max-[520px]/top-bar:hidden">{label}</span>
+        <span className="@max-[640px]/top-bar:hidden">{label}</span>
         {state.tabCount > 1 && <span className="kbw-bar-count">{state.tabCount}</span>}
         {state.unseen && <span className="kbw-bar-dot" aria-hidden />}
       </TooltipTrigger>
@@ -2219,6 +2261,7 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
  */
 export function BotEmptyComposer({
   bot,
+  scene = null,
   chat,
   soleEmpty,
   offline = false,
@@ -2226,6 +2269,7 @@ export function BotEmptyComposer({
   hostId = null,
 }: {
   bot: BotView
+  scene?: Scene | null
   chat?: BotChat
   /** 仅存在单一未启动对话时展示居中的 Bot 欢迎页；多对话场景下展示顶部提示+底部停靠输入框。 */
   soleEmpty?: boolean
@@ -2234,8 +2278,16 @@ export function BotEmptyComposer({
   homeName?: string
   hostId?: string | null
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const { t: tc } = useTranslation('composer')
+  const isPersonal = useIsPersonalBot(bot.id)
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const autoRouteSpecialists = useMemo(() => {
+    if (!isPersonal) return []
+    const peers = botsOn(byId, homes, hostId)
+    return partitionAutoRoutePeers(peers, bot.id).enabled
+  }, [byId, homes, hostId, isPersonal, bot.id])
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
   const showHero = soleEmpty ?? isMain
@@ -2459,9 +2511,11 @@ export function BotEmptyComposer({
     ? t('state.offlineComposer', { host: homeName })
     : bot.paused
       ? t('state.pausedComposer', { name: bot.name })
-      : showHero
-        ? t('page.placeholder', { name: bot.name })
-        : t('chats.placeholderNew')
+      : showHero && isPersonal
+        ? t('yuyu:personalAgent.empty.placeholder')
+        : showHero
+          ? t('page.placeholder', { name: bot.name })
+          : t('chats.placeholderNew')
   const description = (bot.description ?? '').trim()
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const grantCount = grants.length
@@ -2473,15 +2527,22 @@ export function BotEmptyComposer({
         ? t('workbench.authorizedProjectCount', { count: grantCount })
         : t('workbench.grantsCount', { count: grantCount })
   const highestGrant = highestGrantLevel(grants)
-  const starters = showHero
-    ? [
-        { text: t('workbench.starter1'), icon: SparklesIcon },
-        { text: t('workbench.starter2'), icon: Task01Icon },
-      ]
-    : [
-        { text: t('chats.starterWork'), icon: Task01Icon },
-        { text: t('chats.starterWeek'), icon: Note01Icon },
-      ]
+  const starters =
+    showHero && isPersonal
+      ? [
+          { text: t('yuyu:personalAgent.empty.starter1'), icon: SparklesIcon },
+          { text: t('yuyu:personalAgent.empty.starter2'), icon: Note01Icon },
+          { text: t('yuyu:personalAgent.empty.starter3'), icon: Task01Icon },
+        ]
+      : showHero
+        ? [
+            { text: t('workbench.starter1'), icon: SparklesIcon },
+            { text: t('workbench.starter2'), icon: Task01Icon },
+          ]
+        : [
+            { text: t('chats.starterWork'), icon: Task01Icon },
+            { text: t('chats.starterWeek'), icon: Note01Icon },
+          ]
 
   if (activePending !== null) {
     return (
@@ -2682,6 +2743,7 @@ export function BotEmptyComposer({
               size={56}
               status={bot.status}
               interactive
+              scene={scene}
             />
             <h2 className="kbw-hero__title">{bot.name}</h2>
             {description && <p className="kbw-hero__desc">{description}</p>}
@@ -2710,6 +2772,34 @@ export function BotEmptyComposer({
                 </>
               )}
             </div>
+            {isPersonal && (
+              <div className="kpa-handsto" data-personal-specialists="">
+                {autoRouteSpecialists.length > 0 ? (
+                  <>
+                    <span>{t('yuyu:personalAgent.empty.handsToLead')}</span>
+                    {autoRouteSpecialists.slice(0, 6).map((peer) => (
+                      <button
+                        key={peer.id}
+                        type="button"
+                        className="kpa-handsto__bot"
+                        onClick={() => openBot(peer.id)}
+                      >
+                        <BotAvatar
+                          avatar={peer.avatar}
+                          name={peer.name}
+                          botId={peer.id}
+                          size={16}
+                        />
+                        <span>{peer.name}</span>
+                      </button>
+                    ))}
+                    <span>{t('yuyu:personalAgent.empty.handsToTail')}</span>
+                  </>
+                ) : (
+                  <span>{t('yuyu:personalAgent.empty.noSpecialists')}</span>
+                )}
+              </div>
+            )}
           </div>
 
           {composer}

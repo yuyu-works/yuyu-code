@@ -154,7 +154,9 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { formatPersonalActionError } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
+import type { Scene } from './yuyu/cues'
 
 type T = TFunction<'bots'>
 
@@ -208,6 +210,7 @@ function firstRoleSentence(role: string | null | undefined): string {
  */
 export const BotProfileColumn = memo(function BotProfileColumn({
   bot,
+  scene,
   hostName,
   offlineHost,
   floating,
@@ -215,6 +218,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   onClose,
 }: {
   bot: BotView
+  scene: Scene | null
   hostName: string
   offlineHost: string | null
   floating: boolean
@@ -246,21 +250,29 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
   const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
   const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
+  const [previewOwnerBotId, setPreviewOwnerBotId] = useState<string>(
+    () => fileFocus?.ownerBotId ?? bot.id,
+  )
   const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
-    focusSpaceEntry(bot.id, fileFocus),
+    focusSpaceEntry(fileFocus?.ownerBotId ?? bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
   const [seenFolderFocus, setSeenFolderFocus] = useState(folderFocus)
   if (fileFocus !== seenFileFocus) {
     setSeenFileFocus(fileFocus)
-    const next = focusSpaceEntry(bot.id, fileFocus)
-    if (next) setPreviewFile(next)
+    const ownerId = fileFocus?.ownerBotId ?? bot.id
+    const next = focusSpaceEntry(ownerId, fileFocus)
+    if (next) {
+      setPreviewOwnerBotId(ownerId)
+      setPreviewFile(next)
+    }
   }
   if (folderFocus !== seenFolderFocus) {
     setSeenFolderFocus(folderFocus)
     if (folderFocus) {
       setSpaceFolder(folderFocus.path)
       setPreviewFile(null)
+      setPreviewOwnerBotId(bot.id)
     }
   }
   useEffect(() => {
@@ -281,6 +293,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const idRef = useRef<HTMLDivElement>(null)
   const scrollFrame = useRef(0)
 
+  const byId = useBotsStore((s) => s.byId)
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
@@ -310,12 +323,19 @@ export const BotProfileColumn = memo(function BotProfileColumn({
 
   const actions = useTaskActions(bot, setCopy)
 
-  const waitingTasks = needsYou.total
+  const handoffNeedsYouCount = extras.filter(
+    (row) => row.group === 'you' && row.key.startsWith('handoff:'),
+  ).length
+  const waitingTasks = needsYou.total + handoffNeedsYouCount
   const waitingMemory = proposals?.length ?? 0
   const runningCount = lists.running.length + extras.filter((row) => row.group === 'running').length
   const workingSlots = requests.filter(holdsBotSlot).length
   const workingTotal = Math.max(runningCount, workingSlots)
   const totalWaiting = waitingTasks + waitingMemory
+  const dayStart = startOfDay(now)
+  const todayDoneExtras = extras.filter((row) => row.group === 'done' && row.at >= dayStart).length
+  const todayTotal = Math.max(bot.todayCount, lists.today.length + todayDoneExtras)
+  const previewBot = previewFile ? (byId[previewOwnerBotId] ?? bot) : bot
   const isSubpage =
     (view === 'tasks' && tasksPage.kind !== 'list') || (view === 'space' && previewFile !== null)
 
@@ -364,6 +384,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     if (next === 'tasks') setTasksPage({ kind: 'list' })
     if (next !== 'space') {
       setPreviewFile(null)
+      setPreviewOwnerBotId(bot.id)
       setSpaceFolder(null)
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0
@@ -484,7 +505,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const tasksFoot = offlineHost ? null : (
     <div className="kbp-foot-v">
       <span className="truncate">
-        <span>{t('profile.footToday', { count: bot.todayCount })}</span>
+        <span>{t('profile.footToday', { count: todayTotal })}</span>
         <span className="kbp-sep-dot mx-1">·</span>
         <span>
           {workingTotal > 0
@@ -597,12 +618,18 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       ) : view === 'space' && previewFile !== null ? (
         <div className="kbp-body">
           <BotSpacePreview
-            bot={bot}
+            bot={previewBot}
             entry={previewFile}
-            currentFolder={spaceFolder}
-            onBack={() => setPreviewFile(null)}
+            currentFolder={previewBot.id === bot.id ? spaceFolder : null}
+            onBack={() => {
+              setPreviewFile(null)
+              setPreviewOwnerBotId(bot.id)
+            }}
           />
-          <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
+          <BotSpaceFooter
+            botId={previewBot.id}
+            currentFolder={previewBot.id === bot.id ? spaceFolder : null}
+          />
         </div>
       ) : (
         <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
@@ -631,8 +658,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
-                  status={bot.paused ? 'paused' : undefined}
+                  status={bot.paused ? 'paused' : offlineHost ? undefined : bot.status}
                   interactive
+                  scene={scene}
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">
@@ -700,7 +728,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     currentFolder={spaceFolder}
                     refreshKey={spaceRefreshSeq}
                     onOpenFolder={setSpaceFolder}
-                    onSelectFile={setPreviewFile}
+                    onSelectFile={(entry) => {
+                      setPreviewOwnerBotId(bot.id)
+                      setPreviewFile(entry)
+                    }}
                   />
                 )}
               </div>
@@ -812,7 +843,9 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const act = (id: string, run: () => Promise<unknown>) => {
     setBusy(id)
     run()
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      .catch((error: unknown) =>
+        toast(formatPersonalActionError(error), undefined, { tone: 'warning' }),
+      )
       .finally(() => setBusy(null))
   }
   const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {
@@ -963,8 +996,12 @@ function TaskGroups({
     ...doneExtras.filter((row) => row.at >= dayStart),
   ].sort((a, b) => b.at - a.at)
 
+  const handoffYouExtras = extras.filter(
+    (row) => row.group === 'you' && row.key.startsWith('handoff:'),
+  )
+  const needsYouTotal = needsYou.total + handoffYouExtras.length
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
-  const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const isIdle = needsYouTotal === 0 && shownActive.length === 0
   const emptyState = resolveBotTasksEmptyState({
     isIdle,
     notDoneCount,
@@ -995,11 +1032,11 @@ function TaskGroups({
         <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
       )}
 
-      {needsYou.items.length > 0 && (
+      {needsYouTotal > 0 && (
         <div className="kbp-grp-v" data-bot-needs-you="">
           <div className="kbp-grp-v__h" data-tone="fox">
             <span>{t('tasks.groups.you')}</span>
-            <em>{needsYou.total}</em>
+            <em>{needsYouTotal}</em>
           </div>
           {needsYou.items.map((item) => {
             switch (item.kind) {
@@ -1055,6 +1092,9 @@ function TaskGroups({
                 )
             }
           })}
+          {handoffYouExtras.map((item) => (
+            <div key={item.key}>{item.node}</div>
+          ))}
         </div>
       )}
 

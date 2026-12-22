@@ -61,6 +61,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var publishedBotsById: [String: BotView] = [:]
   private(set) var botRequests: [BotRequest] = []
   private(set) var botChannels: [BotChannelView] = []
+  /// Designated Personal Agent Bot ID reported by this host (nil when unset or unsupported).
+  private(set) var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`).
+  private(set) var botRoutingMode: BotRoutingMode = .auto
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -199,6 +203,20 @@ final class HostModel: Identifiable {
   /// Binary values cross the connection, so the composer can upload pictures and files.
   var carriesBytes: Bool { features.contains(ByteStreams.feature) }
 
+  /// True when the connected host advertises Phase 1 Personal Agent support (`personal-agent-v1`).
+  var supportsPersonalAgent: Bool { features.contains(personalAgentV1Feature) }
+
+  /// The host's designated Personal Agent Bot when supported and present.
+  var personalBot: BotView? {
+    guard supportsPersonalAgent, let id = personalBotId else { return nil }
+    return bot(id)
+  }
+
+  /// True when `botId` is this host's active Personal Agent and the host supports `personal-agent-v1`.
+  func isPersonalBot(_ botId: String) -> Bool {
+    supportsPersonalAgent && personalBotId == botId
+  }
+
   /// Whether the host advertises `queue-reorder`, allowing queued messages to be reordered.
   var supportsQueueReorder: Bool { QueueReorder.isSupported(features: features) }
 
@@ -296,8 +314,13 @@ final class HostModel: Identifiable {
       if bots != nextBots { bots = nextBots }
     }
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
-    if botRequests != nextBotRequests { botRequests = nextBotRequests }
+    if botRequests != nextBotRequests {
+      botRequests = nextBotRequests
+      sessionModels.values.forEach { $0.resolveDeliverableRevealIfReady() }
+    }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
+    if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
+    if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if projects != cache.projects {
       projects = cache.projects
@@ -1638,6 +1661,7 @@ final class HostModel: Identifiable {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     cache.apply(.botRemoved(botId: botId))
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    app?.prunePendingShares(forHost: id, botId: botId)
     saveLists()
   }
 
@@ -1647,6 +1671,31 @@ final class HostModel: Identifiable {
     cache.applyBotMutation(updated)
     saveLists()
     return updated
+  }
+
+  /// Designates or clears this host's Personal Agent Bot and optionally updates its routing mode.
+  @discardableResult
+  func setPersonalBot(_ botId: String?, routingMode: BotRoutingMode? = nil) async throws -> BotPersonalState {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
+    let result = try await client.setPersonalBot(botId, routingMode: routingMode)
+    cache.applyPersonalBotState(result)
+    saveLists()
+    return result
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self.
+  @discardableResult
+  func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
+    let result = try await client.reassignBotWork(params)
+    if let request = result.request {
+      cache.apply(.botRequest(request))
+    }
+    if result.handoff != nil {
+      await refreshBots()
+    }
+    saveLists()
+    return result
   }
 
   /// 列出 Bot 专属隔离工作域中的目录与文件。
@@ -1772,7 +1821,7 @@ final class HostModel: Identifiable {
     do {
       _ = try await retryBotRequest(requestId)
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 
@@ -1781,7 +1830,7 @@ final class HostModel: Identifiable {
       let updated = try await client.cancelBotRequest(requestId)
       cache.apply(.botRequest(updated))
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 
@@ -1992,6 +2041,9 @@ final class HostModel: Identifiable {
         maybeBackfillDaemonAccount()
         resuming = false
         sessionModels.values.forEach { $0.sendHeld() }
+        app?.flushOfflineBotShares(for: id)
+      } else {
+        app?.announceQueuedBotShares(for: id)
       }
     case .reach(let reach):
       self.reach = reach
@@ -2030,6 +2082,7 @@ final class HostModel: Identifiable {
       if reason == .otherAccount {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
+        app?.prunePendingShares(forHost: id)
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -2039,6 +2092,7 @@ final class HostModel: Identifiable {
         sessionModels = [:]
         cachedAt = nil
         deleteCache()
+        app?.prunePendingShares(forHost: id)
       }
     case .deviceName(let name):
       deviceName = name
@@ -2133,6 +2187,7 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+          app?.prunePendingShares(forHost: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
         default: break
@@ -2428,6 +2483,7 @@ final class HostModel: Identifiable {
       if let bots {
         cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
         clearUnreadForVisibleBots()
+        app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
       }
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }
@@ -2438,6 +2494,7 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      app?.flushOfflineBotShares(for: id)
     } catch {
       cache.cancelSessionsSync(syncToken)
       guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
