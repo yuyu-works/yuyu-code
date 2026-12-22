@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.android.share.PendingBotShareDispatcher
 import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
 import com.anzhiyu.yuyucode.android.share.SubmitBotShareOutcome
 import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.share.isAmbiguousPostSendError
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
 import com.anzhiyu.yuyucode.android.share.readPrepared
