@@ -23,6 +23,11 @@ const MAIN_KINDS = [
   'team-server-add',
   'team-server-info',
   'team-invite',
+  'team-create',
+  'team-members',
+  'team-project',
+  'team-resources',
+  'team-devices',
 ] as const
 
 const SIDE_KINDS = [
