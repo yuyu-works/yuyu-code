@@ -43,6 +43,7 @@ export const RUN_HOST_METHODS = [
   'teamIsolation.hold',
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
+  'teamIsolation.openWorktree',
   'teamIsolation.cleanupWorktree',
   'teamIsolation.lockWorktree',
 ] as const satisfies readonly HostMethod[]

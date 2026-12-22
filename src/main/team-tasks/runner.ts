@@ -169,6 +169,15 @@ export class TeamTaskRunner {
     })
   }
 
+  openWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
+    return this.guarded(async () => {
+      await this.load()
+      if (!this.known.has(runId)) return fail('not_found')
+      await this.host.request('teamIsolation.openWorktree', { runId })
+      return ok(undefined)
+    })
+  }
+
   removeWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
     return this.guarded(async () => {
       await this.load()

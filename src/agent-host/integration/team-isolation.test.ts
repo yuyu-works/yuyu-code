@@ -411,6 +411,7 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
       'teamIsolation.emergencyStop': { runId },
       'teamIsolation.revoke': { target: { runId } },
       'teamIsolation.inspectWorktree': { runId },
+      'teamIsolation.openWorktree': { runId },
       'teamIsolation.cleanupWorktree': { runId, confirmed: true },
       'teamIsolation.lockWorktree': { runId },
     }

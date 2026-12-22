@@ -780,6 +780,7 @@ export async function inspectIsolatedWorktree(input: {
       exists: false,
       dirtyFiles: [],
       aheadCommits: 0,
+      headCommit: null,
     }
   }
 
@@ -815,6 +816,17 @@ export async function inspectIsolatedWorktree(input: {
     throw new Error(`Failed to inspect isolated worktree commits: ${aheadRes.stderr.trim()}`)
   }
   const aheadCommits = Number.parseInt(aheadRes.stdout.trim(), 10) || 0
+  const headRes = await runGit([
+    ...safeDirArgs,
+    '-C',
+    canonicalWorkspace,
+    'rev-parse',
+    '--verify',
+    'HEAD^{commit}',
+  ])
+  if (headRes.code !== 0) {
+    throw new Error(`Failed to inspect isolated worktree HEAD: ${headRes.stderr.trim()}`)
+  }
   return {
     runId: input.runId,
     branch: input.branch,
@@ -822,5 +834,6 @@ export async function inspectIsolatedWorktree(input: {
     exists: true,
     dirtyFiles,
     aheadCommits,
+    headCommit: headRes.stdout.trim(),
   }
 }

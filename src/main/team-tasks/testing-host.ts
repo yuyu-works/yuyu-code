@@ -137,8 +137,11 @@ export class FakeHost {
       case 'inspectWorktree': {
         const { branch, baseCommit } = known().manifest.repository
         const { dirtyFiles } = this
-        return { runId, branch, baseCommit, exists: true, dirtyFiles, aheadCommits: 0 }
+        const headCommit = baseCommit
+        return { runId, branch, baseCommit, exists: true, dirtyFiles, aheadCommits: 0, headCommit }
       }
+      case 'openWorktree':
+        return void known()
       case 'cleanupWorktree':
         if (!known().processesGone) refuse('conflict', 'Stop the run first')
         this.change(known(), { worktreePreserved: false })

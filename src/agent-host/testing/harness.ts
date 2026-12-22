@@ -295,6 +295,8 @@ export interface TestHostOptions {
   launcher?: AgentLauncher
   /** What runs in the sandbox of a team task. */
   teamAdapter?: HostOptions['teamAdapter']
+  /** What shows a folder in the file manager. */
+  revealPath?: HostOptions['revealPath']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
   /** Log readers for Usage on this computer, read by both the manager and the worker. */
@@ -481,6 +483,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     git: options.git ?? null,
     launcher,
     teamAdapter: options.teamAdapter,
+    revealPath: options.revealPath,
     resolveEnv:
       options.resolveEnv ??
       (async ({ baseEnv }) => ({

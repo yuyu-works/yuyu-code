@@ -409,11 +409,10 @@ describe('clean-worktree resource validation', () => {
     expect(extStat.mode & 0o777).toBe(0o444)
   })
 
-  it('makes all of a worktree read-only, which can still be inspected and deleted', async () => {
-    const root = await tempFolder('team-wt-locked-')
-    const [src, workspacePath, outside] = ['src', 'dst', 'outside.txt'].map((name) =>
-      path.join(root, name),
-    ) as [string, string, string]
+  /** What an attempt gets of a repository with one commit. */
+  async function attemptWorktree() {
+    const root = await tempFolder('team-wt-attempt-')
+    const [src, workspacePath] = [path.join(root, 'src'), path.join(root, 'dst')]
     await mkdir(path.join(src, 'lib'), { recursive: true })
     await gitRun(['init', '-b', 'main'], src)
     await writeFile(path.join(src, 'lib', 'app.sh'), 'ok\n', { mode: 0o755 })
@@ -421,8 +420,31 @@ describe('clean-worktree resource validation', () => {
     await gitRun(['commit', '-m', 'base'], src)
     const baseCommit = await gitRun(['rev-parse', 'HEAD'], src)
     const { branch } = await createIsolatedTeamWorktree({
-      ...{ sourceRepoRoot: src, baseCommit, workspacePath, taskId: 'task-locked', attempt: 1 },
+      ...{ sourceRepoRoot: src, baseCommit, workspacePath, taskId: 'task-1', attempt: 1 },
     })
+    return { root, params: { runId: 'run-1', workspacePath, branch, baseCommit } }
+  }
+
+  it('names the last commit of a worktree while there is one', async () => {
+    const { params } = await attemptWorktree()
+    const { workspacePath, baseCommit } = params
+    const before = await inspectIsolatedWorktree(params)
+    expect(before).toMatchObject({ aheadCommits: 0, headCommit: baseCommit })
+    await writeFile(path.join(workspacePath, 'new.txt'), 'done\n')
+    await gitRun(['add', '.'], workspacePath)
+    await gitRun(['commit', '-m', 'mine'], workspacePath)
+    const headCommit = await gitRun(['rev-parse', 'HEAD'], workspacePath)
+    expect(headCommit).not.toBe(baseCommit)
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({ aheadCommits: 1, headCommit })
+    await removeIsolatedDirectory(workspacePath)
+    const after = await inspectIsolatedWorktree(params)
+    expect(after).toMatchObject({ exists: false, headCommit: null })
+  })
+
+  it('makes all of a worktree read-only, which can still be inspected and deleted', async () => {
+    const { root, params } = await attemptWorktree()
+    const { workspacePath } = params
+    const outside = path.join(root, 'outside.txt')
     await writeFile(outside, 'not ours\n', { mode: 0o644 })
     await writeFile(path.join(workspacePath, 'lib', 'new.txt'), 'unfinished\n')
     await symlink(outside, path.join(workspacePath, 'link'))
@@ -436,7 +458,6 @@ describe('clean-worktree resource validation', () => {
     expect((await stat(path.join(workspacePath, 'lib', 'app.sh'))).mode & 0o111).toBe(0o111)
     expect((await stat(outside)).mode & 0o777).toBe(0o644)
 
-    const params = { runId: 'run-locked', workspacePath, branch, baseCommit }
     const { dirtyFiles } = await inspectIsolatedWorktree(params)
     expect(dirtyFiles.join()).toContain('new.txt')
     await removeIsolatedDirectory(workspacePath)

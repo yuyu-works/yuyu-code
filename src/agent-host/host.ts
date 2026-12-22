@@ -13554,6 +13554,18 @@ export class AgentHost {
         }
         return this.teamIsolation.inspectWorktree(runId)
       },
+      'teamIsolation.openWorktree': async ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        const folder = await this.teamIsolation.worktreeFolder(runId)
+        if (!(await this.revealPath(folder, true))) {
+          throw new HostError('unavailable', 'The folder could not be opened.')
+        }
+      },
       'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
         if (device) {
           throw new HostError(

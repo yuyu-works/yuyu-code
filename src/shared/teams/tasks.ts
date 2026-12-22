@@ -784,6 +784,8 @@ export interface TeamTasksApi {
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
+  /** Shows a run's worktree in the file manager. */
+  openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */
   removeWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
 
@@ -815,6 +817,7 @@ export const TEAM_TASK_CHANNELS = {
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
+  openWorktree: 'team-tasks:open-worktree',
   removeWorktree: 'team-tasks:remove-worktree',
 } as const satisfies Record<TeamTaskMethod, `team-tasks:${string}`>
 

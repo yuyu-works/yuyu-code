@@ -715,6 +715,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'teamIsolation.emergencyStop': AGENT_MS,
   'teamIsolation.revoke': AGENT_MS,
   'teamIsolation.inspectWorktree': HOST_MS,
+  'teamIsolation.openWorktree': HOST_MS,
   'teamIsolation.cleanupWorktree': AGENT_MS,
   'teamIsolation.lockWorktree': AGENT_MS,
 }

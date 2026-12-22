@@ -756,7 +756,10 @@ describe('after a run', () => {
     ann.host.dirtyFiles = ['README.md']
     const inspected = done(await ann.runner.inspectWorktree({ runId: attemptId }))
     expect(inspected).toMatchObject({ baseCommit, dirtyFiles: ['README.md'] })
+    done(await ann.runner.openWorktree({ runId: attemptId }))
+    expect(ann.host.did('openWorktree')).toEqual([{ runId: attemptId }])
     done(await ann.runner.removeWorktree({ runId: attemptId }))
+    expect(failed(await ann.runner.openWorktree({ runId: attemptId })).code).toBe('not_found')
     expect([done(await ann.runner.runs()), journal(ann)]).toEqual([[], []])
     await begun(ann, await given())
   })
@@ -936,6 +939,7 @@ describe('off', () => {
       runner.answerConfirmation({ runId: id, confirmationId: id, decision: 'allow_once' }),
       runner.stop({ ...ref, attemptId: id }),
       runner.inspectWorktree({ runId: id }),
+      runner.openWorktree({ runId: id }),
       runner.removeWorktree({ runId: id }),
     ])
     for (const answer of answers) expect(answer).toEqual({ ok: false, code: 'unsupported' })

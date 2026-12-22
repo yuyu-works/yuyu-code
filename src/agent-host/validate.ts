@@ -8240,6 +8240,7 @@ export function createValidators(
     'teamIsolation.emergencyStop': validateTeamEmergencyStop,
     'teamIsolation.revoke': validateTeamRevoke,
     'teamIsolation.inspectWorktree': validateTeamRunId,
+    'teamIsolation.openWorktree': validateTeamRunId,
     'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
     'teamIsolation.lockWorktree': validateTeamRunId,
   }

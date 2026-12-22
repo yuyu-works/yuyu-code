@@ -4967,6 +4967,8 @@ export interface HostContract {
     params: { runId: string }
     result: TeamWorktreeInspection
   }
+  /** Shows a worktree in this computer's file manager. */
+  'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
     params: { runId: string; confirmed: boolean }
     result: { removed: boolean }
@@ -5700,6 +5702,7 @@ export const HOST_METHODS = [
   'teamIsolation.emergencyStop',
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
+  'teamIsolation.openWorktree',
   'teamIsolation.cleanupWorktree',
   'teamIsolation.lockWorktree',
 ] as const satisfies readonly HostMethod[]

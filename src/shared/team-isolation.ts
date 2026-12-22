@@ -380,6 +380,8 @@ export interface TeamWorktreeInspection {
   exists: boolean
   dirtyFiles: string[]
   aheadCommits: number
+  /** The last commit in it, `baseCommit` before any; null when the worktree is gone. */
+  headCommit: string | null
 }
 
 /** Parameters to check whether automatic isolated execution is supported for a combination. */

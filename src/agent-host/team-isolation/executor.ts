@@ -15,7 +15,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -1038,6 +1038,17 @@ export class TeamIsolationExecutor {
       baseCommit: live.manifest.repository.baseCommit,
       expectedConfigSha256: live.gitConfigSha256 ?? undefined,
     })
+  }
+
+  /** The folder of a run's worktree, for the member to go on in. */
+  async worktreeFolder(runId: string): Promise<string> {
+    const folder = path.join(this.runDirOf(runId), 'workspace')
+    const found = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!found?.isDirectory()) throw notFound(`No worktree is left of the run: ${runId}`)
+    return folder
   }
 
   /**

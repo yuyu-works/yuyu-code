@@ -177,6 +177,7 @@ export const TEAM_TASK_INPUTS: {
   }),
   stop: record({ ...ref, attemptId: newId }),
   inspectWorktree: record(run),
+  openWorktree: record(run),
   removeWorktree: record(run),
 }
 
@@ -207,6 +208,7 @@ export function teamTaskCalls(tasks: TeamTasks, runner: TeamTaskRunner): TeamTas
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),
+    openWorktree: (input) => runner.openWorktree(input),
     removeWorktree: (input) => runner.removeWorktree(input),
   }
 }

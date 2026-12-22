@@ -84,8 +84,12 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
   const repoId = generateUuidV4()
 
   const userDataPath = await tempFolder('yuyu-team-host-')
+  const opened: string[] = []
   const startHost = async () => {
-    const started = await startTestHost({ userDataPath, teamAdapter: SANDBOX_STUB_ADAPTER })
+    const started = await startTestHost({
+      ...{ userDataPath, teamAdapter: SANDBOX_STUB_ADAPTER },
+      revealPath: async (folder) => opened.push(folder) > 0,
+    })
     onTestFinished(() => started.stop())
     return started
   }
@@ -165,7 +169,7 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
   const { taskId } = task
   const ref = { teamId, projectId, taskId }
   return {
-    ...{ world, lead, ann, ref, repoId, folder, userDataPath, asked },
+    ...{ world, lead, ann, ref, repoId, folder, baseCommit, userDataPath, asked, opened },
     server: () => world.tasks.get(taskId)!,
     tellChanged: () => poll({ cursor: 1, changes: [{ projectId, taskId }] }),
     command: (now: TeamTaskDetail): TeamTaskCommandInput => ({
@@ -220,8 +224,18 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     // Its requests go out with the member's key, which the sandbox never had.
     expect(t.asked).toEqual([`Bearer ${MODEL_KEY}`])
 
-    const worktree = await t.ann.ask('inspectWorktree', { runId: attemptId })
+    const looks = () => t.ann.ask('inspectWorktree', { runId: attemptId })
+    const worktree = await looks()
+    expect(worktree).toMatchObject({ aheadCommits: 0, headCommit: t.baseCommit })
     expect(worktree.dirtyFiles.join()).toContain('fix.txt')
+    const workspace = t.workspaceOf(attemptId)
+    const own = ['-c', `safe.directory=${workspace}`, '-c', 'user.name=A', '-c', 'user.email=a@b.c']
+    await execAsync('git', [...own, 'add', '.'], workspace)
+    await execAsync('git', [...own, 'commit', '-m', 'Fix'], workspace)
+    const { headCommit, ...committed } = await looks()
+    expect(committed).toMatchObject({ aheadCommits: 1, dirtyFiles: [] })
+    expect(headCommit).not.toBe(t.baseCommit)
+
     const now = await t.ann.ask('get', t.ref)
     expect(now.allowed).toContain('deliver')
     const delivered = await t.ann.ask('deliver', {
@@ -229,7 +243,7 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
       draft: {
         summary: 'The second try works too',
         repositories: [
-          { repoId: t.repoId, branch: 'fix', commit: 'b'.repeat(40), pullRequestUrl: null },
+          { repoId: t.repoId, branch: 'fix', commit: headCommit!, pullRequestUrl: null },
         ],
       },
     })
@@ -303,9 +317,11 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     const worktree = await again.ask('inspectWorktree', { runId: attemptId })
     expect(worktree).toMatchObject({ exists: true, aheadCommits: 0 })
     expect(worktree.dirtyFiles.join()).toContain('half.txt')
+    const left = path.join(t.userDataPath, 'team-isolation', 'runs')
+    await again.ask('openWorktree', { runId: attemptId })
+    expect(t.opened).toEqual([path.join(left, attemptId, 'workspace')])
     await again.ask('removeWorktree', { runId: attemptId })
     expect(await again.ask('runs', undefined as never)).toEqual([])
-    const left = path.join(t.userDataPath, 'team-isolation', 'runs')
     expect(await readdir(left)).toEqual([])
   })
 })

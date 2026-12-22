@@ -117,6 +117,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...ref, attemptId: id() },
   ],
   inspectWorktree: [{ runId: id() }, { runId: id() }],
+  openWorktree: [{ runId: id() }, { runId: id() }],
   removeWorktree: [{ runId: id() }, { runId: id() }],
 }
 const methods = Object.keys(TEAM_TASK_CHANNELS) as TeamTaskMethod[]
