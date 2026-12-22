@@ -14,6 +14,7 @@ import {
   type ProgramOptions,
   type ProgramRun,
 } from './adapter-install'
+import { WINGET_QUIET } from './binary-install'
 import type { Env } from './find-command'
 import { t } from './i18n'
 import type { Fetch } from './proxy-fetch'
@@ -334,6 +335,29 @@ export async function fetchBrewLatest(options: BrewLatestOptions): Promise<strin
   const version = brewVersion(run.stdout, options.cask)
   if (!version) throw new Error(t('agent.update.noVersion', { package: options.name }))
   return version
+}
+
+export interface WingetLatestOptions extends Omit<BrewLatestOptions, 'brew' | 'name' | 'cask'> {
+  winget: string
+  /** The package's id. */
+  id: string
+}
+
+/**
+ * yuyu: The newest version WinGet has of a package: the first it lists, each on a line of its own.
+ * Rejects with a reason the user can read.
+ */
+export async function fetchWingetLatest(options: WingetLatestOptions): Promise<string> {
+  const { winget, id, run = runProgram, ...shared } = options
+  const args = ['show', '--id', id, '-e', '--versions', ...WINGET_QUIET]
+  const result = await run({ ...shared, program: winget, args })
+  if (result.aborted) throw new Error(t('agent.update.stopped'))
+  const failure = programFailure('winget', result, options.timeoutMs)
+  if (failure) throw new Error(failure)
+  const versions = result.stdout.split(/[\r\n]+/).map(normalizeVersion)
+  const newest = versions.find((version) => version !== null)
+  if (!newest) throw new Error(t('agent.update.noVersion', { package: id }))
+  return newest
 }
 
 /** The install a start runs, as the update decision sees it. */

@@ -475,6 +475,16 @@ function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
 }
 
+/**
+ * yuyu: Where WinGet keeps a package's program. Without Developer Mode it links none and only adds
+ * the folder to PATH, which the app's own environment may be older than.
+ */
+function wingetProgram(env: Env, id: string, name: string): string[] {
+  const local = getEnv(env, 'LOCALAPPDATA', 'win32')
+  const folder = `${id}_Microsoft.Winget.Source_8wekyb3d8bbwe`
+  return local ? [path.win32.join(local, 'Microsoft', 'WinGet', 'Packages', folder, name)] : []
+}
+
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */
 function localBin(env: Env, platform: Platform, command: string): string {
   const home = getEnv(env, 'HOME', platform) ?? os.homedir()
@@ -502,7 +512,10 @@ export const CLAUDE_CLI: AdapterCli = {
       ]
     }
     const profile = getEnv(env, 'USERPROFILE', platform)
-    return profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []
+    return [
+      ...(profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []),
+      ...wingetProgram(env, 'Anthropic.ClaudeCode', 'claude'),
+    ]
   },
   // The SDK spawns it as a program, so on Windows it must be one itself.
   resolve: async (found, platform, files) => {
@@ -535,6 +548,10 @@ export const CODEX_CLI: AdapterCli = {
         path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'bin', 'codex'),
         path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'codex'),
       )
+    }
+    // yuyu: Not linked, it keeps its archive's name: https://github.com/openai/codex/issues/28321
+    for (const arch of ['x86_64', 'aarch64']) {
+      paths.push(...wingetProgram(env, 'OpenAI.Codex', `codex-${arch}-pc-windows-msvc`))
     }
     return paths
   },
