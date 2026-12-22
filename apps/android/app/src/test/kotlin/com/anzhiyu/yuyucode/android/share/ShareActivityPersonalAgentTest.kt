@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.share
 
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -195,16 +196,16 @@ class ShareActivityPersonalAgentTest {
                 },
             )
 
-            val outcome = dispatcher.submit(
-                hostId = "h1",
-                hostName = "Mac",
-                botId = "bot-1",
-                botName = "Quotes",
-                text = "Quote",
-                sharedFiles = listOf(promoted),
-                discardOnImmediateFailure = true,
+            val handOver = ShareHandOver(
+                launch = { block -> launch { block() } },
+                submit = { dispatcher.submit(it.hostId, "Mac", it.botId, it.botName, it.text, it.files) },
+                takeBack = { dispatcher.cancel(it) },
+                tell = {},
             )
-            assertTrue(outcome is SubmitBotShareOutcome.Failed)
+            handOver.onPageShown()
+            handOver.start(ShareToBot("h1", "bot-1", "Quotes", "Quote", listOf(promoted)))
+            testScheduler.advanceUntilIdle()
+            assertTrue(handOver.state.value is ShareHandOverState.Failed)
             // No orphan FAILED row remains in outbox, persistent copy is cleaned up, original cache copy survives.
             assertTrue(store.snapshot().isEmpty())
             assertEquals(listOf(promoted), discarded)

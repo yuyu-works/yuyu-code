@@ -807,6 +807,10 @@ function brandTable(source) {
       'Waiting for %@ (sends next time you open Yuyu Code)',
       '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
     ],
+    [
+      '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
+      '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

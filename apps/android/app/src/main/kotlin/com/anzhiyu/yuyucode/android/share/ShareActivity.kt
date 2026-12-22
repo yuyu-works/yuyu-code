@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -41,10 +42,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +62,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppLockGate
@@ -97,6 +99,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
+import com.anzhiyu.yuyucode.android.ui.usage.formatInteger
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import java.net.URI
@@ -121,6 +124,10 @@ class ShareActivity : AppCompatActivity() {
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val sharedUris = extractSharedUris(intent)
         copies.start(sharedUris)
+        lifecycleScope.launch {
+            copies.handOver.state.first { it is ShareHandOverState.Done }
+            finish()
+        }
 
         setContent {
             val ui by app.state.collectAsState()
@@ -140,6 +147,7 @@ class ShareActivity : AppCompatActivity() {
                         initialText = sharedText,
                         sharesFiles = sharedUris.isNotEmpty(),
                         copies = shared,
+                        handOver = copies.handOver,
                         onCancel = { finish() },
                         onOpenMainApp = {
                             startActivity(
@@ -147,10 +155,6 @@ class ShareActivity : AppCompatActivity() {
                                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                                 },
                             )
-                            finish()
-                        },
-                        onHandedOffStayInCaller = {
-                            copies.handedOff = true
                             finish()
                         },
                         onAddToDraft = { route ->
@@ -172,6 +176,7 @@ class ShareActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         secureScreen.start()
+        copies.handOver.onPageShown()
     }
 
     override fun onResume() {
@@ -179,7 +184,14 @@ class ShareActivity : AppCompatActivity() {
         secureScreen.sync()
     }
 
+    override fun onPause() {
+        // A page on its way out still counts as shown until onStop, which can take a while to come.
+        if (isFinishing) copies.handOver.onPageHidden()
+        super.onPause()
+    }
+
     override fun onStop() {
+        copies.handOver.onPageHidden()
         secureScreen.stop()
         super.onStop()
     }
@@ -220,8 +232,18 @@ class SharedCopiesModel(application: Application) : AndroidViewModel(application
     /** Null while what was shared is read. */
     val copies: StateFlow<SharedCopies?> = _copies.asStateFlow()
 
-    /** Set once a draft or outbox item took the copies, which then removes each as it is sent. */
+    /** Set once a draft took the copies, which then removes each as it is sent. */
     var handedOff = false
+
+    /** Kept with the copies it sends, so the page finds it again after the screen turned. */
+    internal val handOver = (application as YuyuApplication).appModel.let { app ->
+        ShareHandOver(
+            launch = app::launchPersistentAction,
+            submit = { share -> app.submitShareToBot(share.hostId, share.botId, share.text, share.files) },
+            takeBack = { shareId -> app.takeBackBotShare(shareId) },
+            tell = { message -> Toast.makeText(application, message, Toast.LENGTH_LONG).show() },
+        )
+    }
 
     private var started = false
 
@@ -239,8 +261,13 @@ class SharedCopiesModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         if (handedOff) return
-        val context = getApplication<Application>()
-        _copies.value?.files?.forEach { it.discard(context) }
+        val app = getApplication<YuyuApplication>()
+        val files = _copies.value?.files.orEmpty()
+        handOver.whenSettled {
+            // The outbox keeps its own copies, or these when there was no room for others.
+            val kept = app.appModel.pendingBotShares.snapshot().flatMap { it.sharedFiles }
+            (files - kept.toSet()).forEach { it.discard(app) }
+        }
     }
 }
 
@@ -445,14 +472,13 @@ private fun ShareSheetScreen(
     initialText: String,
     sharesFiles: Boolean,
     copies: SharedCopies?,
+    handOver: ShareHandOver,
     onCancel: () -> Unit,
     onOpenMainApp: () -> Unit,
-    onHandedOffStayInCaller: () -> Unit,
     onAddToDraft: (AppRoute) -> Unit,
 ) {
     val colors = Palette.colors
     val appContext = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
     val appState by app.state.collectAsState()
     val hostStates = appState.hosts.map { host ->
         key(host.id) { host to host.state.collectAsState().value }
@@ -464,6 +490,7 @@ private fun ShareSheetScreen(
     val offlineHostNames = hostStates
         .filter { (host, state) -> !host.isOnline && !(personalSegmentVisible && state.isConnecting) }
         .map { (_, state) -> state.name }
+
     val botTargets = remember(hostStates) {
         resolveShareBotTargets(hostStates.map { (host, st) -> st to host.isOnline })
     }
@@ -487,37 +514,33 @@ private fun ShareSheetScreen(
             .take(6)
     }
 
-    var selectedSegment by remember(personalSegmentVisible) {
-        mutableStateOf(
-            if (personalSegmentVisible) ShareTargetSegment.PERSONAL_AGENT else ShareTargetSegment.RECENT_SESSION,
-        )
+    // Turning the screen keeps the Bot and the note, so a second try goes to the same place with the same words.
+    val segmentState = if (personalSegmentVisible) {
+        rememberSaveable { mutableStateOf(ShareTargetSegment.PERSONAL_AGENT) }
+    } else {
+        remember { mutableStateOf(ShareTargetSegment.RECENT_SESSION) }
     }
-    var selectedBotKey by remember { mutableStateOf(botTargets.firstOrNull()?.stableKey) }
+    var selectedSegment by segmentState
+    var selectedBotKey by rememberSaveable { mutableStateOf(botTargets.firstOrNull()?.stableKey) }
     var selectedSession by remember { mutableStateOf<SessionRef?>(null) }
     var selectedHostId by remember { mutableStateOf(onlineHostStates.firstOrNull()?.first?.id) }
     var selectedProjectPath by remember { mutableStateOf<String?>(null) }
     var selectedAgentId by remember { mutableStateOf<String?>(null) }
     var agentUserSelected by remember { mutableStateOf(false) }
     // In Personal Agent mode, keep shared text as a quote card and let the note field stay clean for an extra line.
-    var note by remember(personalSegmentVisible, linkPreview, initialText) {
-        mutableStateOf(
-            if (personalSegmentVisible || linkPreview != null) "" else initialText,
-        )
+    val noteState = if (personalSegmentVisible) {
+        rememberSaveable { mutableStateOf("") }
+    } else {
+        remember { mutableStateOf(if (linkPreview != null) "" else initialText) }
     }
-    var submitting by remember { mutableStateOf(false) }
-    var submitError by remember { mutableStateOf<String?>(null) }
+    var note by noteState
+    val handOverState by handOver.state.collectAsState()
+    val submitting = handOverState is ShareHandOverState.Sending || handOverState is ShareHandOverState.Done
+    val submitError = (handOverState as? ShareHandOverState.Failed)?.reason
 
-    LaunchedEffect(personalSegmentVisible) {
-        if (!personalSegmentVisible && selectedSegment == ShareTargetSegment.PERSONAL_AGENT) {
-            selectedSegment = ShareTargetSegment.RECENT_SESSION
-        }
-        if (!personalSegmentVisible && hasSharedTextQuote && note.isBlank()) {
-            note = initialText
-        }
-    }
     LaunchedEffect(botTargets) {
-        if (selectedBotKey == null || botTargets.none { it.stableKey == selectedBotKey }) {
-            selectedBotKey = botTargets.firstOrNull()?.stableKey
+        if (botTargets.isNotEmpty() && botTargets.none { it.stableKey == selectedBotKey }) {
+            selectedBotKey = botTargets.first().stableKey
         }
     }
     val selectedBot = remember(botTargets, selectedBotKey) {
@@ -681,7 +704,7 @@ private fun ShareSheetScreen(
                     options = segmentOptions,
                     selected = selectedSegment,
                     onSelect = {
-                        submitError = null
+                        handOver.dismissFailure()
                         selectedSegment = it
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -764,7 +787,7 @@ private fun ShareSheetScreen(
                                             contentDescription = chipLabel
                                         }
                                         .clickable(enabled = !submitting) {
-                                            submitError = null
+                                            handOver.dismissFailure()
                                             selectedBotKey = target.stableKey
                                         }
                                         .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -945,6 +968,27 @@ private fun ShareSheetScreen(
 
             if (!personalSegmentVisible) segments()
 
+            val excess = handOverTextExcess(finalText)
+            if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && excess > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    YuyuIconView(icon = YuyuIcon.AlertCircle, size = 15.dp, tint = colors.dangerStrong)
+                    Text(
+                        text = YuyuStrings.tf(
+                            "%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.",
+                            formatInteger(excess),
+                            formatInteger(MAX_HAND_OVER_TEXT),
+                        ),
+                        style = YuyuType.facts,
+                        color = colors.dangerStrong,
+                    )
+                }
+            }
+
             // Connection line in Personal Agent mode. Handing over works either way: it waits in the local outbox.
             if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && selectedBot != null && !selectedBot.hostOnline) {
                 val connecting = selectedBot.hostConnecting
@@ -979,7 +1023,7 @@ private fun ShareSheetScreen(
             }
 
             // Explicit inline error card with retry context when direct send fails
-            if (!submitError.isNullOrBlank()) {
+            if (submitError != null) {
                 YuyuCard(
                     borderColor = colors.dangerStrong.copy(alpha = 0.45f),
                     padding = PaddingValues(12.dp),
@@ -991,7 +1035,7 @@ private fun ShareSheetScreen(
                     ) {
                         YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
                         Text(
-                            text = submitError!!,
+                            text = submitError,
                             style = YuyuType.facts,
                             color = colors.dangerStrong,
                             modifier = Modifier.weight(1f),
@@ -1289,12 +1333,11 @@ private fun ShareSheetScreen(
                     enabled = canSubmit,
                     onClick = {
                         val target = selectedBot ?: return@YuyuButton
-                        val files = copies?.files.orEmpty()
                         app.stageBotDraft(
                             hostId = target.hostId,
                             botId = target.bot.id,
                             text = finalText,
-                            sharedFiles = files,
+                            sharedFiles = copies?.files.orEmpty(),
                         )
                         val chatId = target.bot.defaultChat?.id ?: "main"
                         onAddToDraft(AppRoute.BotChat(target.hostId, target.bot.id, chatId))
@@ -1304,51 +1347,18 @@ private fun ShareSheetScreen(
                 YuyuButton(
                     text = if (submitting) YuyuStrings.t("Sending… (assistant)") else YuyuStrings.t("Hand over"),
                     style = YuyuButtonStyle.Primary,
-                    enabled = canSubmit,
+                    enabled = canSubmit && handOverTextExcess(finalText) == 0,
                     onClick = {
                         val target = selectedBot ?: return@YuyuButton
-                        val files = copies?.files.orEmpty()
-                        submitting = true
-                        submitError = null
-                        scope.launch {
-                            when (
-                                val outcome = app.submitShareToBot(
-                                    hostId = target.hostId,
-                                    botId = target.bot.id,
-                                    text = finalText,
-                                    sharedFiles = files,
-                                )
-                            ) {
-                                is SubmitBotShareOutcome.Sent -> {
-                                    submitting = false
-                                    android.widget.Toast.makeText(
-                                        appContext,
-                                        YuyuStrings.tf("Handed over to %@", target.bot.name),
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
-                                    onHandedOffStayInCaller()
-                                }
-                                is SubmitBotShareOutcome.QueuedOffline -> {
-                                    submitting = false
-                                    android.widget.Toast.makeText(
-                                        appContext,
-                                        YuyuStrings.tf(
-                                            "Queued for %@. It will send next time you open Yuyu Code.",
-                                            target.bot.name,
-                                        ),
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                    onHandedOffStayInCaller()
-                                }
-                                is SubmitBotShareOutcome.Failed -> {
-                                    submitting = false
-                                    submitError = com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
-                                        RuntimeException(outcome.reason),
-                                        YuyuStrings.t("Failed to send message"),
-                                    )
-                                }
-                            }
-                        }
+                        handOver.start(
+                            ShareToBot(
+                                hostId = target.hostId,
+                                botId = target.bot.id,
+                                botName = target.bot.name,
+                                text = finalText,
+                                files = copies?.files.orEmpty(),
+                            ),
+                        )
                     },
                     modifier = Modifier.weight(1f),
                 )

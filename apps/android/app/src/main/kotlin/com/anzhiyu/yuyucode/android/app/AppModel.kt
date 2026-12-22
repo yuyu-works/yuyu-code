@@ -1955,7 +1955,6 @@ class AppModel(val context: Context) {
             text = text,
             sharedFiles = persistentFiles,
             accountId = currentSignedInAccountId(),
-            discardOnImmediateFailure = true,
         )
         // Once sent or persisted in the outbox, discard the temporary cacheDir copies (keeping them
         // intact on immediate failure so ShareActivity can retry or switch destination safely).
@@ -1995,6 +1994,11 @@ class AppModel(val context: Context) {
         if (pendingBotShareDispatcher.cancel(shareId)) {
             showToast(YuyuStrings.t("Removed from outbox"))
         }
+    }
+
+    /** Takes a share that could not be sent out of the outbox again, as the share page still holds it. */
+    internal fun takeBackBotShare(shareId: String) {
+        pendingBotShareDispatcher.cancel(shareId)
     }
 
     /** Stages shared text and files to prefill a Bot conversation's draft when opened. */
