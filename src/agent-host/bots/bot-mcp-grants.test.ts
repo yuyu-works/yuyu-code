@@ -2686,7 +2686,6 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
 
     // Home Host owns the Bot and dispatches remote work to `remoteHostId`.
     const homeEvents: HostEvent[] = []
-    let homeManagerRef: BotManager | null = null
     let remoteWorkSessionId: string | null = null
     const escalatedCards: Array<{ mainSessionId: string; requestId: string }> = []
 
@@ -2759,7 +2758,6 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       },
       log: () => {},
     })
-    homeManagerRef = homeManager
     await homeManager.load()
     botManagers.push(homeManager)
 
@@ -2912,7 +2910,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     // Trigger Home Host remote permission sync via session_update event.
     homeEvents.length = 0
     workerEvents.length = 0
-    await homeManagerRef!.onRemoteEvent({
+    await homeManager.onRemoteEvent({
       kind: 'session_update',
       hostId: remoteHostId,
       sessionId: workId,
