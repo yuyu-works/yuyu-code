@@ -50,6 +50,8 @@ export type AppEvent =
   | { kind: 'reveal-entry'; sessionId: string; entryId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
+  // The user edited the text in its composer, and left it `empty` or not.
+  | { kind: 'draft-edited'; draft: string; empty: boolean }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash tray

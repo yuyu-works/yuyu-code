@@ -8,9 +8,10 @@ import { onAppEvent } from '@renderer/app/events'
 import { firstWaiting, wentAhead } from '@renderer/features/session/waiting-card'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import type { Cue, Scene } from './yuyu/cues'
 
-/** This long without a key is a pause. */
+/** This long without an edit is a pause. */
 const TYPING_MS = 2200
 
 // A thank-you opens a clause or closes the message. A message about one, such as to write a
@@ -38,6 +39,34 @@ function endedBadly(before: SessionSummary, now: SessionSummary): 'failed' | 'st
   return stopped && isActivelyRunning(before) && !isActivelyRunning(now) ? 'stopped' : null
 }
 
+/** Tells of the cards that wait in a session and are answered, and of its turns that end badly. */
+function watchSession(sessionId: string, tell: (cue: Cue) => void): (() => void)[] {
+  let card = firstWaiting(sessionId)
+  const follow = () => {
+    const last = card
+    card = firstWaiting(sessionId)
+    if (card === last) return
+    if (last && wentAhead(sessionId, last)) tell('allowed')
+    else if (card) tell('asks')
+  }
+  return [
+    // The card itself is followed, as its thread may load after the page, and as one may be answered
+    // and the next one ask before the count of them is told.
+    useThreadsStore.subscribe(({ replicas }, { replicas: old }) => {
+      if (replicas[sessionId] === old[sessionId]) return
+      if (card || useSessionsStore.getState().byId[sessionId]?.permissionCount) follow()
+    }),
+    useSessionsStore.subscribe(({ byId }, { byId: old }) => {
+      const now = byId[sessionId]
+      const before = old[sessionId]
+      if (!now || now === before) return
+      if (now.permissionCount !== before?.permissionCount) follow()
+      const ended = before && endedBadly(before, now)
+      if (ended) tell(ended)
+    }),
+  ]
+}
+
 /** The chat in `page`, watched only while a figure listens. */
 export function botScene({
   botId,
@@ -58,16 +87,21 @@ export function botScene({
   const tell = (cue: Cue) => {
     for (const hear of hearing) hear(cue)
   }
-  const typed = (event: Event) => {
-    const box = (event.target as Element).closest('[data-composer]')
+  const rest = () => {
+    composer = null
+    tell('pause')
+  }
+  const edited = (draft: string, empty: boolean) => {
+    const box = page.querySelector(`[data-composer-session="${CSS.escape(draft)}"]`)
     if (!box) return
     const typing = composer !== null
-    composer = box
     window.clearTimeout(pause)
-    pause = window.setTimeout(() => {
-      composer = null
-      tell('pause')
-    }, TYPING_MS)
+    if (empty) {
+      if (typing) rest()
+      return
+    }
+    composer = box
+    pause = window.setTimeout(rest, TYPING_MS)
     if (!typing) tell('typing')
   }
   const sent = (content: readonly UserContent[]) => {
@@ -77,11 +111,10 @@ export function botScene({
   }
 
   const watch = () => {
-    page.addEventListener('input', typed)
-    let card = sessionId && firstWaiting(sessionId)
     const stops = [
       onAppEvent((event) => {
-        if (event.kind === 'message-sent' && event.sessionId === sessionId) sent(event.content)
+        if (event.kind === 'draft-edited') edited(event.draft, event.empty)
+        else if (event.kind === 'message-sent' && event.sessionId === sessionId) sent(event.content)
       }),
       useBotsStore.subscribe((now, before) => {
         // A chat's first message starts its session, so it goes another way.
@@ -96,23 +129,9 @@ export function botScene({
           if (ended) tell(ended)
         }
       }),
-      useSessionsStore.subscribe(({ byId }, { byId: old }) => {
-        const now = sessionId && byId[sessionId]
-        const before = sessionId && old[sessionId]
-        if (!now || !before || now === before) return
-        if (now.permissionCount !== before.permissionCount) {
-          const answered = card
-          card = firstWaiting(now.id)
-          if (now.permissionCount < before.permissionCount && answered && answered !== card) {
-            if (wentAhead(now.id, answered)) tell('allowed')
-          }
-        }
-        const ended = endedBadly(before, now)
-        if (ended) tell(ended)
-      }),
     ]
+    if (sessionId) stops.push(...watchSession(sessionId, tell))
     return () => {
-      page.removeEventListener('input', typed)
       window.clearTimeout(pause)
       composer = null
       for (const end of stops) end()

@@ -7,8 +7,12 @@ import type { Act, Actor } from './actor'
 import type { FigureState } from './paint'
 import { quietPage, watchPage } from './seen'
 
-/** What happens on the page; `pause` is one in the typing, and `stopped` is work cut short. */
-export type Cue = 'typing' | 'pause' | 'sent' | 'thanked' | 'allowed' | 'failed' | 'stopped'
+/**
+ * What happens on the page: `pause` is one in the typing, `asks` a card coming up that waits for the
+ * user, and `stopped` work cut short.
+ */
+export type Cue =
+  'typing' | 'pause' | 'sent' | 'thanked' | 'asks' | 'allowed' | 'failed' | 'stopped'
 
 /** A Bot's page as the figures on it follow it. */
 export interface Scene {
@@ -29,7 +33,7 @@ const ANSWERS: Partial<Record<Cue, Act>> = {
 const GREETING: Act = { move: 'hop', mood: 'happy', ms: 1100 }
 /** When it has nothing better to do than to read along. */
 const READS: ReadonlySet<FigureState> = new Set(['idle', 'unread', 'needs'])
-/** The state is told a moment before its card is drawn. */
+/** A request is told of a moment before its card is drawn. */
 const CARD_MS = 120
 const NAP_MS = 60_000
 const GREET_MS = 300
@@ -47,12 +51,17 @@ export function useFigureCues(
 ): void {
   useEffect(() => {
     if (!on || !scene) return
-    const settle = () => {
+    let drawn = 0
+    const rest = () => {
       const reads = READS.has(state) && scene.composer() !== null
       actor.attend(reads ? scene.composer : state === 'needs' ? scene.card : null, reads)
     }
+    const settle = () => {
+      rest()
+      window.clearTimeout(drawn)
+      drawn = window.setTimeout(rest, CARD_MS)
+    }
     settle()
-    const drawn = window.setTimeout(settle, CARD_MS)
     const stop = scene.listen((cue) => {
       settle()
       actor.touch()
