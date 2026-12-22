@@ -1,0 +1,8 @@
+=== VOICEOVER HEADER ACCESSIBILITY TREE (total=18, top=7) ===
+[0] label="Dev Manager, @dev, Idle · MacBook Pro, Coordinate coding, test sweeps, and releases across habit-tracker, habits-ios, and habits-plugins." isImage=false frame={{0, 116}, {402, 175}} actions=[Poke]
+[1] label="Tasks" isImage=false frame={{19, 294}, {119.33333333333331, 32}} actions=[]
+[2] label="Memory" isImage=false frame={{141.33333333333331, 294}, {119.33333333333331, 32}} actions=[]
+[3] label="Files" isImage=false frame={{263.66666666666663, 294}, {119.33333333333331, 32}} actions=[]
+[4] label="Nothing waiting or running" isImage=false frame={{30, 353}, {179, 17}} actions=[]
+[5] label="Give Dev Manager a job in the chat, or let a Routine start one." isImage=false frame={{30, 373}, {313.66666666666663, 31.333333333333314}} actions=[]
+[6] label="Today 6, All" isImage=false frame={{16, 426.33333333333331}, {370, 34.666666666666686}} actions=[]
