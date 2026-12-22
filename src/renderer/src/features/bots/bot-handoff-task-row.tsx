@@ -13,6 +13,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { useIsPersonalBot } from './personal-agent'
 import { resolveHandoffEffectiveState } from './personal-deliverables'
 
 /** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
@@ -27,6 +28,7 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   const reassignedTo = handoff.reassignedTo
   const effective = resolveHandoffEffectiveState({ handoff, requestsById })
   const tone = effective.tone
+  const cancelled = useIsPersonalBot(bot.id) && tone === 'cancelled'
   const isActive =
     tone === 'running' || tone === 'needs_you' || tone === 'waiting_host' || tone === 'queued'
   const until = isActive ? now : (handoff.endedAt ?? now)
@@ -127,7 +129,9 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
               <span>
                 {tone === 'done'
                   ? t('yuyu:personalAgent.ticket.status.done')
-                  : t('yuyu:personalAgent.ticket.status.failed')}
+                  : cancelled
+                    ? t('yuyu:personalAgent.ticket.status.cancelled')
+                    : t('yuyu:personalAgent.ticket.status.failed')}
               </span>
               <span className="kbp-sep-dot">·</span>
               <span>{timeText}</span>

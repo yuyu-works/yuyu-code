@@ -42,12 +42,18 @@ import {
 } from '@shared/plugins'
 import type { MemoryLayer } from '@shared/memory'
 import {
+  EXTERNAL_QUOTA_LIMITS,
+  quotaSourceTrigger,
+  type ExternalQuotaSourceState,
+} from '@shared/external-quotas'
+import {
   memoryBackendTrigger,
   pluginMemoryBackendId,
   type PluginMemoryBackendDecl,
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
+import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import {
   pluginSyncBackendId,
@@ -842,6 +848,9 @@ export class PluginsService {
                 ...(record.contents.memoryBackend
                   ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
                   : []),
+                ...(record.contents.quotaSource
+                  ? [quotaSourceTrigger(record.contents.quotaSource.id)]
+                  : []),
                 ...(hasPermission(record.contents.permissions, 'remote.stream')
                   ? [PLUGIN_REMOTE_MESSAGE_EVENT]
                   : []),
@@ -1034,6 +1043,50 @@ export class PluginsService {
       decl: record.contents.memoryBackend,
       state: this.memoryBackendState(record),
       statusText: statusOf(record),
+    }
+  }
+
+  /** Lists all installed script plugins declaring `quotaSource` with live readiness state. */
+  quotaSources(locale: string): InstalledQuotaSource[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.contents.script !== null &&
+          record.contents.quotaSource !== null &&
+          record.contents.quotaSource !== undefined,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((record) => {
+        const decl = record.contents.quotaSource!
+        const title = pluginText(decl.title, record.contents.title, locale)
+        const desc = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+        const state: ExternalQuotaSourceState = this.memoryBackendState(record)
+        return {
+          pluginId: record.id,
+          decl,
+          title,
+          description: desc || null,
+          state,
+          minRefreshSeconds: decl.minRefreshSeconds ?? EXTERNAL_QUOTA_LIMITS.defaultRefreshSeconds,
+        }
+      })
+  }
+
+  /** Returns the declared quota source and live readiness state for an installed plugin; null if absent. */
+  quotaSourceOf(id: string, locale = 'en'): InstalledQuotaSource | null {
+    const record = this.data?.plugins[id]
+    if (!record?.contents.script || !record.contents.quotaSource) return null
+    const decl = record.contents.quotaSource
+    const title = pluginText(decl.title, record.contents.title, locale)
+    const desc = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+    const state: ExternalQuotaSourceState = this.memoryBackendState(record)
+    return {
+      pluginId: record.id,
+      decl,
+      title,
+      description: desc || null,
+      state,
+      minRefreshSeconds: decl.minRefreshSeconds ?? EXTERNAL_QUOTA_LIMITS.defaultRefreshSeconds,
     }
   }
 
@@ -1510,7 +1563,7 @@ export class PluginsService {
     return true
   }
 
-  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生二进制/本地命令特征标记。 */
+  /** Export installed plugins with native and local command metadata for encrypted sync. */
   async listForSync(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.load()
     if (this.deps.file.status === 'newer') {
@@ -1526,8 +1579,10 @@ export class PluginsService {
         out.push(base)
         continue
       }
+      const hasNative = record.contents.native === true
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
-      const hasNativeBinary = hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
+      const hasNativeBinary =
+        hasNative || hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
       out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
     }
     return out
@@ -1925,7 +1980,7 @@ export class PluginsService {
       this.save()
       return
     }
-    await this.put(record.id, record.source, fetched, record, true)
+    await this.put(record.id, record.source, fetched, record, true, !agreed)
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
     }
@@ -1966,6 +2021,7 @@ export class PluginsService {
     fetched: Fetched,
     before: PluginRecord | undefined,
     keep: boolean,
+    automatic = false,
   ): Promise<PluginRecord> {
     if (source.kind === 'kettu') {
       if (!requiresReview(source)) {
@@ -2040,7 +2096,12 @@ export class PluginsService {
       throw error
     }
     const old = was
-      ? { dir: was.dir, version: was.contents.version, revision: record.revision }
+      ? {
+          dir: was.dir,
+          version: was.contents.version,
+          revision: record.revision,
+          ...(automatic ? { automatic: true } : {}),
+        }
       : null
     const stale = record.previous?.dir
     record.previous = keep && !requiresReview(source) && old ? old : null
@@ -2417,7 +2478,11 @@ export class PluginsService {
       },
       previous:
         !requiresReview(record.source) && record.previous
-          ? { version: record.previous.version, revision: record.previous.revision }
+          ? {
+              version: record.previous.version,
+              revision: record.previous.revision,
+              ...(record.previous.automatic ? { automatic: true } : {}),
+            }
           : null,
       held: record.held
         ? { ...record.held, ...this.promptPermissions(record.held.contents) }

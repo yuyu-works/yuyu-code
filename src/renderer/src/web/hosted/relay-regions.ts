@@ -546,6 +546,7 @@ export class HostedRelay {
         const penalty = this.devices.regionPenalty(url)
         const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
         const listed = this.source.regionByUrl(url)
+        const rtt = url !== this.main ? this.times.rtt({ url }) : null
         const slotGroup: RelayGroup =
           listed && regionGroupOf(listed) === 'official' ? 'official' : 'community'
         official.push({
@@ -553,7 +554,7 @@ export class HostedRelay {
           slot: slotGroup,
           tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
           fallback: poolOf(url) === 'sponsor',
-          score: null,
+          score: scoreOf(url, rtt, penalty, failPenalty, listed?.operator),
           unknownPenalty: penalty + failPenalty,
           order: official.length,
         })

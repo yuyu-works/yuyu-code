@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // A workflow's page: what it is for, its flow, each step with who does it, what it lets agents do,
 // and its file; the approval for one the user has not approved, or that changed since, and Update
 // for one from the Kettu Marketplace whose listing has a newer version.
@@ -45,7 +46,10 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -72,8 +76,9 @@ import { useChoosableAgents } from './hooks'
 import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
-import { PublishFolderDialog } from './publish-dialogs'
-import { useShowsPublished, type FolderChoice } from './published-hooks'
+import { PublisherField } from './market-card'
+import { useCanPublishNow } from './published-hooks'
+import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { YuyuMark, KindTag } from './rows'
 import {
@@ -131,16 +136,10 @@ export function WorkflowListing({
   const [toggling, setToggling] = useState(false)
 
   const backLabel = backLabelForTab(tab, t)
-  const wfCrumb = t('page.tabs.workflow')
-  const openWfCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'workflow',
-      ...(tab === 'installed' ? { subtab: 'workflows' as const } : {}),
-    })
 
   if (!entry) {
     return (
-      <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb}>
+      <ListingFrame back={back} label={backLabel}>
         {!loaded ? (
           <ListingSkeleton />
         ) : (
@@ -174,7 +173,7 @@ export function WorkflowListing({
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
   return (
-    <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb} rise>
+    <ListingFrame back={back} label={backLabel} crumb={name} rise>
       <header className="k-mkt-head">
         <ItemTile subject={workflowSubject(entry)} size="big" />
         <span className="k-mkt-head__title">
@@ -184,16 +183,9 @@ export function WorkflowListing({
           </span>
           <span className="k-mkt-head__pub">
             {kettu ? (
-              <>
-                {kettu}
-                <YuyuMark />
-                <span className="k-mkt-head__trust">{t('listing.official')}</span>
-              </>
+              <PublisherField name={PRODUCT_NAME} verified size={14} />
             ) : listed ? (
-              <>
-                {listed.handle}
-                <span className="k-mkt-head__trust">{t('community.trust')}</span>
-              </>
+              <PublisherField name={`@${listed.handle}`} verified={false} size={14} />
             ) : (
               <>
                 {t('workflow.yours')}
@@ -317,10 +309,10 @@ function WorkflowMenu({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
-  const publishing = useShowsPublished()
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
+  const publishing = useCanPublishNow() && !cloudOff
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
@@ -337,7 +329,7 @@ function WorkflowMenu({
           listingId: entry.origin.listingId,
           installedVersion: entry.origin.version,
           name,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setChecking(false)
@@ -380,7 +372,7 @@ function WorkflowMenu({
                   label: t('v2.publishHere'),
                   icon: Upload04Icon,
                   onSelect: () =>
-                    setPublishChoice({ path: parentPath(entry.file!), draftId: null }),
+                    openPublishFolder({ path: parentPath(entry.file!), draftId: null }),
                 },
               ]
             : []),
@@ -412,9 +404,6 @@ function WorkflowMenu({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {canPublish && (
-        <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
-      )}
     </>
   )
 }

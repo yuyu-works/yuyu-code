@@ -1,18 +1,16 @@
 // Centered Marketplace install sheets:
 // - McpInstallDialog: opened only when sign-in or input values are required.
 //   Sign-in flows through Confirm -> Code/Browser waiting panel -> Ready (with "Try it").
-//   Key/input flows render service-named fields, inline validation with cause, agent cards,
-//   and hide "Install on" when only a single computer is paired.
+//   Key/input flows render service-named fields, inline validation with cause, and agent cards
+//   for the chosen computer.
 // - InstallReadyDialog: standalone Ready confirmation with "Try it" prompt.
 // - QuickAgentsHost: handles "Change agents" clicks from one-click install toasts.
 
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
-  ArrowDown01Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
-  ComputerIcon,
   Copy01Icon,
   Globe02Icon,
   InformationCircleIcon,
@@ -35,12 +33,11 @@ import {
   stripUrlScheme,
   urlHost,
 } from '@shared/marketplace-item'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { currentLocale } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -50,7 +47,6 @@ import {
   useHostScope,
   type HostScope,
 } from '@renderer/stores/host-scope'
-import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import { openNewSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import {
@@ -66,9 +62,15 @@ import {
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
 import { useConnection } from './hooks'
 import { AgentPicker } from './install'
+import {
+  resolveMcpInstallEffectiveStage,
+  resolveMcpInstallOAuthView,
+  type McpInstallStage,
+} from './install-dialog-state'
 import { mcpExamplePrompts } from './item-page-model'
 import { PromptRow } from './item-page-parts'
 import { oauthFlow } from './model'
+import { useMarketplaceScopeInfo } from './multi-host'
 import { subscribeQuickAgents, type QuickAgentsTarget } from './quick-agents'
 import { serverSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -145,12 +147,21 @@ function CopyCodeButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-function SheetHeader({ server, onClose }: { server: CatalogServer; onClose: () => void }) {
+function SheetHeader({
+  server,
+  hostLabel,
+  onClose,
+}: {
+  server: CatalogServer
+  hostLabel?: string | null
+  onClose: () => void
+}) {
   const { t } = useTranslation(['marketplace', 'common'])
   const subtitle = [
     server.publisher ? formatCatalogPublisher(server.publisher) : null,
     t('kind.mcp'),
     server.version || null,
+    hostLabel || null,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -225,8 +236,8 @@ function ReadySheetView({
 
   return (
     <>
-      <div className="mx-done">
-        <div className="mx-done__tile">
+      <div className="mx-install-done">
+        <div className="mx-install-done__tile">
           <ItemTile
             subject={serverSubject({
               id: server.id,
@@ -237,7 +248,7 @@ function ReadySheetView({
             })}
             size="big"
           />
-          <span className="mx-done__ok" aria-hidden="true">
+          <span className="mx-install-done__ok" aria-hidden="true">
             <Icon icon={Tick02Icon} size={13} />
           </span>
         </div>
@@ -245,7 +256,7 @@ function ReadySheetView({
         <p>{bodyText}</p>
       </div>
       {samplePrompt && (
-        <div className="mx-done__try">
+        <div className="mx-install-done__try">
           <div className="mx-sheet-lbl">
             <span>{t('itemPage.tryIt')}</span>
           </div>
@@ -277,18 +288,19 @@ function ReadySheetView({
 /**
  * Centered install sheet for MCP servers that require sign-in or input values.
  * Sign-in flows through confirm -> code/browser waiting -> ready; key/input flows validate
- * inline with causes under missing required fields.
+ * inline with causes under missing required fields. Installs onto the chosen computer.
  */
 export function McpInstallDialog({
   server,
   open,
   onOpenChange,
-  initialHostId,
+  initialHostIds,
 }: {
   server: CatalogServer
   open: boolean
   onOpenChange: (open: boolean) => void
-  initialHostId?: string | null
+  /** The target computer when the sheet opens; absent means the chosen computer on the page. */
+  initialHostIds?: readonly (string | null)[]
 }) {
   return (
     <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
@@ -296,7 +308,7 @@ export function McpInstallDialog({
         {open && (
           <McpInstallBody
             server={server}
-            initialHostId={initialHostId}
+            initialHostIds={initialHostIds}
             onClose={() => onOpenChange(false)}
           />
         )}
@@ -307,31 +319,29 @@ export function McpInstallDialog({
 
 function McpInstallBody({
   server,
-  initialHostId,
+  initialHostIds,
   onClose,
 }: {
   server: CatalogServer
-  initialHostId?: string | null
+  initialHostIds?: readonly (string | null)[]
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const currentScope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const fieldLabels = useTextFieldLabels()
-  const others = useOtherHosts()
   const hostName = useHostName()
   const idPrefix = useId()
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  const [targetHostId, setTargetHostId] = useState<string | null>(
-    initialHostId !== undefined ? initialHostId : currentScope.hostId,
-  )
+  const targetHostId = initialHostIds?.length ? (initialHostIds[0] ?? null) : currentScope.hostId
   const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [stage, setStage] = useState<'form' | 'oauth' | 'ready'>('form')
+  const [stage, setStage] = useState<McpInstallStage>('form')
   const [reopening, setReopening] = useState(false)
 
   const oauth = oauthFlow(server.spec)
@@ -340,21 +350,17 @@ function McpInstallBody({
   const connection = targetScope.useMarketplaceStore((s) => s.connections?.[server.id] ?? null)
   const installing = targetScope.useMarketplaceStore((s) => s.busy.includes(`mcp:${server.id}`))
 
-  const effectiveStage =
-    stage === 'oauth' && !flow && connection?.state === 'connected' ? 'ready' : stage
+  const effectiveStage = resolveMcpInstallEffectiveStage({
+    stage,
+    signIn: null,
+    signInReady: false,
+    flow,
+    connection,
+  })
 
   const remoteBrowser = oauth === 'browser' && opensBrowserOnHost(targetScope, server.spec)
   const targetHostLabel = hostName(targetHostId)
-  const currentHostLabel =
-    targetHostId === null
-      ? isWeb
-        ? hostName(null)
-        : t('redesign.install.thisComputer', { host: hostName(null) })
-      : hostName(targetHostId)
-
-  // Only show "Install on" when two or more computers are paired (at least one online other host).
-  const onlineOthers = others.filter((h) => !isAway(h.connection))
-  const canPickHost = onlineOthers.length > 0
+  const headerHostLabel = hasMultipleComputers || targetHostId !== null ? targetHostLabel : null
   const siteHost = server.spec.type === 'http' ? urlHost(server.spec.url) : null
 
   const submit = async (event: FormEvent) => {
@@ -392,6 +398,7 @@ function McpInstallBody({
     if (ok) setStage('ready')
   }
 
+  // Closing leaves no half-made sign-in behind on the computer it was waiting on.
   const handleClose = () => {
     if (flow?.phase === 'failed') dismissConnect(targetScope, server.id)
     onClose()
@@ -416,6 +423,7 @@ function McpInstallBody({
   }
 
   if (effectiveStage === 'oauth') {
+    const oauthView = resolveMcpInstallOAuthView(flow)
     const onHost = opensBrowserOnHost(targetScope)
     const openedOnHost = flow?.start?.kind === 'browser' && flow.start.openedOnHost === true
     const canReopen = !onHost || openedOnHost
@@ -432,10 +440,11 @@ function McpInstallBody({
       <>
         <SheetHeader
           server={server}
+          hostLabel={headerHostLabel}
           onClose={flow?.phase === 'failed' ? handleClose : cancelOAuth}
         />
         <div className="mx-sheet-body">
-          {flow?.phase === 'waiting' && flow.start?.kind === 'device' ? (
+          {oauthView === 'device' && flow?.start?.kind === 'device' ? (
             <div className="mx-codepanel" role="status">
               <span className="mx-codepanel__lbl">
                 {t('installSheet.enterCodeAt')} <b>{stripUrlScheme(flow.start.verificationUri)}</b>
@@ -444,21 +453,23 @@ function McpInstallBody({
                 {flow.start.userCode}
               </code>
               <div className="mx-codepanel__acts">
-                <CopyCodeButton text={flow.start.userCode} label={t('connect.copyCode')} />
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="primary"
                   icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
-                  onClick={() =>
-                    flow.start?.kind === 'device' && openPage(flow.start.verificationUri)
-                  }
+                  onClick={() => {
+                    if (flow.start?.kind !== 'device') return
+                    void navigator.clipboard.writeText(flow.start.userCode).catch(() => {})
+                    openPage(flow.start.verificationUri)
+                  }}
                 >
-                  {t('connect.openService', { service: server.title })}
+                  {t('connect.stage.copyAndOpen', { service: server.title })}
                 </Button>
+                <CopyCodeButton text={flow.start.userCode} label={t('connect.copyCode')} />
               </div>
               <DeviceExpiryLine service={server.title} expiresAt={flow.start.expiresAt} />
             </div>
-          ) : flow?.phase === 'waiting' && flow.start?.kind === 'browser' ? (
+          ) : oauthView === 'browser' && flow?.start?.kind === 'browser' ? (
             <div className="mx-codepanel" role="status">
               <span className="mx-codepanel__wait">
                 <span className="ui-as-spinner" aria-hidden="true" />
@@ -490,7 +501,7 @@ function McpInstallBody({
                 )}
               </div>
             </div>
-          ) : flow?.phase === 'failed' ? (
+          ) : oauthView === 'failed' && flow?.phase === 'failed' ? (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={16} />
@@ -515,7 +526,7 @@ function McpInstallBody({
             <span>{t('installSheet.kettuKeepsSignIn')}</span>
           </span>
           <div className="mx-sheet-foot__acts">
-            {flow?.phase === 'failed' ? (
+            {oauthView === 'failed' && flow?.phase === 'failed' ? (
               <>
                 <Button size="md" variant="ghost" onClick={handleClose}>
                   {t('common:actions.close')}
@@ -545,7 +556,7 @@ function McpInstallBody({
 
   return (
     <form onSubmit={(event) => void submit(event)} noValidate>
-      <SheetHeader server={server} onClose={handleClose} />
+      <SheetHeader server={server} hostLabel={headerHostLabel} onClose={handleClose} />
       <div className="mx-sheet-body">
         {oauth ? (
           <div className="mx-sheet-sec">
@@ -718,46 +729,6 @@ function McpInstallBody({
             showHeader
           />
         </HostScopeContext.Provider>
-
-        {canPickHost && (
-          <div className="mx-sheet-sec">
-            <span className="mx-sheet-lbl">{t('redesign.install.installOn')}</span>
-            <Dropdown
-              align="start"
-              items={[
-                {
-                  label: isWeb
-                    ? hostName(null)
-                    : t('redesign.install.thisComputer', { host: hostName(null) }),
-                  icon: ComputerIcon,
-                  checked: targetHostId === null,
-                  onSelect: () => setTargetHostId(null),
-                },
-                ...onlineOthers.map((host) => ({
-                  label: host.name,
-                  icon: ComputerIcon,
-                  checked: targetHostId === host.id,
-                  onSelect: () => setTargetHostId(host.id),
-                })),
-              ]}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  className="mx-sel"
-                  aria-expanded={open}
-                  aria-haspopup="menu"
-                  onClick={toggle}
-                >
-                  <span className="mx-sel__main">
-                    <Icon icon={ComputerIcon} size={15} />
-                    <span>{currentHostLabel}</span>
-                  </span>
-                  <Icon icon={ArrowDown01Icon} size={14} />
-                </button>
-              )}
-            />
-          </div>
-        )}
       </div>
 
       <div className="mx-sheet-foot">

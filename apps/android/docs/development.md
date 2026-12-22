@@ -1,6 +1,6 @@
 # Development
 
-How to build, test, benchmark, and sign Yuyu Code for Android. What the app does is in the [README](../README.md). Run these commands from `apps/android`.
+How to build, test, benchmark, and sign Yuyu Code for Android. What the app does is in the [README](../README.en.md). Run these commands from `apps/android`.
 
 ## Modules
 

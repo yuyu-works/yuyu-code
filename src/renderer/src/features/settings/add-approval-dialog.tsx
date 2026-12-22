@@ -84,6 +84,8 @@ function useStrayAbout(asked: PairQuestion): QuestionAbout {
   switch (kind) {
     case 'short_code':
       return { kind: 'code' }
+    case 'wsl':
+      return { kind: 'wsl', distro: label }
     case 'ssh':
     case 'ssh_batch':
       return { kind: 'ssh', machines: [{ name: label, address: label }] }

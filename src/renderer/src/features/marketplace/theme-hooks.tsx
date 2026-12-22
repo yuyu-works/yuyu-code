@@ -12,8 +12,9 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import {
   getInstalledThemesForHost,
   installMarketplaceThemeOnHost,
@@ -24,7 +25,11 @@ import {
 } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThemesStore } from '@renderer/stores/themes'
+import {
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
 import { updateFor } from './model'
 
 const SHAPE_TOKEN = /^(?:radius(?:$|[-])|hairline$|border-width|elevation-|blur-)/
@@ -102,7 +107,7 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const { t } = useTranslation('marketplace')
   const reason = useReason()
   const scope = useHostScope()
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const installed = useInstalledListingTheme(listingId)
   const chosen = useThemesStore((s) => s.state.chosen)
   const failed = useThemesStore((s) => s.state.failed)
@@ -114,7 +119,9 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const isLocal = scope.hostId === null
   const inUse = Boolean(isLocal && installed && chosen === installed.id && !failed)
   const updateVersion =
-    installed?.marketplace && !cloudOff ? updateFor(standing, installed.marketplace.version) : null
+    installed?.marketplace && !catalogOff
+      ? updateFor(standing, installed.marketplace.version)
+      : null
 
   const handleInstallResult = async (
     targetHostId: string | null,
@@ -243,7 +250,7 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     installed,
     inUse,
     updateVersion,
-    cloudOff,
+    cloudOff: catalogOff,
     busy,
     install,
     installOnHost,
@@ -256,5 +263,63 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
         onReplace={(token) => void replace(token)}
       />
     ),
+  }
+}
+
+/**
+ * Uninstalls a Marketplace-installed theme immediately without a confirmation dialog and offers an
+ * Undo toast that reinstalls it from the Marketplace (and re-applies it if it was active).
+ */
+export async function uninstallMarketplaceTheme({
+  id,
+  name,
+  listingId,
+  formatReason,
+  onRemoved,
+}: {
+  id: string
+  name: string
+  listingId: string
+  formatReason: ReturnType<typeof useReason>
+  onRemoved?: () => void
+}): Promise<void> {
+  const wasChosen = useThemesStore.getState().state.chosen === id
+  const pushVersion = localThemesPushVersion()
+  try {
+    await window.kettu.themes.remove(id)
+    await syncLocalThemesAfterMutation(pushVersion)
+    void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
+    onRemoved?.()
+    toast(i18n.t('settings:appearance.theme.removed', { name }), {
+      label: i18n.t('common:actions.undo'),
+      onClick: () => {
+        const undoVersion = localThemesPushVersion()
+        void window.kettu.themes
+          .installMarketplace(listingId, { use: wasChosen })
+          .then(async (result) => {
+            await syncLocalThemesAfterMutation(undoVersion)
+            void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
+            if (result.status === 'failed') {
+              toast(
+                i18n.t('marketplace:themes.installFailed', {
+                  name,
+                  reason: formatReason(result.error),
+                }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          })
+          .catch((error: unknown) => {
+            toast(
+              i18n.t('marketplace:themes.installFailed', { name, reason: errorMessage(error) }),
+              undefined,
+              { tone: 'warning' },
+            )
+          })
+      },
+    })
+  } catch (error) {
+    toast(errorMessage(error), undefined, { tone: 'warning' })
   }
 }
