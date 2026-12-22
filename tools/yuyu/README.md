@@ -620,11 +620,13 @@ Syncing with Kettu); `--check` exits 1 while one still says Kettu. Around it:
 
 - Text written out in Kotlin, outside the table, says Yuyu Code (鱼鱼 Code in Chinese) where
   upstream's said Kettu, and a name on its own uses `YuyuBrand.shownName(...)`. The tool doesn't
-  see such text, so read what a sync brings in. The copyright line, `© 2026 Kettu`, stays, as on
-  iOS, and so do the demo workspace's made-up projects.
+  see such text, so read what a sync brings in. The demo workspace's made-up projects stay.
 - Our own text stays out of the table.
-- About doesn't say what the app is based on. The notice of what we modified and since when is in
-  `LICENSE-EXCEPTION`, which the desktop packages ship and the phones' Acknowledgements link to.
+- About doesn't say what the app is based on, and its copyright line names our app, as on iOS.
+  Upstream's own notice, with what we modified and since when, is in `LICENSE-EXCEPTION`, which the
+  desktop packages ship. The phones' Acknowledgements link to it, and the iOS and Android builds put
+  its full text first in their third-party notices (AGPL section 5). `check-leaks.mjs` reports a
+  copyright line that names Kettu.
 
 ### The HarmonyOS app
 

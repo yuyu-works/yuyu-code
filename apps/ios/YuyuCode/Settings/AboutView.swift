@@ -164,7 +164,7 @@ struct AcknowledgementsView: View {
         FormFootnoteMark {
           if let runs = hostVersions { Text("Your computers run Kettu \(runs).") }
           Text("The agents' names and marks are trademarks of their owners.")
-          Text(verbatim: "© 2026 Kettu")
+          Text(verbatim: "© 2026 \(YuyuBrand.shownName)")
         }
       }
     }
