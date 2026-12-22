@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.kit.push
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.intOrNull
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
@@ -28,6 +31,16 @@ data class HostAttention(
     val denyRequestId: String? = allowOnce?.requestId,
     /** Optional notification sound scenario override reported by the host (`approval`, `turnEnded`, `bot`, `subtask`, `error`). */
     val soundScenario: YuyuNotificationSoundScenario? = null,
+    /** Optional Bot identifier for Personal Agent delivery completion notices. */
+    val botId: String? = null,
+    /** Optional Bot display name for delivery completion notices. */
+    val botName: String? = null,
+    /** Optional Bot request identifier for scrolling directly to the delivery card. */
+    val requestId: String? = null,
+    /** Optional count of deliverables attached to the finished Bot job. */
+    val deliverableCount: Int? = null,
+    /** Optional primary deliverable summary for deep-linking straight to an artifact or file. */
+    val primaryDeliverable: PushPrimaryDeliverable? = null,
 ) {
     val isDestructive: Boolean
         get() = risk == PermissionRisk.DESTRUCTIVE
@@ -75,6 +88,15 @@ data class HostAttention(
                 ?: reqObj.str("id")?.takeIf(::isId)
                 ?: attention.str("requestId")?.takeIf(::isId)
             val parsedSoundScenario = YuyuNotificationSoundScenario.fromWire(attention.str("soundScenario"))
+            val parsedBotId = attention.str("botId")?.takeIf(::isId)
+            val parsedBotName = attention.str("botName")?.trim()?.takeIf { it.isNotEmpty() }
+            val parsedRequestId = attention.str("requestId")?.takeIf(::isId)
+            val parsedDeliverableCount = attention["deliverableCount"]
+                ?.primOrNull()
+                ?.takeIf { !it.isString }
+                ?.intOrNull
+                ?.takeIf { it >= 0 }
+            val parsedPrimaryDeliverable = PushPrimaryDeliverable.fromJson(attention.obj("primaryDeliverable"))
             return HostAttention(
                 kind = kind,
                 sessionId = sessionId,
@@ -85,6 +107,11 @@ data class HostAttention(
                 risk = parsedRisk,
                 denyRequestId = resolvedDenyId,
                 soundScenario = parsedSoundScenario,
+                botId = parsedBotId,
+                botName = parsedBotName,
+                requestId = parsedRequestId,
+                deliverableCount = parsedDeliverableCount,
+                primaryDeliverable = parsedPrimaryDeliverable,
             )
         }
 

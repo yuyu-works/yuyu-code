@@ -26,7 +26,7 @@ import {
   runningSubagentCounts,
   sessionModel,
 } from '@shared/session-groups'
-import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
+import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
 import type { TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
@@ -336,10 +336,14 @@ function buildRequest(
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
-      // A plan's answers that go with a note are written in the window.
-      const choices = permission.plan
-        ? permission.options.filter((o) => !o.note)
-        : permissionChoices(permission.options)
+      // A plan's answers that go with a note are written in the window, and a request that lists
+      // the access it asks for is answered there.
+      const listed = askedAccessOf(tool.content).length > 0
+      const choices = listed
+        ? []
+        : permission.plan
+          ? permission.options.filter((o) => !o.note)
+          : permissionChoices(permission.options)
       // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
       // cross the helper boundary and always resolve back to the exact original optionId.
       const options = choices.map((option, i) => {
@@ -360,6 +364,7 @@ function buildRequest(
           .filter(Boolean)
         return make('plan', islandT('request.plan'), lines, false, options)
       }
+      const kind = listed ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
       const mcp = mcpName(tool.title)
       if (mcp) {
@@ -370,18 +375,18 @@ function buildRequest(
               .filter((l) => l.trim())
               .map(clip)
           : []
-        return make('permission', mcp, lines, command !== null, options)
+        return make(kind, mcp, lines, command !== null, options)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
         const command = tool.rawInput ?? tool.title.replace(/^run\s+/i, '')
         const lines = command.split('\n').filter((l) => l.trim())
-        return make('permission', title, lines.map(clip), true, options)
+        return make(kind, title, lines.map(clip), true, options)
       }
       const files = FILE_KINDS.has(tool.toolKind)
         ? tool.locations.map((l) => shownPath(l.path, projectPath))
         : []
-      return make('permission', title, files.length ? files : [clip(tool.title)], false, options)
+      return make(kind, title, files.length ? files : [clip(tool.title)], false, options)
     }
     case 'origin': {
       const options = ORIGIN_DECISIONS.map((decision) => {

@@ -132,7 +132,7 @@ abstract class ThreadEntry {
         is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
         is BotDelivery -> {
             val resolved = liveDelivery?.invoke(entry.requestId) ?: entry.delivery
-            if (resolved.awaitsChoice || resolved.isUnfinished) {
+            if (!entry.isArtifactOnlyDelivery(resolved) && (resolved.awaitsChoice || resolved.isUnfinished)) {
                 ThreadRequest.BotDelivery(if (resolved === entry.delivery) entry else entry.copy(delivery = resolved))
             } else {
                 null
@@ -628,10 +628,12 @@ sealed class ToolContent {
     /**
      * Markdown tool output block.
      * [trailingNewline] preserves whether streaming output ended with `\n` before fencing.
+     * [permissionLines] says what a list of the access a request asks for has, for `askedAccess`.
      */
     data class Markdown(
         val markdown: String,
         val trailingNewline: Boolean? = null,
+        val permissionLines: List<HostMessage>? = null,
     ) : ToolContent()
 
     data class Diff(
@@ -744,6 +746,7 @@ private object ToolContentSerializer : KSerializer<ToolContent> {
                 put("type", "markdown")
                 put("markdown", value.markdown)
                 value.trailingNewline?.let { put("trailingNewline", it) }
+                value.permissionLines?.let { put("permissionLines", ModelJson.encodeToJsonElement(it)) }
             }
             is ToolContent.Diff -> buildJsonObject {
                 put("type", "diff")
@@ -800,6 +803,7 @@ private object ToolContentSerializer : KSerializer<ToolContent> {
             else -> ToolContent.Markdown(
                 markdown = obj.str("markdown") ?: "",
                 trailingNewline = obj.bool("trailingNewline"),
+                permissionLines = (obj["permissionLines"] as? JsonArray)?.let { ModelJson.decodeFromJsonElement(it) },
             )
         }
     }

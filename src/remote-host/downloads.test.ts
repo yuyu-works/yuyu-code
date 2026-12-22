@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ChannelMessage } from '@shared/remote/channel'
 import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import { bytesSource, Downloads, type DownloadSource } from './downloads'
@@ -144,6 +144,54 @@ describe('Downloads', () => {
     expect(waited).toBeLessThan(2500)
   })
 
+  describe('on a slow link that the updates of busy sessions fill', () => {
+    /** Eight sessions at work, whose summaries change twice a second: six times what the link takes. */
+    async function busy() {
+      const phone = device(8 * KB, 150)
+      const update = (): void => {
+        for (let i = 0; i < 8; i++) {
+          const summary = { id: `s${i}`, at: Date.now(), text: 'x'.repeat(3 * KB) }
+          const event = { type: 'session.summary', summary }
+          void phone.outbox.push({ kind: 'json', value: { type: 'event', event } })
+        }
+      }
+      const updates = setInterval(update, 500)
+      onTestFinished(() => clearInterval(updates))
+      await vi.advanceTimersByTimeAsync(60_000)
+      return {
+        ...phone,
+        answer: async (method: string, bytes: number) => {
+          const value = { type: 'response', id: 7, result: 'x'.repeat(bytes) }
+          await phone.outbox.push(
+            { kind: 'json', value },
+            { kind: 'answer', method, startedAt: Date.now() },
+          )
+          return until(() =>
+            phone.arrived.some(({ message }) => message.kind === 'json' && message.value === value),
+          )
+        },
+      }
+    }
+
+    it('answers whether a desktop can be opened within a few seconds', async () => {
+      const { answer } = await busy()
+      expect(await answer('remoteDesktop.status', 200)).toBeLessThan(4000)
+    })
+
+    it('gives other answers their turn, short or long', async () => {
+      const { answer } = await busy()
+      expect(await answer('projects.list', 200)).toBeLessThan(8000)
+      expect(await answer('sessions.list', 40 * KB)).toBeLessThan(20_000)
+    })
+
+    it('shows what the sessions do now, not what they did a minute ago', async () => {
+      const { arrived } = await busy()
+      const { at, message } = arrived.at(-1)!
+      const { event } = (message as { value: { event: { summary: { at: number } } } }).value
+      expect(at - event.summary.at).toBeLessThan(8000)
+    })
+  })
+
   it('sends an answer before the pictures that were waiting', async () => {
     const { bytesOf, send } = device(20 * KB, 150)
     const pictures = Array.from({ length: 20 }, () => send(400 * KB))
@@ -175,6 +223,18 @@ describe('Downloads', () => {
     expect(outbox.highWater()).toBe(MAX_WINDOW)
     // As much as may go unacknowledged does each round trip of 220 ms, after a few smaller ones.
     const trips = (40_000 * KB) / OUTBOX_LIMITS.inFlightBytes
+    expect(took).toBeLessThan((trips + 3) * 250)
+  })
+
+  it('fills it with answers, too', async () => {
+    const { outbox, arrived } = device(20_000 * KB, 100)
+    for (let id = 0; id < 200; id++) {
+      const value = { type: 'response', id, result: 'x'.repeat(48 * KB) }
+      void outbox.push({ kind: 'json', value })
+    }
+    const took = await until(() => arrived.length === 200)
+
+    const trips = (200 * 48 * KB) / OUTBOX_LIMITS.inFlightBytes
     expect(took).toBeLessThan((trips + 3) * 250)
   })
 

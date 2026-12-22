@@ -27,6 +27,7 @@ on:
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
+      - LICENSE-EXCEPTION
   push:
     branches: [dev]
     paths:
@@ -49,6 +50,7 @@ on:
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
+      - LICENSE-EXCEPTION
 
 permissions:
   contents: read

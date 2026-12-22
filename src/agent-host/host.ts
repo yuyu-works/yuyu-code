@@ -8453,6 +8453,8 @@ export class AgentHost {
         if (value) yield value
       }
     }
+    // Those the host does not keep itself, such as a Bot channel's.
+    yield* this.pluginHost.heldSecrets()
   }
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */

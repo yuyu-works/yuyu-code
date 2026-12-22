@@ -3304,6 +3304,8 @@ internal fun NoticeCard(
 @Composable
 internal fun WorktreeStatusCard(
     worktree: SessionWorktree,
+    /** Once the worktree and its branch are gone, what the session can still do; null to say nothing. */
+    goneNext: WorktreeGoneNext?,
     busy: Boolean,
     onRetry: () -> Unit,
     onSkip: () -> Unit,
@@ -3345,7 +3347,8 @@ internal fun WorktreeStatusCard(
                             "setup" -> YuyuStrings.t("Setting up worktree…")
                             "setup-failed" -> YuyuStrings.t("Worktree setup failed")
                             "missing" -> YuyuStrings.t("Worktree folder missing")
-                            "gone", "removed" -> YuyuStrings.t("Worktree removed")
+                            "gone" -> YuyuStrings.t("Worktree and branch removed")
+                            "removed" -> YuyuStrings.t("Worktree removed")
                             else -> YuyuStrings.tf("Worktree · %@", worktree.branch)
                         },
                         style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
@@ -3374,6 +3377,18 @@ internal fun WorktreeStatusCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                val next = when (goneNext) {
+                    WorktreeGoneNext.MESSAGE ->
+                        YuyuStrings.t("Your next message creates a new worktree from the latest default branch")
+                    WorktreeGoneNext.RETRY -> YuyuStrings.t("Retry runs the request again in a new worktree")
+                    WorktreeGoneNext.NOTHING ->
+                        YuyuStrings.t("This session's worktree and its branch were removed, so it can't continue.")
+                    null -> null
+                }
+                if (next != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(text = next, style = YuyuType.facts, color = colors.ink2)
                 }
             }
         }

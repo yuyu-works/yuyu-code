@@ -183,7 +183,8 @@ struct HarnessLogPage: View {
           if let error = task.error {
             Text(verbatim: error).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
           }
-          if updating {
+          // yuyu: What a failed update left may not run, which the error above says.
+          if updating, harness.state != "not-installed" {
             Text("The current version still works.").font(Typography.facts).foregroundStyle(Palette.ink3)
           }
         }

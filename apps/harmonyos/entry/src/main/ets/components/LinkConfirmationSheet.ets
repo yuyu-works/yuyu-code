@@ -7,13 +7,17 @@ import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
 
 export const LINK_CONFIRM_KEY: string = 'kettu.pendingLinkUrl';
+export const LINK_CONFIRM_BLOCKED_KEY: string = 'kettu.pendingLinkBlocked';
 
 export interface ParsedLinkInfo {
   valid: boolean;
@@ -93,17 +97,31 @@ export function askLinkConfirmation(url: string): boolean {
   if (!info.valid) {
     return false;
   }
+  AppStorage.setOrCreate<boolean>(LINK_CONFIRM_BLOCKED_KEY, false);
+  AppStorage.setOrCreate<string>(LINK_CONFIRM_KEY, info.url);
+  return true;
+}
+
+/** Shows the link sheet in public-link-blocked mode (Copy link only, never opens browser). */
+export function askBlockedPublicLink(url: string): boolean {
+  const info = parseLinkConfirmation(url);
+  if (!info.valid) {
+    return false;
+  }
+  AppStorage.setOrCreate<boolean>(LINK_CONFIRM_BLOCKED_KEY, true);
   AppStorage.setOrCreate<string>(LINK_CONFIRM_KEY, info.url);
   return true;
 }
 
 export function dismissLinkConfirmation(): void {
+  AppStorage.setOrCreate<boolean>(LINK_CONFIRM_BLOCKED_KEY, false);
   AppStorage.setOrCreate<string>(LINK_CONFIRM_KEY, '');
 }
 
 @Component
 export struct LinkConfirmationOverlay {
   @StorageLink(LINK_CONFIRM_KEY) pendingUrl: string = '';
+  @StorageLink(LINK_CONFIRM_BLOCKED_KEY) blockedPublic: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
   @Prop palette: ThemePalette;
@@ -123,22 +141,30 @@ export struct LinkConfirmationOverlay {
     this.copied = false;
     dismissLinkConfirmation();
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (ctx !== undefined) {
-      void ctx.openLink(url).catch((): void => {});
+    openGuardedExternalLink(ctx, url, this.language);
+  }
+
+  private copyAndMaybeDismiss(url: string, closeAfter: boolean): void {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
+      void pasteboard.getSystemPasteboard().setData(data);
+      if (closeAfter) {
+        this.copied = false;
+        dismissLinkConfirmation();
+        showAppToast(yuyuInstanceCopy(this.language).actionCopied);
+      } else {
+        this.copied = true;
+        setTimeout((): void => {
+          this.copied = false;
+        }, 1800);
+      }
+    } catch {
+      // Ignore pasteboard errors.
     }
   }
 
   private copyUrl(url: string): void {
-    try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
-      void pasteboard.getSystemPasteboard().setData(data);
-      this.copied = true;
-      setTimeout((): void => {
-        this.copied = false;
-      }, 1800);
-    } catch {
-      // Ignore pasteboard errors.
-    }
+    this.copyAndMaybeDismiss(url, false);
   }
 
   @Builder
@@ -146,7 +172,7 @@ export struct LinkConfirmationOverlay {
     Column({ space: 0 }) {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'globe', iconSize: 18, tint: this.palette.ink2 });
+          YuyuIcon({ icon: this.blockedPublic ? 'shield' : 'globe', iconSize: 18, tint: this.palette.ink2 });
         }
         .width(40)
         .height(40)
@@ -160,7 +186,11 @@ export struct LinkConfirmationOverlay {
             .fontColor(this.palette.ink)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(this.st().linkConfirmTitle)
+          Text(
+            this.blockedPublic
+              ? yuyuInstanceCopy(this.language).publicLinkBlockedToast
+              : this.st().linkConfirmTitle,
+          )
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink3);
         }
@@ -230,15 +260,27 @@ export struct LinkConfirmationOverlay {
             dismissLinkConfirmation();
           });
 
-        Button(this.st().linkOpenAction, { type: ButtonType.Normal })
-          .fontSize(scaledFont(15, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .backgroundColor(this.palette.control)
-          .borderRadius(14)
-          .height(46)
-          .layoutWeight(1)
-          .onClick((): void => this.openConfirmed(info.url));
+        if (this.blockedPublic) {
+          Button(yuyuInstanceCopy(this.language).actionCopyLink, { type: ButtonType.Normal })
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .borderRadius(14)
+            .height(46)
+            .layoutWeight(1)
+            .onClick((): void => this.copyAndMaybeDismiss(info.url, true));
+        } else {
+          Button(this.st().linkOpenAction, { type: ButtonType.Normal })
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .borderRadius(14)
+            .height(46)
+            .layoutWeight(1)
+            .onClick((): void => this.openConfirmed(info.url));
+        }
       }
       .width('100%')
       .margin({ top: 16 });

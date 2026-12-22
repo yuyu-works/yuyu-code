@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { HostEvent } from '@shared/agent-host'
 import { PluginCallError } from '@shared/plugin-host'
 import {
+  givenName,
   PLUGIN_JOB_LIMITS,
   validateOperationRequest,
   type ManagedRequestBodySpec,
@@ -593,7 +594,7 @@ export class PluginJobs {
     ])
     for (const key of Object.keys(rawInput)) {
       if (!allowedKeys.has(key)) {
-        throw new PluginCallError('invalid_params', `Unknown option "${key.slice(0, 64)}"`)
+        throw new PluginCallError('invalid_params', `Unknown option ${givenName(key)}`)
       }
     }
 

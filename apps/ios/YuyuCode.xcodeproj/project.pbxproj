@@ -423,6 +423,7 @@
 			files = (
 			);
 			inputPaths = (
+				"$(SRCROOT)/../../LICENSE-EXCEPTION",
 				"$(SRCROOT)/YuyuCode/Theme/Hugeicons-LICENSE.txt",
 				"$(SRCROOT)/YuyuCode/Resources/Fonts/JetBrainsMono-OFL.txt",
 				"$(SRCROOT)/../../src/renderer/src/components/agents/marks/LICENSES.txt",
@@ -435,7 +436,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n{\n  echo 'Yuyu Code - Third-party notices'\n  for file in \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_INPUT_FILE_3\" \"$SCRIPT_INPUT_FILE_4\"; do\n	printf '\\n===== %s =====\\n\\n' \"${file##*/}\"\n	cat \"$file\"\n  done\n} > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+			shellScript = "set -eu\n{\n  echo 'Yuyu Code - Third-party notices'\n  for file in \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_INPUT_FILE_3\" \"$SCRIPT_INPUT_FILE_4\" \"$SCRIPT_INPUT_FILE_5\"; do\n	printf '\\n===== %s =====\\n\\n' \"${file##*/}\"\n	cat \"$file\"\n  done\n} > \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

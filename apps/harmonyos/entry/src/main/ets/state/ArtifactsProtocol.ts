@@ -37,10 +37,55 @@ function optNum(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-// MARK: - Versions
+// MARK: - Versions & Deliverable Read Proxy Scope (#607)
+
+/**
+ * Optional proxy scope attached to `artifacts.read` / `file` / `versions` / `export`
+ * when opening a Bot deliverable on a `personal-agent-v1` host (#607).
+ * - `hostId: null` reads from the Bot's home host,
+ * - `hostId: '<remoteId>'` proxies through the home host to a paired remote source computer.
+ */
+export interface ArtifactProxyScope {
+  hostId: string | null;
+  sessionId?: string;
+}
+
+function applyProxyScope(target: WireObject, proxy?: ArtifactProxyScope): void {
+  if (proxy === undefined) return;
+  target.hostId = proxy.hostId;
+  if (proxy.sessionId !== undefined && proxy.sessionId.trim().length > 0) {
+    target.sessionId = proxy.sessionId.trim();
+  }
+}
 
 export function buildArtifactIdParams(id: string): Object {
   return { id };
+}
+
+export function buildArtifactReadParams(id: string, version?: number, proxy?: ArtifactProxyScope): Object {
+  const out: WireObject = { id };
+  if (version !== undefined && Number.isSafeInteger(version) && version >= 1) {
+    out.version = version;
+  }
+  applyProxyScope(out, proxy);
+  return out;
+}
+
+export function buildArtifactFileParams(
+  id: string,
+  version: number,
+  path: string,
+  proxy?: ArtifactProxyScope,
+): Object {
+  const out: WireObject = { id, version, path };
+  applyProxyScope(out, proxy);
+  return out;
+}
+
+export function buildArtifactVersionsParams(id: string, proxy?: ArtifactProxyScope): Object {
+  const out: WireObject = { id };
+  applyProxyScope(out, proxy);
+  return out;
 }
 
 export function buildArtifactDeleteParams(id: string, permanently: boolean): Object {
@@ -169,8 +214,15 @@ export function buildArtifactPrintPdfParams(id: string, version: number): Object
   return { id, version };
 }
 
-export function buildArtifactExportParams(id: string, version: number, format: ArtifactExportFormat): Object {
-  return { id, version, format };
+export function buildArtifactExportParams(
+  id: string,
+  version: number,
+  format: ArtifactExportFormat,
+  proxy?: ArtifactProxyScope,
+): Object {
+  const out: WireObject = { id, version, format };
+  applyProxyScope(out, proxy);
+  return out;
 }
 
 export function parseArtifactPrintPdfResult(raw: unknown): string | null {

@@ -378,13 +378,19 @@
     "simulator": "模拟器 {{name}}",
     "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
   },
+  "agentInstall": {
+    "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
+    "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",
+    "notPutBack": "更新后程序无法运行，也没能换回原来的 {{version}}。原因：{{reason}} 可以在终端运行这条命令换回：{{command}}",
+    "notAProgram": "{{name}} 不是这台电脑能运行的程序，可能没有装完整。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {
-      "doubao": "请用 `npm install -g @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
+      "doubao": "请用 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
     }
   },
   "doubao": {

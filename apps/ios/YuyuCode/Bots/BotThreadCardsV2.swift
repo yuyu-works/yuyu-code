@@ -892,6 +892,8 @@ struct BotWorkRequestCard: View {
           .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
       }
 
+      if entry.waits { AskedAccessRows(tool: entry.syntheticToolEntry) }
+
       if let reason = entry.reason, !reason.isEmpty {
         Text(verbatim: reason)
           .font(Typography.scaled(13, relativeTo: .footnote))
@@ -1124,6 +1126,8 @@ struct BotWorkReadOnlyPermissionCard: View {
         }
         Spacer(minLength: 0)
       }
+
+      AskedAccessRows(tool: tool)
 
       if escalated, let botId = botRef?.botId {
         Button {

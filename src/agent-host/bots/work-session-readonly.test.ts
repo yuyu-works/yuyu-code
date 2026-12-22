@@ -257,7 +257,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
   }) {
     let acpSeq = 1
     const targets = new Map<string, SessionTarget>()
-    const attentionEvents: Array<{ sessionId: string; kind: string }> = []
+    const attentionEvents: Array<{ sessionId: string; kind: string; request?: unknown }> = []
     const badgeCounts: number[] = []
     const requestedWorkPerms: BotWorkPermissionSnapshot[] = []
     const settledWorkPerms: Array<{
@@ -367,8 +367,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         summary: (summary: SessionSummary, portIds?: readonly string[]) => {
           if (!portIds) options?.onSummary?.(summary)
         },
-        attention: (sessionId: string, kind: string) => {
-          attentionEvents.push({ sessionId, kind })
+        attention: (...[sessionId, kind, , , request]: Parameters<SessionEvents['attention']>) => {
+          attentionEvents.push({ sessionId, kind, request })
         },
         badge: (count: number) => {
           badgeCounts.push(count)
@@ -1665,13 +1665,18 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       const roTarget = h.targets.get(h.sessions.summary(roWorkId).acpSessionId!)!
 
       // Only the user can approve an out-of-scope command, even under Full access.
+      const access = {
+        type: 'markdown' as const,
+        markdown: '- Network access',
+        permissionLines: [{ key: 'codex.approval.network' as const }],
+      }
       const execTool: ToolEntry = {
         kind: 'tool',
         id: 'tool-exec-7412',
         title: 'Run python3 -c "print(1)"',
         toolKind: 'execute',
         status: 'pending',
-        content: [],
+        content: [{ type: 'markdown', markdown: 'Output of an earlier try' }, access],
         locations: [],
         rawInput: 'python3 -c "print(1)"',
         permission: null,
@@ -1691,6 +1696,14 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         mainId,
         expect.objectContaining({ workSessionId: roWorkId }),
       )
+      // The card lists the access it asks for, which its notification has no room for.
+      const cardOf = async () =>
+        (await h.sessions.snapshot(mainId)).entries.find((e) => e.kind === 'bot_work_request')
+      await vi.waitFor(async () => expect(await cardOf()).toMatchObject({ content: [access] }))
+      const told = h.attentionEvents.filter((e) => e.sessionId === mainId)
+      expect(told).toEqual([
+        { sessionId: mainId, kind: 'permission', request: { id: expect.any(String) } },
+      ])
       expect(mainMessages.some((m) => m.text.includes('Work session request'))).toBe(false)
       const requestedIdx = order.findIndex((item) => item.startsWith('requested:'))
       const summaryIdx = order.indexOf('summary:awaiting_permission')

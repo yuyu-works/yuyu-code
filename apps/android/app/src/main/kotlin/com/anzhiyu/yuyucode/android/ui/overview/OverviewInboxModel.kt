@@ -59,6 +59,7 @@ import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 
 internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
 internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
@@ -512,7 +513,7 @@ internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if (entry.needItem.kind is NeedItem.Kind.BotMain) return false
     if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.let { it.isBotWork || it.isBotMain } == true) return false
     val req = entry.request as? ThreadRequest.Permission ?: return false
-    if (!isBatchSelectablePermission(req.permission, req.tool.toolKind)) return false
+    if (!isBatchSelectablePermission(req.permission, req.tool.toolKind) || req.tool.asksForAccess) return false
     val options = req.permission.options
     return options.isEmpty() || options.any { it.kind.allows }
 }

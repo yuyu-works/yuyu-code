@@ -653,6 +653,38 @@ class BotAndSessionComposerParityTest {
     }
 
     @Test
+    fun `attachNow says whether the computer has the file, before and after a chat has a session`(): Unit = runBlocking {
+        var full = true
+        val channel = FixtureChannel()
+            .handle("attachments.add") {
+                if (full) throw HostRpcException("internal", "Disk full")
+                YuyuJson.encodeToJsonElement(
+                    Attachment(id = "att-1", type = "file", name = "quote.pdf", mimeType = "application/pdf", size = 5),
+                )
+            }
+            .respondOk("attachments.remove")
+        val host = sampleHost(channel)
+        val composer = BotComposerController(botId = "bot-ops", host = host)
+        try {
+            val session = host.sessionModel("s-1")
+            val load = suspend { Triple("quote".toByteArray(), "application/pdf", "quote.pdf") }
+            assertEquals("Disk full", composer.attachNow(load))
+            assertEquals("Disk full", session.attachNow(load))
+            assertTrue(composer.state.value.attachments.isEmpty() && session.state.value.attachments.isEmpty())
+
+            full = false
+            assertNull(composer.attachNow(load))
+            assertNull(session.attachNow(load))
+            assertEquals(listOf("att-1"), composer.state.value.attachments.map { it.id })
+            assertEquals(listOf("att-1"), session.state.value.attachments.map { it.id })
+            assertEquals(0 to 0, composer.state.value.uploading to session.state.value.uploading)
+        } finally {
+            composer.dispose()
+            host.stop()
+        }
+    }
+
+    @Test
     fun `BotComposerController migrates draft on sendFirstMessage and preserves existing session draft`() = runBlocking {
         val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
         val sendMainGate = CompletableDeferred<Unit>()
