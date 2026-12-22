@@ -2034,6 +2034,17 @@ private fun HostRemoteAccessPage(
         }
     }
 
+    fun renameComputer(name: String) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { app.renameComputer(host, name) }
+                .onSuccess { app.showToast(it.message) }
+                .onFailure { error = it.message ?: YuyuStrings.t("Couldn't rename") }
+            busy = false
+        }
+    }
+
     fun retryHostRelay() {
         busy = true
         error = null
@@ -2202,9 +2213,7 @@ private fun HostRemoteAccessPage(
                                     compact = true,
                                     enabled = !busy && hostNameDraft.trim().isNotEmpty(),
                                     onClick = {
-                                        val next = hostNameDraft.trim()
-                                        app.setHostDisplayName(host.id, next)
-                                        updateSettings(HostSettingsPatch().hostName(next))
+                                        renameComputer(hostNameDraft.trim())
                                     },
                                 )
                             }

@@ -1917,16 +1917,9 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Sets or clears a paired computer's device-local custom alias (`KnownHost.displayName`). */
-    fun setHostDisplayName(hostId: String, alias: String?) {
-        val host = hostModels[hostId]
-        if (host != null) {
-            host.updateLocalDisplayName(alias)
-        } else {
-            knownHostStore.setDisplayName(hostId, alias)
-        }
-        syncWidgetsAndLiveNotifications()
-    }
+    /** Renames [host] on the computer, or only here when it is not connected. Throws when the computer refuses. */
+    suspend fun renameComputer(host: HostModel, name: String): ComputerRename =
+        host.renameComputer(name).also { syncWidgetsAndLiveNotifications() }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
     fun setPlanLimitDisplayMode(mode: PlanLimitDisplayMode) {

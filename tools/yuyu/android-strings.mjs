@@ -539,6 +539,7 @@ function brandTable(source) {
       '暂时不能导入这个供应商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],

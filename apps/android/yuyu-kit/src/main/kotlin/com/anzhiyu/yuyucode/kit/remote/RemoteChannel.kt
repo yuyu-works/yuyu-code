@@ -1365,6 +1365,19 @@ class RemoteChannel private constructor(
         emitMessage(ChannelMessage.Host(updated))
     }
 
+    /** The computer took [name] as its own: it shows here, and the name kept only on this device goes. */
+    fun computerRenamed(name: String) {
+        if (!isHostName(name)) return
+        val updated = synchronized(lock) {
+            if (_host.name == name && _host.displayName == null) return
+            _host = _host.copy(name = name, displayName = null)
+            _hostState.value = _host
+            keepLocked()
+            _host
+        }
+        emitMessage(ChannelMessage.Host(updated))
+    }
+
     /**
      * Immediately wakes backoff or interrupts a stalled pre-handshake attempt to redial now.
      * Also restarts the loop after recoverable non-forgetting closures (e.g. UPDATE_HOST,
