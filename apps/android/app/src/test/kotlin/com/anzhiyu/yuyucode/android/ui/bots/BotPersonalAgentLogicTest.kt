@@ -331,6 +331,32 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun interruptedWork_isResumedInsteadOfAnswered() {
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser)
+        val asking = interrupted.copy(waitingTitle = "Run pnpm test")
+        assertEquals(YuyuStrings.t("Interrupted"), BotV2Labels.requestStatusLabel(interrupted.status, interrupted))
+        assertEquals(YuyuStrings.t("Needs you"), BotV2Labels.requestStatusLabel(asking.status, asking))
+        // A receipt still written as waiting follows its request once that runs again.
+        assertEquals(
+            YuyuStrings.t("Needs you"),
+            BotV2Labels.requestStatusLabel(BotRequestStatus.WaitingUser, interrupted.copy(status = BotRequestStatus.Running)),
+        )
+
+        fun dockMode(isOnline: Boolean, interruptedRequestId: String?) = resolveBotWorkDockMode(
+            isOnline = isOnline,
+            isViewingBotMainChat = true,
+            bot = bot("b-finance", "Finance"),
+            matchedRequest = null,
+            isLoading = true,
+            fetchError = null,
+            interruptedRequestId = interruptedRequestId,
+        )
+        assertEquals(BotWorkDockMode.Interrupted("req-1"), dockMode(isOnline = true, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Offline, dockMode(isOnline = false, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Loading, dockMode(isOnline = true, interruptedRequestId = null))
+    }
+
+    @Test
     fun jobWaitingForItsComputer_canBeCancelled() {
         assertTrue(canCancelPersonalJob(BotRequestStatus.WaitingHost, null))
         assertTrue(canCancelPersonalJob(BotRequestStatus.Running, null))
@@ -362,6 +388,20 @@ class BotPersonalAgentLogicTest {
         // The computer already wrote this one in the user's language.
         assertEquals("排了 24 小时还没轮到", expiredJobReason(expired.copy(errorCode = "bot.work.queueExpiredError", error = "排了 24 小时还没轮到")))
         assertNull(expiredJobReason(null))
+    }
+
+    @Test
+    fun failureLine_namesTheComputerThatStayedAwayOnOneLine() {
+        val expired = handedOffRequest(BotRequestStatus.Expired).copy(targetHostName = "Office Mac mini")
+        assertEquals(
+            YuyuStrings.tf("%@ stayed offline", "Office Mac mini"),
+            expired.copy(errorCode = "bot_offline", error = "The computer did not come back online within 24 hours.").failureLine,
+        )
+        val failed = handedOffRequest(BotRequestStatus.Failed)
+        val long = failed.copy(errorCode = null, error = "Build failed:\n  2 errors\n")
+        assertEquals("Build failed:\n  2 errors", long.failureText)
+        assertEquals("Build failed: 2 errors", long.failureLine)
+        assertNull(failed.copy(errorCode = null, error = " \n").failureLine)
     }
 
     @Test
