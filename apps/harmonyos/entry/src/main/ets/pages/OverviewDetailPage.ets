@@ -124,6 +124,8 @@ export struct OverviewDetailPage {
   onOpenLink?: (url: string) => void;
 
   @State currentKey: string = '';
+  /** The item on screen, if any. It stays until the reader moves on, so no other takes its place under a finger. */
+  @State shown: UnifiedReviewItem[] = [];
   @State selectedOptionId: string = '';
   @State noteText: string = '';
   @State submitting: boolean = false;
@@ -183,6 +185,7 @@ export struct OverviewDetailPage {
     this.selectedOptionId = '';
     const items = this.queueItems();
     const item = this.activeItemIn(items);
+    this.shown = item === undefined ? [] : [item];
     if (item === undefined) return;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
@@ -234,7 +237,10 @@ export struct OverviewDetailPage {
       this.selectedOptionId = '';
       if (!this.embedded) {
         this.onBack();
-      } else if (this.onSelectKey !== undefined) {
+        return;
+      }
+      this.shown = [];
+      if (this.onSelectKey !== undefined) {
         this.onSelectKey('');
       }
       return;
@@ -272,6 +278,12 @@ export struct OverviewDetailPage {
       if (state !== undefined && state.requests.length > 0) return state.requests[0];
     }
     return undefined;
+  }
+
+  /** Names the item and what it asks now: a builder keeps what it was first given until this changes. */
+  private shownKey(item: UnifiedReviewItem): string {
+    const request = item.needItem !== undefined ? this.activeRequestOf(item.needItem) : undefined;
+    return `${item.key}\n${request?.id ?? ''}`;
   }
 
   private inlineDiffOf(item: UnifiedReviewItem): DiffFile | undefined {
@@ -612,36 +624,41 @@ export struct OverviewDetailPage {
   }
 
   build() {
-    this.PageRoot(this.queueItems());
+    this.PageRoot();
   }
 
   @Builder
-  private PageRoot(items: UnifiedReviewItem[]) {
+  private PageRoot() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         // Top bar with queue progress counter & up/down steppers
-        this.DetailTopBar(items);
+        ForEach([this.queueItems()], (items: UnifiedReviewItem[]) => {
+          this.DetailTopBar(items);
+        }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => it.key).join('\n'));
 
-        if (this.activeItemIn(items) === undefined) {
+        if (this.shown.length === 0) {
           this.EmptyStage();
-        } else {
-          this.DetailStageScroll(this.activeItemIn(items)!);
         }
+        ForEach(this.shown, (item: UnifiedReviewItem) => {
+          this.DetailStageScroll(item);
+        }, (item: UnifiedReviewItem): string => this.shownKey(item));
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.app);
 
       // Sticky bottom unified action dock (for plain permission, plan, bot delivery, and agentInbox)
-      if (this.activeItemIn(items) !== undefined && this.showsUnifiedBottomDock(this.activeItemIn(items)!)) {
-        this.StickyActionDock(this.activeItemIn(items)!);
-      }
+      ForEach(this.shown, (item: UnifiedReviewItem) => {
+        if (this.showsUnifiedBottomDock(item)) {
+          this.StickyActionDock(item);
+        }
+      }, (item: UnifiedReviewItem): string => this.shownKey(item));
 
       // Half-screen native bindSheet context preview (`Changes diff` / `Artifacts` / `Recent thread`)
       Column()
         .width(0)
         .height(0)
-        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.activeItemIn(items)), {
+        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.shown[0]), {
           height: SheetSize.MEDIUM,
           dragBar: true,
           backgroundColor: this.palette.card,
@@ -757,9 +774,9 @@ export struct OverviewDetailPage {
 
       Blank();
 
-      if (this.activeItemIn(items) !== undefined) {
+      if (this.shown.length > 0) {
         Row({ space: 4 }) {
-          Text(this.openSourceLabel(this.activeItemIn(items)!))
+          Text(this.openSourceLabel(this.shown[0]))
             .fontSize(scaledFont(12.5, this.textStep()))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
@@ -768,7 +785,7 @@ export struct OverviewDetailPage {
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(999)
         .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.openItemSource(this.activeItemIn(items)!));
+        .onClick((): void => this.openItemSource(this.shown[0]));
       }
     }
     .width('100%')
@@ -780,7 +797,11 @@ export struct OverviewDetailPage {
     })
     .backgroundColor(this.palette.app)
     .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    // Drawn anew when the queue changes, so an empty page takes up what came.
+    .onAppear((): void => {
+      if (this.shown.length === 0) this.syncDraftForActiveItem();
+    });
   }
 
   @Builder

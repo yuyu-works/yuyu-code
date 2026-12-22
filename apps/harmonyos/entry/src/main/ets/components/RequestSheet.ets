@@ -61,6 +61,8 @@ export struct RequestSheet {
   @Prop scopeHostId: string | null = null;
   @Prop inboxFilter: InboxNeedFilter = 'all';
   @State activeIndex: number = 0;
+  /** The item on screen, if any. It stays until the reader moves on, so no other takes its place under a finger. */
+  @State shown: NeedItem[] = [];
   @State justSaidExpanded: boolean = false;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
@@ -80,7 +82,7 @@ export struct RequestSheet {
         this.activeIndex = found;
       }
     }
-    this.ensureJustSaidLoaded();
+    this.show(this.activeIndex);
   }
 
   private items(): NeedItem[] {
@@ -95,21 +97,27 @@ export struct RequestSheet {
   private safeIndex(): number {
     const list = this.items();
     if (list.length === 0) return 0;
-    return Math.max(0, Math.min(this.activeIndex, list.length - 1));
+    const id = this.shown.length > 0 ? this.shown[0].id : '';
+    // A session is listed by its requests once they are read.
+    const found = list.findIndex((it: NeedItem): boolean => it.id === id || it.id.startsWith(`${id}::`));
+    return found >= 0 ? found : Math.max(0, Math.min(this.activeIndex, list.length - 1));
   }
 
   private current(): NeedItem | undefined {
-    const list = this.items();
-    if (list.length === 0) return undefined;
-    return list[this.safeIndex()];
+    return this.items().length > 0 ? this.shown[0] : undefined;
+  }
+
+  private show(index: number): void {
+    this.activeIndex = index;
+    this.shown = this.items().slice(index, index + 1);
+    this.justSaidExpanded = false;
+    this.ensureJustSaidLoaded();
   }
 
   private step(delta: number): void {
     const len = this.items().length;
     if (len <= 1) return;
-    this.activeIndex = (this.safeIndex() + delta + len) % len;
-    this.justSaidExpanded = false;
-    this.ensureJustSaidLoaded();
+    this.show((this.safeIndex() + delta + len) % len);
   }
 
   private askStateFor(item: NeedItem): PendingSessionAskState | undefined {
@@ -152,19 +160,16 @@ export struct RequestSheet {
   }
 
   private handleAnswered(item: NeedItem): void {
+    const index = this.safeIndex();
     const req = this.activeRequestOf(item);
     if (item.sessionId !== undefined) {
       this.store.markRequestAnsweredOptimistically(item.sessionId, req?.id);
     }
-    this.justSaidExpanded = false;
-    const remaining = this.items();
-    if (remaining.length === 0) {
+    const remaining = this.items().length;
+    if (remaining === 0) {
       this.onDismiss();
     } else {
-      if (this.activeIndex >= remaining.length) {
-        this.activeIndex = remaining.length - 1;
-      }
-      this.ensureJustSaidLoaded();
+      this.show(Math.min(index, remaining - 1));
     }
   }
 
@@ -421,10 +426,7 @@ export struct RequestSheet {
         if (this.activeRequestOf(item)!.kind === 'permission' && this.lastAgentMessageFor(item).length > 0) {
           this.JustSaidBlock(this.lastAgentMessageFor(item));
         }
-        // Key by item id so switching pages resets per-card input state cleanly.
-        ForEach([item.id], (_key: string) => {
-          this.ResolvedRequestBody(item, this.activeRequestOf(item)!);
-        }, (key: string): string => key);
+        this.ResolvedRequestBody(item, this.activeRequestOf(item)!);
       }
       .width('100%');
     } else if (this.askStateFor(item)?.loading === true) {
@@ -593,7 +595,10 @@ export struct RequestSheet {
           // Scrollable interactive body
           Scroll() {
             Column() {
-              this.NeedBody(this.current()!);
+              // A builder keeps what it was first given, so each request gets a body of its own.
+              ForEach(this.shown, (item: NeedItem) => {
+                this.NeedBody(item);
+              }, (item: NeedItem): string => `${item.id}\n${this.activeRequestOf(item)?.id ?? ''}`);
             }
             .width('100%')
             .padding({ left: 16, right: 16, bottom: 12 });
