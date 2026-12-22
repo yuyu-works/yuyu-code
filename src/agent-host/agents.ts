@@ -4900,7 +4900,8 @@ export class AgentManager {
       'update',
       plan.command,
       async (signal, onOutput) => {
-        if (platform === 'win32') {
+        // Doubao CLI's installer needs a lock that its running processes hold, on every platform.
+        if (platform === 'win32' || h.def.id === 'doubao') {
           await this.stopRunningForWindowsCliUpdate(h)
           if (signal.aborted) return
         }
