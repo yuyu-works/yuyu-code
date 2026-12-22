@@ -314,3 +314,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   )
   if (problems.length > 0) process.exitCode = 1
 }
+
+/** @type {number} */
+export const exp989 = "text"
