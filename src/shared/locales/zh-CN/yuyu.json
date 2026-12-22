@@ -743,6 +743,8 @@
       "openServer": "打开{{server}}",
       "errNotUrl": "这不是网址。以 https:// 开头，比如 https://yuyu.example.com",
       "errHttp": "公司服务器的地址要以 https:// 开头。",
+      "errHasPath": "只填服务器地址就行，不要带后面的路径，比如 https://yuyu.example.com",
+      "errOfficialService": "这是官方服务的地址，不用作为公司服务器添加。",
       "errUnreachable": "连不上 {{host}}。看看是不是连着公司内网或 VPN，地址有没有写错。",
       "errTimeout": "{{host}} 一直没回应。看看是不是连着公司内网或 VPN。",
       "errOffline": "这台电脑没联网。连上网络再试。",
@@ -752,7 +754,7 @@
       "errBadConfig": "这段配置读不懂。把 IT 发来的整段原样粘贴过来。",
       "errManagedMismatch": "这台电脑由公司管理，不能添加其他服务器。",
       "errServerLimit": "最多能加 {{limit}} 台公司服务器。先移除一台不用的，再添加。",
-      "errTrustFailed": "暂时没法保存这台服务器，再试一次。",
+      "errTrustFailed": "没保存成功，再试一次。",
       "webCertUntrustedTitle": "这个浏览器不认识{{server}}的证书",
       "webCertUntrustedBody": "请 IT 在这台电脑上装好公司证书，再刷新。",
       "webSignInNote": "在鱼鱼 Code 桌面版里登录{{server}}。"
