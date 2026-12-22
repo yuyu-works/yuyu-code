@@ -1052,6 +1052,7 @@
   },
   "personalAgent": {
     "badge": "Assistant",
+    "asksYou": "asks you:",
     "setAsPersonal": "Set as Personal Assistant",
     "unsetPersonal": "Remove Personal Assistant role",
     "setDone": "{{name}} is now your Personal Assistant.",

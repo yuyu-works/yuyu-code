@@ -2528,7 +2528,8 @@ export interface BotDispatchEntry {
 
 /**
  * Escalated work-session request (permission, question, plan review, or elicitation) shown inside
- * the owning Bot's main chat so the user answers there and Kettu forwards the answer back.
+ * the owning Bot's main chat so the user answers there and Kettu forwards the answer back. A job
+ * the assistant handed out asks in the assistant's chat instead.
  */
 export interface BotWorkRequestEntry {
   kind: 'bot_work_request'
@@ -2547,6 +2548,8 @@ export interface BotWorkRequestEntry {
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
+  /** The Bot whose job asks, when that is not the chat's own Bot. */
+  askedBy?: { botId: string; botName: string }
   after: string | null
 }
 
@@ -4745,6 +4748,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.permissionResult === 'withdrawn' ||
           isRecord(value.permissionResult)) &&
         (value.reason === undefined || typeof value.reason === 'string') &&
+        (value.askedBy === undefined ||
+          (isRecord(value.askedBy) &&
+            typeof value.askedBy.botId === 'string' &&
+            typeof value.askedBy.botName === 'string')) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_handoff':
