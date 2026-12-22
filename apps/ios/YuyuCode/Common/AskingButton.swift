@@ -12,7 +12,7 @@ import YuyuKit
 
   /// Runs a button's action, whose requests this press then follows, also those of a task that the
   /// action starts.
-  func run(_ action: () -> Void) {
+  func run(_ action: @escaping () -> Void) {
     guard !waits else { return }
     turn += 1
     asks = 0
@@ -20,7 +20,10 @@ import YuyuKit
     let follower = AskFollower(
       began: { Task { @MainActor in self.count(1, of: turn) } },
       ended: { Task { @MainActor in self.count(-1, of: turn) } })
-    AskingChannel.$follower.withValue(follower) { action() }
+    // The action runs in a task: iOS before 26.4 aborts when an object of the main actor, such as
+    // this one once its button is gone, is freed on the main thread while a value is bound outside
+    // of a task (swiftlang/swift#88036).
+    AskingChannel.$follower.withValue(follower) { Task { action() } }
   }
 
   private func count(_ by: Int, of turn: Int) {

@@ -544,8 +544,12 @@
 .kettu-ab-sub[data-off] .kettu-host-label__state {
   opacity: 1;
 }
+/* yuyu: more than one notice can show at once; they keep the gap the classic sidebar's foot has. */
 .kettu-ab-panel__foot {
+  display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
 }
 .kettu-ab-panel__foot:has(> *) {
   padding-top: 8px;

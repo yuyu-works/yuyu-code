@@ -180,9 +180,7 @@ import {
   HostLoad,
   HostNotificationsPatch,
   HostNotificationsState,
-  HostPairingLinkState,
   HostRelayCapabilities,
-  HostRemoteOverview,
   HostSettings,
   HostSettingsPatch,
   HostSummary,
@@ -230,7 +228,6 @@ import {
   parseRemoteStatus,
   partitionHostSessions,
   PendingPairingCard,
-  PendingPairingRequest,
   ProblemReportOutcome,
   Project,
   ProjectHooksChoice,
@@ -1218,7 +1215,6 @@ export class AppStore {
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
-  hostRemoteOverviewByHost: Record<string, HostRemoteOverview> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
@@ -7870,10 +7866,6 @@ export class AppStore {
     } else if (update.pluginsChanged === true) {
       void this.refreshHostPlugins(hostId);
     }
-    if (update.remoteOverview !== undefined) {
-      this.hostRemoteOverviewByHost = recordSet(this.hostRemoteOverviewByHost, hostId, update.remoteOverview);
-      this.hostAdminRevision++;
-    }
     if (update.notificationsState !== undefined) {
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       this.hostAdminRevision++;
@@ -7966,35 +7958,6 @@ export class AppStore {
           // Keep dispatching to remaining listeners.
         }
       });
-    }
-    if (update.pairingEvent !== undefined) {
-      const curOverview = this.hostRemoteOverviewByHost[hostId];
-      if (curOverview !== undefined) {
-        const filtered = curOverview.pendingRequests.filter(
-          (r: PendingPairingRequest): boolean => r.id !== update.pairingEvent!.id,
-        );
-        filtered.push(update.pairingEvent);
-        const nextOverview: HostRemoteOverview = {
-          enabled: curOverview.enabled,
-          relay: curOverview.relay,
-          direct: curOverview.direct,
-          lan: curOverview.lan,
-          relayState: curOverview.relayState,
-          relayUrl: curOverview.relayUrl,
-          relayError: curOverview.relayError,
-          ownRelay: curOverview.ownRelay,
-          ownRelayPin: curOverview.ownRelayPin,
-          ownRelayAccessKeySet: curOverview.ownRelayAccessKeySet,
-          ownRelayInsecure: curOverview.ownRelayInsecure,
-          directAddresses: curOverview.directAddresses,
-          directPort: curOverview.directPort,
-          devices: curOverview.devices,
-          pairing: curOverview.pairing,
-          pendingRequests: filtered,
-        };
-        this.hostRemoteOverviewByHost = recordSet(this.hostRemoteOverviewByHost, hostId, nextOverview);
-        this.hostAdminRevision++;
-      }
     }
     if (update.archivedSessions !== undefined) {
       this.archivedSessions = this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId)
@@ -9499,11 +9462,6 @@ export class AppStore {
     await this.loadHostRemoteAccess(hostId).catch((): void => {});
   }
 
-  async retryHostRemoteDirect(hostId: string): Promise<void> {
-    await this.requestHost(hostId, 'remote.retryDirect', null);
-    await this.loadHostRemoteAccess(hostId).catch((): void => {});
-  }
-
   async measureHostRemoteRelays(hostId: string): Promise<void> {
     await this.requestHost(hostId, 'remote.measureRelays', null);
     await this.loadHostRemoteAccess(hostId).catch((): void => {});
@@ -9511,7 +9469,9 @@ export class AppStore {
 
   async removeHostPairedDevice(hostId: string, deviceId: string): Promise<boolean> {
     const payload: RemoteDeviceIdParams = { id: deviceId };
-    await this.requestHost(hostId, 'remote.removeDevice', payload);
+    if (await this.requestHost(hostId, 'remote.removeDevice', payload) === 'not_removed') {
+      throw new Error(this.fallbackError('request_failed'));
+    }
     const removedSelf = deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId);
     if (removedSelf) {
       this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
@@ -9524,7 +9484,9 @@ export class AppStore {
 
   async renameHostPairedDevice(hostId: string, deviceId: string, name: string): Promise<void> {
     const payload: RemoteRenameDeviceParams = { id: deviceId, name };
-    await this.requestHost(hostId, 'remote.renameDevice', payload);
+    if (await this.requestHost(hostId, 'remote.renameDevice', payload) === 'not_renamed') {
+      throw new Error(this.fallbackError('request_failed'));
+    }
     await this.loadHostRemoteAccess(hostId).catch((): void => {});
   }
 
@@ -10427,7 +10389,6 @@ export class AppStore {
     this.hostLoadByHost = recordDropKey(this.hostLoadByHost, hostId);
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
     this.hostPluginsByHost = recordDropKey(this.hostPluginsByHost, hostId);
-    this.hostRemoteOverviewByHost = recordDropKey(this.hostRemoteOverviewByHost, hostId);
     this.hostNotificationsByHost = recordDropKey(this.hostNotificationsByHost, hostId);
     this.hostRichAgentsByHost = recordDropKey(this.hostRichAgentsByHost, hostId);
     this.hostEnvironmentByHost = recordDropKey(this.hostEnvironmentByHost, hostId);
@@ -10698,7 +10659,7 @@ export class AppStore {
 
   async renameHost(hostId: string, name: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.remoteRenameHost(name));
+    await client.call(client.wire.updateHostSettings({ remote: { name } }));
     const saved = this.savedHosts.get(hostId);
     if (saved !== undefined) {
       const updated: PairedHost = {
@@ -10722,19 +10683,8 @@ export class AppStore {
     }
     const details = this.hostDetailsByHost[hostId];
     if (details !== undefined) {
-      const nextDetails: HostDetails = {
-        name,
-        system: details.system,
-        arch: details.arch,
-        version: details.version,
-        kind: details.kind,
-        deviceId: details.deviceId,
-        cloudEnabled: details.cloudEnabled,
-        computerUse: details.computerUse,
-        account: details.account,
-        sharing: details.sharing,
-      };
-      this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, nextDetails);
+      details.name = name;
+      this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, details);
       this.hostAdminRevision++;
     }
   }
@@ -11235,54 +11185,14 @@ export class AppStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  // Remote Activity, Pairing & Own Relay
-  async refreshHostRemoteOverview(hostId: string): Promise<HostRemoteOverview | undefined> {
+  // Remote Activity & Own Relay
+  async fetchHostDeviceActivity(hostId: string, deviceId: string): Promise<DeviceActivityEntry[]> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.remoteStatus());
-    return res.remoteOverview;
-  }
-
-  async fetchHostDeviceActivity(hostId: string, days: number = 30): Promise<DeviceActivityEntry[]> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.remoteActivity(days));
-    return res.deviceActivity ?? [];
-  }
-
-  async startHostPairingLink(hostId: string): Promise<HostPairingLinkState | null> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.remotePair());
-    return res.pairingLink ?? null;
-  }
-
-  async closeHostPairingLink(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.remoteClosePairing());
-    await this.refreshHostRemoteOverview(hostId).catch((): void => {});
-  }
-
-  async answerHostPairing(hostId: string, requestId: string, approve: boolean): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.remoteAnswerPairing(requestId, approve));
-    await this.refreshHostRemoteOverview(hostId).catch((): void => {});
-  }
-
-  async resetHostRemote(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.remoteReset());
-    await this.refreshHostRemoteOverview(hostId).catch((): void => {});
-  }
-
-  async checkHostOwnRelay(hostId: string, url: string, accessKey?: string, pin?: string, insecure?: boolean): Promise<OwnRelayCheck> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.remoteCheckOwnRelay(url, accessKey, pin, insecure));
-    return res.ownRelayCheck ?? { ok: false, error: this.fallbackError('check_failed') };
-  }
-
-  async useHostOwnRelay(hostId: string, url: string | null, accessKey?: string | null, pin?: string | null, insecure?: boolean): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.remoteUseOwnRelay(url, accessKey, pin, insecure));
-    await this.refreshHostRemoteOverview(hostId).catch((): void => {});
-    await client.call(client.wire.getHostSettings()).catch((): void => {});
+    const res = await client.call(client.wire.remoteActivity(deviceId));
+    if (res.deviceActivity === undefined) {
+      throw new Error(this.fallbackError('request_failed'));
+    }
+    return res.deviceActivity;
   }
 
   async addHostOwnRelay(hostId: string, input: AddOwnRelayInput): Promise<OwnRelayCheck> {
