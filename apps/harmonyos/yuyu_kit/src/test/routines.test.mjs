@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canGrantRoutineAccess,
-  parseRoutine,
   encodeRoutineUpdateChanges,
+  executeRoutineFullAccessGrant,
+  hasRoutineFullAccess,
+  parseRoutine,
+  shouldShowRoutineFullAccess,
 } from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
+import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
   isRoutineAgentAllowed,
   isRunActive,
@@ -23,7 +27,17 @@ import {
 } from '../main/ets/index.ts';
 
 test('Full access requires the same live Bot routine, commands and a supporting host', () => {
-  const rt = parseRoutine({ id: 'daily', botId: 'review', scope: { level: 'commands' } }, 'host');
+  const rt = parseRoutine(
+    {
+      id: 'daily',
+      botId: 'review',
+      prompt: 'Check PRs',
+      projectPath: '/repo/a',
+      agentId: 'claude-code',
+      scope: { level: 'commands', web: false },
+    },
+    'host',
+  );
   const features = ['bot-routine-full-access'];
   assert.equal(canGrantRoutineAccess(rt, rt, features), true);
   assert.equal(canGrantRoutineAccess(rt, rt, []), false);
@@ -31,10 +45,131 @@ test('Full access requires the same live Bot routine, commands and a supporting 
     const plain = { ...rt, botId };
     assert.equal(canGrantRoutineAccess(plain, plain, features), false);
   }
-  for (const patch of [{ hostId: 'two' }, { id: 'later' }, { updatedAt: 42 }, { botId: 'other' },
-    { scope: { level: 'edit' } }, { botFullAccess: true }]) {
+  for (const patch of [
+    { hostId: 'two' },
+    { id: 'later' },
+    { updatedAt: 42 },
+    { botId: 'other' },
+    { prompt: 'Modified prompt' },
+    { projectPath: '/repo/b' },
+    { agentId: 'codex' },
+    { scope: { level: 'edit', web: false } },
+    { scope: { level: 'commands', web: true } },
+    { botFullAccess: true },
+  ]) {
     assert.equal(canGrantRoutineAccess(rt, { ...rt, ...patch }, features), false);
   }
+});
+
+test('executeRoutineFullAccessGrant re-fetches from host and rejects stale targets or refresh failures', async () => {
+  const rt = parseRoutine(
+    {
+      id: 'daily',
+      botId: 'review',
+      prompt: 'Check PRs',
+      projectPath: '/repo/a',
+      agentId: 'claude-code',
+      scope: { level: 'commands', web: true },
+    },
+    'host',
+  );
+  const features = ['bot-routine-full-access'];
+
+  for (const patch of [
+    { prompt: 'Run untrusted command' },
+    { projectPath: '/repo/other' },
+    { botId: 'other-bot' },
+    { agentId: 'codex' },
+    { scope: { level: 'read', web: true } },
+    { updatedAt: 99 },
+  ]) {
+    let submitted = 0;
+    const outcome = await executeRoutineFullAccessGrant(rt, {
+      isReady: () => true,
+      currentRoutine: () => rt,
+      features: () => features,
+      verify: async () => true,
+      fetchFresh: async () => ({ ...rt, ...patch }),
+      submit: async () => { submitted += 1; },
+    });
+    assert.equal(outcome, 'target_changed');
+    assert.equal(submitted, 0);
+  }
+
+  let submittedOnErr = 0;
+  assert.equal(
+    await executeRoutineFullAccessGrant(rt, {
+      isReady: () => true,
+      currentRoutine: () => rt,
+      features: () => features,
+      verify: async () => true,
+      fetchFresh: async () => { throw new Error('timeout'); },
+      submit: async () => { submittedOnErr += 1; },
+    }),
+    'aborted',
+  );
+  assert.equal(submittedOnErr, 0);
+
+  let submittedOnDeleted = 0;
+  assert.equal(
+    await executeRoutineFullAccessGrant(rt, {
+      isReady: () => true,
+      currentRoutine: () => rt,
+      features: () => features,
+      verify: async () => true,
+      fetchFresh: async () => undefined,
+      submit: async () => { submittedOnDeleted += 1; },
+    }),
+    'aborted',
+  );
+  assert.equal(submittedOnDeleted, 0);
+
+  const submittedPatches = [];
+  assert.equal(
+    await executeRoutineFullAccessGrant(rt, {
+      isReady: () => true,
+      currentRoutine: () => rt,
+      features: () => features,
+      verify: async () => true,
+      fetchFresh: async () => ({ ...rt }),
+      submit: async (patch) => { submittedPatches.push(patch); },
+    }),
+    'submitted',
+  );
+  assert.deepEqual(submittedPatches, [{ scope: { level: 'commands', web: true }, botFullAccess: true }]);
+});
+
+test('Full access display preserves granted state while offline and hides on legacy hosts', () => {
+  const granted = parseRoutine(
+    { id: 'daily', botId: 'review', scope: { level: 'commands', web: false }, botFullAccess: true },
+    'host',
+  );
+  const ungranted = { ...granted, botFullAccess: undefined };
+  const plain = { ...ungranted, botId: undefined };
+  const read = { ...granted, scope: { level: 'read', web: false } };
+  const features = ['bot-routine-full-access'];
+
+  assert.equal(hasRoutineFullAccess(granted), true);
+  assert.equal(hasRoutineFullAccess(ungranted), false);
+  assert.equal(hasRoutineFullAccess(read), false);
+
+  assert.equal(shouldShowRoutineFullAccess(granted, true, features), true);
+  assert.equal(shouldShowRoutineFullAccess(ungranted, true, features), true);
+  assert.equal(shouldShowRoutineFullAccess(plain, true, features), false);
+  assert.equal(shouldShowRoutineFullAccess(read, true, features), false);
+
+  // Online legacy host hides Full access.
+  assert.equal(shouldShowRoutineFullAccess(granted, true, []), false);
+  assert.equal(shouldShowRoutineFullAccess(ungranted, true, []), false);
+
+  // Offline host preserves already-granted Full access state (read-only) instead of collapsing to Commands.
+  assert.equal(shouldShowRoutineFullAccess(granted, false, []), true);
+  assert.equal(shouldShowRoutineFullAccess(ungranted, false, []), false);
+  assert.equal(shouldShowRoutineFullAccess(plain, false, []), false);
+
+  assert.match(yuyuRoutineText('en').fullAccessConfirmMessage, /without asking/);
+  assert.match(yuyuRoutineText('zh-CN').fullAccessConfirmMessage, /不再询问/);
+  assert.equal(yuyuRoutineText('zh-CN').routineChangedReconfirm, '任务已被修改，请重新确认');
 });
 
 test('Bot routine grants survive decoding and unrelated patches omit the grant', () => {

@@ -3063,6 +3063,20 @@ export class AppStore {
     }
   }
 
+  async fetchFreshRoutine(hostId: string, routineId: string): Promise<Routine | undefined> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const res = await client.call(client.wire.listRoutines());
+    if (this.clients.get(hostId) !== client) throw new Error('Host connection changed');
+    if (res.fullRoutines === undefined) throw new Error('Missing routines');
+    this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
+    this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
+    this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.refreshPendingAsks();
+    return res.fullRoutines.find((r: Routine): boolean => r.id === routineId);
+  }
+
   async createRoutine(hostId: string, draft: RoutineDraft): Promise<Routine> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');

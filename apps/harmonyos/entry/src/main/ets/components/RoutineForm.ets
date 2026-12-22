@@ -28,6 +28,7 @@ import {
   routineScopeDetail,
   routineScopeTitle,
 } from '../theme/RoutineStrings';
+import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
 
@@ -533,15 +534,15 @@ export struct RoutineScopeRows {
         Divider().color(this.palette.lineSubtle).margin({ left: 14 });
         Row({ space: 10 }) {
           Column({ space: 2 }) {
-            Text(routineCopy(this.lang).fullAccess)
+            Text(yuyuRoutineText(this.lang).fullAccess)
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(routineCopy(this.lang).fullAccessDetail)
+            Text(yuyuRoutineText(this.lang).fullAccessDetail)
               .fontSize(12)
               .fontColor(this.palette.ink3);
             if (this.fullAccess) {
-              Text(routineCopy(this.lang).fullAccessWarning)
+              Text(yuyuRoutineText(this.lang).fullAccessWarning)
                 .fontSize(12)
                 .fontColor(this.palette.dangerStrong);
             }

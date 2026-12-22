@@ -19,10 +19,13 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildRoutineRunsParams,
-  canGrantRoutineAccess,
+  executeRoutineFullAccessGrant,
+  hasRoutineFullAccess,
   parseRoutineRunPage,
+  shouldShowRoutineFullAccess,
   supportsRoutineFullAccess,
 } from '../state/RoutineProtocol';
+import type { RoutineFullAccessGrantOutcome } from '../state/RoutineProtocol';
 import { securityLock } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -37,6 +40,7 @@ import {
   routineRunStatusLabel,
   routineSkippedRunSummary,
 } from '../theme/RoutineStrings';
+import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { agentMarkMedia } from '../components/AgentMark';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../components/RoutineForm';
@@ -256,17 +260,22 @@ export struct RoutinePage {
     return this.hostOnline() && supportsRoutineFullAccess(rt, this.store.hostWelcomeFeatures(this.hostId));
   }
 
+  private showFullAccess(rt: Routine): boolean {
+    return shouldShowRoutineFullAccess(rt, this.hostOnline(), this.store.hostWelcomeFeatures(this.hostId));
+  }
+
   private requestFullAccess(): void {
     const rt = this.routine();
     if (rt === undefined || this.savingScope || rt.botFullAccess === true ||
       !this.supportsFullAccess(rt) || rt.scope.level !== 'commands') return;
     const copy = routineCopy(this.lang);
+    const fullCopy = yuyuRoutineText(this.lang);
     this.getUIContext().showAlertDialog({
-      title: copy.fullAccessQuestion,
-      message: copy.fullAccessWarning,
+      title: fullCopy.fullAccessQuestion,
+      message: fullCopy.fullAccessConfirmMessage,
       primaryButton: { value: copy.cancel, action: (): void => {} },
       secondaryButton: {
-        value: copy.allowFullAccess,
+        value: fullCopy.allowFullAccess,
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.saveScope(rt, rt.scope, true); },
       },
@@ -278,9 +287,28 @@ export struct RoutinePage {
     this.savingScope = true;
     try {
       if (full === true) {
-        if (!await securityLock.confirmRoutineFullAccess(routineCopy(this.lang).allowFullAccess)) return;
-        if (this.unsubEvents === null || !this.hostOnline() ||
-          !canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId))) return;
+        const fullCopy = yuyuRoutineText(this.lang);
+        const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
+          isReady: (): boolean => this.unsubEvents !== null && this.hostOnline(),
+          currentRoutine: (): Routine | undefined => this.routine(),
+          features: (): string[] => this.store.hostWelcomeFeatures(this.hostId),
+          verify: async (): Promise<boolean> => await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess),
+          fetchFresh: async (): Promise<Routine | undefined> => {
+            const fresh = await this.store.fetchFreshRoutine(this.hostId, target.id);
+            if (fresh !== undefined && !this.promptFocused) {
+              this.editingPrompt = fresh.prompt;
+            }
+            return fresh;
+          },
+          submit: async (patch: RoutineUpdatePatch): Promise<void> => {
+            await this.patchRoutine(patch);
+          },
+        });
+        if (outcome === 'target_changed') {
+          this.errorText = fullCopy.routineChangedReconfirm;
+          this.store.showToast(fullCopy.routineChangedReconfirm, '', undefined, 'alert');
+        }
+        return;
       }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
@@ -813,8 +841,8 @@ export struct RoutinePage {
             RoutineScopeRows({
               scope: rt.scope,
               disabled: !this.hostOnline() || this.savingScope,
-              showFullAccess: this.supportsFullAccess(rt),
-              fullAccess: this.supportsFullAccess(rt) && rt.scope.level === 'commands' && rt.botFullAccess === true,
+              showFullAccess: this.showFullAccess(rt),
+              fullAccess: this.showFullAccess(rt) && hasRoutineFullAccess(rt),
               onRequestFullAccess: (): void => this.requestFullAccess(),
               palette: this.palette,
               lang: this.lang,
@@ -825,8 +853,8 @@ export struct RoutinePage {
                 }
               },
             });
-            if (this.supportsFullAccess(rt) && rt.scope.level === 'commands') {
-              Text(routineCopy(this.lang).fullAccessLimits)
+            if (this.showFullAccess(rt)) {
+              Text(yuyuRoutineText(this.lang).fullAccessLimits)
                 .fontSize(12)
                 .fontColor(this.palette.ink3)
                 .padding({ left: 4, right: 4 });

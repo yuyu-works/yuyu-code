@@ -75,12 +75,6 @@ export interface RoutineCopy {
   fieldScope: string;
   fieldWebAccess: string;
   fieldWebAccessHint: string;
-  fullAccess: string;
-  fullAccessDetail: string;
-  fullAccessWarning: string;
-  fullAccessLimits: string;
-  fullAccessQuestion: string;
-  allowFullAccess: string;
   fieldTimeLimit: string;
   fieldEnabled: string;
   fieldSchedule: string;
@@ -230,12 +224,6 @@ const EN_ROUTINE: RoutineCopy = {
   fieldScope: 'Access',
   fieldWebAccess: 'Web access',
   fieldWebAccessHint: 'Allow fetching web pages and searching online.',
-  fullAccess: 'Full access',
-  fullAccessDetail: 'Allow edits, commands and reads outside the project without asking where the Bot has Full access.',
-  fullAccessWarning: 'Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.',
-  fullAccessLimits: 'Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.',
-  fullAccessQuestion: 'Grant Full access?',
-  allowFullAccess: 'Allow Full access',
   fieldTimeLimit: 'Stop after',
   fieldEnabled: 'Enabled',
   fieldSchedule: 'Schedule',
@@ -379,12 +367,6 @@ const ZH_ROUTINE: RoutineCopy = {
   fieldScope: '权限范围',
   fieldWebAccess: '联网访问',
   fieldWebAccessHint: '允许抓取网页与在线检索。',
-  fullAccess: '完全访问',
-  fullAccessDetail: '在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。',
-  fullAccessWarning: '定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。',
-  fullAccessLimits: '每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。',
-  fullAccessQuestion: '授予完全访问权限？',
-  allowFullAccess: '允许完全访问',
   fieldTimeLimit: '超时停止',
   fieldEnabled: '已启用',
   fieldSchedule: '计划',
