@@ -189,6 +189,8 @@ interface ViewerRecord {
   codec: RemoteDesktopCodec
   displayIndex: number
   mapPrimaryModifier: boolean
+  /** The viewer chose `mapPrimaryModifier` itself, so the computer's setting does not replace it. */
+  readonly ownModifierMap: boolean
   paused: boolean
   width: number
   height: number
@@ -693,7 +695,7 @@ export class RemoteDesktopHostService {
       }
     }
     for (const viewer of this.viewers.values()) {
-      if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
+      if (!viewer.ownModifierMap && viewer.mapPrimaryModifier !== next.smartModifierMap) {
         viewer.mapPrimaryModifier = next.smartModifierMap
         void this.sendPluginControl(viewer, {
           type: 'session.setModifierMap',
@@ -2470,6 +2472,7 @@ export class RemoteDesktopHostService {
       codec,
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
+      ownModifierMap: typeof params.mapPrimaryModifier === 'boolean',
       paused: false,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -3645,6 +3648,7 @@ export class RemoteDesktopHostService {
       codec: 'jpeg',
       displayIndex: activeDisplay.index,
       mapPrimaryModifier: false,
+      ownModifierMap: true,
       paused: true,
       width: activeDisplay.width,
       height: activeDisplay.height,
