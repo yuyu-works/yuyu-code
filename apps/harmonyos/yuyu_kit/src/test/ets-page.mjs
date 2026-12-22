@@ -16,7 +16,7 @@ function add(name, args) {
   const node = { name, args, set: {}, children: [] };
   holder.children.push(node);
   const chain = new Proxy({}, {
-    get: (_, key) => (...values) => {
+    get: (_, key) => key === 'set' ? node.set : (...values) => {
       if (key === '$') fill(node, values[0]);
       else if (key !== 'bindSheet') node.set[key] = values;
       else if (values[0]) fill(node, () => values[1].call(shown));
@@ -62,6 +62,10 @@ function plain(source) {
     edits.push([found.index, open, `const ${found[1]} = component('${found[1]}', class `]);
     edits.push([closing(code, open) + 1, closing(code, open) + 1, ');']);
   }
+  // Only ArkTS reads the attributes in there.
+  for (const found of code.matchAll(/\.stateStyles\(/g)) {
+    edits.push([found.index, closing(code, found.index + found[0].length - 1) + 1, '']);
+  }
   let out = '';
   let from = 0;
   for (const [start, end, text] of edits.sort((a, b) => a[0] - b[0])) {
@@ -100,13 +104,27 @@ function draw(page) {
 /** Every word and icon on the page as it is now. */
 export const textOn = (page) => words(draw(page));
 
+/** What was set on each component of a kind, for what comes from the system instead of from a press. */
+export function all(page, name) {
+  const found = [];
+  const visit = (node) => {
+    if (node.name === name) found.push(node.set);
+    node.children.forEach(visit);
+  };
+  visit(draw(page));
+  return found;
+}
+
 /** What a user can press on the page as it is now, each by the words or icons on it. */
 export function controls(page) {
   const found = [];
   const visit = (node) => {
-    const { enabled, onClick, onChange, onSubmit, bindMenu } = node.set ?? {};
+    const { enabled, onClick, onChange, onSubmit, bindMenu, gesture } = node.set ?? {};
     if (enabled?.[0] === false) return;
-    if (onClick) found.push({ label: words(node), press: onClick[0] });
+    if (onClick) {
+      const held = gesture?.[0].set;
+      found.push({ label: words(node), press: onClick[0], hold: held?.onAction?.[0], letGo: held?.onActionEnd?.[0] });
+    }
     if (onSubmit) {
       found.push({ label: node.name, press: () => {
         onChange[0]('example.com');
