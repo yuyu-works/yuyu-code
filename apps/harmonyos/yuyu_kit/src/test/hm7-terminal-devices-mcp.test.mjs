@@ -106,18 +106,18 @@ test('Vt100Emulator handles ANSI SGR, cursor movement, alt screen, DECCKM, scrol
 
 test('MobileDeviceModels queues & coalesces moves, gates keyframes, coalesces acks & converts Annex-B', async () => {
   const sent = [];
+  const ended = Promise.withResolvers();
   const queue = new MobileDeviceInputQueue(async (input) => {
-    sent.push(input);
-    await new Promise((r) => setTimeout(r, 2));
+    sent.push([input.phase, input.x]);
+    if (input.phase === 'end') ended.resolve();
   });
   queue.enqueue({ type: 'touch', phase: 'begin', x: 0.1, y: 0.1, finger: 0 });
   queue.enqueue({ type: 'touch', phase: 'move', x: 0.2, y: 0.2, finger: 0 });
   queue.enqueue({ type: 'touch', phase: 'move', x: 0.3, y: 0.3, finger: 0 });
   queue.enqueue({ type: 'touch', phase: 'end', x: 0.4, y: 0.4, finger: 0 });
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(sent[0].phase, 'begin');
-  assert.equal(sent[sent.length - 1].phase, 'end');
-  assert.ok(sent.length <= 4);
+  await ended.promise;
+  // The moves that waited for the first send went out as one.
+  assert.deepEqual(sent, [['begin', 0.1], ['move', 0.3], ['end', 0.4]]);
 
   const gate = new MobileDeviceFrameGate();
   assert.equal(gate.decide('delta'), 'skip'); // waits for keyframe

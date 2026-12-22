@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -29,6 +30,14 @@ const pairVectors = JSON.parse(
 );
 
 const readMain = (relPath) => readFileSync(new URL(`../main/${relPath}`, import.meta.url), 'utf8');
+
+async function until(predicate) {
+  for (let i = 0; i < 1000; i++) {
+    if (predicate()) return;
+    await delay(1);
+  }
+  assert.fail('Pairing requests did not settle');
+}
 
 function confirmEvent(requestId, overrides = {}) {
   const now = Date.now();
@@ -248,8 +257,7 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
       group: { id: 'grp-app', hosts: order },
     }),
   });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(store.frontPairingRequest.ready, true);
+  await until(() => store.frontPairingRequest.ready);
   assert.equal(store.frontPairingRequest.code, vec.code);
   assert.equal(store.frontPairingRequest.deviceConfirmed, false);
 
@@ -263,8 +271,7 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
       group: { id: 'grp-app', hosts: order },
     }),
   });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(store.frontPairingRequest.deviceConfirmed, true);
+  await until(() => store.frontPairingRequest.deviceConfirmed);
 
   // Answering the batch sends answerDiscovery to both hosts and clears the front card.
   const outcome = await store.answerPairingRequest(store.frontPairingRequest.key, true, 'Work iPhone');
@@ -279,12 +286,9 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     { hostId: 'host-b', method: 'remote.answerDiscovery', params: { requestId: 2, add: true, name: 'Work iPhone' } },
   ]);
 
-  // Calling connected() triggers remote.pendingDiscovery automatically.
-  const beforePendingCount = rpcCalls.filter((c) => c.method === 'remote.pendingDiscovery').length;
+  // Calling connected() fetches remote.pendingDiscovery, which brings back what host-a still asks.
   store.connected(store.savedHosts.get('host-a'), false, 'dev-1');
-  await new Promise((r) => setTimeout(r, 20));
-  const afterPendingCount = rpcCalls.filter((c) => c.method === 'remote.pendingDiscovery').length;
-  assert.ok(afterPendingCount > beforePendingCount, 'connected() must fetch remote.pendingDiscovery');
+  await until(() => store.pendingPairingCount === 1);
 
   // Dismissing the approval sheet retains the request for the top banner without sending decline.
   await store.handleDiscoveryEvent('host-a', confirmEvent(9, { deviceConfirmed: true }));
