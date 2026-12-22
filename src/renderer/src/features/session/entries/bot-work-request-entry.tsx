@@ -14,8 +14,10 @@ import { useEntry, useEntryAnimation } from '../use-thread'
 import { ElicitationCard, ElicitationSettled } from './elicitation-card'
 import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
+import { PersonalAskCard, PersonalAsked } from './personal-ask-card'
 import { PlanCard, PlanSettled } from './plan-card'
 import { AnsweredAsk, QuestionCard } from './question-card'
+import { quickQuestion } from './question-state'
 
 /**
  * An escalated request from one of a Bot's work sessions, rendered in the Bot's main chat using
@@ -82,8 +84,56 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
     openSession(entry.workSessionId, workProjectPath)
   }
 
+  const job = (
+    <button
+      type="button"
+      className="inline-flex min-w-0 items-center gap-0.5 rounded-sm font-medium text-secondary outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
+      onClick={openWork}
+    >
+      <span className="truncate">{entry.workSessionTitle}</span>
+      <HugeiconsIcon
+        icon={ArrowRight01Icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3 shrink-0 opacity-70"
+      />
+    </button>
+  )
+
   let card: React.ReactNode
   const result = entry.permissionResult
+  if (asker && askerName) {
+    const from = { id: asker.botId, name: askerName, avatar: askingBot?.avatar }
+    const asks = quickQuestion(permission?.questions)
+    const answers = !permission && typeof result === 'object' ? result?.questions : undefined
+    if (permission && asks) {
+      return (
+        <div data-entry-id={entry.id} className={cn('min-w-0', animation)}>
+          <PersonalAskCard
+            key={permission.requestId}
+            ref={ref}
+            sessionId={sessionId}
+            requestId={permission.requestId}
+            asker={from}
+            job={job}
+            question={asks}
+          />
+        </div>
+      )
+    }
+    if (answers?.length === 1 && typeof result === 'object') {
+      return (
+        <div data-entry-id={entry.id} className={cn('min-w-0', animation)}>
+          <PersonalAsked
+            ref={ref}
+            asker={from}
+            asked={answers[0]!}
+            device={result?.device?.name ?? null}
+          />
+        </div>
+      )
+    }
+  }
   if (permission) {
     const common = {
       ref,
@@ -172,19 +222,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
             <span>{t('bots:work.escalatedFrom')}</span>
           </>
         )}
-        <button
-          type="button"
-          className="inline-flex min-w-0 items-center gap-0.5 rounded-sm font-medium text-secondary outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
-          onClick={openWork}
-        >
-          <span className="truncate">{entry.workSessionTitle}</span>
-          <HugeiconsIcon
-            icon={ArrowRight01Icon}
-            strokeWidth={1.9}
-            aria-hidden
-            className="size-3 shrink-0 opacity-70"
-          />
-        </button>
+        {job}
       </div>
       {card}
     </div>

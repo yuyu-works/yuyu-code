@@ -683,9 +683,13 @@ class HostSession {
     this.channel.onMessage((value) => this.receive(value))
     this.channel.onBytes((stream, data) => {
       this.keepalive?.heard()
+      this.pings?.hold()
       this.pass({ kind: 'bytes', stream, data })
     })
-    this.channel.onPart(() => this.keepalive?.coming())
+    this.channel.onPart(() => {
+      this.keepalive?.coming()
+      this.pings?.hold()
+    })
     void this.channel.closed.then(() => this.end())
   }
 
@@ -786,7 +790,10 @@ class HostSession {
     if (this.keepalive) {
       this.keepalive.heard()
       const own = keepaliveMessage(value)
-      if (own === 'ping') this.send({ type: 'pong' } satisfies Pong)
+      if (own === 'ping') {
+        this.send({ type: 'pong' } satisfies Pong)
+        this.pings?.hold()
+      }
       if (own === 'pong') {
         this.pings?.pong()
         this.timed?.()
@@ -1761,9 +1768,12 @@ class HostLink {
       return true
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
-    if (!move || !standby || move !== kept[0]) return false
-    this.promote(standby)
-    return true
+    if (move && standby && move === kept[0]) {
+      this.promote(standby)
+      return true
+    }
+    this.times.settled(current.key)
+    return false
   }
 
   /**

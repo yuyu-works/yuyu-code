@@ -298,6 +298,7 @@
   },
   "media": {
     "goneHere": "The file is no longer available here",
+    "goneNamed": "“{{name}}” is no longer there",
     "moved": "The file has moved",
     "tooLargeToCopy": "The file is too large to copy from its host",
     "goneOnHost": "The file is no longer available on its host",

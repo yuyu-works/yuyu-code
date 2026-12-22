@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What waits for the person on a task, answered in the dock at the bottom of its page as the
 /// session page answers its requests: a review, a person's step, a step's session asking, a step
@@ -9,9 +9,10 @@ struct TaskDock: View {
   let view: TaskView
   let model: TaskPageModel
   let actions: TaskActions
+  /// The need it shows, by its key; the first one when that no longer waits.
+  @Binding var shown: String?
   /// Folds the dock into the wait pill, on the Flowchart.
   var fold: (() -> Void)?
-  @State private var index = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static func needs(_ view: TaskView) -> [TaskNeed] {
@@ -19,14 +20,20 @@ struct TaskDock: View {
     return view.needs.filter { if case .unknown = $0 { false } else { true } }
   }
 
+  static func index(of shown: String?, in needs: [TaskNeed]) -> Int {
+    needs.firstIndex { TaskDockWords.key($0) == shown } ?? 0
+  }
+
   var body: some View {
     let needs = Self.needs(view)
     if !needs.isEmpty {
-      let at = min(index, needs.count - 1)
+      let at = Self.index(of: shown, in: needs)
       TaskNeedDock(
         need: needs[at], view: view, model: model, actions: actions, fold: fold, index: at, count: needs.count
       ) { step in
-        withAnimation(.easeOut(duration: 0.2)) { index = (at + step + needs.count) % needs.count }
+        withAnimation(.easeOut(duration: 0.2)) {
+          shown = TaskDockWords.key(needs[(at + step + needs.count) % needs.count])
+        }
       }
       .id(TaskDockWords.key(needs[at]))
       .transition(.blurRise(reduceMotion: reduceMotion))

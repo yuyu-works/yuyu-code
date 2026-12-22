@@ -2189,7 +2189,6 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(dispatchCount).toBe(1)
 
     // 2. Both host_online and periodic waiting_host reconciliation ticks fail closed on `failed`.
-    logs.length = 0
     await manager.onRemoteEvent({
       kind: 'host_online',
       hostId: 'win11-31',
@@ -2203,12 +2202,13 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       status: 'waiting_host',
       sessionId: null,
     })
-    // Identical repeated probe failures log a warning once instead of spamming every sweep.
+    // The dispatch logs its failed probe, and the sweeps log theirs once between them. Both are
+    // counted, since on a slow machine the first sweep runs before the dispatch has returned.
     const failedWarns = logs.filter(
       (entry) =>
         entry.level === 'warn' && entry.message.includes('Channel frame exceeded 32 MiB limit'),
     )
-    expect(failedWarns).toHaveLength(1)
+    expect(failedWarns).toHaveLength(2)
 
     // 3. Explicit retryPending also fails closed with `unavailable` and does not duplicate.
     await expect(manager.retryPending(req.id)).rejects.toMatchObject({

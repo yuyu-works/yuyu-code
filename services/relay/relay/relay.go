@@ -153,6 +153,8 @@ type socket struct {
 	writeTimeouts *atomic.Uint64
 	queueDrops    *atomic.Uint64
 	writeTimeout  time.Duration
+	// silentSince is when the relay began to wait for the next message, nil while it has one.
+	silentSince atomic.Pointer[time.Time]
 
 	// Guarded by Relay.mu.
 	state      state
@@ -172,6 +174,9 @@ type socket struct {
 	pair       *socket
 	live       bool
 	rdIdentity rdIdentity
+
+	// Guarded by Relay.rate.
+	share share
 }
 
 type roomKey struct {
@@ -187,6 +192,9 @@ type room struct {
 	devices map[*socket]struct{}
 	waiting map[string]*socket
 	accepts int
+
+	// Guarded by Relay.rate.
+	share share
 }
 
 func (rm *room) sockets() int {
@@ -214,7 +222,7 @@ type Relay struct {
 	revocations   []revocation
 	active        sync.WaitGroup
 	writeTimeout  time.Duration
-	rate          rate
+	rate          fairRate
 	bytes         atomic.Uint64
 	bytesOut      atomic.Uint64
 	writtenBytes  atomic.Uint64
@@ -512,7 +520,10 @@ func hasDrain(s *socket) bool {
 func (r *Relay) read(s *socket) {
 	ctx := context.Background()
 	for {
+		now := time.Now()
+		s.silentSince.Store(&now)
 		typ, data, err := s.conn.Read(ctx)
+		s.silentSince.Store(nil)
 		if err != nil {
 			r.mu.Lock()
 			if errors.Is(err, websocket.ErrMessageTooBig) {
@@ -528,7 +539,7 @@ func (r *Relay) read(s *socket) {
 			s.trySend(websocket.MessageText, []byte(Pong))
 			continue
 		}
-		if typ == websocket.MessageBinary && !r.rate.wait(len(data), s.dead) {
+		if typ == websocket.MessageBinary && !r.rate.wait(s, len(data)) {
 			continue
 		}
 		r.message(s, typ, data)
@@ -1207,7 +1218,8 @@ func (s *socket) writeFrame(f frame) bool {
 	return true
 }
 
-// keepalive pings the socket and drops it when a ping goes unanswered.
+// keepalive pings the socket and drops it when a ping goes unanswered. The answer comes behind the
+// messages sent before it, so while the relay reads those, or holds one back, it is only late.
 func (s *socket) keepalive() {
 	ticker := time.NewTicker(keepaliveInterval)
 	defer ticker.Stop()
@@ -1218,7 +1230,12 @@ func (s *socket) keepalive() {
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), keepaliveInterval)
 			err := s.conn.Ping(ctx)
+			late := ctx.Err() != nil
 			cancel()
+			since := s.silentSince.Load()
+			if late && (since == nil || time.Since(*since) < keepaliveInterval) {
+				continue
+			}
 			if err != nil {
 				s.close(CloseGoingAway)
 				s.conn.CloseNow()

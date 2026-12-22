@@ -12,7 +12,7 @@ import {
 import type { PageErrorMessage, SelectMessage } from '@shared/artifact-runtime/page-messages'
 import { type ArtifactImportResult, parseArtifactRef, parseThumbnailPart } from '@shared/artifacts'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
-import { type ArtifactExportFormat, type ExportedFile } from '@shared/artifact-types'
+import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from '@shared/artifact-types'
 import { safeName } from '@shared/file-name'
 import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-control'
 import type { ArtifactOpenResult } from '@shared/ipc'
@@ -310,26 +310,39 @@ export class Artifacts {
     ) {
       throw new Error('sheet must be a sheet index or null')
     }
-    return this.files.exportAs(window, id, version, format, async (wanted, type, as) => {
-      if (as === 'pdf') {
-        return [
-          { path: 'slides.pdf', bytes: await this.thumbnails.print(wanted.id, wanted.version) },
-        ]
-      }
-      if (!type) {
-        throw new PortRequestError({
-          code: 'unsupported',
-          message: 'Not a format this type exports to',
-        })
-      }
-      return this.converted(
-        wanted.id,
-        wanted.version,
-        as,
-        (sheet as number | null) ?? undefined,
-        type.name === 'sheet' ? await this.sheetResults(wanted.id, wanted.version) : undefined,
-      )
-    })
+    return this.files.exportAs(window, id, version, format, (wanted, type, as) =>
+      this.make(wanted, type, as, (sheet as number | null) ?? undefined),
+    )
+  }
+
+  /** A version as the one file to send on: its type's office format, or a page as PDF. */
+  sendable(id: unknown, version: unknown): Promise<string> {
+    return this.files.sendable(id, version, (wanted, type, as) => this.make(wanted, type, as))
+  }
+
+  /** Converts a checked version: main prints a PDF, and the host makes every other format. */
+  private async make(
+    wanted: { id: string; version: number },
+    type: ArtifactTypeInfo | null,
+    as: ArtifactExportFormat,
+    sheet?: number,
+  ): Promise<ExportedFile[]> {
+    if (as === 'pdf') {
+      return [{ path: 'slides.pdf', bytes: await this.thumbnails.print(wanted.id, wanted.version) }]
+    }
+    if (!type) {
+      throw new PortRequestError({
+        code: 'unsupported',
+        message: 'Not a format this type exports to',
+      })
+    }
+    return this.converted(
+      wanted.id,
+      wanted.version,
+      as,
+      sheet,
+      type.name === 'sheet' ? await this.sheetResults(wanted.id, wanted.version) : undefined,
+    )
   }
 
   /** A version's PDF, for a paired device to save: typed PDF-capable versions and HTML pages. */

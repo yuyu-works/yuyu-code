@@ -789,6 +789,10 @@ export function parseFromHandoff(value: unknown): FromHandoff | undefined {
     deliverables: parseBotDeliverables(raw.deliverables) ?? parseBotDeliverables(files) ?? [],
   };
   if (asObj(raw.avatar) !== undefined) result.avatar = parseBotAvatar(raw.avatar);
+  const reply = asObj(raw.replySuggestion);
+  if (str(reply?.text).length > 0 && typeof reply?.rest === 'string') {
+    result.reply = { label: str(reply?.label), text: str(reply?.text), rest: reply.rest };
+  }
   return result;
 }
 
@@ -2326,6 +2330,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       answeredDevice: permissionResult?.device,
     };
   }
+  const askedBy = asObj(raw.askedBy);
+  const askingBotId = str(askedBy?.botId);
   return {
     id,
     workSessionId,
@@ -2341,6 +2347,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
     permission,
     permissionResult,
     reason: optStr(raw.reason),
+    askedBy: askingBotId.length > 0 ? { botId: askingBotId, botName: str(askedBy?.botName) } : undefined,
     after: optStr(raw.after),
   };
 }

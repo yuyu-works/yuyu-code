@@ -2,8 +2,10 @@ import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Building03Icon,
   Link01Icon,
+  PlusSignIcon,
   ServerStack01Icon,
   UnfoldMoreIcon,
+  UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { OFFICIAL_INSTANCE_ID, type SavedInstanceRecord } from '@shared/instances'
@@ -12,11 +14,19 @@ import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/aff
 import { connectionText } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
-import { useTeamText, type TeamTranslate } from '@renderer/features/team/team-i18n'
 import {
-  formatRelativeAgo,
+  useTeamText,
+  useTeamWorkspaceText,
+  type TeamTranslate,
+  type TeamWorkspaceTranslate,
+} from '@renderer/features/team/team-i18n'
+import { openServer, openTeam } from '@renderer/features/team/team-landing'
+import { teamSwitcherStatusKind } from '@renderer/features/team/team-ui-model'
+import {
   resolveServerDisplayStatus,
+  teamStatusText,
 } from '@renderer/features/team/team-status-format'
+import { mediumAgo } from '@renderer/lib/format'
 import { hostPlatform, isHosted, isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import {
@@ -24,8 +34,9 @@ import {
   switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { openNewSession, openTeamInvite, openTeamServerAdd } from '@renderer/stores/view'
+import { openTeamCreate, openTeamInvite, openTeamServerAdd } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   resolveHostedHostBadge,
@@ -71,9 +82,14 @@ function SpaceSwitcher() {
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const { t: ty } = useTeamText()
+  const { t: tw } = useTeamWorkspaceText()
   const webHost = useWebHostStore((s) => s.host)
   const fallbackName = useThisComputerName()
   const snapshot = useInstancesStore((s) => s.snapshot)
+  const teamsSnapshot = useTeamsStore((s) => s.snapshot)
+  const activeTeam = teamsSnapshot?.activeTeamId
+    ? (teamsSnapshot.teams.find((item) => item.teamId === teamsSnapshot.activeTeamId) ?? null)
+    : null
   const activeCompany = selectActiveCompanyInstance(snapshot)
   const allowPersonalSpace = snapshot?.effectivePolicy.allowPersonalSpace ?? true
   const statusText = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
@@ -91,7 +107,10 @@ function SpaceSwitcher() {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
+  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty) : undefined
   const hostNote = noteTextOf(ts, badge.indicator.noteKind)
+  const topName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : badge.name
+  const topNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
 
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -103,7 +122,8 @@ function SpaceSwitcher() {
   return (
     <span
       className="ui-as-anchor kettu-host-switcher"
-      data-away={!activeCompany && badge.indicator.away ? '' : undefined}
+      data-away={!activeTeam && !activeCompany && badge.indicator.away ? '' : undefined}
+      data-team={activeTeam || activeCompany ? '' : undefined}
       onKeyDown={onKeyDown}
     >
       <button
@@ -111,10 +131,18 @@ function SpaceSwitcher() {
         className="ui-as-side__workspace"
         aria-haspopup="menu"
         aria-expanded={open}
-        title={activeCompany ? `${activeCompany.name} · ${activeCompany.origin}` : badge.title}
+        title={
+          activeTeam
+            ? `${activeTeam.name} · ${activeTeam.instanceName}${teamNote ? ` · ${teamNote}` : ''}`
+            : activeCompany
+              ? `${activeCompany.name} · ${activeCompany.origin}${companyNote ? ` · ${companyNote}` : ''}`
+              : badge.title
+        }
         onClick={() => setOpen((o) => !o)}
       >
-        {activeCompany ? (
+        {activeTeam ? (
+          <TeamTile />
+        ) : activeCompany ? (
           <CompanyTile />
         ) : (
           <HostTile
@@ -123,12 +151,8 @@ function SpaceSwitcher() {
             away={badge.indicator.away}
           />
         )}
-        <span className="ui-as-side__name">{activeCompany ? activeCompany.name : badge.name}</span>
-        {(activeCompany ? companyNote : hostNote) && (
-          <span className="kettu-host-switcher__note">
-            {activeCompany ? companyNote : hostNote}
-          </span>
-        )}
+        <span className="ui-as-side__name">{topName}</span>
+        {topNote && <span className="kettu-host-switcher__note">{topNote}</span>}
         <Icon icon={UnfoldMoreIcon} size={14} />
       </button>
       <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
@@ -166,8 +190,11 @@ function SpaceMenu({
   computerOffline: boolean
   close: () => void
 }) {
-  const { t: ty, i18n } = useTeamText()
+  const { t: ty } = useTeamText()
+  const { t: tw } = useTeamWorkspaceText()
   const snapshot = useInstancesStore((s) => s.snapshot)
+  const teamsSnapshot = useTeamsStore((s) => s.snapshot)
+  const activeTeamId = teamsSnapshot?.activeTeamId ?? null
   const activeCompany = selectActiveCompanyInstance(snapshot)
   const managedLocked = snapshot?.effectivePolicy.managedLocked ?? false
   const lockedServerName = lockedServerNameOf(snapshot)
@@ -179,12 +206,13 @@ function SpaceMenu({
       ? {
           label: hostName,
           logo: <HostTile platform={hostPlatform} state={hostState} away={hostAway} />,
-          checked: activeCompany === null,
-          onSelect: activeCompany
-            ? () => {
-                void switchActiveInstance(OFFICIAL_INSTANCE_ID)
-              }
-            : undefined,
+          checked: activeCompany === null && activeTeamId === null,
+          onSelect:
+            activeCompany || activeTeamId
+              ? () => {
+                  void openServer(OFFICIAL_INSTANCE_ID)
+                }
+              : undefined,
         }
       : {
           label: hostName,
@@ -198,13 +226,15 @@ function SpaceMenu({
 
   const teamItems = buildTeamSectionItems({
     snapshot,
+    teamsSnapshot,
     activeCompany,
     managedLocked,
     lockedServerName,
     computerOffline,
+    isWebClient: isWeb,
     now,
-    locale: i18n.language,
     ty,
+    tw,
   })
 
   const items: MenuItem[] = [
@@ -257,24 +287,47 @@ function HostedHostBadge() {
 
 function buildTeamSectionItems(options: {
   snapshot: ReturnType<typeof useInstancesStore.getState>['snapshot']
+  teamsSnapshot: ReturnType<typeof useTeamsStore.getState>['snapshot']
   activeCompany: SavedInstanceRecord | null
   managedLocked: boolean
   lockedServerName: string | null
   computerOffline: boolean
+  isWebClient: boolean
   now: number
-  locale: string
   ty: TeamTranslate
+  tw: TeamWorkspaceTranslate
 }): MenuItem[] {
   const {
     snapshot,
+    teamsSnapshot,
     activeCompany,
     managedLocked,
     lockedServerName,
     computerOffline,
+    isWebClient,
     now,
-    locale,
     ty,
+    tw,
   } = options
+  const joinedTeams = teamsSnapshot?.teams ?? []
+  const activeTeamId = teamsSnapshot?.activeTeamId ?? null
+
+  const teamRows: MenuItem[] = joinedTeams.map((team) => {
+    const request = teamsSnapshot?.byTeamId[team.teamId]?.myPendingEnrollment
+    return {
+      label: team.name,
+      description: `${team.instanceName} · ${teamStatusText(team, tw, ty, request)}`,
+      logo: <TeamTile />,
+      checked: activeTeamId === team.teamId,
+      onSelect: () => {
+        void (async () => {
+          const here = team.instanceId === snapshot?.activeInstanceId
+          if (here || (await switchActiveInstance(team.instanceId))) await openTeam(team.teamId)
+        })()
+      },
+    }
+  })
+
   const saved = snapshot?.instances ?? []
   const serverItems: MenuItem[] = saved.map((inst) => {
     const sess = snapshot?.accounts[inst.id]
@@ -302,15 +355,19 @@ function buildTeamSectionItems(options: {
         case 'unreachable':
           return sess?.lastConnectedAt
             ? ty('teamInstances.switcher.rowUnreachable', {
-                ago: formatRelativeAgo(sess.lastConnectedAt, now, locale),
+                ago: mediumAgo(sess.lastConnectedAt, now),
               })
             : ty('teamInstances.switcher.rowUnreachablePlain')
         case 'expired':
           return ty('teamInstances.switcher.rowExpired')
         case 'signed-out':
           return ty('teamInstances.switcher.rowSignedOut')
-        default:
-          return ty('teamInstances.switcher.rowReady')
+        default: {
+          const teamCount = joinedTeams.filter((team) => team.instanceId === inst.id).length
+          return teamCount > 0
+            ? tw('teamWorkspace.common.serverWithTeams', { count: teamCount })
+            : ty('teamInstances.switcher.rowReady')
+        }
       }
     })()
 
@@ -318,17 +375,25 @@ function buildTeamSectionItems(options: {
       label: inst.name,
       description,
       logo: <CompanyTile />,
-      checked: activeCompany?.id === inst.id,
-      onSelect:
-        activeCompany?.id === inst.id
-          ? () => openNewSession(null, null)
-          : () => {
-              void switchActiveInstance(inst.id).then((res) => {
-                if (res.ok) openNewSession(null, null)
-              })
-            },
+      checked: activeCompany?.id === inst.id && activeTeamId === null,
+      onSelect: () => void openServer(inst.id),
     }
   })
+
+  const newTeamItem: MenuItem = isWebClient
+    ? {
+        label: tw('teamWorkspace.nav.newTeam'),
+        description: tw('teamWorkspace.common.desktopOnlyTitle'),
+        icon: PlusSignIcon,
+        divider: teamRows.length > 0 || serverItems.length > 0,
+        focusableDisabled: true,
+      }
+    : {
+        label: tw('teamWorkspace.nav.newTeam'),
+        icon: PlusSignIcon,
+        divider: teamRows.length > 0 || serverItems.length > 0,
+        onSelect: () => openTeamCreate(activeCompany?.id),
+      }
 
   const addServerItem: MenuItem =
     managedLocked && lockedServerName
@@ -347,15 +412,42 @@ function buildTeamSectionItems(options: {
         }
 
   return [
+    ...teamRows,
     ...serverItems,
+    newTeamItem,
     {
       label: ty('teamInstances.switcher.joinWithInvite'),
       icon: Link01Icon,
-      divider: serverItems.length > 0,
       onSelect: () => openTeamInvite(),
     },
     addServerItem,
   ]
+}
+
+function teamTopNoteOf(
+  team: NonNullable<ReturnType<typeof useTeamsStore.getState>['snapshot']>['teams'][number],
+  snapshot: ReturnType<typeof useTeamsStore.getState>['snapshot'],
+  tw: TeamWorkspaceTranslate,
+  ty: TeamTranslate,
+): string | undefined {
+  switch (teamSwitcherStatusKind(team)) {
+    case 'offline':
+      return ty('teamInstances.switcher.noteUnreachable')
+    case 'signed-out':
+      return ty('teamInstances.switcher.noteExpired')
+    case 'ready':
+      return team.instanceName
+    default:
+      return teamStatusText(team, tw, ty, snapshot?.byTeamId[team.teamId]?.myPendingEnrollment)
+  }
+}
+
+function TeamTile() {
+  return (
+    <span className="ui-as-side__logo kettu-host-mark kettu-host-tile">
+      <Icon icon={UserGroupIcon} size={13} />
+    </span>
+  )
 }
 
 function lockedServerNameOf(

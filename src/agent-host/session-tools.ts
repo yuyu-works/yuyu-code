@@ -23,7 +23,6 @@ import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
   BOT_GRANT_LEVELS,
-  BOT_ROUTING_REASON_CHARS,
   botProjectBasename,
   cleanBotRoutingReason,
   isBotWorkVisibility,
@@ -788,9 +787,10 @@ const BASE_BRANCH: Schema = {
   type: 'string',
   description: 'Worktree base branch/ref (default: current).',
 }
+// Kept short: start_session is a core tool under a tool-declaration budget, so TITLE, MODEL, EFFORT,
+// SERVICE_TIER, MODE and ROLE leave out that they are never empty; their readers below check it.
 const TITLE: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: TITLE_CHARS,
   description: 'Session title.',
 }
@@ -826,31 +826,26 @@ const AGENT: Schema = {
 }
 const MODEL: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: OPTION_CHARS,
   description: 'Model id from list_agents.',
 }
 const EFFORT: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: OPTION_CHARS,
   description: 'Effort level from list_agents.',
 }
 const SERVICE_TIER: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: OPTION_CHARS,
   description: 'Speed tier (e.g. "fast", "1.5x").',
 }
 const MODE: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: START_MODE_CHARS,
   description: 'Omit to inherit mode (incl. Full access); not auto/workspace-write/agent.',
 }
 const ROLE: Schema = {
   type: 'string',
-  minLength: 1,
   maxLength: ID_CHARS,
   description: 'Role from list_agents.',
 }
@@ -880,10 +875,11 @@ const VISIBILITY: Schema = {
   enum: ['bot_private', 'project'],
   description: 'Bot work visibility',
 }
+// Kept short: start_session is a core tool under a tool-declaration budget; cleanBotRoutingReason
+// cuts it to one line of its length.
 const ROUTING_REASON: Schema = {
   type: 'string',
-  maxLength: BOT_ROUTING_REASON_CHARS,
-  description: 'Bot work: one-line reason for this target (receipt card)',
+  description: 'Bot work: why this target, one line',
 }
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {

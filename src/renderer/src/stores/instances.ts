@@ -7,8 +7,10 @@ import {
   type InstanceAccountSession,
   type InstancesSnapshot,
   type SavedInstanceRecord,
-  type SwitchInstanceResult,
 } from '@shared/instances'
+import type { ToastId } from '@renderer/components/affect/toaster'
+import { dismissToast, showToast } from '@renderer/components/ui/toast'
+import { teamText, type TeamTextKey } from '@renderer/features/team/team-i18n'
 
 interface InstancesStore {
   snapshot: InstancesSnapshot | null
@@ -93,18 +95,38 @@ export async function initInstances(): Promise<void> {
   }
 }
 
-/** Switches active space between official/personal and a saved company server. */
-export async function switchActiveInstance(targetId: string): Promise<SwitchInstanceResult> {
+let failureToast: ToastId | null = null
+
+function clearFailure(): void {
+  if (failureToast !== null) dismissToast(failureToast)
+  failureToast = null
+}
+
+function showFailure(title: TeamTextKey, body?: TeamTextKey): void {
+  failureToast = showToast(teamText(title), undefined, {
+    tone: 'warning',
+    ...(body && { description: teamText(body) }),
+  })
+}
+
+/**
+ * Switches active space between official/personal and a saved company server. Returns whether it
+ * did, and tells the user when it did not. The main process rejects the call, and changes nothing,
+ * when this computer cannot save the switch.
+ */
+export async function switchActiveInstance(targetId: string): Promise<boolean> {
   const api = window.kettu?.instances
-  if (!api) return { ok: false, code: 'not-found' }
+  if (!api) return false
+  clearFailure()
   try {
     const result = await api.switchInstance(targetId)
-    if (result.ok) {
-      applyInstancesSnapshot(result.snapshot)
-    }
-    return result
-  } catch {
-    return { ok: false, code: 'policy-blocked' }
+    if (result.ok) applyInstancesSnapshot(result.snapshot)
+    else showFailure('teamInstances.switcher.switchFailed')
+    return result.ok
+  } catch (error) {
+    console.warn('Could not switch servers', error)
+    showFailure('teamInstances.switcher.switchFailed', 'teamInstances.common.notSaved')
+    return false
   }
 }
 
@@ -160,12 +182,15 @@ export async function signOutInstance(instanceId: string): Promise<void> {
 export async function removeSavedInstance(instanceId: string): Promise<boolean> {
   const api = window.kettu?.instances
   if (!api) return false
+  clearFailure()
   try {
     const res = await api.removeInstance(instanceId)
     applyInstancesSnapshot(res.snapshot)
+    if (!res.ok) showFailure('teamInstances.info.removeFailed')
     return res.ok
   } catch (error) {
     console.warn('Could not remove server', error)
+    showFailure('teamInstances.info.removeFailed', 'teamInstances.common.notSaved')
     return false
   }
 }

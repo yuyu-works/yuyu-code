@@ -13,7 +13,7 @@ const WRITE_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 /** The Kettu tool a call runs, by its title; a bare name is Kettu's too, as some agents write it. */
-function kettuToolOf(entry: Pick<ToolEntry, 'title'>): string | null {
+export function kettuToolOf(entry: Pick<ToolEntry, 'title'>): string | null {
   const call = mcpCallOf(entry.title)
   if (call) return call.server === KETTU_SERVER && call.direct ? call.tool : null
   return entry.title.trim()

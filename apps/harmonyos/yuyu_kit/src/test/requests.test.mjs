@@ -56,7 +56,11 @@ import {
   validateElicitationField,
   waitingOpenRequests,
 } from '../main/ets/index.ts';
-import { extractPendingAsk } from '../../../entry/src/main/ets/state/BotHelpers.ts';
+import {
+  collectWaitingBotWork,
+  extractPendingAsk,
+  waitingBotWorkCountForBot,
+} from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { extractSwarmPendingApprovals } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
@@ -632,6 +636,51 @@ test('A command to approve is shown where a Bot or a teammate asks, too', () => 
     teammate({ ...named, permission: { ...bash.permission, reason: 'Rewrites history' } }),
     ['Publish the branch', `${forcePush}\nRewrites history`],
   );
+});
+
+test('a question a Bot asks in a chat for its work counts once, in that chat', () => {
+  const hosts = [{ id: 'h1', name: 'Studio', platform: 'darwin' }];
+  const bot = (id, sessionId) => ({
+    id, hostId: 'h1', name: id, needsYouCount: 0, chats: [{ id: 'main', kind: 'main', sessionId, archived: false }],
+  });
+  const [assistant, quotes] = [bot('assistant', 'chat'), bot('quotes', 'own-chat')];
+  const session = (id, origin, botId, pendingRequestCount = 1) => ({
+    id: `h1/${id}`, hostId: 'h1', title: id, origin, bot: { botId }, agentId: 'codex', pendingRequestCount,
+    phase: pendingRequestCount > 0 ? 'needs_you' : 'idle', updatedAt: 1,
+  });
+  const chat = session('chat', 'bot_main', 'assistant');
+  const work = session('work', 'bot_work', 'quotes');
+  const job = {
+    id: 'job', hostId: 'h1', botId: 'quotes', sessionId: 'work', targetHostId: null, targetHostName: '',
+    projectName: '', title: 'Quote', source: { kind: 'handoff' }, status: 'waiting_user', updatedAt: 1,
+    escalatedSessionId: 'chat', escalatedEntryId: 'card',
+  };
+  const listed = (botSessions, request, bots = [assistant, quotes]) => buildGlobalNeedItems({
+    hosts, hostOnline: () => true, sessions: [], subSessions: [], tasks: [], taskSessions: [], bots,
+    botRequests: [request], botSessions, pendingAsks: {},
+  }).map(item => item.id);
+
+  assert.deepEqual(listed([chat, work], job), ['h1/chat']);
+  const own = { ...job, source: { kind: 'app' }, escalatedSessionId: 'own-chat' };
+  assert.deepEqual(listed([session('own-chat', 'bot_main', 'quotes'), work], own), ['h1/own-chat']);
+
+  // Listed by itself once no chat shows the question.
+  assert.deepEqual(listed([session('chat', 'bot_main', 'assistant', 0), work], job), ['h1/work']);
+  assistant.chats[0].archived = true;
+  assert.deepEqual(listed([chat, work], job), ['h1/chat', 'h1/work']);
+  assistant.chats[0].archived = false;
+  const interrupted = { ...job, escalatedSessionId: undefined, escalatedEntryId: undefined };
+  assert.deepEqual(listed([chat, session('work', 'bot_work', 'quotes', 0)], interrupted), ['h1/chat', 'h1/work']);
+
+  // A Bot counts and lists its own work, but for what another Bot's chat asks.
+  const bots = [assistant, quotes];
+  const ofQuotes = (request, shown = [quotes]) => [
+    waitingBotWorkCountForBot('quotes', [chat, work], bots, [request]),
+    collectWaitingBotWork(shown, [request], [chat, work], hosts, bots).length,
+  ];
+  assert.deepEqual(ofQuotes(job), [0, 0]);
+  assert.deepEqual(ofQuotes(own), [1, 1]);
+  assert.deepEqual(ofQuotes(job, bots), [0, 1]);
 });
 
 test('Overview Inbox request fan-out, filter counts, titles, last agent message, and badge logic', () => {

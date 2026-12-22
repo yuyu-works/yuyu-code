@@ -290,6 +290,7 @@
   },
   "media": {
     "goneHere": "这个文件在这里已经用不了了",
+    "goneNamed": "“{{name}}”已经不在了",
     "moved": "这个文件已被移动",
     "tooLargeToCopy": "这个文件太大，没法从那台电脑复制过来",
     "goneOnHost": "这个文件在那台电脑上已经用不了了",

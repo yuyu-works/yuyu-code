@@ -4323,7 +4323,7 @@ export class AppStore {
     let total = 0;
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
-      total += Math.max(bot.needsYouCount, waitingBotWorkCountForBot(bot.id, this.botSessions));
+      total += Math.max(bot.needsYouCount, this.waitingBotWorkCount(bot.id));
     }
     return total;
   }
@@ -4350,11 +4350,11 @@ export class AppStore {
   }
 
   waitingBotWorkCount(botId: string): number {
-    return waitingBotWorkCountForBot(botId, this.botSessions);
+    return waitingBotWorkCountForBot(botId, this.botSessions, this.bots, this.botRequests);
   }
 
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
-    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts);
+    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts, this.bots);
   }
 
   discoveredTargetsForHost(host: HostSummary): BotHostTarget[] {
@@ -4590,11 +4590,8 @@ export class AppStore {
     }, this.foreground, this.activeSessionId);
   }
 
+  /** What the computer said as it last connected. A link on its way to another path says nothing for a moment. */
   hostSupportsPersonalAgent(hostId: string): boolean {
-    const link = this.connections.get(hostId);
-    if (this.hostOnline(hostId) && link !== undefined) {
-      return link.personalAgentSupported;
-    }
     return this.personalAgentSupportedByHost[hostId] === true;
   }
 
@@ -4664,6 +4661,11 @@ export class AppStore {
       if (order !== null && !this.botOrderUnsentHosts.includes(hostId)) out.set(hostId, order);
     }
     return out;
+  }
+
+  /** Every Bot as Home orders them, before it moves the assistant to the front. */
+  botsInHomeOrder(): BotView[] {
+    return orderHomeBots(this.bots, this.homeBotOrder, this.keptBotOrders());
   }
 
   // A computer's Bots by ID in this device's own order.
@@ -6404,12 +6406,13 @@ export class AppStore {
       origin,
       bot,
       hasOlder: thread.older !== undefined,
+      assistantChat: bot?.role === 'main' && bot.botId === this.personalBotIdForHost(id.substring(0, id.indexOf('/'))),
     };
   }
 
   private conversationContextKey(ctx: ConversationBuildContext): string {
     const b = ctx.bot;
-    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
+    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${ctx.assistantChat === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
   }
 
   private syncActiveThread(id: string): void {
@@ -10403,9 +10406,7 @@ export class AppStore {
       terminalAllowed: link?.terminalAllowed === true,
       pushSupported: link?.pushSupported === true,
       loadSupported: link?.loadSupported === true,
-      personalAgentSupported: link !== undefined && signal === 'connected'
-        ? link.personalAgentSupported
-        : this.personalAgentSupportedByHost[host.id] === true,
+      personalAgentSupported: this.hostSupportsPersonalAgent(host.id),
       queueReorderSupported: this.demoHosts.has(host.id) || link?.queueReorderSupported === true,
       cloudEnabled: this.cloudEnabledByHost[host.id] ?? previous?.cloudEnabled ?? true,
       relayPreference: host.relayPreference ?? 'follow',

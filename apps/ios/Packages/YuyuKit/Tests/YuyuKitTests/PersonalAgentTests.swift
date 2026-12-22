@@ -250,6 +250,57 @@ struct PersonalAgentTests {
     #expect(job.reassignedTo?.botName == "QABot")
   }
 
+  @Test func decodesWhichBotAsksAndTheWordsAResultSetsApart() throws {
+    let asksJSON = #"""
+      {
+        "kind": "bot_work_request",
+        "id": "e-ask-1",
+        "workSessionId": "work-1",
+        "workSessionTitle": "January quote",
+        "toolTitle": "Which price list?",
+        "askedBy": { "botId": "bot-quotes", "botName": "Quotes" },
+        "permission": {
+          "requestId": "perm-1",
+          "options": [{ "id": "allow", "name": "Allow", "kind": "allow_once" }]
+        }
+      }
+      """#
+    let asksEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(asksJSON.utf8)).objectValue))
+    guard case .botWorkRequest(let asks) = asksEntry else {
+      Issue.record("expected .botWorkRequest, got \(asksEntry)")
+      return
+    }
+    #expect(asks.askedBy == .init(botId: "bot-quotes", botName: "Quotes"))
+
+    let backJSON = #"""
+      {
+        "kind": "user",
+        "id": "e-back-1",
+        "content": [],
+        "from": {
+          "sessionId": "work-1",
+          "handoff": {
+            "id": "job-1",
+            "botId": "bot-quotes",
+            "name": "Quotes",
+            "title": "January quote",
+            "status": "completed",
+            "result": "Done.\n\nReply to Mr. Wang:\n> Here it is.",
+            "replySuggestion": { "label": "Reply to Mr. Wang", "text": "Here it is.", "rest": "Done." }
+          }
+        }
+      }
+      """#
+    let backEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(backJSON.utf8)).objectValue))
+    guard case .user(let back) = backEntry else {
+      Issue.record("expected .user, got \(backEntry)")
+      return
+    }
+    #expect(
+      back.from?.handoff?.replySuggestion
+        == BotReplySuggestion(label: "Reply to Mr. Wang", text: "Here it is.", rest: "Done."))
+  }
+
   @Test func hostCacheAppliesBotPersonalChangedAndPersistsInDeviceCache() throws {
     var cache = HostCache()
     let botA = BotView(id: "bot-a", name: "Assistant", handle: "assistant")
@@ -266,13 +317,21 @@ struct PersonalAgentTests {
     #expect(cache.botRoutingMode == .confirm)
 
     // Roundtrip through CachedLists.
-    let saved = cache.cached(at: Date(timeIntervalSince1970: 1000))
+    let saved = cache.cached(at: Date(timeIntervalSince1970: 1000), personalAgent: true)
     let encoded = try JSONEncoder().encode(saved)
     let decoded = try JSONDecoder().decode(CachedLists.self, from: encoded)
     var restored = HostCache()
     restored.load(decoded)
     #expect(restored.personalBotId == "bot-b")
     #expect(restored.botRoutingMode == .confirm)
+    #expect(decoded.personalAgent == true)
+
+    // What a version from before it saved still opens.
+    var older = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    older["personalAgent"] = nil
+    let reopened = try JSONDecoder().decode(CachedLists.self, from: JSONSerialization.data(withJSONObject: older))
+    #expect(reopened.personalAgent == nil)
+    #expect(reopened.personalBotId == "bot-b")
 
     // Removing the designated personal bot clears personalBotId.
     restored.apply(.botRemoved(botId: "bot-b"))
@@ -1238,6 +1297,41 @@ struct PersonalAgentTests {
       .running, dispatches: [BotHandoffDispatchRef(requestId: "req-3", title: "Weekly report", status: .running)],
       own)
     #expect(listed.status == .waitingUser)
+  }
+
+  @Test func handedOutJobsAreListedWhereTheyStand() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+    let midnight = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 23)))
+    let today = midnight.timeIntervalSince1970 * 1000
+    func job(
+      _ id: String, to worker: String = "bot-quotes", _ status: BotHandoffStatus = .running, ended: Double? = nil
+    ) -> BotHandoffView {
+      BotHandoffView(id: id, fromBotId: "bot-pa", toBotId: worker, status: status, endedAt: ended)
+    }
+    var moved = job("moved")
+    moved.reassignedTo = BotReassignRef(kind: .bot, botId: "bot-qa")
+    let assistant = BotView(
+      id: "bot-pa", name: "My Assistant", handle: "me",
+      handoffs: [
+        job("asks"), job("late"), job("works"), job("unknown"), job("queued"), job("away"), moved,
+        job("own", to: "bot-pa"), job("done", .completed, ended: today), job("before", .completed, ended: today - 1),
+        job("failed", .failed, ended: today),
+      ])
+    let requests = try [
+      ("asks", "waiting_user"), ("late", "approval_timeout"), ("works", "running"), ("queued", "queued"),
+      ("away", "waiting_host"), ("moved", "waiting_user"), ("own", "waiting_user"),
+    ].map { try handoffRequest("req-" + $0, $1, handoffId: $0) }
+
+    let sections = BotHandoffSections.build(
+      for: assistant, requests: requests, now: midnight.addingTimeInterval(3600), calendar: calendar)
+    #expect(sections.needsYou.map(\.id) == ["asks", "late"])
+    #expect(sections.running.map(\.id) == ["works", "unknown"])
+    #expect(sections.queued.map(\.id) == ["queued"])
+    #expect(sections.waitingHost.map(\.id) == ["away"])
+    #expect(sections.todayDone.map(\.id) == ["done"])
+    // The question is in the job's own request, which leads to the chat that asks it.
+    #expect(sections.needsYou.first?.state.request?.id == "req-asks")
   }
 
   @Test func endedHandoffTellsWhyItEnded() throws {

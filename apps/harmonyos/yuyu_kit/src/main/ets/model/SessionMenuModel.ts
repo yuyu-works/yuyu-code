@@ -657,6 +657,7 @@ function lookupKettuTool(tool: string): YuyuToolSpec | undefined {
     case 'get_session': return { en: 'Read session', zh: '读取会话', icon: 'chat' };
     case 'list_sessions': return { en: 'List sessions', zh: '查看会话', icon: 'chat' };
     case 'start_session': return { en: 'Start session', zh: '启动会话', icon: 'chat' };
+    case 'handoff_to_bot': return { en: 'Hand off to Bot', zh: '转交给 Bot', icon: 'bot' };
     case 'send_session': return { en: 'Send to session', zh: '发送到会话', icon: 'chat' };
     case 'browser_navigate': return { en: 'Open page', zh: '打开页面', icon: 'browser' };
     case 'browser_screenshot': return { en: 'Browser screenshot', zh: '网页截图', icon: 'browser' };

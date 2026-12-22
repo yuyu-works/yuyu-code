@@ -27,6 +27,7 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
+import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 
 /** Concise one-line headline describing an OpenRequest (for RequestBar & project waiting rows). */
 export function openRequestHeadline(
@@ -173,7 +174,8 @@ export function openRequestHeadline(
     case 'bot_work_request': {
       const e = req.entry?.botWorkRequest;
       if (e === undefined) return '';
-      return botWorkRequestTitle(e, lang);
+      const asked = req.asks !== undefined ? openRequestHeadline(req.asks, folder, hostName, lang) : '';
+      return botAsksText(e.askedBy, asked.length > 0 ? asked : botWorkRequestTitle(e, lang), lang);
     }
     case 'bot_delivery': {
       const e = req.entry?.botDelivery;
@@ -313,7 +315,9 @@ export function inboxRequestRowTitle(
   taskView: TaskViewSummary | undefined,
   lang: AppLanguage,
 ): InboxRequestRowTitle {
-  const req = item.request;
+  // Another Bot's request is told with its name, any other by what it asks alone.
+  const named = item.request?.entry?.botWorkRequest?.askedBy !== undefined;
+  const req = named ? item.request : item.request?.asks ?? item.request;
   if (req !== undefined) {
     if (req.kind === 'permission' && req.entry?.permission !== undefined) {
       const cmd = extractPermissionCommand(req.entry.permission, item.folder, lang);

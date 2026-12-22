@@ -6,10 +6,11 @@ import {
   type SshExecEntry,
   type ThreadEntry,
   type ThreadState,
+  type ToolEntry,
 } from '@shared/thread'
 import { linkSshExecs, NO_SSH_LINKS, sshExecChar, type SshExecLinks } from '@shared/ssh-exec-link'
 import type { Item } from '@shared/thread-items'
-import { isArtifactWrite } from './entries/artifact-writes'
+import { isArtifactWrite, kettuToolOf } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
 import { isCompletedImageGenerationTool } from './entries/row-pictures'
 import { workflowCardOf } from './entries/workflow-tools'
@@ -32,6 +33,8 @@ export {
 interface SignatureSlot {
   value?: string
   sshLinks?: SshExecLinks
+  /** The same for a chat of the Personal Agent, whose receipts stand for the calls behind them. */
+  assistant?: string
 }
 
 const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
@@ -96,14 +99,26 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // work, k an SSH command that succeeded, K one that runs, failed or was stopped, both for the call
 // whose row shows it, its outcome being x, o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
-export function signatureOf(state: ThreadState | null | undefined): string {
+// In a chat of the Personal Agent, x is also a call whose receipt stands for it.
+export function signatureOf(state: ThreadState | null | undefined, assistant = false): string {
   if (!state) return ''
-  const slot = stateSlots.get(state)
-  if (slot?.value !== undefined) return slot.value
+  let slot = stateSlots.get(state)
+  if (!slot) {
+    slot = {}
+    stateSlots.set(state, slot)
+  }
+  slot.value ??= charsOf(state, slot)
+  if (!assistant) return slot.value
+  slot.assistant ??= withoutHandOuts(state, slot.value)
+  return slot.assistant
+}
+
+function charsOf(state: ThreadState, slot: SignatureSlot): string {
   let signature = ''
   const sshLinks = state.order.some((id) => state.byId[id]?.kind === 'ssh_exec')
     ? linkSshExecs(state.order, state.byId)
     : NO_SSH_LINKS
+  slot.sshLinks = sshLinks
   for (const id of state.order) {
     const entry = state.byId[id]
     if (!entry) {
@@ -122,10 +137,6 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  if (slot) {
-    slot.value = signature
-    slot.sshLinks = sshLinks
-  } else stateSlots.set(state, { value: signature, sshLinks })
   return signature
 }
 
@@ -139,6 +150,40 @@ export function sshExecOfCall(
   const id = stateSlots.get(state)?.sshLinks?.execOf.get(callId)
   const entry = id === undefined ? undefined : state.byId[id]
   return entry?.kind === 'ssh_exec' ? entry : null
+}
+
+const HAND_OUTS: ReadonlySet<string | null> = new Set(['handoff_to_bot', 'start_session'])
+const handOuts = new WeakMap<ThreadEntry, boolean>()
+
+function handsOut(entry: ThreadEntry | undefined): entry is ToolEntry {
+  if (entry?.kind !== 'tool') return false
+  let hands = handOuts.get(entry)
+  if (hands === undefined) {
+    hands = HAND_OUTS.has(kettuToolOf(entry))
+    handOuts.set(entry, hands)
+  }
+  return hands
+}
+
+/**
+ * Leaves out the calls that hand a job out while they run, and once their turn shows a receipt. A
+ * call that failed, came to no receipt or asked first keeps its row.
+ */
+function withoutHandOuts(state: ThreadState, signature: string): string {
+  const chars = [...signature]
+  let receipt = false
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const char = chars[i]!
+    if (char === 'u' || char === 'e' || char === 'E') receipt = false
+    if (char !== 'o' && char !== 't') continue
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind === 'bot_handoff' || entry?.kind === 'bot_receipt') receipt = true
+    else if (char === 't' && handsOut(entry)) {
+      const running = entry.status === 'pending' || entry.status === 'in_progress'
+      if (running || (receipt && entry.status === 'completed')) chars[i] = 'x'
+    }
+  }
+  return chars.join('')
 }
 
 function charOf(entry: ThreadEntry | undefined): string {

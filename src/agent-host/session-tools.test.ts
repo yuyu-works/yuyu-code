@@ -1373,6 +1373,18 @@ describe('start_session mode', () => {
     expect(text(out)).toContain('narrower than asked: your own mode allows no wider.')
   })
 
+  // Its declaration keeps to a byte budget and leaves these limits out.
+  it.each(['title', 'model', 'effort', 'service_tier', 'mode', 'role'])(
+    'refuses an empty %s',
+    async (key) => {
+      const { tools: t, start } = starting({})
+      const out = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'invalid' })
+      expect(start).not.toHaveBeenCalled()
+    },
+  )
+
   it('lists Full access in list_agents and accepts Full access in start_session for a same-scope Full access parent', async () => {
     const { tools: t, start } = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
