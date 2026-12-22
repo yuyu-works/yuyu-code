@@ -345,6 +345,7 @@ import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.switches
 
@@ -486,6 +487,7 @@ fun BotChatScreen(
                     sourceKind = req.source.kind,
                     sourceLabel = req.source.badgeLabel,
                     summary = req.summary,
+                    interruptedRequestId = req.id.takeIf { req.isInterruptedWaiting },
                 ),
             )
         }
@@ -1934,6 +1936,7 @@ fun BotChatScreen(
                                                     onRequestReassign = { req -> reassignRequest = req },
                                                     onAskForChanges = ::prefillRevisePrompt,
                                                     onJumpToDelivery = ::jumpToDeliveryCard,
+                                                    onRetryRequest = { rid -> host.retryPendingBotRequest(rid) },
                                                     onCancelRequest = { rid -> host.cancelBotRequest(rid) },
                                                     onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
                                                     onOpenTask = { bid, rid ->
@@ -2576,6 +2579,7 @@ fun BotChatScreen(
                             matchedRequest = matchedEscalated,
                             isLoading = escalatedLoading,
                             fetchError = escalatedFetchError,
+                            interruptedRequestId = currentItem.interruptedRequestId,
                         )
                         BotWorkApprovalDock(
                             items = dockWorkApprovals,
@@ -2616,6 +2620,8 @@ fun BotChatScreen(
                                     sessionModel?.reloadSnapshot()
                                 }
                             },
+                            onResumeWork = { host.retryPendingBotRequest(it) },
+                            onCancelWork = { host.cancelBotRequest(it) },
                             onOpenWorkSession = if (!currentItem.workSessionId.isNullOrBlank()) {
                                 { openWorkSession(currentItem.targetHost?.id, currentItem.workSessionId) }
                             } else {
@@ -3751,6 +3757,8 @@ private fun BotWorkApprovalDock(
     onAnswer: (mainSessionId: String, request: ThreadRequest.BotWorkRequest, decision: String, payload: Map<String, Any?>) -> Unit,
     onSwitchToMainChat: (mainChatId: String) -> Unit,
     onRetry: () -> Unit,
+    onResumeWork: (requestId: String) -> Unit,
+    onCancelWork: (requestId: String) -> Unit,
     onOpenWorkSession: (() -> Unit)?,
 ) {
     val colors = Palette.colors
@@ -3806,7 +3814,9 @@ private fun BotWorkApprovalDock(
                     AttentionDot(size = 8.dp)
                     Text(
                         text = listOfNotNull(
-                            YuyuStrings.t("Waiting for approval"),
+                            YuyuStrings.t(
+                                if (item.interruptedRequestId != null) "Interrupted" else "Waiting for approval",
+                            ),
                             item.hostName.takeIf { it.isNotBlank() },
                             item.projectName.takeIf { it.isNotBlank() },
                         ).joinToString(" · "),
@@ -3950,6 +3960,35 @@ private fun BotWorkApprovalDock(
                         }
                         BotWorkDockMode.Offline -> {
                             HostBanner(text = YuyuStrings.t("Computer is offline"))
+                        }
+                        is BotWorkDockMode.Interrupted -> {
+                            Text(
+                                text = YuyuStrings.t("What it did so far is kept"),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Cancel"),
+                                    style = YuyuButtonStyle.Subtle,
+                                    onClick = { onCancelWork(mode.requestId) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp),
+                                )
+                                YuyuButton(
+                                    text = YuyuStrings.t("Resume"),
+                                    icon = YuyuIcon.Play,
+                                    style = YuyuButtonStyle.Primary,
+                                    onClick = { onResumeWork(mode.requestId) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp),
+                                )
+                            }
                         }
                     }
                 }
