@@ -524,6 +524,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           ? t('marketplace:publishFlow.review.lineMulti')
           : t('marketplace:publishFlow.review.lineHint')
   const handleIssue = ask?.publisher ? publisherNameProblem(handle.trim()) : null
+  // yuyu: the page may open with no name to suggest; an empty one holds Publish back, unmarked.
+  const handleWrong = handle.trim() === '' ? null : handleIssue
   const ready =
     ask !== null &&
     problems.length === 0 &&
@@ -895,15 +897,15 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       label={t('session:marketPublish.publisherName')}
                       htmlFor={`${id}-handle`}
                       hint={t(
-                        handleIssue === null || handle.trim() === ''
+                        handleWrong === null
                           ? 'session:marketPublish.publisherHint'
-                          : `session:marketPublish.${handleIssue}`,
+                          : `session:marketPublish.${handleWrong}`,
                       )}
-                      invalid={handleIssue !== null}
+                      invalid={handleWrong !== null}
                     >
                       <span
                         className="pf-input pf-input--handle"
-                        data-invalid={handleIssue !== null || undefined}
+                        data-invalid={handleWrong !== null || undefined}
                       >
                         <span aria-hidden="true">@</span>
                         <input
@@ -913,7 +915,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                           spellCheck={false}
                           maxLength={32}
                           value={handle}
-                          aria-invalid={handleIssue !== null}
+                          aria-invalid={handleWrong !== null}
                           onChange={(event) => {
                             const next = event.target.value.toLowerCase()
                             setHandle(next)
