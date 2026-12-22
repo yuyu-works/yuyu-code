@@ -185,6 +185,25 @@ data class ManagedInstancePolicy(
         get() = lockedCertificateSha256 != null && normalizedLockedCertificateSha256 == null
 
     companion object {
+        /** The policy to apply for the settings [read] returns, or null when the device has none. */
+        fun load(read: () -> Map<String, Any?>?): ManagedInstancePolicy? {
+            val values = runCatching(read).getOrNull() ?: return null
+            return when (val parsed = fromRestrictionMap(values)) {
+                ManagedPolicyLoadResult.None -> null
+                is ManagedPolicyLoadResult.Loaded -> parsed.policy
+                is ManagedPolicyLoadResult.Invalid -> ManagedInstancePolicy(
+                    lockToCompanyInstances = true,
+                    lockedCertificateSha256 = "invalid-managed-policy",
+                    allowOfficialRelay = false,
+                    allowPublicMarketplace = false,
+                    allowUpdateChecks = false,
+                    allowPushGateway = false,
+                    allowExternalSiteIcons = false,
+                    allowExternalAvatars = false,
+                )
+            }
+        }
+
         /**
          * Parses OS-enforced MDM managed restrictions (never environment variables or user-writable
          * local files). Returns [ManagedPolicyLoadResult.Invalid] on malformed managed entries so

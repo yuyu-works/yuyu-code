@@ -2,9 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import android.content.Context
 import android.content.RestrictionsManager
-import android.content.SharedPreferences
 import android.graphics.BitmapFactory
-import androidx.core.content.edit
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
@@ -31,7 +29,6 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceRegistryStore
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.instance.InstanceTlsClientFactory
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
-import com.anzhiyu.yuyucode.kit.instance.ManagedPolicyLoadResult
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
@@ -41,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.remote.DeviceKeyStore
 import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
 import com.anzhiyu.yuyucode.kit.remote.RelayPreference
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +87,17 @@ class InstanceScope(
     val account: YuyuAccount,
     val regions: RelayRegionService,
 ) {
+    /** How a computer paired on this server is reached through relays, while [relayOn] is true. */
+    fun relayAccess(relayOn: () -> Boolean = { true }): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
+        main = regions.main,
+        // Matches iOS AccountModel: always obtain short-lived relay tokens through regions.token()
+        // instead of sending account access tokens directly to relays.
+        token = { refused -> regions.token(refused) },
+        regions = regions,
+        allowed = { policyProvider().allowOfficialRelay && relayOn() },
+        isSignedIn = { account.status.value is AccountStatus.SignedIn },
+    )
+
     /**
      * Releases in-memory credentials and pauses background relay polling when switching away.
      * For self-hosted company accounts, revokes the bearer token via this scope's own immutable
@@ -113,7 +122,6 @@ class InstanceScope(
 class InstanceManager(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val prefs: SharedPreferences,
     private val chosenDeviceNameProvider: () -> String?,
     private val initialRelayPreferenceProvider: () -> RelayPreference,
     private val initialOfficialOnlyProvider: () -> Boolean,
@@ -122,13 +130,12 @@ class InstanceManager(
     private val managedPolicyProvider: () -> ManagedInstancePolicy? = { loadAndroidManagedPolicy(context) },
     private val clientVersionProvider: () -> String = { effectiveClientVersion() },
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
 ) {
     val registry = InstanceRegistryStore(
         file = File(context.filesDir, REGISTRY_FILENAME),
         managedPolicy = managedPolicyProvider,
     )
-
-    val vaultFactory = AndroidInstanceSecretStoreFactory(context)
 
     /** Resolves the startup active instance (strictly official when [YuyuBrand.TEAM_INSTANCES] is off). */
     fun initialActiveInstance(): ServerInstance =
@@ -412,26 +419,11 @@ class InstanceManager(
         fun loadAndroidManagedPolicy(context: Context): ManagedInstancePolicy? {
             val mgr = context.getSystemService(Context.RESTRICTIONS_SERVICE) as? RestrictionsManager
                 ?: return null
-            val bundle = runCatching { mgr.applicationRestrictions }.getOrNull() ?: return null
-            if (bundle.isEmpty) return null
-            val map = LinkedHashMap<String, Any?>(bundle.size())
-            for (key in bundle.keySet()) {
-                @Suppress("DEPRECATION")
-                map[key] = bundle.get(key)
-            }
-            return when (val parsed = ManagedInstancePolicy.fromRestrictionMap(map)) {
-                ManagedPolicyLoadResult.None -> null
-                is ManagedPolicyLoadResult.Loaded -> parsed.policy
-                is ManagedPolicyLoadResult.Invalid -> ManagedInstancePolicy(
-                    lockToCompanyInstances = true,
-                    lockedCertificateSha256 = "invalid-managed-policy",
-                    allowOfficialRelay = false,
-                    allowPublicMarketplace = false,
-                    allowUpdateChecks = false,
-                    allowPushGateway = false,
-                    allowExternalSiteIcons = false,
-                    allowExternalAvatars = false,
-                )
+            return ManagedInstancePolicy.load {
+                mgr.applicationRestrictions?.let { settings ->
+                    @Suppress("DEPRECATION")
+                    settings.keySet().associateWith { key -> settings.get(key) }
+                }
             }
         }
     }

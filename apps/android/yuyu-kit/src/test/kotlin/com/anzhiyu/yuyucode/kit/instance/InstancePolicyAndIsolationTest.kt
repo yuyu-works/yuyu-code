@@ -772,6 +772,31 @@ class InstancePolicyAndIsolationTest {
         assertEquals(SignedOutReason.EXPIRED, (acctA.status.value as AccountStatus.SignedOut).reason)
     }
 
+    @Test
+    fun `only an explicit choice ends the recovery state`(@TempDir tempDir: File) {
+        val file = File(tempDir, "server_instances.json")
+        val alpha = companyInstance("https://alpha.corp.example", "inst-recovery-a", "0.1.0")
+        val beta = companyInstance("https://beta.corp.example", "inst-recovery-b", "0.1.0")
+        InstanceRegistryStore(file).apply {
+            upsert(alpha)
+            upsert(beta)
+        }
+        // The record of the server that was in use is gone, the others are still readable.
+        file.writeText(file.readText().replace("\"activeKey\":\"official\"", "\"activeKey\":\"inst_deadbeef00112233\""))
+        val damaged = InstanceRegistryStore(file)
+        assertTrue(damaged.activeInstance.isRecoveryBlocked)
+
+        assertEquals(alpha.key, damaged.remove(alpha.key)?.key)
+        assertTrue(damaged.activeInstance.isRecoveryBlocked, "removing another server ended the recovery state")
+        assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked, "a restart ended the recovery state")
+
+        damaged.upsert(alpha)
+        assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked)
+
+        assertEquals(beta.key, damaged.select(beta.key)?.key)
+        assertEquals(beta.key, InstanceRegistryStore(file).activeInstance.key)
+    }
+
     private fun fakeSelfHostedService(instance: ServerInstance): AccountService =
         AccountService(
             baseUrl = instance.origin,

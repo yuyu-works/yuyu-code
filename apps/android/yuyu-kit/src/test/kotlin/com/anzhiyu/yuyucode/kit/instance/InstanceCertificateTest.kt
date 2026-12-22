@@ -360,4 +360,26 @@ class InstanceCertificateTest {
         assertEquals(FingerprintMatchResult.INVALID_FORMAT, FingerprintFormat.compareUserInput("not a fingerprint", hex))
         assertEquals(FingerprintMatchResult.MATCH, FingerprintFormat.compareUserInput("SHA256 Fingerprint=$colonUpper", hex))
     }
+
+    @Test
+    fun `what the certificate page copies is never taken for the fingerprint from IT`() {
+        val now = 1_750_000_000_000L
+        val observed = CertificateInfo(
+            host = "yuyu.corp.example",
+            port = 443,
+            fingerprintSha256 = "b1d40e976c2f83a51c7a08f25db3e6c14a9072ee3f18c5d7b06a29e481fd570c",
+            spkiPinSha256 = "spki",
+            subject = "CN=yuyu.corp.example",
+            issuer = "CN=yuyu.corp.example",
+            notBeforeMs = now - 1,
+            notAfterMs = now + 1,
+            systemTrusted = false,
+            hostnameMatches = true,
+        )
+        val evaluation = CertificateVerifier.evaluate(observed, previousTrust = null, nowMs = now)
+
+        assertFalse(evaluation.canConfirmTrust(observed.copyText()))
+        assertFalse(evaluation.canConfirmTrust("Is this right?\n${observed.copyText()}\nThanks"))
+        assertTrue(evaluation.canConfirmTrust(observed.fingerprintSha256))
+    }
 }

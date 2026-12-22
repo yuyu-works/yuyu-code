@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
+import java.util.Date
 import java.util.Locale
 
 /** How the client trusts a server's TLS certificate. */
@@ -46,6 +47,15 @@ data class CertificateInfo(
         get() = sanDnsNames.firstOrNull()
             ?: FingerprintFormat.extractCommonName(subject)
             ?: subject
+
+    /** What "Copy details" on the certificate page puts on the clipboard, for a message to IT. */
+    fun copyText(): String = buildString {
+        appendLine("Host: $host")
+        appendLine("Subject: $subject")
+        appendLine("Issuer: $issuer")
+        appendLine("SHA-256: $fingerprintSha256")
+        append("Valid: ${Date(notBeforeMs)} - ${Date(notAfterMs)}")
+    }
 }
 
 /** Persisted user-confirmed trust record bound strictly to one instance and host authority. */

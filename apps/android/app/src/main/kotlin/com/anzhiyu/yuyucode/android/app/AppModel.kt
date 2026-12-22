@@ -328,7 +328,6 @@ class AppModel(val context: Context) {
     val instanceManager = InstanceManager(
         context = context,
         scope = scope,
-        prefs = prefs,
         chosenDeviceNameProvider = { prefs.getString("chosenDeviceName", null) },
         initialRelayPreferenceProvider = {
             RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)).normalizeOfficialOnly()
@@ -1076,15 +1075,8 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
     }
 
-    fun buildRelayAccess(): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
-        main = regions.main,
-        // Matches iOS AccountModel: always obtain short-lived relay tokens through regions.token()
-        // instead of sending account access tokens directly to relays.
-        token = { refused -> regions.token(refused) },
-        regions = regions,
-        allowed = { currentInstancePolicy().allowOfficialRelay && !_state.value.localMode && _state.value.relayEnabled },
-        isSignedIn = { account.status.value is AccountStatus.SignedIn },
-    )
+    fun buildRelayAccess(): RemoteChannel.RelayAccess =
+        activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
 
     @Volatile
     private var lastCellularOnly: Boolean = false

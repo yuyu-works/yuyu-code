@@ -250,7 +250,7 @@ class AndroidSecureStore(
  * Provides one hardware-backed [AndroidSecureStore] per server instance using distinct
  * AndroidKeyStore aliases and SharedPreferences vault files so instances never read each other's tokens.
  */
-class AndroidInstanceSecretStoreFactory(
+open class AndroidInstanceSecretStoreFactory(
     private val context: Context,
 ) : InstanceSecretStoreFactory {
     private val lock = Any()

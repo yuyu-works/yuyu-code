@@ -871,7 +871,7 @@ fun AddCompanyServerScreen(
                     evaluation = problemEval,
                     serverName = hostLabel.ifBlank { problemEval.certificate.host },
                     onCopyDetails = {
-                        clipboard.setText(AnnotatedString(formatCertificateCopyDetails(problemEval.certificate)))
+                        clipboard.setText(AnnotatedString(problemEval.certificate.copyText()))
                         app.showToast(YuyuStrings.t("Copied"))
                     },
                 )
@@ -1193,7 +1193,7 @@ fun VerifyServerCertificateScreen(
                         evaluation = eval,
                         serverName = serverDisplayName,
                         onCopyDetails = {
-                            clipboard.setText(AnnotatedString(formatCertificateCopyDetails(eval.certificate)))
+                            clipboard.setText(AnnotatedString(eval.certificate.copyText()))
                             app.showToast(YuyuStrings.t("Copied"))
                         },
                     )
@@ -1264,7 +1264,7 @@ fun VerifyServerCertificateScreen(
                         focusRequester = fingerprintFocusRequester,
                         onSubmitFingerprint = ::confirmNow,
                         onCopyDetails = {
-                            clipboard.setText(AnnotatedString(formatCertificateCopyDetails(eval.certificate)))
+                            clipboard.setText(AnnotatedString(eval.certificate.copyText()))
                             app.showToast(YuyuStrings.t("Copied"))
                         },
                     )
@@ -2364,14 +2364,6 @@ private fun ServerTextInputField(
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
         )
     }
-}
-
-private fun formatCertificateCopyDetails(cert: CertificateInfo): String = buildString {
-    appendLine("Host: ${cert.host}")
-    appendLine("Subject: ${cert.subject}")
-    appendLine("Issuer: ${cert.issuer}")
-    appendLine("SHA-256: ${cert.fingerprintSha256}")
-    append("Valid: ${Date(cert.notBeforeMs)} - ${Date(cert.notAfterMs)}")
 }
 
 internal fun describeOriginProblem(problem: OriginProblem): String = when (problem) {
