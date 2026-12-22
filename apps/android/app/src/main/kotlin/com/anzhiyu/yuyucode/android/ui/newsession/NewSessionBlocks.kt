@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.kit.client.checkAgents
 import com.anzhiyu.yuyucode.kit.client.detectedPrograms
 import com.anzhiyu.yuyucode.kit.client.installAgent
 import com.anzhiyu.yuyucode.kit.client.reloadEnvironment
+import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
@@ -807,7 +808,7 @@ internal fun NewSessionAgentGuideCard(
             val running = status.task?.state == "running" ||
                 status.state == "installing" ||
                 installing[status.id] == true
-            val found = !running && failure == null && NewSessionAgentFormat.hasProgram(status)
+            val found = !running && failure == null && !status.isBroken && NewSessionAgentFormat.hasProgram(status)
 
             Row(
                 modifier = Modifier
@@ -847,11 +848,12 @@ internal fun NewSessionAgentGuideCard(
                             "opencode" -> YuyuStrings.t("Open source. Bring any provider.")
                             else -> YuyuStrings.t("A small, extensible terminal agent.")
                         }
+                        val reason = failure ?: status.shownDetail?.takeIf { status.isBroken }
                         Text(
-                            text = failure ?: about,
+                            text = reason ?: about,
                             style = YuyuType.tag.copy(fontSize = 12.5.sp),
-                            color = if (failure == null) colors.ink3 else colors.dangerStrong,
-                            maxLines = 2,
+                            color = if (reason == null) colors.ink3 else colors.dangerStrong,
+                            maxLines = if (status.isBroken) 4 else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -870,18 +872,25 @@ internal fun NewSessionAgentGuideCard(
                     }
                 } else if (!found) {
                     YuyuButton(
-                        text = if (failure != null) YuyuStrings.t("Retry") else YuyuStrings.t("Install"),
+                        text = when {
+                            failure != null -> YuyuStrings.t("Retry")
+                            status.canReinstall -> YuyuStrings.t("Reinstall")
+                            else -> YuyuStrings.t("Install")
+                        },
                         style = YuyuButtonStyle.Subtle,
                         compact = true,
                         onClick = {
-                            if (NewSessionAgentFormat.installKind(status) != NewSessionAgentFormat.InstallKind.PACKAGE) {
+                            val installFailed = status.task?.let { it.kind == "install" && it.state == "failed" } == true
+                            if (!installFailed && !NewSessionAgentFormat.installsInPlace(status)) {
                                 onOpenAgentDetail(status.id)
                             } else {
                                 failures.remove(status.id)
                                 installing[status.id] = true
                                 scope.launch {
-                                    runCatching { host.client.installAgent(status.id) }
-                                        .onSuccess { host.refreshAll() }
+                                    runCatching {
+                                        if (installFailed) host.client.retryFailed(status)
+                                        else host.client.installAgent(status.id)
+                                    }.onSuccess { host.refreshAll() }
                                         .onFailure { err ->
                                             failures[status.id] = err.message ?: YuyuStrings.t("Install failed")
                                         }

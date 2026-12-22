@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -111,11 +114,75 @@ fun BotAvatarView(
     offline: Boolean = false,
     ground: Color = Palette.colors.app,
     showReadyDot: Boolean = false,
+    motionMode: BotAvatarMotionMode = BotAvatarMotionMode.LIST,
+    interactive: Boolean = false,
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(size * 0.265f)
 
-    Box(modifier = modifier.size(size)) {
+    val effectiveMotionMode = if (offline) BotAvatarMotionMode.STATIC else motionMode
+    val presetIdentityKey: Any = if (avatar is BotAvatar.Preset) {
+        botId ?: "${avatar.drawnSet.rawValue}:${avatar.preset.animalName}"
+    } else {
+        Unit
+    }
+    val presetMotionAllowed = if (avatar is BotAvatar.Preset) rememberBotMotionAllowed() else false
+    val presetLifecycleResumed = if (avatar is BotAvatar.Preset) rememberLifecycleResumed() else false
+    var presetOnScreen by remember { mutableStateOf(true) }
+    val presetVisible = presetLifecycleResumed && presetOnScreen
+    val presetFigureState = if (avatar is BotAvatar.Preset) {
+        rememberBotFigureState(
+            identityKey = presetIdentityKey,
+            status = if (offline) null else status,
+            unread = unread,
+        )
+    } else {
+        null
+    }
+    val presetController = if (avatar is BotAvatar.Preset && presetFigureState != null) {
+        rememberBotFigureMotionController(
+            identityKey = presetIdentityKey,
+            set = avatar.drawnSet,
+            state = presetFigureState,
+            size = size,
+            mode = effectiveMotionMode,
+            isVisible = presetVisible,
+            motionAllowed = presetMotionAllowed,
+        )
+    } else {
+        null
+    }
+    val presetInteractive = presetController != null &&
+        allowsInteraction(interactive && !offline, effectiveMotionMode, size.value, presetMotionAllowed) &&
+        presetVisible
+    val presetBurstsAllowed = presetController != null &&
+        allowsParticles(effectiveMotionMode, size.value, presetMotionAllowed, presetVisible)
+
+    val rootModifier = modifier
+        .size(size)
+        .then(
+            if (avatar is BotAvatar.Preset && effectiveMotionMode != BotAvatarMotionMode.STATIC) {
+                Modifier.onGloballyPositioned { coords ->
+                    val bounds = if (coords.isAttached) coords.boundsInWindow() else null
+                    presetOnScreen = bounds != null && !bounds.isEmpty && bounds.width > 0f && bounds.height > 0f
+                }
+            } else {
+                Modifier
+            },
+        )
+        .then(
+            if (presetController != null) {
+                Modifier.botAvatarInteractiveGestures(
+                    controller = presetController,
+                    enabled = presetInteractive,
+                    burstsAllowed = presetBurstsAllowed,
+                )
+            } else {
+                Modifier
+            },
+        )
+
+    Box(modifier = rootModifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -141,6 +208,11 @@ fun BotAvatarView(
                             status = if (offline) null else status,
                             unread = unread,
                             quiet = offline,
+                            mode = effectiveMotionMode,
+                            interactive = false,
+                            identityKey = presetIdentityKey,
+                            resolvedState = presetFigureState,
+                            externalController = presetController,
                         )
                     }
                 }
@@ -229,6 +301,15 @@ fun BotAvatarView(
                     size = badgeSize * 0.52f,
                     tint = colors.ink2,
                 )
+            }
+        }
+
+        val burstSink = LocalBotBurstSink.current
+        if (presetController != null && presetBurstsAllowed) {
+            if (burstSink != null) {
+                SideEffect { burstSink(presetIdentityKey, presetController) }
+            } else {
+                BotParticleBurstOverlay(controller = presetController)
             }
         }
     }

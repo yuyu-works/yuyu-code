@@ -954,6 +954,7 @@ private fun BotIdentitySummaryCard(
                     status = bot.effectiveStatus,
                     isPrivate = bot.isPrivate,
                     offline = !isOnline,
+                    motionMode = BotAvatarMotionMode.HERO,
                 )
                 if (isOnline) {
                     Box(
