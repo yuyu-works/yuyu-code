@@ -3082,6 +3082,7 @@ export struct SessionDetailPage {
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
       height: SheetSize.LARGE,
+      preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
       backgroundColor: this.palette.card,
@@ -3195,6 +3196,7 @@ export struct SessionDetailPage {
         initialSourceKey: this.mediaViewerInitialKey,
         zh: this.strings.language === 'zh-CN',
         palette: this.palette,
+        topSafeInset: this.topInset,
         onClose: (): void => { this.sheetOpen = false; },
         onShowInFiles: (_path: string): void => {
           this.activePanel = 'files';

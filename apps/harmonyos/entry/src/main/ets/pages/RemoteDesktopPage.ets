@@ -1,4 +1,4 @@
-import { display, window } from '@kit.ArkUI';
+import { window } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
@@ -20,6 +20,7 @@ import {
   APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, loadStoredBooleanPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
+import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import { desktopHeight, desktopLayout } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout } from '../state/RemoteDesktopLayout';
@@ -38,34 +39,6 @@ import {
   rdApprovalRetryText,
   rdApprovalTimeoutText,
 } from '../yuyu/YuyuDesktopText';
-
-// Measures the screen, because a tablet's split window can be as small as a phone.
-function hasPhoneScreen(): boolean {
-  try {
-    const screen = display.getDefaultDisplaySync();
-    return Math.min(screen.width, screen.height) / screen.densityPixels < 600;
-  } catch {
-    return false;
-  }
-}
-
-function readOrientation(): window.Orientation | undefined {
-  try {
-    return AppStorage.get<window.Window>(MAIN_WINDOW_KEY)?.getPreferredOrientation();
-  } catch {
-    return undefined;
-  }
-}
-
-function writeOrientation(orientation: window.Orientation): void {
-  const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
-  if (win === undefined) return;
-  try {
-    void win.setPreferredOrientation(orientation).catch((): void => {});
-  } catch {
-    // The window is already gone.
-  }
-}
 
 // The picture takes the whole screen.
 function showStatusBar(shown: boolean): void {
