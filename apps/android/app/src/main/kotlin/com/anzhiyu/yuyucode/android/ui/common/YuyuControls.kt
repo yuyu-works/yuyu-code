@@ -1506,7 +1506,8 @@ fun YuyuToastBar(
                     text = toast.message,
                     style = YuyuType.buttonSmall,
                     color = colors.toastInk,
-                    maxLines = 2,
+                    // Two lines cut off which computer has not answered when the text is large.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
