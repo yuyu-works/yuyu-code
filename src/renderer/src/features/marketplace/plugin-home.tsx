@@ -111,6 +111,7 @@ import {
   pluginTitle,
   SCRIPT_ICON,
   settingRow,
+  permissionRows,
 } from './plugin-model'
 import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {

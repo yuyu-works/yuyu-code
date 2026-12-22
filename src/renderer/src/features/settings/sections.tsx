@@ -1345,28 +1345,6 @@ export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   )
 }
 
-<<<<<<< HEAD
-export function SidebarPins({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.sidebarPins
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <Segmented<SidebarPinsMode>
-        label={label}
-        size="md"
-        value={value}
-        options={SIDEBAR_PINS_MODES.map((mode) => ({
-          value: mode,
-          label: t(`appearance.sidebarPins.${mode}`),
-        }))}
-        onChange={(next) => apply({ appearance: { sidebarPins: next } })}
-      />
-    </>
-  )
-}
-
 export function AgentInstallLocation({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const location = useSettings().agentInstall.location
@@ -1430,51 +1408,6 @@ export function SidebarBots({ label }: { label: string }) {
   )
 }
 
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-export function SidebarPins({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.sidebarPins
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <Segmented<SidebarPinsMode>
-        label={label}
-        size="md"
-        value={value}
-        options={SIDEBAR_PINS_MODES.map((mode) => ({
-          value: mode,
-          label: t(`appearance.sidebarPins.${mode}`),
-        }))}
-        onChange={(next) => apply({ appearance: { sidebarPins: next } })}
-      />
-    </>
-  )
-}
-
-export function SidebarBots({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.sidebarBots
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <Segmented<SidebarBotsMode>
-        label={label}
-        size="md"
-        value={value}
-        options={SIDEBAR_BOTS_MODES.map((mode) => ({
-          value: mode,
-          label: t(`appearance.sidebarBots.${mode}`),
-        }))}
-        onChange={(next) => apply({ appearance: { sidebarBots: next } })}
-      />
-    </>
-  )
-}
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 // ---- Terminal
 
 export function ShellPicker() {
@@ -1511,96 +1444,6 @@ export function ShellPicker() {
   )
 }
 
-<<<<<<< HEAD
-export function FontSize({ label }: { label: ReactNode }) {
-  const { t } = useTranslation('settings')
-  const { fontSize: value, fontFamily } = useSettings().terminal
-  const [apply, error] = useApply()
-  return (
-    <>
-      <div className="ui-sg-row">
-        {label}
-        <ControlError error={error} />
-        <Segmented
-          label={t('terminal.fontSize.name')}
-          value={value}
-          options={[
-            { value: 12, label: '12' },
-            { value: 13, label: '13' },
-            { value: 14, label: '14' },
-          ]}
-          onChange={(v) => apply({ terminal: { fontSize: v } })}
-        />
-      </div>
-      <div
-        aria-hidden
-        className="k-term"
-        style={{
-          fontSize: value,
-          fontFamily: fontFamily ? terminalFontStack(fontFamily, 'var(--code-face)') : undefined,
-        }}
-      >
-        <div>
-          <span className="k-term__path">~/code/my-app</span>{' '}
-          <span className="k-term__branch">main</span> $ pnpm vitest run src/usage
-        </div>
-        <div>
-          <span className="k-term__ok">{'\u2713'}</span> 29 passed{' '}
-          <span className="k-term__faint">(1.18s)</span>
-        </div>
-        {/* Powerline branch, folder and code icons: boxes show when the face lacks them. */}
-        {fontFamily && <div className="k-term__faint">{'\ue0a0 \uf07b \uf121'}</div>}
-      </div>
-    </>
-  )
-}
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-export function FontSize({ label }: { label: ReactNode }) {
-  const { t } = useTranslation('settings')
-  const { fontSize: value, fontFamily } = useSettings().terminal
-  const [apply, error] = useApply()
-  return (
-    <>
-      <div className="ui-sg-row">
-        {label}
-        <ControlError error={error} />
-        <Segmented
-          label={t('terminal.fontSize.name')}
-          value={value}
-          options={[
-            { value: 12, label: '12' },
-            { value: 13, label: '13' },
-            { value: 14, label: '14' },
-          ]}
-          onChange={(v) => apply({ terminal: { fontSize: v } })}
-        />
-      </div>
-      <div
-        aria-hidden
-        className="k-term"
-        style={{
-          fontSize: value,
-          fontFamily: fontFamily ? terminalFontStack(fontFamily, 'var(--code-face)') : undefined,
-        }}
-      >
-        <div>
-          <span className="k-term__path">~/code/kettu</span>{' '}
-          <span className="k-term__branch">main</span> $ pnpm vitest run src/usage
-        </div>
-        <div>
-          <span className="k-term__ok">{'\u2713'}</span> 29 passed{' '}
-          <span className="k-term__faint">(1.18s)</span>
-        </div>
-        {/* Powerline branch, folder and code icons: boxes show when the face lacks them. */}
-        {fontFamily && <div className="k-term__faint">{'\ue0a0 \uf07b \uf121'}</div>}
-      </div>
-    </>
-  )
-}
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 export function TerminalCtrlCopyPaste({ label }: { label: string }) {
   const checked = useSettings().terminal.ctrlCopyPaste ?? DEFAULT_SETTINGS.terminal.ctrlCopyPaste
   const [apply, error] = useApply()

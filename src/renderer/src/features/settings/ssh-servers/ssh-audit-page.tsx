@@ -203,114 +203,22 @@ export function SshAuditPage() {
         </div>
       ) : (
         <div className="divide-y divide-border-subtle overflow-hidden rounded-2xl border border-border-default bg-surface">
-<<<<<<< HEAD
           {records.map((rec) => (
-            <SshAuditRecordRow key={rec.id} record={rec} />
+            <SshAuditRecordRow key={rec.id} record={rec} nameOf={nameOf} />
           ))}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          {records.map((rec) => {
-            const isDanger = rec.action === 'blocked' || !rec.ok
-            const isSuccess = rec.ok && rec.action !== 'blocked'
-            return (
-              <div key={rec.id} className="flex flex-col gap-1 px-4 py-3 text-hint">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={cn(
-                      'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
-                      isDanger
-                        ? 'bg-(--danger-tint) text-(--danger)'
-                        : isSuccess
-                          ? 'bg-(--success-tint) text-(--success)'
-                          : 'bg-subtle text-secondary',
-                    )}
-                  >
-                    {t(`sshServers.audit.actions.${rec.action}`)}
-                  </span>
-                  <span className="font-mono text-[12px] font-medium text-foreground">
-                    {rec.servers.join(', ')}
-                  </span>
-                  {rec.tier === 'production' && (
-                    <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">
-                      PROD
-                    </span>
-                  )}
-                  <span className="ml-auto font-mono text-[11px] text-tertiary tabular-nums">
-                    {formatTime(rec.timestamp)}
-                  </span>
-                </div>
-                {(rec.command || rec.path) && (
-                  <p className="rounded-md bg-(--bg-code-block) px-2 py-1 font-mono text-[11px] break-words text-foreground">
-                    {rec.command ?? rec.path}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
-                  <span>{rec.summary}</span>
-                  <span className="text-tertiary">· {rec.agentName}</span>
-                  {rec.approvedByDevice && (
-                    <span className="text-tertiary">
-                      · {t('sshServers.audit.approvedBy', { device: rec.approvedByDevice })}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-=======
-          {records.map((rec) => {
-            const isDanger = rec.action === 'blocked' || !rec.ok
-            const isSuccess = rec.ok && rec.action !== 'blocked'
-            return (
-              <div key={rec.id} className="flex flex-col gap-1 px-4 py-3 text-hint">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={cn(
-                      'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
-                      isDanger
-                        ? 'bg-(--danger-tint) text-(--danger)'
-                        : isSuccess
-                          ? 'bg-(--success-tint) text-(--success)'
-                          : 'bg-subtle text-secondary',
-                    )}
-                  >
-                    {t(`sshServers.audit.actions.${rec.action}`)}
-                  </span>
-                  <span className="font-mono text-[12px] font-medium text-foreground">
-                    {rec.servers.map(nameOf).join(', ')}
-                  </span>
-                  {rec.tier === 'production' && (
-                    <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">
-                      PROD
-                    </span>
-                  )}
-                  <span className="ml-auto font-mono text-[11px] text-tertiary tabular-nums">
-                    {formatTime(rec.timestamp)}
-                  </span>
-                </div>
-                {(rec.command || rec.path) && (
-                  <p className="rounded-md bg-(--bg-code-block) px-2 py-1 font-mono text-[11px] break-words text-foreground">
-                    {rec.command ?? rec.path}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
-                  <span>{rec.summary}</span>
-                  <span className="text-tertiary">· {rec.agentName}</span>
-                  {rec.approvedByDevice && (
-                    <span className="text-tertiary">
-                      · {t('sshServers.audit.approvedBy', { device: rec.approvedByDevice })}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )
-          })}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         </div>
       )}
     </div>
   )
 }
 
-export function SshAuditRecordRow({ record: rec }: { record: SshAuditRecord }) {
+export function SshAuditRecordRow({
+  record: rec,
+  nameOf = (alias) => alias,
+}: {
+  record: SshAuditRecord
+  nameOf?: (alias: string) => string
+}) {
   const { t } = useTranslation('settings')
   const isDanger = rec.action === 'blocked' || !rec.ok
   const isSuccess = rec.ok && rec.action !== 'blocked'
@@ -330,7 +238,7 @@ export function SshAuditRecordRow({ record: rec }: { record: SshAuditRecord }) {
           {t(`sshServers.audit.actions.${rec.action}`)}
         </span>
         <span className="font-mono text-[12px] font-medium text-foreground">
-          {rec.servers.join(', ')}
+          {rec.servers.map(nameOf).join(', ')}
         </span>
         {rec.tier === 'production' && (
           <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">

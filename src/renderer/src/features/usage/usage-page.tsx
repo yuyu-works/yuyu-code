@@ -438,178 +438,6 @@ function Page() {
     )
   }
 
-<<<<<<< HEAD
-  return (
-    <div
-      ref={scroller}
-      className="k-u"
-      onScroll={(event) => {
-        const top = event.currentTarget.scrollTop
-        if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
-        scrollTopRef.current = top
-      }}
-    >
-      <div aria-hidden className="k-u__drag app-region-drag" />
-
-      <header className="k-u__top" data-cornered={cornered || undefined} style={cornerStyle}>
-        <div className="k-u__top-lead">
-          <h1 className="ui-as-page-title">{t('page.title')}</h1>
-          {view === 'usage' && waiting && <Spinner className="k-u__wait" />}
-        </div>
-        <div className="k-u__top-end">
-          <ComputerPicker />
-          {view === 'quota' ? (
-            <QuotaRefreshControl quota={quota} away={away} />
-          ) : (
-            <UsageSyncControl away={away} />
-          )}
-        </div>
-      </header>
-
-      <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
-        <UsageSummaryTile
-          tile={tile}
-          loading={!tile && !unavailable && !empty && !error && !away}
-          selected={view === 'usage'}
-          id={usageTabId}
-          panelId={panelId}
-          buttonRef={usageTabRef}
-          onSelect={() => switchView('usage')}
-          onKeyDown={handleTabKeyDown}
-        />
-        <QuotaSummaryTile
-          quota={quota}
-          selected={view === 'quota'}
-          id={quotaTabId}
-          panelId={panelId}
-          buttonRef={quotaTabRef}
-          onSelect={() => switchView('quota')}
-          onKeyDown={handleTabKeyDown}
-        />
-      </div>
-
-      <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
-
-      {showToolbar && (
-        <div
-          className="k-u-bar"
-          data-stuck={stuck || undefined}
-          data-cornered={cornered || undefined}
-          style={cornerStyle}
-        >
-          {view === 'usage' ? (
-            <>
-              <div
-                className="k-u-bar__inner"
-                inert={away || undefined}
-                data-away={away || undefined}
-              >
-                <CurrencySwitch page={page} />
-                <RangeChoice page={page} used={used} />
-                <span aria-hidden className="k-u-vr" />
-                <AgentFilterControl page={page} />
-                <SourcePicker />
-                <span className="k-u-bar__end">
-                  {page && rangeKind !== 'custom' && (
-                    <span className="k-u-bar__span k-num">
-                      {rangeText(page.range.from, page.range.to)}
-                    </span>
-                  )}
-                  <ExportMenu page={page} waiting={waiting} />
-                </span>
-              </div>
-              <DrillFilterBar away={away} />
-            </>
-          ) : (
-            <QuotaToolbar quota={quota} away={away} />
-          )}
-        </div>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  return (
-    <div
-      ref={scroller}
-      className="k-u"
-      onScroll={(event) => {
-        const top = event.currentTarget.scrollTop
-        if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
-        scrollTopRef.current = top
-      }}
-    >
-      <div aria-hidden className="k-u__drag app-region-drag" />
-
-      <header className="k-u__top" data-cornered={cornered || undefined} style={cornerStyle}>
-        <div className="k-u__top-lead">
-          <h1 className="ui-as-page-title">{t('page.title')}</h1>
-          {view === 'usage' && waiting && <Spinner className="k-u__wait" />}
-        </div>
-        <div className="k-u__top-end">
-          <ComputerPicker />
-          {view === 'quota' ? (
-            <QuotaRefreshControl quota={quota} away={away} />
-          ) : (
-            <UsageSyncControl away={away} />
-          )}
-        </div>
-      </header>
-
-      <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
-        <UsageSummaryTile
-          tile={tile}
-          loading={!tile && !unavailable && !empty && !error && !away}
-          selected={view === 'usage'}
-          id={usageTabId}
-          panelId={panelId}
-          buttonRef={usageTabRef}
-          onSelect={() => switchView('usage')}
-          onKeyDown={handleTabKeyDown}
-        />
-        <QuotaSummaryTile
-          quota={quota}
-          selected={view === 'quota'}
-          id={quotaTabId}
-          panelId={panelId}
-          buttonRef={quotaTabRef}
-          onSelect={() => switchView('quota')}
-          onKeyDown={handleTabKeyDown}
-        />
-      </div>
-
-      <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
-
-      {showToolbar && (
-        <div
-          className="k-u-bar"
-          data-stuck={stuck || undefined}
-          data-cornered={cornered || undefined}
-          style={cornerStyle}
-        >
-          {view === 'usage' ? (
-            <>
-              <div
-                className="k-u-bar__inner"
-                inert={away || undefined}
-                data-away={away || undefined}
-              >
-                <RangeChoice page={page} used={used} />
-                <span aria-hidden className="k-u-vr" />
-                <AgentFilterControl page={page} />
-                <SourcePicker />
-                <span className="k-u-bar__end">
-                  {page && rangeKind !== 'custom' && (
-                    <span className="k-u-bar__span k-num">
-                      {rangeText(page.range.from, page.range.to)}
-                    </span>
-                  )}
-                  <ExportMenu page={page} waiting={waiting} />
-                </span>
-              </div>
-              <DrillFilterBar away={away} />
-            </>
-          ) : (
-            <QuotaToolbar quota={quota} away={away} />
-          )}
-        </div>
-=======
   const waitingMark = view === 'usage' && waiting && <Spinner className="k-u__wait" />
   const headTools = (
     <div className="k-u__top-end">
@@ -618,7 +446,6 @@ function Page() {
         <QuotaRefreshControl quota={quota} away={away} />
       ) : (
         <UsageSyncControl away={away} />
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       )}
     </div>
   )
@@ -686,6 +513,7 @@ function Page() {
                   inert={away || undefined}
                   data-away={away || undefined}
                 >
+                  <CurrencySwitch page={page} />
                   <RangeChoice page={page} used={used} />
                   <span aria-hidden className="k-u-vr" />
                   <AgentFilterControl page={page} />

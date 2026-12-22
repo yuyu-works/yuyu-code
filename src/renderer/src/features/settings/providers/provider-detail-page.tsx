@@ -79,18 +79,12 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-<<<<<<< HEAD
-import { ConvertedProtocolStatus, ProviderKeyHeldAlert, ProviderErrorAlert } from './provider-alert'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { ConvertedProtocolStatus, EndpointHintTooltip, ProviderErrorAlert } from './provider-alert'
-=======
 import {
   ConvertedProtocolStatus,
-  EndpointHintTooltip,
   ProviderErrorAlert,
+  ProviderKeyHeldAlert,
   UnconfirmedKeyAlert,
 } from './provider-alert'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -226,13 +220,10 @@ function ProviderDetailBody({
   const needsKey = needsHeldKey(provider)
   const headersHeld = provider.key.headersHeld
   const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
-<<<<<<< HEAD
-    needsKey || headersHeld || (provider.status.state === 'unreachable' && provider.isLocal)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    provider.status.state === 'unreachable' && provider.isLocal
-=======
-    provider.key.unconfirmed || (provider.status.state === 'unreachable' && provider.isLocal)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    needsKey ||
+    headersHeld ||
+    provider.key.unconfirmed ||
+    (provider.status.state === 'unreachable' && provider.isLocal)
       ? 'warn'
       : provider.status.state === 'auth_error' ||
           provider.status.state === 'error' ||
@@ -243,13 +234,9 @@ function ProviderDetailBody({
           : 'ok'
 
   const heroStatusText = (() => {
-<<<<<<< HEAD
     if (needsKey) return t('providers.list.statusKeyHeld')
     if (headersHeld) return t('providers.list.statusHeadersHeld')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     if (provider.key.unconfirmed) return t('providers.list.statusKeyUnconfirmed')
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (provider.status.state === 'unreachable' && provider.isLocal) {
       return t('providers.list.statusLocalDown')
     }
@@ -522,7 +509,7 @@ function ProviderDetailBody({
 
       <ControlError error={actionError} wrap />
 
-      {provider.key.unconfirmed && (
+      {provider.key.unconfirmed && !needsKey && !headersHeld && (
         <div className="kmp-detail-alert">
           <UnconfirmedKeyAlert
             endpoints={provider.endpoints}
@@ -627,7 +614,6 @@ function ProviderDetailBody({
           </span>
         </div>
 
-<<<<<<< HEAD
         {needsKey && (
           <div className="kmp-detail-alert">
             <ProviderKeyHeldAlert onEdit={() => setKeyDialogOpen(true)} />
@@ -638,12 +624,7 @@ function ProviderDetailBody({
             <ProviderKeyHeldAlert headers onEdit={() => setEndpointsDialogOpen(true)} />
           </div>
         )}
-        {errorKind && !needsKey && (
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        {errorKind && (
-=======
-        {errorKind && !provider.key.unconfirmed && (
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        {errorKind && !needsKey && !provider.key.unconfirmed && (
           <div className="kmp-detail-alert">
             <ProviderErrorAlert
               errorKind={errorKind}

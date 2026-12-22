@@ -62,13 +62,7 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
-<<<<<<< HEAD
-import { takesAutoCompact } from '@shared/auto-compact'
 import { paysPerRequest } from '@shared/plan-accounts'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { takesAutoCompact } from '@shared/auto-compact'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { providerModelsCleared } from '@shared/providers'
 import {
@@ -364,9 +358,7 @@ export function AgentListItem({
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
-<<<<<<< HEAD
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const officialDisabled = officialSourceOff(sources, status)
   // yuyu: an agent nobody signed in to runs on its model APIs all the same.
   const signedOut = ready.kind === 'sign-in'
   const usableProviders =
@@ -374,18 +366,6 @@ export function AgentListItem({
       ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
       : []
   const onlyApi = officialDisabled || (signedOut && usableProviders.length > 0)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
-=======
-  const officialDisabled = officialSourceOff(sources, status)
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
   const planReadings = usePlanReadings()
@@ -413,20 +393,12 @@ export function AgentListItem({
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
-<<<<<<< HEAD
   const showsUsagePlaceholder =
     status.capabilities.reports &&
     status.limitsReason !== 'console-managed' &&
     !paysPerRequest(status)
   const end: ReactNode = onlyApi ? (
-    usableProviders.length === 0 && !blocked ? (
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const end: ReactNode = officialDisabled ? (
-    usableProviders.length === 0 && !blocked ? (
-=======
-  const end: ReactNode = officialDisabled ? (
     sources.loaded && usableProviders.length === 0 && !blocked ? (
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
   ) : ready.kind === 'sign-in' ? (
@@ -2075,9 +2047,7 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
   const { providers: hostProviders, config: providerConfig } = sources
   const r = readiness(status)
   const ready = r.kind === 'ready'
-<<<<<<< HEAD
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const officialDisabled = officialSourceOff(sources, status)
   // yuyu: an agent nobody signed in to runs on its model APIs all the same.
   const signedOut = r.kind === 'sign-in'
   const usableProviders =
@@ -2085,18 +2055,6 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
       ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
       : []
   const onlyApi = officialDisabled || (signedOut && usableProviders.length > 0)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
-=======
-  const officialDisabled = officialSourceOff(sources, status)
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const version = harnessVersion(status)
   const copy = programCopy(status)
   const harness = [
@@ -2224,20 +2182,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common', 'session'])
   const [act, busy, error] = useAction()
-<<<<<<< HEAD
-  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
-    hostId,
-    status.id,
-  )
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const { config: providerConfig } = useAgentProviderConfig(hostId, status.id)
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-=======
-  const officialDisabled = officialSourceOff(useAgentProviderConfig(hostId, status.id), status)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers: hostProviders, config: providerConfig } = sources
+  const officialDisabled = officialSourceOff(sources, status)
   const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
   const accountExpanded = officialDisabled && expandedAccountFor === status.id
   const r = readiness(status)
@@ -2260,20 +2207,14 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const modelProviderMode = status.modelProviders !== undefined
   // A DeepSeek account is billed by use like an API key, with no plan limits.
   const dshAccount = status.harnessId === 'deepseek' && status.account?.kind === 'account'
-<<<<<<< HEAD
+  const remote = isWeb || hostId !== null
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
+  const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
   const codex = hasCodexSignIn(status)
   const [signInFor, setSignInFor] = useState<AgentId | null>(null)
   const terminalSignIn = codex
     ? undefined
-    : status.authMethods.find((m) => m.type === 'terminal' && m.command)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const terminalSignIn = status.authMethods.find((m) => m.type === 'terminal' && m.command)
-=======
-  const remote = isWeb || hostId !== null
-  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
-  const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
-  const terminalSignIn = signInMethods.find((m) => m.type === 'terminal' && m.command)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    : signInMethods.find((m) => m.type === 'terminal' && m.command)
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
@@ -2345,16 +2286,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 status={status}
                 methods={signInMethods}
                 busy={busy}
-<<<<<<< HEAD
                 started={started}
-                remote={isWeb || hostId !== null}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-                page={signInPage}
-                remote={isWeb || hostId !== null}
-=======
-                page={signInPage}
                 remote={remote}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
                 credentialsCleared={credentialsClearedFor === status.id}
                 optional={
                   usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders).length >

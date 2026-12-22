@@ -112,14 +112,8 @@ import { balanceSpecAfterTest } from './balance-after-test'
 import { BalanceSpecFields, QuotaSpecFields } from './balance-fields'
 import { useUnknownPresetText } from './yuyu-sponsored' // yuyu: sponsored presets may be off
 import { ModelFamilyPicker } from './model-family-picker'
-<<<<<<< HEAD
-import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { EndpointHintTooltip, ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
-=======
 import { attachProviderCatalogGlide } from './providers-glide'
-import { EndpointHintTooltip, ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
 export type AddProviderStart =
   | { kind: 'pick' }
@@ -1260,7 +1254,6 @@ export function AddProviderDialog({
                           </span>
                         </h3>
                         <div className="kmp-cat-ads">
-<<<<<<< HEAD
                           {catalogGroups.partner.map((preset) => (
                             <button
                               key={preset.id}
@@ -1280,66 +1273,9 @@ export function AddProviderDialog({
                                   <small>{presetDescription(preset)}</small>
                                 )}
                               </span>
+                              {renderAdded(preset)}
                             </button>
                           ))}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-                          {catalogGroups.partner.map((preset) => {
-                            const badge = presetBadge(preset)
-                            const description = presetDescription(preset)
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                className="kmp-cat-ad"
-                                onClick={() => resetForScreen({ kind: 'preset', preset })}
-                              >
-                                <ProviderMark
-                                  id={preset.icon || preset.id}
-                                  name={preset.name}
-                                  iconSvg={preset.iconSvg}
-                                  size={28}
-                                  boxSize={28}
-                                />
-                                <span className="kmp-cat-ad__t">
-                                  <span className="kmp-cat-ad__head">
-                                    <b>{presetDisplayName(preset)}</b>
-                                    {badge && <span className="kmp-cat-ad__badge">{badge}</span>}
-                                  </span>
-                                  {description && <small>{description}</small>}
-                                </span>
-                              </button>
-                            )
-                          })}
-=======
-                          {catalogGroups.partner.map((preset) => {
-                            const badge = presetBadge(preset)
-                            const description = presetDescription(preset)
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                className="kmp-cat-ad"
-                                onClick={() => resetForScreen({ kind: 'preset', preset })}
-                              >
-                                <ProviderMark
-                                  id={preset.icon || preset.id}
-                                  name={preset.name}
-                                  iconSvg={preset.iconSvg}
-                                  size={28}
-                                  boxSize={28}
-                                />
-                                <span className="kmp-cat-ad__t">
-                                  <span className="kmp-cat-ad__head">
-                                    <b>{presetDisplayName(preset)}</b>
-                                    {badge && <span className="kmp-cat-ad__badge">{badge}</span>}
-                                  </span>
-                                  {description && <small>{description}</small>}
-                                </span>
-                                {renderAdded(preset)}
-                              </button>
-                            )
-                          })}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
                         </div>
                       </section>
                     )}

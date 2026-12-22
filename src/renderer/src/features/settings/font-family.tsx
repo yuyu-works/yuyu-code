@@ -314,7 +314,7 @@ export function TextCard() {
                   fontSize: terminalFontSize,
                 }}
               >
-                ~/code/kettu main $ pnpm test · ✓ 29 passed
+                ~/code/my-app main $ pnpm test · ✓ 29 passed
               </span>
             </div>
           </div>
