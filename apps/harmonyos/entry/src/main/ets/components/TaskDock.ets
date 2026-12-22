@@ -23,7 +23,7 @@ import { TurnDots } from './TurnDots';
 
 @Component
 export struct TaskDock {
-  @Prop taskView: TaskViewSummary;
+  @Prop @Watch('onTaskChanged') taskView: TaskViewSummary;
   @Prop hostId: string = '';
   @Prop hostOnline: boolean = true;
   @Prop busy: boolean = false;
@@ -39,6 +39,33 @@ export struct TaskDock {
 
   @State pageIndex: number = 0;
   @State noteText: string = '';
+  /** Names the need on screen, which the note is for. */
+  private shownKey: string = '';
+
+  aboutToAppear(): void {
+    this.show(0);
+  }
+
+  /** The need on screen stays there while others come and go. Once it is answered, the next takes its place. */
+  private onTaskChanged(): void {
+    const keys = this.items().map((item: TaskNeedSummary): string => this.needKey(item));
+    if (keys[this.pageIndex] === this.shownKey) return;
+    const at = keys.indexOf(this.shownKey);
+    this.show(at >= 0 ? at : Math.max(0, Math.min(this.pageIndex, keys.length - 1)));
+  }
+
+  private show(index: number): void {
+    this.pageIndex = index;
+    const item = this.current();
+    const key = item === undefined ? '' : this.needKey(item);
+    if (key !== this.shownKey) this.noteText = '';
+    this.shownKey = key;
+  }
+
+  /** A need has no id, so it goes by what it asks, of which step and in which round. */
+  private needKey(item: TaskNeedSummary): string {
+    return `${item.kind}/${item.stepId ?? ''}/${item.roundId ?? ''}`;
+  }
 
   private items(): TaskNeedSummary[] {
     return this.taskView.needs;
@@ -115,7 +142,10 @@ export struct TaskDock {
   build() {
     if (this.current() !== undefined) {
       Column() {
-        this.DockContent(this.current()!);
+        // A builder keeps what it was first given, so each need gets a dock of its own.
+        ForEach(this.items().slice(this.pageIndex, this.pageIndex + 1), (item: TaskNeedSummary) => {
+          this.DockContent(item);
+        }, (item: TaskNeedSummary): string => JSON.stringify(item));
       }
       .width('100%')
       .borderRadius(18)
@@ -154,7 +184,7 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
             .onClick((): void => {
-              this.pageIndex = (this.pageIndex - 1 + this.items().length) % this.items().length;
+              this.show((this.pageIndex - 1 + this.items().length) % this.items().length);
             });
 
             Text(`${Math.min(this.pageIndex, this.items().length - 1) + 1}/${this.items().length}`)
@@ -170,7 +200,7 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
             .onClick((): void => {
-              this.pageIndex = (this.pageIndex + 1) % this.items().length;
+              this.show((this.pageIndex + 1) % this.items().length);
             });
           }
           .alignItems(VerticalAlign.Center);
