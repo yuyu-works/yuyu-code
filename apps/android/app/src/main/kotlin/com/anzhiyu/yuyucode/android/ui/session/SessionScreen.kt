@@ -450,8 +450,11 @@ fun SessionScreen(
     ) {
         switchSource?.let { hostState.botWorkRetryChoices(it, System.currentTimeMillis().toDouble()) }
     }
+    val retrySendsHeldQueue = view?.queuePaused == true && view.queue.isNotEmpty() &&
+        !keepsPausedQueueOnRetry(hostState.version)
     // Bot work gets its backup account from its host, on the notice of the failed turn.
     val canRetryOnBackup = switchSource != null && reachedLimitWindow != null && workRetry == null &&
+        !retrySendsHeldQueue &&
         (lastTurn?.reason == LastTurn.Reason.LIMIT ||
             noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY })
     val limitBackup = remember(

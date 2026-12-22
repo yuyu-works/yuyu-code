@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
 import com.anzhiyu.yuyucode.kit.model.holding
+import com.anzhiyu.yuyucode.kit.model.isReached
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.tightest
 
@@ -110,8 +111,11 @@ internal fun resolveComposerTightestLimitWindow(
     )
     val limits = target.agent?.limits.orEmpty()
     val readings = limits.holding(activeModel)
+    // Of several used up windows, the last to reset is the one the session has to wait for.
+    readings.filter { it.isReached(nowMs) }.maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
+        ?.let { return usedUp(it) }
     val live = readings.tightest(nowMs)
-    if (live?.reached == true || target.isPendingSwitch || lastTurn?.reason != LastTurn.Reason.LIMIT) return live
+    if (target.isPendingSwitch || lastTurn?.reason != LastTurn.Reason.LIMIT) return live
     val limit = lastTurn.limit ?: return live
     // Extra usage lets the next turn through the window that stopped this one.
     if (limits.any { it.window == limit.window && it.extraUsage == true && !it.isStale(nowMs) }) return live
@@ -120,7 +124,8 @@ internal fun resolveComposerTightestLimitWindow(
         window = limit.window, label = limit.label, usedPercent = 100.0, resetsAt = limit.resetsAt,
         state = PlanLimit.State.REACHED, observedAt = lastTurn.endedAt,
     )
-    return listOf(stopped).holding(activeModel).firstOrNull()?.let {
-        CardWindow(it, percent = 100, level = PlanLimitLevel.BAD, reached = true)
-    } ?: live
+    return listOf(stopped).holding(activeModel).firstOrNull()?.let(::usedUp) ?: live
 }
+
+private fun usedUp(limit: PlanLimit): CardWindow =
+    CardWindow(limit, percent = 100, level = PlanLimitLevel.BAD, reached = true)

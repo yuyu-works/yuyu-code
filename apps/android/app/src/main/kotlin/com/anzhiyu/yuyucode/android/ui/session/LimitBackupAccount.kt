@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.FleetUpdateCoordinator
 import com.anzhiyu.yuyucode.kit.model.carriedLevel
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.holding
@@ -51,6 +52,13 @@ internal fun HostUiState.limitBackupAccount(
         }
         .maxByOrNull { it.remainingPercent ?: -1 }
 }
+
+/**
+ * Whether a retry leaves a paused queue paused. Hosts before 0.2.5 go on to send the messages held
+ * in it; a prerelease or an unknown version counts as one of them.
+ */
+internal fun keepsPausedQueueOnRetry(hostVersion: String?): Boolean =
+    hostVersion != null && '-' !in hostVersion && FleetUpdateCoordinator.compareVersions(hostVersion, "0.2.4") > 0
 
 private val OPAQUE_MODEL_ALIASES = setOf("default", "auto")
 

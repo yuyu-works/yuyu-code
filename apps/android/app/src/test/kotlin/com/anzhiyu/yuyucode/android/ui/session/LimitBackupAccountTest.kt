@@ -7,8 +7,10 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /** The account the limit card suggests, as `limit-account-fallback.ts` picks it for the desktop's (#399). */
@@ -102,6 +104,14 @@ class LimitBackupAccountTest {
             backup(account("a") to listOf(model(choices.first().value, *choices)))?.options?.get("model")
         assertEquals(ConfigValue.Text("opus"), value(default, shown, opus))
         assertEquals(ConfigValue.Text("default"), value(default, sonnet))
+    }
+
+    @Test
+    fun `hosts that send a paused queue along with a retry are told apart`() {
+        for (version in listOf("0.2.5", "0.3.0")) assertTrue(keepsPausedQueueOnRetry(version), version)
+        for (version in listOf("0.2.4", "0.1.25", "0.2.5-beta.1", null)) {
+            assertFalse(keepsPausedQueueOnRetry(version), "$version")
+        }
     }
 
     @Test

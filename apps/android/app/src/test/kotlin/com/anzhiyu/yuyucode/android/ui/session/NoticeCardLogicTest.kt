@@ -172,6 +172,20 @@ class NoticeCardLogicTest {
     }
 
     @Test
+    fun `of several used up windows the card names the last to reset (#399)`() {
+        val session = PlanLimit("five_hour", "5-hour", 100.0, 20.0, PlanLimit.State.REACHED, observedAt = 1.0)
+        val weekly = PlanLimit("seven_day", "Weekly", null, 90.0, PlanLimit.State.REACHED, observedAt = 1.0)
+        fun shown(vararg limits: PlanLimit) = resolveComposerTightestLimitWindow(
+            "claude-code", null,
+            listOf(AgentStatus(id = "claude-code", name = "Claude", state = "ready", limits = limits.toList())),
+            null, "opus", emptyList(), 10.0,
+        )?.takeIf { it.reached }?.limit
+        assertEquals(weekly, shown(session, weekly))
+        assertEquals(weekly.copy(resetsAt = null), shown(session, weekly.copy(resetsAt = null)))
+        assertEquals(session, shown(session, weekly.copy(extraUsage = true)))
+    }
+
+    @Test
     fun `resolveNoticePresentation maps semantic causes without exposing raw cause names`() {
         assertEquals(
             NoticePresentation(NoticeVisualTone.WARNING, NoticeIconKind.WALLET),
