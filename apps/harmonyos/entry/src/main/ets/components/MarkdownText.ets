@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { basenameOfPath, splitFileLineSuffix, splitMathErrorSource, tokenizeCodeLine } from '@yuyu/kit';
@@ -373,7 +374,7 @@ export struct MarkdownText {
     }
     if (!/^mailto:/i.test(url)) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (context !== undefined) void context.openLink(url).catch((): void => {});
+    openGuardedExternalLink(context, url, this.language);
   }
 
   private handleLinkTap(span: MarkdownSpan): void {

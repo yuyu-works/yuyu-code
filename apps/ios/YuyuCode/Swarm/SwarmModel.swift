@@ -434,7 +434,9 @@ final class SwarmSessionModel {
     guard isWaitingEntry(entry) else { return nil }
     let requestedAt = askedAtMs ?? binding.summary.updatedAt
 
+    // A request for more access is answered in the member's session, which lists it.
     if case .tool(let tool) = entry,
+      !tool.asksForAccess,
       let permission = tool.permission,
       permission.plan == nil,
       permission.elicitation == nil,
@@ -462,6 +464,7 @@ final class SwarmSessionModel {
     if case .botWorkRequest(let work) = entry,
       work.waits,
       let permission = work.permission,
+      !permission.asksForAccess,
       permission.plan == nil,
       permission.elicitation == nil,
       permission.questions == nil

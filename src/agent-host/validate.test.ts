@@ -4,6 +4,7 @@ import {
   REMOVED_PLUGIN_METHODS,
   THOUGHT_TRANSLATE_MAX_CHARS,
 } from '@shared/agent-host'
+import { PROMPT_BYTES } from '@shared/attachments'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -6001,6 +6002,34 @@ describe('static model provider requests', () => {
         changes: { authHeader: 'x'.repeat(65) },
       }),
     )
+  })
+
+  it.each([
+    ['bots.sendMain', {}],
+    ['bots.sendChat', { chatId: 'chat-1' }],
+    ['bots.handoff', { sessionId: 's1' }],
+  ] as const)('takes a long message to a Bot whole through %s', (method, target) => {
+    const long = `${'A shared article. '.repeat(300)}The end.`
+    const attachment = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    const read = (params: object): { text: string; content?: unknown[] } =>
+      posix[method]({ botId: 'bot-aabbcc112233', ...target, ...params } as never) as never
+    // A phone's first message or share, whole in `text` alone.
+    const alone = read({ text: long })
+    expect(alone.content).toEqual([{ type: 'text', text: long }])
+    expect(alone.text).toBe(long.slice(0, 4_096))
+    // The same with a file: `content` has it whole, and is what the Bot reads.
+    const shared = read({ text: long, content: [attachment, { type: 'text', text: long }] })
+    expect(shared.content).toHaveLength(2)
+    expect(shared.content?.[1]).toEqual({ type: 'text', text: long })
+    expect(shared.text).toBe(long.slice(0, 4_096))
+    // What fits stays as it was sent, and the size of a whole message is still bounded.
+    expect(read({ text: 'Hello' })).toEqual({ botId: 'bot-aabbcc112233', ...target, text: 'Hello' })
+    rejects(() => read({ text: 'x'.repeat(PROMPT_BYTES + 1) }))
+    rejects(() => read({ text: ' '.repeat(5_000) }))
+    rejects(() => read({ text: 5 }))
   })
 
   it('validates optional start options on bots.sendMain with parity to bots.sendChat (#4807)', () => {

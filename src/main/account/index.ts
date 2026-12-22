@@ -72,6 +72,8 @@ export const AVATAR_RETRY_COOLDOWN_MS = 30_000
 const PERSIST_RETRY_DELAYS_MS: readonly number[] = [50, 150]
 /** Escalating backoff delays (ms) for background retries when flushing an unpersisted rotated token. */
 const PENDING_PERSIST_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000]
+/** How long (ms) after a failed sign-out the account service is asked once more. */
+const REVOKE_RETRY_DELAY_MS = 1_500
 /** Default upper bound (ms) for waiting on local persistence during shutdown. */
 export const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
 
@@ -651,7 +653,8 @@ export class Account {
 
   /**
    * Signs out at the service, then forgets the sign-in here, even when the service is away; with
-   * Kettu's services off, here alone.
+   * Kettu's services off, here alone. A service that failed or could not be reached is asked once
+   * more, only after the sign-in is gone here, so quitting meanwhile cannot leave it behind.
    */
   async signOut(): Promise<AccountStatus> {
     if (this.signingIn || this.startingSignIn) {
@@ -662,15 +665,19 @@ export class Account {
     this.clearMarketPublishing()
     this.daemonInvalidations++
     this.options.daemonLoginChanged?.()
+    let unrevoked: string | null
     try {
-      return await this.finishSignOut()
+      unrevoked = await this.finishSignOut()
     } finally {
       this.signingOut = false
       this.options.daemonLoginChanged?.()
     }
+    if (unrevoked) await this.revokeAgain(unrevoked)
+    return this.status()
   }
 
-  private async finishSignOut(): Promise<AccountStatus> {
+  /** Resolves with the refresh token when the service should be asked once more to revoke it. */
+  private async finishSignOut(): Promise<string | null> {
     // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
     // reload so the token revoked is the newest.
     this.refreshBackoffAbort?.abort()
@@ -679,23 +686,47 @@ export class Account {
     await this.refreshing?.catch(() => undefined)
     await this.flushingPendingPersist?.catch(() => undefined)
     const stored = this.stored
-    if (!stored) return this.status()
+    if (!stored) return null
     const generation = this.generation
+    let unrevoked: string | null = null
     if (this.options.cloud()) {
+      let refreshToken: string | null = null
       try {
-        const refreshToken =
+        refreshToken =
           this.pendingPersist && this.pendingPersist.generation === generation
             ? this.pendingPersist.refreshToken
             : await openToken(stored, this.options.cipher)
         await this.options.api.revoke(this.client, refreshToken)
       } catch (error) {
-        this.options.log.warn(
-          `Signed out here, but could not sign out at the account service: ${(error as Error).message}`,
-        )
+        const unavailable =
+          error instanceof AccountNetworkError ||
+          (error instanceof AccountServiceError && error.status >= 500)
+        if (unavailable) unrevoked = refreshToken
+        this.warnNotRevoked(error, unavailable ? '; asking once more' : '')
       }
     }
     if (this.stored === stored && this.generation === generation) await this.forget(null)
-    return this.status()
+    return unrevoked
+  }
+
+  private async revokeAgain(refreshToken: string): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, REVOKE_RETRY_DELAY_MS)
+      timer.unref?.()
+    })
+    if (this.stopped || !this.options.cloud()) return
+    try {
+      await this.options.api.revoke(this.client, refreshToken)
+      this.options.log.info('Signed out at the account service when asked once more')
+    } catch (error) {
+      this.warnNotRevoked(error)
+    }
+  }
+
+  private warnNotRevoked(error: unknown, next = ''): void {
+    this.options.log.warn(
+      `Signed out here, but could not sign out at the account service: ${(error as Error).message}${next}`,
+    )
   }
 
   /**

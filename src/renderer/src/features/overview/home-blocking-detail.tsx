@@ -320,7 +320,7 @@ export function HomeBlockingEntryBody({
     const extraContent =
       toolLike.kind === 'tool'
         ? toolLike.content.filter((c) => !(command && isCommandEcho(c, command)))
-        : []
+        : (toolLike.content ?? [])
 
     const respond = async (option: PermissionOption | null, hint: 'allowed' | 'denied') => {
       if (!option || busy) return

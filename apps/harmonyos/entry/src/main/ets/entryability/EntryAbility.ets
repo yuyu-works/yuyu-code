@@ -35,6 +35,8 @@ import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } 
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
+import { initializeInstanceStore, instanceStore } from '../state/InstanceStore';
+import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
@@ -109,7 +111,11 @@ export default class EntryAbility extends UIAbility {
       // Ignore on environments where ArkWeb whole-page drawing is already active or unsupported.
     }
     registerHarmonyCrypto();
+    initializeAppearancePrefs(this.context);
+    this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
+    initializeOwnRelayDiscovery(this.context);
+    initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {
@@ -117,11 +123,8 @@ export default class EntryAbility extends UIAbility {
     });
     initializeDrafts(this.context);
     initializeOfflineShares(this.context);
-    initializeAppearancePrefs(this.context);
-    this.applyAppPreferredLanguage();
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    initializeOwnRelayDiscovery(this.context);
     securityLock.initialize(this.context);
     notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
@@ -158,6 +161,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
     securityLock.onForeground();
     void notificationController.refreshPermission();
+    instanceStore.refreshPolicy();
     void refreshAccount();
     relayRegions.setForeground(true);
   }

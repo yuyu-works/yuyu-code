@@ -345,6 +345,9 @@ public actor RemoteChannel: HostChannel {
   private var stopped = false
   /// A closing reason that does not reconnect ended the channel.
   private var ended = false
+  /// Whether `retry()` starts an ended channel again: the host still knows this device, and only an
+  /// update or another account was in the way.
+  private var restartable = false
   private var failures = 0
   private var session: Session?
   /// Counts connections, so an upload stops once its connection ends.
@@ -375,6 +378,8 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// The round under way was given up for the next one, which starts at once.
+  private var interrupted = false
   /// True when `reconnect()` cancelled an in-flight dial attempt so the loop redials immediately
   /// without sleeping or accepting a stale resumed session.
   private var forceRedial = false
@@ -687,8 +692,7 @@ public actor RemoteChannel: HostChannel {
     standby?.verify(quiet: timing.waitingQuiet, answer: timing.waitingAnswer)
     guard let session else {
       // 当前无活跃连接时，取消可能卡在旧网络接口上的拨号并立即重拨
-      activeAttempt?.cancel()
-      return retry()
+      return redial()
     }
     if session.version >= keepaliveVersion { pingNow(quick: true) }
     compareSoon(compareSchedule.immediateDelay())
@@ -791,8 +795,7 @@ public actor RemoteChannel: HostChannel {
     continuation.yield(.host(host))
     guard !stopped, !ended else { return }
     if session == nil {
-      activeAttempt?.cancel()
-      retry()
+      redial()
     } else {
       await preferenceChanged()
     }
@@ -855,16 +858,35 @@ public actor RemoteChannel: HostChannel {
     if let regions = relay?.regions {
       await regions.seedDiscoveredHost(host.id, endpoints: endpoints)
     }
-    failures = 0
-    activeAttempt?.cancel()
-    wake()
+    redial()
     return true
   }
 
   /// Tries to connect at once rather than at the end of the wait after a failed round, as once this
-  /// device signed in to the account the relay needs.
+  /// device signed in to the account the relay needs. A channel the host ended starts again, unless
+  /// the host forgot this device: an update or signing in may have settled why.
   public func retry() {
-    guard !stopped, !ended, session == nil else { return }
+    guard !stopped, session == nil else { return }
+    if ended {
+      guard restartable else { return }
+      ended = false
+      setState(.connecting)
+      // `end()` was the last thing the loop before did.
+      runner = Task { await run() }
+    }
+    // A host that only turned this account away is tried now, not at its next turn.
+    refusedTriedAt = nil
+    failures = 0
+    wake()
+  }
+
+  /// Dials again at once, by the network and the route as they are now. The round under way is
+  /// given up, also while it still reads its route and has no dial to cancel; a pairing one goes on.
+  private func redial() {
+    if attempting && pairing == nil {
+      interrupted = true
+      activeAttempt?.cancel()
+    }
     failures = 0
     wake()
   }
@@ -893,9 +915,8 @@ public actor RemoteChannel: HostChannel {
       endSession()
       closeConnection()
       endMoving()
-      activeAttempt?.cancel()
       setState(.reconnecting)
-      wake()
+      redial()
       return
     }
     wake()
@@ -1054,10 +1075,12 @@ public actor RemoteChannel: HostChannel {
         attempting = true
         result = await attempt(resume: resume)
         attempting = false
-        if forceRedial {
+        if interrupted {
+          interrupted = false
+          let fresh = forceRedial
           forceRedial = false
           switch result {
-          case .welcomed(let session, let welcome) where resume != nil && welcome.resumed != nil:
+          case .welcomed(let session, let welcome) where fresh && resume != nil && welcome.resumed != nil:
             session.transport.close()
             continue
           case .welcomed:
@@ -1201,7 +1224,7 @@ public actor RemoteChannel: HostChannel {
         if let reason {
           hostClosed(reason)
           if reason == .otherAccount && host.refusedAccount != nil { continue }
-          if !reason.reconnects { return end() }
+          if !reason.reconnects { return end(after: reason) }
         }
         // A dropped connection is tried again at once. One the host keeps the session through, while
         // the app is away or just back, is shown only if it lasts.
@@ -1216,7 +1239,7 @@ public actor RemoteChannel: HostChannel {
         endSession()
         hostClosed(reason)
         if reason == .otherAccount && host.refusedAccount != nil { continue }
-        if !reason.reconnects { return end() }
+        if !reason.reconnects { return end(after: reason) }
       case .failed(let relay):
         expireKept()
         missed = relay
@@ -1328,6 +1351,8 @@ public actor RemoteChannel: HostChannel {
     let (host, client, deviceKey, connect) = (host, helloClient(), deviceKey, connect)
     let addresses = dialableAddresses
     let relay = await relayRoute()
+    // Given up while the route was read, before there was a dial to cancel.
+    if interrupted { return .failed(relay: nil) }
     let regions = self.relay?.regions != nil
     let hasP2p = self.peers != nil
     guard !addresses.isEmpty || relay != nil else { return .failed(relay: nil) }
@@ -3408,8 +3433,9 @@ public actor RemoteChannel: HostChannel {
     unackedBytes = 0
   }
 
-  private func end() {
+  private func end(after reason: ClosingReason? = nil) {
     ended = true
+    restartable = reason?.forgetsDevice == false
     endQuiet(showing: false)
     setState(.unreachable)
   }

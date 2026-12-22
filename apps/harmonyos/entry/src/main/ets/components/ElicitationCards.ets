@@ -19,6 +19,7 @@ import type {
   PermissionRequest,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
@@ -178,7 +179,7 @@ export struct ElicitationCard {
   private openExternalUrl(url: string): void {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      void ctx.openLink(url, { appLinkingOnly: false }).catch(() => {});
+      openGuardedExternalLink(ctx, url, this.lang, { appLinkingOnly: false });
     } catch { /* ignore */ }
   }
 

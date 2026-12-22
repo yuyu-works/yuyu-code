@@ -11650,6 +11650,13 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       toolKind: 'execute',
       status: 'pending',
       locations: [],
+      content: [
+        {
+          type: 'markdown',
+          markdown: '- Network access',
+          permissionLines: [{ key: 'codex.approval.network' }],
+        },
+      ],
       permission: {
         requestId: 'perm-remote-1',
         options: [
@@ -11762,7 +11769,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.post).toHaveBeenCalledTimes(1)
     expect(h.post).toHaveBeenCalledWith(
       h.mainId,
-      expect.objectContaining({ kind: 'bot_work_request' }),
+      expect.objectContaining({ kind: 'bot_work_request', content: h.entry.content }),
     )
     await expect(
       h.manager.answerWorkRequestFromBot({

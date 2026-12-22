@@ -11,6 +11,7 @@ import {
 } from '@yuyu/kit';
 import type { CodexDeviceSignInPhase, CodexDeviceSignInSnapshot, HostSignal } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -171,12 +172,11 @@ export struct CodexDeviceSignInSheet {
 
   private openVerificationPage(): void {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (ctx === undefined) {
-      showAppToast(this.copy().openFailed);
-      return;
-    }
-    void ctx.openLink(CODEX_DEVICE_PAGE, { appLinkingOnly: false }).catch((): void => {
-      showAppToast(this.copy().openFailed);
+    openGuardedExternalLink(ctx, CODEX_DEVICE_PAGE, this.language, {
+      appLinkingOnly: false,
+      onOpenFailed: (): void => {
+        showAppToast(this.copy().openFailed);
+      },
     });
   }
 

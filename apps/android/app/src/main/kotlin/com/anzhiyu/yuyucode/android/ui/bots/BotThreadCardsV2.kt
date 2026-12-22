@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.kit.client.answerBotSshAccess
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyEntry
@@ -1633,6 +1634,7 @@ fun BotWorkRequestCard(
                     )
                 }
             }
+            AskedAccessRows(syntheticBotWorkToolEntry(entry))
 
             if (!error.isNullOrBlank()) {
                 Text(text = error!!, style = YuyuType.tag, color = colors.dangerStrong)

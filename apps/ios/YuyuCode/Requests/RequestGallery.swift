@@ -3,7 +3,8 @@
   import SwiftUI
 
   /// The requests the fake agent can't ask for, each card over its dock, drawn from decoded host
-  /// entries to compare with the hi-fi. Debug builds only: launch with `-KettuGallery requests`.
+  /// entries to compare with the hi-fi. Debug builds only: launch with `-KettuGallery requests`,
+  /// and with `-KettuGalleryPage access-long` or another page's name to start there.
   struct RequestGallery: View {
     private let host = HostModel(
       info: HostInfo(id: "gallery", name: "MacBook Pro", kind: .laptop), channel: GalleryChannel())
@@ -21,6 +22,10 @@
         ("docks-device", Self.entry(Self.device)),
         ("question-type", Self.entry(Self.question)),
         ("docks-form", Self.entry(Self.form)),
+        ("access", Self.entry(Self.access(Array(Self.folders.prefix(1))))),
+        ("access-long", Self.entry(Self.access(Self.folders))),
+        ("access-command", Self.entry(Self.access(Array(Self.folders.prefix(1)), command: "npm run clean"))),
+        ("access-unlisted", Self.entry(Self.access(nil))),
         ("states", .unsupported(id: "states", kind: "states")),
         ("viewers", .unsupported(id: "viewers", kind: "viewers")),
         ("cache-expired", .unsupported(id: "cache-expired", kind: "cache-expired")),
@@ -81,7 +86,8 @@
         if let request = OpenRequest(entry), !request.answeredInline {
           RequestDock(
             request: request, answerer: RequestAnswerer(host: host, sessionId: "gallery"),
-            agentName: "Claude Code", computer: "MacBook Pro", folder: "/Users/me/habit-tracker", drafts: drafts,
+            agentName: name.hasPrefix("access") ? "Codex" : "Claude Code", computer: "MacBook Pro",
+            folder: "/Users/me/habit-tracker", drafts: drafts,
             replyInstead: {},
             own: { request in
               guard case .mcpAsk(let tool) = request,
@@ -106,6 +112,10 @@
           shownAgents: [Self.sideAgent])
       }
       .background(Palette.app.ignoresSafeArea())
+      .onAppear {
+        let name = UserDefaults.standard.string(forKey: "KettuGalleryPage")
+        page = pages.firstIndex { $0.0 == name } ?? page
+      }
       .onChange(of: page) {
         if case .questions(let tool) = OpenRequest(pages[page % pages.count].1) {
           let draft = host.session("gallery").requestDrafts.questions(tool)
@@ -152,6 +162,8 @@
         }
       case .tool(let tool) where tool.permission?.questions != nil:
         QuestionCard(tool: tool, model: host.session("gallery"))
+      case .tool(let tool) where tool.permission?.plan == nil:
+        PermissionCard(tool: tool, model: host.session("gallery")).environment(\.answersInDock, true)
       case .tool:
         Text(verbatim: "The plan's paper is the thread's card, drawn in a live session.")
           .font(.footnote).foregroundStyle(Palette.ink3)
@@ -188,6 +200,38 @@
          "fields":[{"key":"team","title":"Team","type":"choice","required":true,"default":"habits",
           "choices":[{"value":"habits","label":"Habits"},{"value":"web","label":"Web"}]}]}}}
       """
+
+    private static let folders = (1...11).map {
+      "/Users/me/habit-tracker/build/intermediates/merged_native_libs/library-\($0)/release/out/lib/arm64-v8a"
+    }
+
+    /// Codex's request for the network and these folders, or for a command that needs them, as a
+    /// computer in English sends it. Without folders it doesn't say what it asks for.
+    private static func access(_ folders: [String]?, command: String? = nil) -> String {
+      let words = ["- Network access"] + (folders ?? []).map { "- Write \($0)" }
+      let lines =
+        [#"{"key":"codex.approval.network"}"#]
+        + (folders ?? []).map { #"{"key":"codex.approval.write","params":{"path":"\#($0)"}}"# }
+      let list = """
+        {"type":"markdown","markdown":"\(words.joined(separator: "\\n"))",
+         "permissionLines":[\(lines.joined(separator: ","))]}
+        """
+      let request = """
+        "title":"More permissions","toolKind":"other","permission":{"requestId":"r5","options":[
+         {"id":"allow_permissions_turn","name":"Allow for this turn","kind":"allow_once"},
+         {"id":"allow_permissions_session","name":"Allow for this session","kind":"allow_always"},
+         {"id":"reject_permissions","name":"Deny, and keep going","kind":"reject_once"}]}
+        """
+      let run = """
+        "title":"\(command ?? "")","toolKind":"execute","permission":{"requestId":"r5","options":[
+         {"id":"allow_once","name":"Allow once","kind":"allow_once"},
+         {"id":"cancel","name":"Deny, and say what to do instead","kind":"reject_once"}]}
+        """
+      return """
+        {"kind":"tool","id":"x1","status":"pending","locations":[],"content":[\(folders == nil ? "" : list)],
+         "description":"The build folder is outside the sandbox.",\(command == nil ? request : run)}
+        """
+    }
 
     private static let chipDraft =
       "/review the change in @report.ts against https://github.com/acme/habit-tracker/pull/214 and what https://www.rfc-editor.org/rfc/rfc4180#section-2 says"

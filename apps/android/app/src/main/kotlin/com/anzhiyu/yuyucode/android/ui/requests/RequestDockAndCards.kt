@@ -697,6 +697,8 @@ private fun PermissionRequestBody(
             )
         }
 
+        AskedAccessRows(tool)
+
         // Tool reason or context description (selectable and expandable when long).
         val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
         if (!reasonText.isNullOrBlank()) {

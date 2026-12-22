@@ -1,0 +1,458 @@
+import SwiftUI
+import YuyuKit
+
+/// Everything of Remote Desktop's controls that does not stay on screen: how the connection does,
+/// the session's own actions, how a finger works the picture, shortcuts and quality.
+struct RemoteDesktopPanel: View {
+  let host: HostModel
+  let layout: RemoteDesktopLayout
+  let stream: RemoteDesktopStream
+  @Binding var touchMode: RemoteDesktopTouchMode
+  @Binding var showsMouseKeys: Bool
+  /// Puts a zoomed picture back; nil while it is not zoomed.
+  let onFit: (() -> Void)?
+  let onRotate: () -> Void
+  let onVoice: () -> Void
+  let onDisconnect: () -> Void
+  let onClose: () -> Void
+
+  @State private var showsDiagnostics = false
+  @State private var atTop = true
+  @State private var tilesAtStart = true
+  /// Whether a pull closes the panel, which one that began by scrolling its content does not.
+  @State private var pullCloses: Bool?
+
+  private var sideways: Bool { layout.form == .sideways }
+
+  var body: some View {
+    AsTallAsItsContent(limit: layout.panel.height, fills: sideways) {
+      ScrollView { content }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: Bool.self) {
+          $0.contentOffset.y <= 1
+        } action: { _, next in
+          atTop = next
+        }
+    }
+    .frame(width: layout.panel.width)
+    .background(shape.fill(Color(white: 0.11)))
+    .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 0.75))
+    .clipShape(shape)
+    .simultaneousGesture(pull)
+    .accessibilityElement(children: .contain)
+    .accessibilityAction(.escape, onClose)
+  }
+
+  private var shape: UnevenRoundedRectangle {
+    let radius: CGFloat = 22
+    return switch layout.form {
+    case .upright: UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
+    case .sideways: UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius, style: .continuous)
+    case .roomy:
+      UnevenRoundedRectangle(
+        cornerRadii: .init(topLeading: radius, bottomLeading: radius, bottomTrailing: radius, topTrailing: radius),
+        style: .continuous)
+    }
+  }
+
+  /// Pulling the panel back to where it came from closes it.
+  private var pull: some Gesture {
+    DragGesture(minimumDistance: 14, coordinateSpace: .global)
+      .onChanged { drag in
+        guard pullCloses == nil else { return }
+        let across = abs(drag.translation.width) > abs(drag.translation.height)
+        pullCloses = sideways ? across && tilesAtStart : !across && atTop
+      }
+      .onEnded { drag in
+        let far = sideways ? drag.translation.width : drag.translation.height
+        if pullCloses == true, far > 64 { onClose() }
+        pullCloses = nil
+      }
+  }
+
+  private var content: some View {
+    VStack(spacing: 12) {
+      status
+      tiles
+      RemoteDesktopChoices(
+        selection: $touchMode,
+        choices: [
+          .init(value: .direct, name: Text("Touch (remote desktop)", tableName: "Yuyu"), icon: .hand),
+          .init(value: .trackpad, name: Text("Pointer (remote desktop)", tableName: "Yuyu"), icon: .cursor),
+        ])
+      mouseKeysRow
+      shortcuts
+      quality
+    }
+    .padding(.horizontal, 16)
+    .padding(.top, sideways ? max(12, layout.safe.top) : 14)
+    .padding(.bottom, sideways ? max(16, layout.safe.bottom) : 16)
+  }
+
+  // MARK: - Status
+
+  private var status: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        Button {
+          withAnimation(.snappy(duration: 0.22)) { showsDiagnostics.toggle() }
+        } label: {
+          HStack(spacing: 9) {
+            Circle()
+              .fill(statusColor)
+              .frame(width: 8, height: 8)
+            statusText
+              .font(.desktop(13.5, .medium))
+              .foregroundStyle(.white.opacity(0.95))
+              .lineLimit(2)
+              .minimumScaleFactor(0.85)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            Image(icon: .chevronDown)
+              .font(.system(size: 16, weight: .medium))
+              .foregroundStyle(.white.opacity(0.6))
+              .rotationEffect(.degrees(showsDiagnostics ? 180 : 0))
+          }
+          .padding(.horizontal, 14)
+          .frame(minHeight: 52)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+        .accessibilityHint("Stream diagnostics")
+
+        if needsTakeOver { takeOver }
+      }
+      if showsDiagnostics {
+        RemoteDesktopDiagnostics(host: host, stream: stream)
+          .padding(.horizontal, 14)
+          .padding(.bottom, 12)
+      }
+    }
+    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  }
+
+  /// Watching without having asked to: another device has control, or had it.
+  private var needsTakeOver: Bool {
+    stream.mode == .view && !stream.touchLocked && stream.viewerId != nil && !stream.phase.isEnded
+  }
+
+  private var takeOver: some View {
+    Button {
+      stream.takeOver()
+    } label: {
+      Group {
+        if stream.isTakingOver {
+          ProgressView().tint(.white)
+        } else if stream.controlledByAnotherDevice {
+          Text("Take Over")
+        } else {
+          Text("Control (remote desktop)", tableName: "Yuyu")
+        }
+      }
+      .font(.desktop(14, .semibold))
+      .foregroundStyle(.white)
+      .padding(.horizontal, 16)
+      .frame(minWidth: 64, minHeight: 48)
+      .background(Palette.switchOn, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+    .buttonStyle(RemoteDesktopPressStyle())
+    .disabled(stream.isTakingOver)
+    .padding(.trailing, 2)
+  }
+
+  private var statusText: Text {
+    if needsTakeOver {
+      guard let name = stream.controllerName else { return Text("View only", tableName: "Yuyu") }
+      return Text("Controlled by \(name)", tableName: "Yuyu")
+    }
+    return Text(verbatim: RemoteDesktopDiagnostics.summary(host: host, stream: stream))
+  }
+
+  private var statusColor: Color {
+    if needsTakeOver { return Palette.paneYou }
+    guard stream.connectionState.isConnected else { return Palette.limitWarn }
+    return switch stream.phase {
+    case .live: Palette.online
+    case .connecting, .connectingP2p, .reconnectingP2p, .paused, .restricted: Palette.limitWarn
+    case .closed, .failed: Palette.dangerStrong
+    }
+  }
+
+  // MARK: - Tiles
+
+  private struct Tile: Identifiable {
+    enum Kind { case disconnect, rotate, viewOnly, voice, display, fit }
+
+    let id: Kind
+    let icon: ImageResource
+    let name: Text
+    var isOn = false
+    var works = true
+    var action: () -> Void = {}
+  }
+
+  private var tileList: [Tile] {
+    var tiles = [
+      Tile(id: .disconnect, icon: .power, name: Text("Disconnect"), action: onDisconnect)
+    ]
+    if !OrientationLock.supportsFreeRotation() {
+      tiles.append(Tile(id: .rotate, icon: .screenRotate, name: Text("Rotate screen"), action: onRotate))
+    }
+    tiles.append(
+      Tile(
+        id: .viewOnly, icon: .eye, name: Text("View only", tableName: "Yuyu"),
+        isOn: stream.touchLocked || stream.mode == .view, works: !needsTakeOver
+      ) { stream.setTouchLocked(!stream.touchLocked) })
+    tiles.append(
+      Tile(
+        id: .voice, icon: .mic, name: Text("Voice input", tableName: "Yuyu"), works: stream.canControl, action: onVoice)
+    )
+    if stream.displays.count > 1 {
+      tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
+    }
+    if let onFit {
+      tiles.append(Tile(id: .fit, icon: .fit, name: Text("Fit screen", tableName: "Yuyu"), action: onFit))
+    }
+    return tiles
+  }
+
+  private var tiles: some View {
+    let list = tileList
+    let width = Self.tileWidth(count: list.count, room: layout.panel.width)
+    return ScrollView(.horizontal) {
+      HStack(spacing: Self.tileGap) {
+        ForEach(list) { tile in
+          if tile.id == .display {
+            displayMenu(tile, width: width)
+          } else {
+            Button(action: tile.action) { tileFace(tile, width: width) }
+              .buttonStyle(RemoteDesktopPressStyle())
+              .disabled(!tile.works)
+              .accessibilityAddTraits(tile.isOn ? .isSelected : [])
+          }
+        }
+      }
+      .padding(.horizontal, 16)
+    }
+    .scrollIndicators(.hidden)
+    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    .onScrollGeometryChange(for: Bool.self) {
+      $0.contentOffset.x <= 1
+    } action: { _, next in
+      tilesAtStart = next
+    }
+    .padding(.horizontal, -16)
+  }
+
+  private func tileFace(_ tile: Tile, width: CGFloat) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+    let warns = tile.id == .disconnect
+    return VStack(spacing: 6) {
+      Image(icon: tile.icon)
+        .font(.system(size: 26))
+        .frame(height: 28)
+      tile.name
+        .font(.desktop(12, .medium))
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .minimumScaleFactor(0.8)
+    }
+    .foregroundStyle(warns ? Color(red: 1, green: 0.68, blue: 0.66) : .white)
+    .padding(.horizontal, 4)
+    .frame(width: width, height: 80)
+    .background(
+      warns ? Palette.dangerStrong.opacity(0.24) : tile.isOn ? Palette.switchOn : .white.opacity(0.09), in: shape
+    )
+    .contentShape(shape)
+    .opacity(tile.works ? 1 : 0.38)
+  }
+
+  private func displayMenu(_ tile: Tile, width: CGFloat) -> some View {
+    Menu {
+      ForEach(stream.displays) { display in
+        Button {
+          stream.selectDisplay(display.index)
+        } label: {
+          let name = display.name.isEmpty ? String(localized: "Display \(display.index + 1)") : display.name
+          let size = display.width > 0 && display.height > 0 ? " (\(display.width)×\(display.height))" : ""
+          if display.index == stream.activeDisplayIndex {
+            Label("\(name)\(size)", image: .check)
+          } else {
+            Text(verbatim: "\(name)\(size)")
+          }
+        }
+      }
+    } label: {
+      tileFace(tile, width: width)
+    }
+    .menuOrder(.fixed)
+  }
+
+  private static let tileGap: CGFloat = 10
+
+  /// Tiles are about 80 wide, more with larger text. They share the row evenly when all fit, else the
+  /// last one in sight is cut in half, which shows that there are more.
+  private static func tileWidth(count: Int, room: CGFloat) -> CGFloat {
+    let narrow = Font.desktopSpace(73)
+    let wide = Font.desktopSpace(92)
+    let even = (room - 32 - tileGap * CGFloat(count - 1)) / CGFloat(count)
+    if even >= narrow { return min(even, wide) }
+    for whole in stride(from: count - 1, through: 2, by: -1) {
+      let width = (room - 16 - tileGap * CGFloat(whole)) / (CGFloat(whole) + 0.5)
+      if width >= narrow { return min(width, wide) }
+    }
+    return narrow
+  }
+
+  // MARK: - Mouse Buttons, Shortcuts and Quality
+
+  private var mouseKeysRow: some View {
+    Button {
+      showsMouseKeys.toggle()
+    } label: {
+      HStack {
+        Text("Show mouse buttons", tableName: "Yuyu")
+          .font(.desktop(15))
+          .foregroundStyle(.white)
+          .multilineTextAlignment(.leading)
+        Spacer(minLength: 8)
+        Toggle(isOn: .constant(showsMouseKeys)) { EmptyView() }
+          .labelsHidden()
+          .tint(Palette.switchOn)
+          .allowsHitTesting(false)
+      }
+      .padding(.horizontal, 14)
+      .frame(minHeight: 52)
+      .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RemoteDesktopPressStyle())
+    .accessibilityRepresentation {
+      Toggle(isOn: $showsMouseKeys) { Text("Show mouse buttons", tableName: "Yuyu") }
+    }
+  }
+
+  private var shortcuts: some View {
+    HStack(spacing: 8) {
+      shortcut(.copy, Text("Copy"))
+      shortcut(.paste, Text("Paste"))
+      shortcut(.undo, Text("Undo"))
+      shortcut(.switchApp, Text("Switch App", tableName: "Yuyu"))
+    }
+    .disabled(!stream.canControl)
+    .opacity(stream.canControl ? 1 : 0.38)
+  }
+
+  private func shortcut(_ macro: RemoteDesktopMacro, _ name: Text) -> some View {
+    Button {
+      stream.sendMacro(macro)
+    } label: {
+      name
+        .font(.desktop(13.5, .medium))
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .minimumScaleFactor(0.75)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(RemoteDesktopPressStyle())
+  }
+
+  private var quality: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Text("Picture quality", tableName: "Yuyu")
+        .font(.desktop(12.5))
+        .foregroundStyle(.white.opacity(0.6))
+        .padding(.leading, 2)
+        .accessibilityHidden(true)
+      RemoteDesktopChoices(
+        selection: Binding(get: { stream.quality }, set: { stream.setQuality($0) }),
+        choices: [
+          .init(value: .smooth, name: Text("Smooth")),
+          .init(value: .auto, name: Text("Auto")),
+          .init(value: .crisp, name: Text("Crisp (remote desktop)", tableName: "Yuyu")),
+          .init(value: .native, name: Text("Native")),
+        ])
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text("Picture quality", tableName: "Yuyu"))
+  }
+}
+
+/// One of a few, side by side.
+struct RemoteDesktopChoices<Value: Hashable>: View {
+  struct Choice: Identifiable {
+    let value: Value
+    let name: Text
+    var icon: ImageResource?
+
+    var id: Value { value }
+  }
+
+  @Binding var selection: Value
+  let choices: [Choice]
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Namespace private var marks
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(choices) { choice in
+        let isOn = choice.value == selection
+        Button {
+          guard !isOn else { return }
+          withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { selection = choice.value }
+        } label: {
+          HStack(spacing: 6) {
+            if let icon = choice.icon {
+              Image(icon: icon).font(.system(size: 18, weight: .medium))
+            }
+            choice.name
+              .font(.desktop(14, isOn ? .semibold : .regular))
+              .lineLimit(2)
+              .minimumScaleFactor(0.75)
+              .multilineTextAlignment(.center)
+          }
+          .foregroundStyle(.white.opacity(isOn ? 1 : 0.7))
+          .padding(.horizontal, 4)
+          .frame(maxWidth: .infinity)
+          .frame(height: 48)
+          .background {
+            if isOn {
+              RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(.white.opacity(0.2))
+                .padding(3)
+                .matchedGeometryEffect(id: "mark", in: marks)
+            }
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+      }
+    }
+    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .sensoryFeedback(.selection, trigger: selection)
+  }
+}
+
+/// Gives a scroll view the height of what it scrolls, up to `limit`, or all of it when it `fills`.
+private struct AsTallAsItsContent: Layout {
+  let limit: CGFloat
+  let fills: Bool
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let content = subviews.first else { return .zero }
+    let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+    return CGSize(width: proposal.width ?? ideal.width, height: fills ? limit : min(limit, ideal.height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
