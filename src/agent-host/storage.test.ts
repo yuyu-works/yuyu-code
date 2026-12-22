@@ -946,6 +946,15 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps the parent a session left for the top level, and drops a malformed one (#735)', () => {
+    const moved: SessionRecord = { ...session, parentId: null, formerParentId: 'p1' }
+    expect(parseSessionsFile({ sessions: [moved] })).toEqual({ version: 1, sessions: [moved] })
+    expect(parseSessionsFile({ sessions: [{ ...moved, formerParentId: 7 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, parentId: null }],
+    })
+  })
+
   it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
     expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
       version: 1,

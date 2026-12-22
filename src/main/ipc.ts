@@ -201,6 +201,8 @@ import type {
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { PluginProfiles } from './plugin-profiles'
+import { isUrlProxyRestricted } from './plugin-job-network'
+import { managedProxy } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -1550,6 +1552,17 @@ export function registerIpcHandlers({
   handle('plugin-profiles:save', 3, (caller, id, version, change) => {
     if (typeof id !== 'string' || typeof version !== 'string') throw new Error('Invalid plugin')
     return pluginProfiles.save(id, version, change, profileOwner(caller))
+  })
+  handle('plugin-profiles:check-address', 1, async (caller, address) => {
+    profileOwner(caller)
+    if (typeof address !== 'string' || address.length > 2048) return { restricted: true }
+    const { proxyEnv, systemProxy } = await managedProxy(address, settings.get().proxy)
+    return {
+      restricted: await isUrlProxyRestricted(address, {
+        env: () => proxyEnv,
+        resolveSystemProxy: async () => systemProxy,
+      }),
+    }
   })
   registerNativePluginIpc(handle, nativePlugins)
 

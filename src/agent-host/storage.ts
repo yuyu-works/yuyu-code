@@ -690,6 +690,8 @@ export interface SessionRecord {
   settledAt?: number // when the user settled it; folded under its project while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
+  /** Shown at the top level: the parent it left, which permission checks still count. */
+  formerParentId?: string
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
   /** Bound dispatch identity for owner-delegated Full access, re-verified on each use. */
   ownerDelegatedFullAccess?: {
@@ -2184,6 +2186,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
+      ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...ownerDelegatedFullAccessOf(item),
       ...traeEditGrantOf(item),

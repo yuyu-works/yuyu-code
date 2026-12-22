@@ -10,18 +10,28 @@ import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
+  isForeignShareUri,
+  normalizeIncomingShareRecords,
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
 } from '@yuyu/kit';
-import type { AccountViewState, AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
+import type {
+  AccountViewState,
+  AdaptiveWidthTier,
+  ExternalDeepLink,
+  RawIncomingShareRecord,
+  ShareArrival,
+} from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
 import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
+import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
@@ -36,6 +46,7 @@ import { setSystemFontScale } from '../theme/Typography';
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
 export const PENDING_DEEP_LINK_KEY = 'kettu_pending_deep_link';
 export const PENDING_NOTIFICATION_ACTION_KEY = 'kettu_pending_notification_action';
+export const PENDING_SYSTEM_SHARE_KEY = 'kettu_pending_system_share';
 export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
 export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
 export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
@@ -71,10 +82,13 @@ export interface PendingDeepLinkEnvelope {
   link: ExternalDeepLink;
 }
 
+const SYSTEM_SHARE_ACTION: string = 'ohos.want.action.sendData';
+
 export default class EntryAbility extends UIAbility {
   private network: connection.NetConnection | undefined;
   private mainWindow: window.Window | undefined;
   private deepLinkSeq: number = 0;
+  private shareSeq: number = 0;
   private demoSeq: number = 0;
   private foldListenerRegistered: boolean = false;
   private isForeground: boolean = false;
@@ -101,6 +115,7 @@ export default class EntryAbility extends UIAbility {
       accountAvatarStore.onAccountState(state);
     });
     initializeDrafts(this.context);
+    initializeOfflineShares(this.context);
     initializeAppearancePrefs(this.context);
     this.applyAppPreferredLanguage();
     appUpdateStore.initialize();
@@ -422,9 +437,14 @@ export default class EntryAbility extends UIAbility {
 
   /**
    * Routes incoming pairing data, custom-scheme deep links
-   * (`com.anzhiyu.yuyucode.harmonyos://...`), and interactive notification action buttons / inline replies.
+   * (`com.anzhiyu.yuyucode.harmonyos://...`), system share Wants (`ohos.want.action.sendData`),
+   * and interactive notification action buttons / inline replies.
    */
   private captureIncomingWant(want: Want): void {
+    if (want.action === SYSTEM_SHARE_ACTION) {
+      void this.captureSystemShare(want);
+      return;
+    }
     const extraParams = this.extractWantStringParams(want);
     const parsed = notificationController.buttons.receive(want.uri, extraParams);
     if (parsed === null) {
@@ -448,5 +468,107 @@ export default class EntryAbility extends UIAbility {
     } else {
       AppStorage.setOrCreate<string>(PENDING_DEEP_LINK_KEY, serialized);
     }
+  }
+
+  /** Of a record that names anything else only its text is taken. */
+  private isOtherAppsFile(uri: string): boolean {
+    return isForeignShareUri(uri, this.context.abilityInfo.bundleName);
+  }
+
+  private async captureSystemShare(want: Want): Promise<void> {
+    this.shareSeq += 1;
+    const seq = this.shareSeq;
+    const loadingEnvelope: ShareArrival = {
+      seq,
+      loading: true,
+      payload: null,
+    };
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loadingEnvelope));
+
+    const rawRecords: RawIncomingShareRecord[] = [];
+    let readError: string | undefined;
+
+    try {
+      if (canIUse('SystemCapability.Collaboration.SystemShare')) {
+        const sharedData = await systemShare.getSharedData(want);
+        const records = sharedData.getRecords();
+        for (let i = 0; i < records.length; i++) {
+          const rec = records[i];
+          const recordSource = (rec.uri ?? '').trim();
+          const preferredName = (rec.title ?? '').trim() || `shared-${i + 1}`;
+          if (this.isOtherAppsFile(recordSource)) {
+            const staged = await stageSharedFileUri(recordSource, preferredName);
+            if (staged !== null) {
+              rawRecords.push({
+                utd: rec.utd,
+                content: rec.content,
+                uri: staged.oversized ? recordSource : staged.stagedUri,
+                title: rec.title,
+                label: rec.label,
+                description: rec.description,
+                sizeBytes: staged.sizeBytes,
+              });
+            } else {
+              rawRecords.push({
+                utd: rec.utd,
+                content: rec.content,
+                uri: recordSource,
+                title: rec.title,
+                label: rec.label,
+                description: rec.description,
+              });
+            }
+          } else {
+            rawRecords.push({
+              utd: rec.utd,
+              content: rec.content,
+              title: rec.title,
+              label: rec.label,
+              description: rec.description,
+            });
+          }
+        }
+      }
+    } catch (error) {
+      readError = error instanceof Error ? error.message : String(error);
+    }
+
+    // Fallback: extract direct Want URI or text parameters if ShareKit returned no records.
+    if (rawRecords.length === 0) {
+      const directUri = (want.uri ?? '').trim();
+      const params = want.parameters;
+      const directText = params !== undefined && typeof params['ohos.intent.param.TEXT'] === 'string'
+        ? (params['ohos.intent.param.TEXT'] as string)
+        : (params !== undefined && typeof params['text'] === 'string' ? (params['text'] as string) : '');
+      const directType = (want.type ?? '').trim();
+      if (this.isOtherAppsFile(directUri)) {
+        const staged = await stageSharedFileUri(directUri, 'shared-file');
+        rawRecords.push({
+          utd: directType.length > 0 ? directType : undefined,
+          uri: staged !== null && !staged.oversized ? staged.stagedUri : directUri,
+          content: directText.length > 0 ? directText : undefined,
+          sizeBytes: staged?.sizeBytes,
+        });
+      } else if (directText.length > 0) {
+        rawRecords.push({
+          utd: directType.length > 0 ? directType : 'general.plain-text',
+          content: directText,
+        });
+      }
+    }
+
+    if (this.shareSeq !== seq) {
+      // Another share came in meanwhile, so nobody will see this one.
+      cleanupStagedShareFiles(rawRecords.map((rec: RawIncomingShareRecord): string => rec.uri ?? ''));
+      return;
+    }
+    const payload = normalizeIncomingShareRecords(`share-${seq}-${Date.now()}`, Date.now(), rawRecords);
+    const doneEnvelope: ShareArrival = {
+      seq,
+      loading: false,
+      payload,
+      error: payload === null ? readError : undefined,
+    };
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
   }
 }

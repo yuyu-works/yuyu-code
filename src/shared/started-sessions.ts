@@ -26,6 +26,17 @@ export const DEFAULT_STARTED_LIMITS: Readonly<StartedSessionLimits> = {
   unarchived: null,
 }
 
+/** The host's settings for the sessions agents start: the limits, and where new ones show. */
+export interface StartedSessionSettings extends StartedSessionLimits {
+  /** New ones show at the top level of the list instead of under the session that started them. */
+  topLevel: boolean
+}
+
+export const DEFAULT_STARTED_SESSIONS: Readonly<StartedSessionSettings> = {
+  ...DEFAULT_STARTED_LIMITS,
+  topLevel: false,
+}
+
 /** Legacy default limits used for one-time migration of existing settings.json files to unlimited. */
 export const LEGACY_DEFAULT_STARTED_LIMITS = {
   working: 3,

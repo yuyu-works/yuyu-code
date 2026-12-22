@@ -96,10 +96,11 @@ extension JSONValue {
     }
   }
 
+  /// A whole number; nil for one outside what `Int` holds, which a peer can send too.
   public var intValue: Int? {
     switch self {
     case .int(let value): value
-    case .double(let value) where value.rounded() == value: Int(value)
+    case .double(let value): Int(exactly: value)
     default: nil
     }
   }

@@ -356,10 +356,13 @@ import {
   ViewDataError,
 } from './plugin-runtime/view-data'
 import {
+  jobConsentAnswerParams,
   pageActionParams,
   pageCloseParams,
   pageDataParams,
   pageMediaParams,
+  pluginJobParams,
+  pluginJobRetryDownloadParams,
 } from './plugin-runtime/page-requests'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import {
@@ -5586,6 +5589,10 @@ export function createValidators(
       const o = fields(params)
       return { sessionId: sessionId(o), settled: flag(o, 'settled') }
     },
+    'sessions.setTopLevel': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), topLevel: flag(o, 'topLevel') }
+    },
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
@@ -6456,6 +6463,12 @@ export function createValidators(
     'plugins.pageAction': pageActionParams,
     'plugins.pageClose': pageCloseParams,
     'plugins.pageMedia': pageMediaParams,
+    'plugins.pendingJobConsents': none,
+    'plugins.answerJobConsent': jobConsentAnswerParams,
+    'plugins.jobGet': pluginJobParams,
+    'plugins.jobCancel': pluginJobParams,
+    'plugins.jobRetryDownload': pluginJobRetryDownloadParams,
+    'plugins.jobCheckStatus': pluginJobParams,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)

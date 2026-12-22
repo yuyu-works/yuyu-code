@@ -314,6 +314,7 @@ import {
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
+import { NewSessionPet } from './pet/new-session-pet'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
@@ -2420,6 +2421,11 @@ function DraftComposer({
               )}
             </div>
           }
+        />
+        <NewSessionPet
+          draft={draftKey}
+          submitting={submitting}
+          blocked={!inBotMode && noAgent && guide !== null}
         />
       </div>
       {workflowMode && taskPath && (

@@ -386,6 +386,19 @@ private let session: JSONObject = [
     #expect(!legacy.canSwitchAgent(after: "n"))
   }
 
+  @Test func onlyAFailureTheThreadStillEndsOnCanBeRetried() throws {
+    let error: JSONObject = [
+      "kind": "notice", "id": "n", "severity": "error", "title": "Failed", "cause": "turn_failed",
+    ]
+    let push: JSONObject = ["kind": "git", "id": "g", "event": "push", "upstream": "origin/a", "count": 1]
+    let reply: JSONObject = ["kind": "agent", "id": "m", "markdown": "Hi", "attachments": [], "streaming": false]
+    var dismissed = error
+    dismissed["dismissed"] = true
+    #expect(try workThread("ready", [error, push]).endsOnRetryableFailure)
+    #expect(try !workThread("ready", [error, reply]).endsOnRetryableFailure)
+    #expect(try !workThread("ready", [reply, dismissed]).endsOnRetryableFailure)
+  }
+
   @Test func retryWithAgentRequiresTheExecutingHostsCapabilityAndCurrentFailure() throws {
     var json = summary
     json["origin"] = "bot_work"
@@ -492,6 +505,8 @@ private let session: JSONObject = [
     try await client.retry(work.id, switchingTo: "codex", provider: .provider(provider))
     #expect(
       remote.last?.params == ["sessionId": "s1", "switchAgent": ["agentId": "codex", "provider": provider.json]])
+    try await client.retry(work.id, switchingTo: "codex", summarize: true, provider: nil)
+    #expect(remote.last?.params == ["sessionId": "s1", "switchAgent": ["agentId": "codex", "summarize": true]])
     try await client.retry(work.id)
     #expect(remote.last?.params == ["sessionId": "s1"])
   }

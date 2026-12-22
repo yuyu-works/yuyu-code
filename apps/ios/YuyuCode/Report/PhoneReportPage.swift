@@ -267,11 +267,17 @@ struct PhoneReportPage: View {
       Text("Attached")
     } footer: {
       FormFootnoteMark {
-        Text(
-          "Logs hold no messages, code or keys, and you see what is in them before anything is sent. Reports go to the Kettu team with your Kettu account, or you can export and share locally."
-        )
-        if !app.account.isSignedIn {
-          Text("Sign in to Kettu under You to send directly, or tap Review to export and share locally.")
+        if !app.instancePolicy.allowsProblemReportUpload {
+          Text(
+            "Logs hold no messages, code or keys. Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.",
+            tableName: "Yuyu")
+        } else {
+          Text(
+            "Logs hold no messages, code or keys, and you see what is in them before anything is sent. Reports go to the Kettu team with your Kettu account, or you can export and share locally."
+          )
+          if !app.account.isSignedIn {
+            Text("Sign in to Kettu under You to send directly, or tap Review to export and share locally.")
+          }
         }
       }
     }
@@ -312,7 +318,7 @@ struct PhoneReportPage: View {
     }
     Section {
       VStack(spacing: 10) {
-        if app.account.isSignedIn {
+        if app.account.isSignedIn && app.instancePolicy.allowsProblemReportUpload {
           Button {
             send(bundle)
           } label: {
@@ -333,7 +339,10 @@ struct PhoneReportPage: View {
           }
           .frame(maxWidth: .infinity)
         }
-        .buttonStyle(app.account.isSignedIn ? .secondary(.large, fill: true) : .primary(.large, fill: true))
+        .buttonStyle(
+          (app.account.isSignedIn && app.instancePolicy.allowsProblemReportUpload)
+            ? .secondary(.large, fill: true) : .primary(.large, fill: true)
+        )
         .disabled(sending)
 
         Button("Back") {
@@ -347,7 +356,13 @@ struct PhoneReportPage: View {
       .padding(.vertical, 2)
       .formBareRow()
     } footer: {
-      if !app.account.isSignedIn {
+      if !app.instancePolicy.allowsProblemReportUpload {
+        FormFootnoteMark {
+          Text(
+            "Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.",
+            tableName: "Yuyu")
+        }
+      } else if !app.account.isSignedIn {
         FormFootnoteMark {
           Text("Sign in under You to send directly to Kettu, or export and share the diagnostic archive yourself.")
         }

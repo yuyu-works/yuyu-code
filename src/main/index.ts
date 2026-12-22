@@ -245,6 +245,8 @@ import { relayReport } from '@shared/remote/status'
 import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { PluginProfiles } from './plugin-profiles'
+import { PluginJobRunner } from './plugin-job-runner'
+import { SensitiveDumpGuard } from './sensitive-dumps'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -1631,10 +1633,12 @@ async function start(): Promise<void> {
       }),
     )
   }
+  const sensitiveDumps = new SensitiveDumpGuard(join(userDataPath, 'sensitive-dump-windows.json'))
   const pluginProfiles = new PluginProfiles({
     dir: join(userDataPath, 'plugin-profiles'),
     host: () => loadAccountDeviceId(userDataPath),
     cipher: identityCipher,
+    sensitiveDumps,
     sync: {
       values: (id) => {
         if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
@@ -1650,8 +1654,14 @@ async function start(): Promise<void> {
       return true
     },
   })
+  const pluginJobRunner = new PluginJobRunner({
+    profiles: pluginProfiles,
+    sensitiveDumps,
+    proxy: () => settings.get().proxy,
+  })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,
+    jobRunner: pluginJobRunner,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
@@ -3182,6 +3192,7 @@ async function start(): Promise<void> {
             host: null,
             logDir: logsFolder(),
             crashDir: params.crashDir,
+            sensitiveDumpWindows: params.sensitiveDumpWindows,
             screenshot: params.screenshot
               ? new Uint8Array(Buffer.from(params.screenshot, 'base64'))
               : null,
@@ -3190,6 +3201,7 @@ async function start(): Promise<void> {
           reportsFolder,
         )
       },
+      sensitiveDumpWindows: () => sensitiveDumps.windows(),
       parent: () =>
         mainDiagnostics({ agentHost, terminalHost, launchToInteractiveMs: launchToInteractive() }),
       settings: () => settings.get(),

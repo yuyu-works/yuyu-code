@@ -184,6 +184,7 @@ import {
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
+import { canShowAtTopLevel } from '@shared/session-top-level'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
@@ -994,6 +995,7 @@ import {
   isBotWorkSearchExcluded,
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
+import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -12647,6 +12649,7 @@ export class SessionManager {
       'archivedAt',
       'settledAt',
       'leftSubSessions',
+      'formerParentId',
       'routine',
       'task',
       'stepAllowedPaths',
@@ -12767,6 +12770,7 @@ export class SessionManager {
       'archivedAt',
       'settledAt',
       'leftSubSessions',
+      'formerParentId',
       'routine',
       'task',
       'stepAllowedPaths',
@@ -13071,7 +13075,9 @@ export class SessionManager {
   isSubOrDerivedSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) return false
-    return record.parentId != null || record.startedBy != null || record.remoteStartedBy != null
+    return (
+      parentOrFormer(record) !== null || record.startedBy != null || record.remoteStartedBy != null
+    )
   }
 
   /**
@@ -16015,7 +16021,8 @@ export class SessionManager {
   }
 
   private hasTraeEditGrant(live: Live): boolean {
-    const { ownerDelegatedTraeEdits: grant, startedBy, remoteStartedBy, parentId } = live.record
+    const { ownerDelegatedTraeEdits: grant, startedBy, remoteStartedBy } = live.record
+    const parentId = parentOrFormer(live.record)
     if (
       !grant ||
       grant.targetId !== live.id ||
@@ -16120,10 +16127,11 @@ export class SessionManager {
         return false
       }
     }
+    const parentId = parentOrFormer(record)
     if (grant.hostId !== null) {
       return (
         record.startedBy === undefined &&
-        record.parentId === null &&
+        parentId === null &&
         record.remoteStartedBy?.hostId === grant.hostId &&
         record.remoteStartedBy.sessionId === grant.starterId &&
         record.permissionPolicy?.level === 'full-access' &&
@@ -16133,7 +16141,7 @@ export class SessionManager {
     return (
       record.remoteStartedBy === undefined &&
       record.startedBy === grant.starterId &&
-      (record.parentId === null || record.parentId === grant.starterId) &&
+      (parentId === null || parentId === grant.starterId) &&
       (!record.permissionPolicy || record.permissionPolicy.level === 'full-access') &&
       (!live?.taskPermission || live.taskPermission.level === 'full-access')
     )
@@ -16163,8 +16171,9 @@ export class SessionManager {
         return this.hasValidBoundFullAccessGrant(record, live)
       }
       if (record.ownerDelegatedFullAccess) return false
-      if (record.parentId !== null) {
-        currentId = record.parentId
+      const parentId = parentOrFormer(record)
+      if (parentId !== null) {
+        currentId = parentId
         continue
       }
       return this.isOwnerDirectSession(currentId)
@@ -16751,10 +16760,11 @@ export class SessionManager {
     const rawSavedMode = record.config?.[modeId]
     const savedMode =
       typeof rawSavedMode === 'string' && isPiMode(rawSavedMode) ? rawSavedMode : null
+    const parentId = parentOrFormer(record)
     const hold = this.resolveStartedHold(
       {
         agentId: record.agentId,
-        ...(record.parentId !== null ? { parentId: record.parentId } : {}),
+        ...(parentId !== null ? { parentId } : {}),
         startedBy: starterId,
         startedMode: { starter: null, wanted: savedMode },
       },
@@ -18320,7 +18330,8 @@ export class SessionManager {
     isUserMessage: boolean,
   ): string[] | null {
     if (!this.deps.botMentionTargets || !isUserMessage) return null
-    const { origin, parentId, startedBy, remoteStartedBy } = live.record
+    const { origin, startedBy, remoteStartedBy } = live.record
+    const parentId = parentOrFormer(live.record)
     // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
     if (origin !== 'user' || parentId || startedBy || remoteStartedBy) return null
     const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
@@ -20282,6 +20293,8 @@ export class SessionManager {
       agentId: AgentId
       projectPath: string | null
       parentId?: string
+      /** Shows the sub-session at the top level from the start; all else is as under `parentId`. */
+      topLevel?: boolean
       options?: Record<string, string | boolean>
       /** 显式指定模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */
       provider?: SessionProviderView | null
@@ -20633,7 +20646,7 @@ export class SessionManager {
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
-      parentId: params.parentId ?? null,
+      ...placedUnder(params.parentId, params.topLevel),
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
       ...(params.bot && botLevel !== undefined
@@ -23336,8 +23349,9 @@ export class SessionManager {
     }
     // Re-clamp auto-inherited child permission modes against the live `session/new` choices so a
     // target session with a narrower menu degrades safely without holding the first message.
-    if (live.inheritedModeKeys && live.record.parentId !== null) {
-      const exact = await this.inheritedParentModeOf(live.record.parentId, agentId, own)
+    const modeParentId = parentOrFormer(live.record)
+    if (live.inheritedModeKeys && modeParentId !== null) {
+      const exact = await this.inheritedParentModeOf(modeParentId, agentId, own)
       if (aborted()) {
         await this.letGo(live).catch(() => {})
         throw routineStartCancelled()
@@ -35880,6 +35894,7 @@ export class SessionManager {
         delete record.archivedAt
         delete record.settledAt
         delete record.leftSubSessions
+        delete record.formerParentId
         delete record.routine
         delete record.task
         delete record.stepAllowedPaths
@@ -36024,6 +36039,7 @@ export class SessionManager {
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.formerParentId
     delete forkRecord.routine
     delete forkRecord.task
     delete forkRecord.stepAllowedPaths
@@ -36194,6 +36210,7 @@ export class SessionManager {
       'archivedAt',
       'settledAt',
       'leftSubSessions',
+      'formerParentId',
       'routine',
       'task',
       'stepAllowedPaths',
@@ -36326,6 +36343,7 @@ export class SessionManager {
         'archivedAt',
         'settledAt',
         'leftSubSessions',
+        'formerParentId',
         'routine',
         'task',
         'stepAllowedPaths',
@@ -47018,6 +47036,48 @@ export class SessionManager {
   }
 
   /**
+   * Shows a sub-session at the top level, or puts it back under the parent it left. Only its place
+   * changes: it keeps running, and what started it still gets its reports and may message or stop it.
+   */
+  setTopLevel(sessionId: string, topLevel: boolean): void {
+    const record = this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    if (live?.prepared) throw notFound(t('session.notFound'))
+    const parentId = topLevel ? record.parentId : record.formerParentId
+    // Already where it is asked to be.
+    if (!parentId || (record.parentId === null) === topLevel) return
+    const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
+    if (this.isTeardownPending(sessionId) || this.isTeardownPending(parentId)) {
+      throw new HostError('conflict', tYuyu('topLevel.closing'))
+    }
+    if (topLevel) {
+      if (!canShowAtTopLevel(record, parent) || this.isArchived(record)) {
+        throw new HostError('restricted', tYuyu('topLevel.cannotMove'))
+      }
+      record.formerParentId = parentId
+      record.parentId = null
+    } else {
+      if (!parent) throw notFound(tYuyu('topLevel.parentGone'))
+      if (this.isArchived(parent)) throw new HostError('restricted', tYuyu('topLevel.parentGone'))
+      if (this.children(sessionId).some((child) => child.origin !== 'subagent')) {
+        throw new HostError('conflict', tYuyu('topLevel.hasSubSessions'))
+      }
+      record.parentId = parentId
+      delete record.formerParentId
+      // Only a top-level session is pinned or settled.
+      delete record.pinnedAt
+      delete record.pinScope
+      delete record.settledAt
+    }
+    this.indexRecordLinks(record)
+    // Phones read the parent of the session they show from its thread.
+    if (live) this.update(live, { parentId: record.parentId })
+    this.saveRecord(sessionId)
+    // What waits for the parent's family, a Bot, may have waited for this one alone.
+    this.touch(parentId)
+  }
+
+  /**
    * Detaches a GitHub PR, issue or stack reference from this session so neither the board nor the
    * sidebar lists it again on future scans or branch polls.
    */
@@ -47243,6 +47303,7 @@ export class SessionManager {
       updatedAt: live?.thread.session.updatedAt ?? record.updatedAt,
       createdAt: record.createdAt,
       parentId: record.parentId,
+      ...(record.formerParentId ? { formerParentId: record.formerParentId } : {}),
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
       projectPath: record.projectPath,
@@ -47579,7 +47640,7 @@ export class SessionManager {
       (record.origin === 'user' &&
         !record.ownerDelegatedFullAccess &&
         !record.ownerDelegatedTraeEdits &&
-        !record.parentId &&
+        !parentOrFormer(record) &&
         !record.startedBy &&
         !record.remoteStartedBy) ||
       this.isOwnerDirectBotMain(sessionId)
@@ -48115,7 +48176,8 @@ export class SessionManager {
         for (const started of this.startedBy(nodeId)) {
           if (seen.has(started.id)) continue
           const record = this.live.get(started.id)?.record ?? this.records.get(started.id)
-          if (!record) continue
+          // One shown at the top level is no longer the parent's to clear away.
+          if (!record || record.formerParentId !== undefined) continue
           seen.add(record.id)
           out.push(record)
         }
@@ -48594,10 +48656,13 @@ export class SessionManager {
       !detached && callerLive?.routineScope !== null && callerLive?.routineScope !== undefined
         ? callerLive.routineScope
         : undefined
+    // A Bot's sub-sessions stay under it, as they cannot be moved out by hand either.
+    const topLevel =
+      caller.origin === 'user' && this.deps.settings().startedSessions?.topLevel === true
     const summary = await this.create({
       agentId,
       projectPath: resolvedTarget,
-      ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
+      ...(!detached && sameProject && sameHost ? { parentId: callerId, topLevel } : {}),
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
       prompt: [{ type: 'text', text: params.prompt }],
@@ -54384,8 +54449,12 @@ export class SessionManager {
   private hasManagedNonAutoResumeAncestor(record: SessionRecord): boolean {
     const seen = new Set<string>([record.id])
     const queue: string[] = []
-    if (record.parentId) queue.push(record.parentId)
-    if (record.startedBy) queue.push(record.startedBy)
+    const enqueue = (item: SessionRecord): void => {
+      const parentId = parentOrFormer(item)
+      if (parentId) queue.push(parentId)
+      if (item.startedBy) queue.push(item.startedBy)
+    }
+    enqueue(record)
     while (queue.length > 0) {
       const id = queue.pop()!
       if (seen.has(id)) continue
@@ -54406,8 +54475,7 @@ export class SessionManager {
       ) {
         return true
       }
-      if (ancestor.parentId) queue.push(ancestor.parentId)
-      if (ancestor.startedBy) queue.push(ancestor.startedBy)
+      enqueue(ancestor)
     }
     return false
   }

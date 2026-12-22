@@ -294,13 +294,12 @@ export interface HostSettingsRemote {
   enabled: boolean;
   relay: boolean;
   direct: boolean;
-  directAddresses: string[];
   directPort: number;
   lan: boolean;
   /** Whether this host allows paired devices to open remote interactive terminals. */
   terminal?: boolean;
-  /** Whether the host prevents idle sleep while remote access is active. */
-  preventSleep?: boolean;
+  /** When the host stays awake while remote access is on: `off`, `ac` (on power) or `always`. */
+  preventSleep?: string;
   /** Computer display name advertised to paired devices. */
   name?: string;
   discoverable?: boolean;
@@ -417,7 +416,6 @@ export interface HostSettingsRemotePatch {
   direct?: boolean;
   lan?: boolean;
   terminal?: boolean;
-  preventSleep?: boolean;
   discoverable?: boolean;
   ownRelayEnabled?: boolean;
   relayMode?: RelayRoutingMode;
@@ -426,7 +424,6 @@ export interface HostSettingsRemotePatch {
   relayOrder?: string[];
   webhookRelayId?: string | null;
   directPort?: number;
-  directAddresses?: string[];
   name?: string;
   allowUserForwards?: boolean;
   allowLanForwards?: boolean;
@@ -700,64 +697,19 @@ export function ownRelayDisplayName(url: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Remote Activity, Pairing & Devices (`RemotePages.swift`)
+// Device activity & relay samples (`RemotePages.swift`)
 // ---------------------------------------------------------------------------
 
-export interface PairedDeviceInfo {
-  id: string;
-  name: string;
-  model: string;
-  appVersion: string;
-  osVersion: string;
-  pairedAt: number;
-  lastSeenAt: number;
-  online: boolean;
-  thisDevice: boolean;
-  via?: string;
-}
-
+/** One thing a paired device did on the host (`src/shared/remote/activity.ts`), never content or commands. */
 export interface DeviceActivityEntry {
-  id: string;
-  time: number;
+  at: number;
   kind: string;
-  deviceId?: string;
-  deviceName?: string;
-  detail?: string;
-}
-
-export interface HostPairingLinkState {
-  url: string;
-  expiresAt: number;
-  code?: string;
-}
-
-export interface PendingPairingRequest {
-  id: string;
-  deviceName: string;
-  deviceModel: string;
-  osVersion: string;
-  appVersion: string;
-  requestedAt: number;
-  code?: string;
-}
-
-export interface HostRemoteOverview {
-  enabled: boolean;
-  relay: boolean;
-  direct: boolean;
-  lan: boolean;
-  relayState?: string;
-  relayUrl?: string;
-  relayError?: string;
-  ownRelay?: string;
-  ownRelayPin?: string;
-  ownRelayAccessKeySet?: boolean;
-  ownRelayInsecure?: boolean;
-  directAddresses: string[];
-  directPort: number;
-  devices: PairedDeviceInfo[];
-  pairing?: HostPairingLinkState;
-  pendingRequests: PendingPairingRequest[];
+  /** The name a rename gave. */
+  to?: string;
+  /** The session's title then; absent while it had none. */
+  title?: string;
+  /** Where a terminal ran. */
+  projectPath?: string;
 }
 
 export interface RelayRegionSample {

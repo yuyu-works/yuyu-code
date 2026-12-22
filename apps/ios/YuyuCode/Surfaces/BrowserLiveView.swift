@@ -7,7 +7,8 @@ import UIKit
 /// `All tabs` sheet, scaled page canvas with inner orange glow while the agent operates it,
 /// `•••` menu (`Page size`, `Reload`, `Reference in conversation`, `Open in browser`, `Copy link`,
 /// `Stop <Agent> using it`, `Close tab`), purple `"Asks you to sign in"` banner, tap-guard bubble,
-/// and unified `SurfaceOperatorCard`.
+/// and unified `SurfaceOperatorCard`. A host without `browser-control` answers none of the controls,
+/// so its tabs are only shown.
 struct BrowserLiveView: View {
   let session: SessionModel
 
@@ -28,6 +29,7 @@ struct BrowserLiveView: View {
   private var sessionId: String { session.id }
   private var agentName: String { session.agentName }
   private var tabs: [SessionBrowserTab] { host.browserTabs.tabs(for: sessionId) }
+  private var canControl: Bool { host.supportsBrowserControl }
 
   private var currentTab: SessionBrowserTab? {
     if let selectedTabId, let found = tabs.first(where: { $0.id == selectedTabId }) {
@@ -95,7 +97,9 @@ struct BrowserLiveView: View {
       if !tabs.isEmpty {
         tabsRow
       }
-      addressBar
+      if canControl || !tabs.isEmpty {
+        addressBar
+      }
       if let tab = currentTab, let prompt = askPrompt(for: tab), isAskingCurrent {
         askBanner(prompt)
       }
@@ -153,13 +157,8 @@ struct BrowserLiveView: View {
           UIPasteboard.general.string = raw
           toast = MarketToast(text: String(localized: "Copied the link"), ok: true)
         },
-        onClose: { tab in
-          Task { await closeTab(tab) }
-        },
-        onNewTab: {
-          allTabsOpen = false
-          Task { await openNewTab() }
-        }
+        onClose: canControl ? { tab in Task { await closeTab(tab) } } : nil,
+        onNewTab: canControl ? { Task { await openNewTab() } } : nil
       )
     }
     .task {
@@ -212,19 +211,21 @@ struct BrowserLiveView: View {
       .buttonStyle(.plain)
       .accessibilityLabel(Text("All tabs, \(tabs.count)"))
 
-      Button {
-        Task { await openNewTab() }
-      } label: {
-        Image(icon: .plus)
-          .font(Typography.icon(18))
-          .foregroundStyle(Palette.iconInk)
-          .frame(width: 32, height: 32)
-          .contentShape(Rectangle())
+      if canControl {
+        Button {
+          Task { await openNewTab() }
+        } label: {
+          Image(icon: .plus)
+            .font(Typography.icon(18))
+            .foregroundStyle(Palette.iconInk)
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New tab")
       }
-      .buttonStyle(.plain)
-      .padding(.trailing, 10)
-      .accessibilityLabel("New tab")
     }
+    .padding(.trailing, 10)
     .frame(height: 40)
   }
 
@@ -258,49 +259,60 @@ struct BrowserLiveView: View {
   private var addressBar: some View {
     let disabled = isAgentUsingCurrent || tabs.isEmpty
     return HStack(spacing: 6) {
-      Button {
-        Task { await sendBrowserAction("back") }
-      } label: {
-        Image(icon: .arrowLeft)
-          .font(Typography.icon(18))
-          .foregroundStyle(disabled || currentTab?.canGoBack == false ? Palette.disabled : Palette.iconInk)
-          .frame(width: 32, height: 34)
-      }
-      .buttonStyle(.plain)
-      .disabled(disabled || currentTab?.canGoBack == false)
-      .accessibilityLabel("Back")
+      if canControl {
+        Button {
+          Task { await sendBrowserAction("back") }
+        } label: {
+          Image(icon: .arrowLeft)
+            .font(Typography.icon(18))
+            .foregroundStyle(disabled || currentTab?.canGoBack == false ? Palette.disabled : Palette.iconInk)
+            .frame(width: 32, height: 34)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled || currentTab?.canGoBack == false)
+        .accessibilityLabel("Back")
 
-      Button {
-        Task { await sendBrowserAction("forward") }
-      } label: {
-        Image(icon: .arrowRight)
-          .font(Typography.icon(18))
-          .foregroundStyle(disabled || currentTab?.canGoForward == false ? Palette.disabled : Palette.iconInk)
-          .frame(width: 32, height: 34)
+        Button {
+          Task { await sendBrowserAction("forward") }
+        } label: {
+          Image(icon: .arrowRight)
+            .font(Typography.icon(18))
+            .foregroundStyle(disabled || currentTab?.canGoForward == false ? Palette.disabled : Palette.iconInk)
+            .frame(width: 32, height: 34)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled || currentTab?.canGoForward == false)
+        .accessibilityLabel("Forward")
       }
-      .buttonStyle(.plain)
-      .disabled(disabled || currentTab?.canGoForward == false)
-      .accessibilityLabel("Forward")
 
       HStack(spacing: 6) {
         Image(icon: tabs.isEmpty ? .search : .lock)
           .font(Typography.icon(13))
           .foregroundStyle(disabled ? Palette.disabled : Palette.ink3)
-        TextField(
-          "Enter an address",
-          text: $addressText,
-          prompt: Text("Enter an address").foregroundStyle(Palette.faint)
-        )
-        .font(Typography.scaled(14, relativeTo: .subheadline))
-        .foregroundStyle(disabled ? Palette.ink3 : Palette.ink)
-        .keyboardType(.URL)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .submitLabel(.go)
-        .focused($addressFocused)
-        .disabled(isAgentUsingCurrent)
-        .onSubmit {
-          Task { await submitAddress() }
+        if canControl {
+          TextField(
+            "Enter an address",
+            text: $addressText,
+            prompt: Text("Enter an address").foregroundStyle(Palette.faint)
+          )
+          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .foregroundStyle(disabled ? Palette.ink3 : Palette.ink)
+          .keyboardType(.URL)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.go)
+          .focused($addressFocused)
+          .disabled(isAgentUsingCurrent)
+          .onSubmit {
+            Task { await submitAddress() }
+          }
+        } else {
+          Text(verbatim: addressText)
+            .font(Typography.scaled(14, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         if addressFocused && !addressText.isEmpty {
           Button {
@@ -320,19 +332,21 @@ struct BrowserLiveView: View {
           RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.control, lineWidth: 1.5)
         }
       }
-      .opacity(isAgentUsingCurrent ? 0.65 : 1)
+      .opacity(canControl && isAgentUsingCurrent ? 0.65 : 1)
 
-      Button {
-        Task { await reloadCurrentTab() }
-      } label: {
-        Image(icon: .refresh)
-          .font(Typography.icon(17))
-          .foregroundStyle(disabled ? Palette.disabled : Palette.iconInk)
-          .frame(width: 32, height: 34)
+      if canControl {
+        Button {
+          Task { await reloadCurrentTab() }
+        } label: {
+          Image(icon: .refresh)
+            .font(Typography.icon(17))
+            .foregroundStyle(disabled ? Palette.disabled : Palette.iconInk)
+            .frame(width: 32, height: 34)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel("Reload")
       }
-      .buttonStyle(.plain)
-      .disabled(disabled)
-      .accessibilityLabel("Reload")
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
@@ -407,7 +421,7 @@ struct BrowserLiveView: View {
               .shadow(color: isFixed ? .black.opacity(0.08) : .clear, radius: 14, y: 4)
               .contentShape(Rectangle())
               .onTapGesture { location in
-                if isAgentUsingCurrent {
+                if canControl, isAgentUsingCurrent {
                   withAnimation(.snappy(duration: 0.18)) {
                     tapBubbleLocation = CGPoint(
                       x: min(max(location.x, 130), max(130, geo.size.width - 130)),
@@ -432,7 +446,7 @@ struct BrowserLiveView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-          if let loc = tapBubbleLocation, isAgentUsingCurrent {
+          if canControl, let loc = tapBubbleLocation, isAgentUsingCurrent {
             SurfaceTapGuardBubble(
               title: Text("\(agentName) is using this tab"),
               detail: Text("Take over to click and type here."),
@@ -575,13 +589,15 @@ struct BrowserLiveView: View {
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
           .multilineTextAlignment(.center)
-        Button {
-          Task { await openNewTab() }
-        } label: {
-          Label("New tab", image: .plus)
+        if canControl {
+          Button {
+            Task { await openNewTab() }
+          } label: {
+            Label("New tab", image: .plus)
+          }
+          .buttonStyle(.secondary(pill: true))
+          .padding(.top, 6)
         }
-        .buttonStyle(.secondary(pill: true))
-        .padding(.top, 6)
       }
       .padding(.horizontal, 36)
       Spacer()
@@ -601,32 +617,39 @@ struct BrowserLiveView: View {
       SurfaceOperatorCard(
         mode: .agent(
           title: Text("\(agentName) is using this tab"),
-          subtitle: Text("Take over to tap and type here yourself"),
+          subtitle: canControl
+            ? Text("Take over to tap and type here yourself")
+            : Text("The browser runs in Kettu on \(host.displayName)."),
           busy: switching,
           onStop: { Task { await stopTurn() } },
-          onTakeOver: { Task { await takeOver(tab) } }
+          onTakeOver: canControl ? { Task { await takeOver(tab) } } : nil
         )
       )
     case .asks:
       let prompt = askPrompt(for: tab)
       SurfaceOperatorCard(
         mode: .asks(
-          title: Text("Sign in here, then press Done"),
-          subtitle: Text("\(agentName) is waiting for you"),
+          title: canControl
+            ? Text("Sign in here, then press Done") : Text("Complete this step, then press Done"),
+          subtitle: canControl
+            ? Text("\(agentName) is waiting for you")
+            : Text("The browser runs in Kettu on \(host.displayName)."),
           busy: switching,
           onSkip: { Task { await answerAsk(prompt, done: false) } },
           onDone: { Task { await answerAsk(prompt, done: true) } }
         )
       )
     case .you:
-      SurfaceOperatorCard(
-        mode: .you(
-          title: Text("You have this tab"),
-          subtitle: Text("\(agentName) is waiting"),
-          busy: switching,
-          onHandBack: { Task { await handBack(tab) } }
+      if canControl {
+        SurfaceOperatorCard(
+          mode: .you(
+            title: Text("You have this tab"),
+            subtitle: Text("\(agentName) is waiting"),
+            busy: switching,
+            onHandBack: { Task { await handBack(tab) } }
+          )
         )
-      )
+      }
     case .idle, .other:
       EmptyView()
     }
@@ -636,49 +659,53 @@ struct BrowserLiveView: View {
 
   private func moreMenu(_ tab: SessionBrowserTab) -> some View {
     Menu {
-      Section("Page size") {
-        Button {
-          setPageSize(.desktop, for: tab)
-        } label: {
-          Label {
-            Text("Desktop")
-            Text("Fits the panel")
-          } icon: {
-            Image(icon: effectivePreset == .desktop ? .check : .computer)
+      if canControl {
+        Section("Page size") {
+          Button {
+            setPageSize(.desktop, for: tab)
+          } label: {
+            Label {
+              Text("Desktop")
+              Text("Fits the panel")
+            } icon: {
+              Image(icon: effectivePreset == .desktop ? .check : .computer)
+            }
           }
-        }
-        .disabled(isAgentUsingCurrent)
+          .disabled(isAgentUsingCurrent)
 
-        Button {
-          setPageSize(.tablet, for: tab)
-        } label: {
-          Label {
-            Text("Tablet")
-            Text(verbatim: BrowserPageSizePreset.tablet.dimensionsText)
-          } icon: {
-            Image(icon: effectivePreset == .tablet ? .check : .tablet)
+          Button {
+            setPageSize(.tablet, for: tab)
+          } label: {
+            Label {
+              Text("Tablet")
+              Text(verbatim: BrowserPageSizePreset.tablet.dimensionsText)
+            } icon: {
+              Image(icon: effectivePreset == .tablet ? .check : .tablet)
+            }
           }
-        }
-        .disabled(isAgentUsingCurrent)
+          .disabled(isAgentUsingCurrent)
 
-        Button {
-          setPageSize(.phone, for: tab)
-        } label: {
-          Label {
-            Text("Phone")
-            Text(verbatim: BrowserPageSizePreset.phone.dimensionsText)
-          } icon: {
-            Image(icon: effectivePreset == .phone ? .check : .phone)
+          Button {
+            setPageSize(.phone, for: tab)
+          } label: {
+            Label {
+              Text("Phone")
+              Text(verbatim: BrowserPageSizePreset.phone.dimensionsText)
+            } icon: {
+              Image(icon: effectivePreset == .phone ? .check : .phone)
+            }
           }
+          .disabled(isAgentUsingCurrent)
         }
-        .disabled(isAgentUsingCurrent)
       }
 
       Section {
-        Button {
-          Task { await reloadCurrentTab() }
-        } label: {
-          Label("Reload", image: .refresh)
+        if canControl {
+          Button {
+            Task { await reloadCurrentTab() }
+          } label: {
+            Label("Reload", image: .refresh)
+          }
         }
         Button {
           reference(tab)
@@ -702,18 +729,20 @@ struct BrowserLiveView: View {
         }
       }
 
-      Section {
-        if tab.by == .user && tab.allowed {
-          Button {
-            Task { await revokeAccess(tab) }
-          } label: {
-            Label("Stop \(agentName) using it", image: .unavailable)
+      if canControl {
+        Section {
+          if tab.by == .user && tab.allowed {
+            Button {
+              Task { await revokeAccess(tab) }
+            } label: {
+              Label("Stop \(agentName) using it", image: .unavailable)
+            }
           }
-        }
-        Button(role: .destructive) {
-          Task { await closeTab(tab) }
-        } label: {
-          Label("Close tab", image: .close)
+          Button(role: .destructive) {
+            Task { await closeTab(tab) }
+          } label: {
+            Label("Close tab", image: .close)
+          }
         }
       }
     } label: {
@@ -743,10 +772,12 @@ struct BrowserLiveView: View {
         Label("Copy link", image: .copy)
       }
     }
-    Button(role: .destructive) {
-      Task { await closeTab(tab) }
-    } label: {
-      Label("Close tab", image: .close)
+    if canControl {
+      Button(role: .destructive) {
+        Task { await closeTab(tab) }
+      } label: {
+        Label("Close tab", image: .close)
+      }
     }
   }
 
@@ -763,8 +794,10 @@ struct BrowserLiveView: View {
 
   private func selectTab(_ tab: SessionBrowserTab) {
     selectedTabId = tab.id
-    Task {
-      try? await host.client.browserSelectTab(sessionId, tabId: tab.id)
+    if canControl {
+      Task {
+        try? await host.client.browserSelectTab(sessionId, tabId: tab.id)
+      }
     }
   }
 
@@ -870,6 +903,7 @@ struct BrowserLiveView: View {
   }
 
   private func openNewTab(url: String? = nil) async {
+    allTabsOpen = false
     do {
       try await host.client.browserNewTab(sessionId, url: url)
       _ = await host.refreshBrowserTabs(for: sessionId)
@@ -932,8 +966,8 @@ private struct BrowserAllTabsSheet: View {
   let onReference: (SessionBrowserTab) -> Void
   let onOpenExternal: (URL) -> Void
   let onCopyLink: (String) -> Void
-  let onClose: (SessionBrowserTab) -> Void
-  let onNewTab: () -> Void
+  let onClose: ((SessionBrowserTab) -> Void)?
+  let onNewTab: (() -> Void)?
 
   private var agentTabs: [SessionBrowserTab] { tabs.filter { $0.by == .agent } }
   private var userTabs: [SessionBrowserTab] { tabs.filter { $0.by != .agent } }
@@ -948,18 +982,24 @@ private struct BrowserAllTabsSheet: View {
       VStack(alignment: .leading, spacing: 0) {
         if !agentTabs.isEmpty {
           sectionLabel(Text("Opened by \(agentName)"))
-          tabGroup(agentTabs, includeNewTab: false)
+          tabGroup(agentTabs, onNewTab: nil)
         }
-        sectionLabel(Text("Opened by you"))
-        tabGroup(userTabs, includeNewTab: true)
+        if onNewTab != nil || !userTabs.isEmpty {
+          sectionLabel(Text("Opened by you"))
+          tabGroup(userTabs, onNewTab: onNewTab)
+        }
 
-        Text("Tap a tab to show it. Touch and hold one to reference it in the conversation, copy its link or close it.")
+        if onClose != nil {
+          Text(
+            "Tap a tab to show it. Touch and hold one to reference it in the conversation, copy its link or close it."
+          )
           .font(Typography.scaled(12.5, relativeTo: .footnote))
           .foregroundStyle(Palette.ink3)
           .padding(.horizontal, 20)
           .padding(.top, 10)
-          .padding(.bottom, 16)
+        }
       }
+      .padding(.bottom, 16)
     }
   }
 
@@ -972,7 +1012,7 @@ private struct BrowserAllTabsSheet: View {
       .padding(.bottom, 6)
   }
 
-  private func tabGroup(_ items: [SessionBrowserTab], includeNewTab: Bool) -> some View {
+  private func tabGroup(_ items: [SessionBrowserTab], onNewTab: (() -> Void)?) -> some View {
     VStack(spacing: 0) {
       ForEach(Array(items.enumerated()), id: \.element.id) { idx, tab in
         if idx > 0 {
@@ -980,7 +1020,7 @@ private struct BrowserAllTabsSheet: View {
         }
         row(tab)
       }
-      if includeNewTab {
+      if let onNewTab {
         if !items.isEmpty {
           Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 54)
         }
@@ -1078,10 +1118,12 @@ private struct BrowserAllTabsSheet: View {
           Label("Copy link", image: .copy)
         }
       }
-      Button(role: .destructive) {
-        onClose(tab)
-      } label: {
-        Label("Close tab", image: .close)
+      if let onClose {
+        Button(role: .destructive) {
+          onClose(tab)
+        } label: {
+          Label("Close tab", image: .close)
+        }
       }
     }
   }

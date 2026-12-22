@@ -18,7 +18,8 @@ export class HostCallError extends Error {
   readonly reason: string | undefined;
   /** What the host wrote, for code that looks for something in it. */
   readonly hostText: string;
-  private readonly words: HostMessage | undefined;
+  /** The message its reason names, for an error that is kept and told later. */
+  readonly words: HostMessage | undefined;
 
   constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string) {
     const words = hostMessage(reason, params) ??
@@ -164,7 +165,7 @@ export class HostSessions {
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
       update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
-      update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
+      update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {
       this.flush();
       this.publish(update);

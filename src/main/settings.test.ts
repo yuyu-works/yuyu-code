@@ -27,6 +27,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   resolveEffectiveAgentProxy,
   stepZoom,
+  PET_CHOICES,
   TOKEN_UNITS,
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
@@ -35,7 +36,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { applyPortableSettings, extractPortableSettings } from './sync/provider'
+import { applyPortableSettings, CLIENT_PREFS_KEYS, extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
@@ -2729,6 +2730,41 @@ describe('macOS app bundle icon sync opt-in', () => {
   })
 })
 
+describe('the pet on New session', () => {
+  it('is there by default, and a stored choice is kept only when there is such a pet', async () => {
+    const load = async () => {
+      const { showPet, pet } = (await SettingsStore.load(dir)).get().appearance
+      return { showPet, pet }
+    }
+    expect(await load()).toEqual({ showPet: true, pet: 'yu' })
+    for (const pet of PET_CHOICES) {
+      await save({ version: 1, appearance: { showPet: false, pet } })
+      expect(await load()).toEqual({ showPet: false, pet })
+    }
+    for (const bad of ['fox', 1, null, ['axo']]) {
+      await save({ version: 1, appearance: { showPet: bad, pet: bad } })
+      expect(await load()).toEqual({ showPet: true, pet: 'yu' })
+    }
+  })
+
+  it('takes a change to either and refuses a pet there is none of', () => {
+    const patch = { appearance: { showPet: false, pet: 'daily' } }
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    expect(() => validateSettingsPatch({ appearance: { pet: 'fox' } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { showPet: 'yes' } })).toThrow()
+  })
+
+  it('syncs both', () => {
+    const chosen = mergeSettings(DEFAULT_SETTINGS, { appearance: { showPet: false, pet: 'daily' } })
+    const portable = extractPortableSettings(chosen)
+    const elsewhere = applyPortableSettings({ ...DEFAULT_SETTINGS }, portable)
+    expect(elsewhere.appearance).toEqual(chosen.appearance)
+    expect(CLIENT_PREFS_KEYS).toEqual(
+      expect.arrayContaining(['appearance.showPet', 'appearance.pet']),
+    )
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
@@ -4635,7 +4671,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       startedSessions: { working: 8, daily: 20, reports: 12 },
     })
     const loaded = await SettingsStore.load(dir)
-    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12, unarchived: null })
+    expect(loaded.get().startedSessions).toEqual({
+      working: 8,
+      reports: 12,
+      unarchived: null,
+      topLevel: false,
+    })
     expect(() => validateSettingsPatch({ startedSessions: { daily: 20 } as never })).toThrow(
       /Unknown setting "startedSessions\.daily"/,
     )
@@ -4646,6 +4687,7 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       working: null,
       reports: null,
       unarchived: null,
+      topLevel: false,
     })
     expect(DEFAULT_SETTINGS.startedSessionsLimitsVersion).toBe(1)
 
@@ -4659,6 +4701,7 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       expect(() =>
         validateSettingsPatch({ startedSessions: { unarchived: bad as never } }),
       ).toThrow()
+      expect(() => validateSettingsPatch({ startedSessions: { topLevel: bad as never } })).toThrow()
     }
 
     // Legacy file with old defaults (working: 3, reports: 10) migrates both to null once.
@@ -4671,15 +4714,23 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       working: null,
       reports: null,
       unarchived: null,
+      topLevel: false,
     })
     expect(migratedDefaults.get().startedSessionsLimitsVersion).toBe(1)
     await migratedDefaults.flush()
 
     // Re-setting 3/10/8 after migration persists across reload without being reset to null.
-    migratedDefaults.update({ startedSessions: { working: 3, reports: 10, unarchived: 8 } })
+    migratedDefaults.update({
+      startedSessions: { working: 3, reports: 10, unarchived: 8, topLevel: true },
+    })
     await migratedDefaults.flush()
     const reloaded = await SettingsStore.load(dir)
-    expect(reloaded.get().startedSessions).toEqual({ working: 3, reports: 10, unarchived: 8 })
+    expect(reloaded.get().startedSessions).toEqual({
+      working: 3,
+      reports: 10,
+      unarchived: 8,
+      topLevel: true,
+    })
 
     // Legacy file with one customized value and one legacy default migrates only the legacy default.
     await save({
@@ -4687,16 +4738,26 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       startedSessions: { working: 6, reports: 10 },
     })
     const partial = await SettingsStore.load(dir)
-    expect(partial.get().startedSessions).toEqual({ working: 6, reports: null, unarchived: null })
+    expect(partial.get().startedSessions).toEqual({
+      working: 6,
+      reports: null,
+      unarchived: null,
+      topLevel: false,
+    })
 
-    // Remote host compatibility: older host missing `unarchived` fills default null.
+    // Remote host compatibility: an older host's missing keys fill with the defaults.
     const olderHostPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderHostPart.startedSessions.unarchived
     const mergedHost = withHostSettings(DEFAULT_SETTINGS, {
       ...olderHostPart,
       startedSessions: { working: 4, reports: 12 },
     })
-    expect(mergedHost.startedSessions).toEqual({ working: 4, reports: 12, unarchived: null })
+    expect(mergedHost.startedSessions).toEqual({
+      working: 4,
+      reports: 12,
+      unarchived: null,
+      topLevel: false,
+    })
 
     // Settings catalog entries are nullable and ask before loosening back to unlimited.
     const catalogCtx: Parameters<typeof coerce>[1] = {

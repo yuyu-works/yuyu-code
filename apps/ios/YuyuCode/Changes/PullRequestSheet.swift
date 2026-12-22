@@ -94,6 +94,7 @@ struct PullRequestSheet: View {
         try await client.avatarUrl(login: login)
       }
     }
+    .linkConfirmation()
     .alert("Open this link?", isPresented: $confirming) {
       Button("Open") { if let url = URL(string: shown ?? target.url) { openURL(url) } }
       Button("Cancel", role: .cancel) {}

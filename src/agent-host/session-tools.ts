@@ -181,6 +181,8 @@ export interface ToolSession {
   updatedAt: number
   createdAt: number
   parentId: string | null
+  /** The parent of a sub-session now shown at the top level, which binds it as `parentId` did. */
+  formerParentId?: string
   startedBy: string | null
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
@@ -593,13 +595,22 @@ export function canTarget(
   return session.id === callerId || session.startedBy === callerId
 }
 
+/** What ties a session to those above it; leaving its parent for the top level cuts none of it. */
+type SessionLinks = Pick<ToolSession, 'startedBy' | 'parentId' | 'formerParentId'>
+
+const linksOf = (session: Partial<SessionLinks>) => [
+  session.startedBy,
+  session.parentId,
+  session.formerParentId,
+]
+
 /**
  * Whether `targetId` is an ancestor of `callerId`, so a sub-session cannot stop its parent.
  */
 export function isAncestorOf(
   callerId: string,
   targetId: string,
-  lookup: (sessionId: string) => Pick<ToolSession, 'id' | 'startedBy' | 'parentId'> | null,
+  lookup: (sessionId: string) => (Pick<ToolSession, 'id'> & SessionLinks) | null,
 ): boolean {
   if (callerId === targetId) return false
   const visited = new Set<string>([callerId])
@@ -608,7 +619,7 @@ export function isAncestorOf(
     const currentId = queue.shift()!
     const current = lookup(currentId)
     if (!current) continue
-    for (const nextId of [current.startedBy, current.parentId]) {
+    for (const nextId of linksOf(current)) {
       if (!nextId) continue
       if (nextId === targetId) return true
       if (!visited.has(nextId)) {
@@ -627,7 +638,7 @@ export function isAncestorOf(
 export function canStop(
   target: Pick<ToolSession, 'id' | 'startedBy' | 'parentId' | 'origin'>,
   callerId: string,
-  lookup: (sessionId: string) => Pick<ToolSession, 'id' | 'startedBy' | 'parentId'> | null,
+  lookup: (sessionId: string) => (Pick<ToolSession, 'id'> & SessionLinks) | null,
 ): boolean {
   if (target.id === callerId) return false
   if (target.origin === 'bot_main') return false
@@ -645,9 +656,9 @@ export type BotReach = 'own' | 'user' | 'none'
 
 export function botReach(
   target: Pick<ToolSession, 'id' | 'origin' | 'archived' | 'botId' | 'scratch'> &
-    Partial<Pick<ToolSession, 'startedBy' | 'parentId'>>,
+    Partial<SessionLinks>,
   botId: string,
-  lookup?: (sessionId: string) => Pick<ToolSession, 'botId' | 'startedBy' | 'parentId'> | null,
+  lookup?: (sessionId: string) => (Pick<ToolSession, 'botId'> & SessionLinks) | null,
   options?: { allowArchivedUser?: boolean },
 ): BotReach {
   if (target.botId === botId) return 'own'
@@ -655,7 +666,7 @@ export function botReach(
   // A sub-session one of the Bot's sessions started is the Bot's too.
   if (lookup) {
     const seen = new Set<string>([target.id])
-    const queue = [target.startedBy, target.parentId]
+    const queue = linksOf(target)
     while (queue.length > 0) {
       const id = queue.shift()
       if (!id || seen.has(id)) continue
@@ -663,7 +674,7 @@ export function botReach(
       const ancestor = lookup(id)
       if (!ancestor) continue
       if (ancestor.botId === botId) return 'own'
-      queue.push(ancestor.startedBy, ancestor.parentId)
+      queue.push(...linksOf(ancestor))
     }
   }
   if ((target.origin ?? 'user') !== 'user' || target.scratch) return 'none'
@@ -5450,7 +5461,9 @@ export class SessionTools {
     } else if (
       !detach &&
       callerInfo &&
-      (callerInfo.startedBy !== null || callerInfo.parentId !== null)
+      (callerInfo.startedBy !== null ||
+        callerInfo.parentId !== null ||
+        callerInfo.formerParentId !== undefined)
     ) {
       const isUserChild = callerInfo.origin === undefined || callerInfo.origin === 'user'
       throw new SessionToolError(
