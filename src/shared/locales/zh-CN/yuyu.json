@@ -991,6 +991,7 @@
       "waitingHostNote": "{{host}} 上线后自动开始",
       "waitingHostExpiry": "约 {{hours}} 小时内有效",
       "expiredNote": "{{host}} 一直没上线",
+      "expiredNoAnswer": "{{hours}} 小时内没人回应",
       "details": {
         "target": "去向",
         "selfTarget": "{{name}}（新开独立会话）",

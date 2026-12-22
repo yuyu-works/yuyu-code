@@ -994,6 +994,7 @@
       "waitingHostNote": "Starts automatically when {{host}} comes online",
       "waitingHostExpiry": "Valid for about {{hours}}h",
       "expiredNote": "{{host}} stayed offline",
+      "expiredNoAnswer": "No one answered within {{hours}} hours",
       "details": {
         "target": "Handled by",
         "selfTarget": "{{name}} (fresh session)",
