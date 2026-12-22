@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.ZoneOffset
 
 class BotPersonalAgentLogicTest {
 
@@ -199,12 +200,14 @@ class BotPersonalAgentLogicTest {
             ),
         )
 
-        // Try again is only allowed on self-done Failed jobs, never WaitingHost, timed-out questions, or handed-off jobs.
+        // Try again is only allowed on self-done jobs that failed or expired, never while one still waits, nor on
+        // handed-off jobs.
         assertTrue(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = true))
+        assertTrue(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.ApprovalTimeout, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = false))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = false))
         assertFalse(canRetryPersonalJob(BotRequestStatus.WaitingHost, null, isSelfRun = true))
-        assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
     }
 
     private fun handedOffRequest(status: BotRequestStatus, id: String = "req-1", updatedAt: Double = 1.0) = BotRequest(
@@ -286,6 +289,36 @@ class BotPersonalAgentLogicTest {
             BotRequestStatus.Running,
             resolveEffectiveHandoffStatus(BotHandoffEntry.Status.SENT, null, running),
         )
+    }
+
+    @Test
+    fun handedOffJobs_areListedByHowTheyReallyStand() {
+        val now = 1_800_000_000_000.0
+        val requests = listOf(
+            "ask" to BotRequestStatus.WaitingUser,
+            "timed-out" to BotRequestStatus.ApprovalTimeout,
+            "run" to BotRequestStatus.Running,
+            "queue" to BotRequestStatus.Queued,
+            "away" to BotRequestStatus.WaitingHost,
+        ).map { (id, status) ->
+            handedOffRequest(status, id = "req-$id")
+                .copy(source = BotRequestSource(kind = BotRequestSourceKind.Handoff, handoffId = id))
+        }
+        val handoffs = requests.map { BotHandoffView(id = it.source.handoffId!!, toBotId = "b-finance") } + listOf(
+            BotHandoffView(id = "no-request-yet", toBotId = "b-finance"),
+            BotHandoffView(id = "done", toBotId = "b-finance", status = BotHandoffStatus.COMPLETED, endedAt = now - 60_000),
+            BotHandoffView(id = "done-before", toBotId = "b-finance", status = BotHandoffStatus.COMPLETED, endedAt = now - 2 * 86_400_000.0),
+            BotHandoffView(id = "failed", toBotId = "b-finance", status = BotHandoffStatus.FAILED, endedAt = now - 60_000),
+            // Its own work, and a job listed where it went.
+            BotHandoffView(id = "to-itself", toBotId = "b-assistant"),
+            BotHandoffView(id = "passed", toBotId = "b-ops", reassignedTo = BotReassignRef(kind = "bot", botId = "b-finance", botName = "Finance")),
+        )
+        val jobs = handedOffJobs(bot("b-assistant", "Assistant", handoffs = handoffs), requests, now, ZoneOffset.UTC)
+        assertEquals(listOf("ask", "timed-out"), jobs.needsYou.map { it.id })
+        assertEquals(listOf("run", "no-request-yet"), jobs.running.map { it.id })
+        assertEquals(listOf("queue"), jobs.queued.map { it.id })
+        assertEquals(listOf("away"), jobs.waitingHost.map { it.id })
+        assertEquals(listOf("done"), jobs.todayDone.map { it.id })
     }
 
     @Test

@@ -59,6 +59,7 @@ internal data class HomeNeedsYouHostData(
     val routines: List<Routine> = emptyList(),
     val archivedSessionIds: Set<String> = emptySet(),
     val isOnline: Boolean = true,
+    val workAskedInChats: Set<String> = emptySet(),
 )
 
 /** Render-ready item in Home's "Needs you" section (regular sessions, tasks, runs, and waiting Bots). */
@@ -107,6 +108,7 @@ internal data class HomeNeedsYouItem(
  *
  * - Deduplicates overlapping sources (e.g., when a Bot appears in both `bots.list` and `sessions`,
  *   or when duplicate session IDs exist in input).
+ * - Lists a job's question once, in the chat that asks it, not again for the session doing the job.
  * - Cleanly namespaces every LazyList key (`home_needs_bot_*`, `home_needs_session_*`,
  *   `home_needs_botwork_*`, `home_needs_task_*`, `home_needs_run_*`) so Bot rows never collide
  *   with regular session rows.
@@ -124,6 +126,7 @@ internal object HomeNeedsYouAggregator {
         val out = mutableListOf<HomeNeedsYouItem>()
         val seenKeys = HashSet<String>()
         val seenSessions = HashSet<String>()
+        val askedInChats = hosts.flatMapTo(HashSet()) { it.workAskedInChats }
 
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -209,13 +212,14 @@ internal object HomeNeedsYouAggregator {
                 )
             }
 
-            // 3. Waiting bot_work sessions
+            // 3. Waiting bot_work sessions, but for those whose question a Bot's chat asks too
             val waitingWorkCountByBot = HashMap<String, Int>()
             for (session in uniqueSessions) {
                 if (!session.isBotWork || session.prepared != null || isArchived(session)) continue
                 if (!session.isWaitingUser) continue
-                if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val sessionToken = "$hostId/${session.id}"
+                if (sessionToken in askedInChats) continue
+                if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 if (!seenSessions.add(sessionToken)) continue
                 val resolved = resolveBot(hostId, session)
                 val botId = session.bot?.botId ?: resolved?.second?.id

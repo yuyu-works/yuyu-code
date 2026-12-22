@@ -350,6 +350,7 @@ fun HomeScreen(
                 routines = routinesByHost[h.id].orEmpty(),
                 archivedSessionIds = st.archivedSessions.mapTo(HashSet()) { it.id },
                 isOnline = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online,
+                workAskedInChats = st.workAskedInChats,
             )
         }
         HomeNeedsYouAggregator.aggregate(
