@@ -1426,26 +1426,21 @@ export interface ProviderPricing {
   currency?: string;
 }
 
-export interface ProviderCapabilities {
-  vision?: boolean;
-  reasoning?: boolean;
-  tools?: boolean;
-  caching?: boolean;
-}
-
 export interface ProviderModel {
   id: string;
   name?: string;
   enabled: boolean;
   contextWindow?: number;
-  maxOutput?: number;
   pricing?: ProviderPricing;
-  capabilities?: ProviderCapabilities;
-  custom?: boolean;
   protocols?: ProviderProtocol[];
   reasoning?: boolean;
   reasoningLevels?: string[];
   missingUpstream?: boolean;
+  /**
+   * The model as the host sent it. A change sends the whole list back, so what this app does not
+   * show, such as the source or a cache price, has to go back with it.
+   */
+  wire?: Object;
 }
 
 export interface ProviderBalance {
@@ -1477,7 +1472,6 @@ export interface HostModelProvider {
   name: string;
   presetId?: string;
   category: ProviderCategory;
-  enabled: boolean;
   hasKey: boolean;
   keyHint?: string;
   endpoints: ProviderEndpoints;
@@ -1487,36 +1481,32 @@ export interface HostModelProvider {
   status?: ProviderStatusInfo;
   createdAt?: number;
   updatedAt?: number;
-  note?: string;
 }
 
 export interface ProviderTestResult {
   ok: boolean;
   latencyMs?: number;
   error?: string;
-  model?: string;
-  endpoint?: string;
   statusCode?: number;
 }
 
 export interface ProviderSyncModelsResult {
   added: ProviderModel[];
-  removed: string[];
-  updated: ProviderModel[];
+  /** Models of the provider that its address no longer lists. */
+  missing: string[];
   unchangedCount: number;
-  error?: string;
 }
 
 export interface DiscoveredConfigProvider {
+  /** Unique within its agent only. */
   id: string;
+  agentId: string;
   name: string;
   source: string;
   endpoint?: string;
   hasKey: boolean;
   keyHint?: string;
-  presetId?: string;
-  models: string[];
-  alreadyImported?: boolean;
+  alreadyImported: boolean;
 }
 
 export interface AgentProviderBinding {
