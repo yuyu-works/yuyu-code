@@ -13,6 +13,7 @@
 import {
   agentInboxPreferredImageBlob,
   agentInboxRecommendedOption,
+  asksForAccess,
   batchAllowOnceOption,
   batchDenyOption,
   botDeliveryAvailableActions,
@@ -59,6 +60,7 @@ import { stringsFor } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
+import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { BotChannelReplyCard, BotWorkRequestCard } from '../components/BotThreadCardsV2';
 import { DecisionCompareSheet } from '../components/DecisionCards';
@@ -1138,6 +1140,62 @@ export struct OverviewDetailPage {
   }
 
   @Builder
+  private LastAgentMessage(item: UnifiedReviewItem) {
+    if (this.lastAgentMsgOf(item).length > 0) {
+      if (containsArtifactLink(this.lastAgentMsgOf(item))) {
+        MarkdownText({
+          blocks: parseMarkdown(this.lastAgentMsgOf(item)),
+          palette: this.palette,
+          language: this.lang,
+          textSizeIndex: this.textStep(),
+          isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
+        });
+      } else {
+        Text(this.lastAgentMsgOf(item))
+          .fontSize(scaledFont(14, this.textStep()))
+          .lineHeight(scaledFont(20.5, this.textStep()))
+          .fontColor(this.palette.prose);
+      }
+    }
+  }
+
+  @Builder
+  private PermissionFacts(need: NeedItem, perm: PermissionRequest) {
+    // Command / target facts
+    Column({ space: 8 }) {
+      if (perm.command !== undefined && perm.command.trim().length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactCommand, perm.command.trim(), true);
+      } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
+      }
+      if (need.folder.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
+      }
+      if (perm.reason !== undefined && perm.reason.trim().length > 0) {
+        Text(perm.reason.trim())
+          .fontSize(scaledFont(13.5, this.textStep()))
+          .lineHeight(scaledFont(19.5, this.textStep()))
+          .fontColor(this.palette.ink2);
+      }
+      if (showsAskedAccess(perm, this.lang)) {
+        AskedAccessRows({
+          permission: perm,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.textStep(),
+        });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
   private PlainPermissionBody(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
     Column({ space: 14 }) {
       if (permissionRiskOf(perm) === 'destructive') {
@@ -1164,47 +1222,14 @@ export struct OverviewDetailPage {
         .alignItems(VerticalAlign.Top);
       }
 
-      if (this.lastAgentMsgOf(item).length > 0) {
-        if (containsArtifactLink(this.lastAgentMsgOf(item))) {
-          MarkdownText({
-            blocks: parseMarkdown(this.lastAgentMsgOf(item)),
-            palette: this.palette,
-            language: this.lang,
-            textSizeIndex: this.textStep(),
-            isDark: this.isDark,
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) {
-                this.onOpenArtifactLink(rawUrl, item.hostId);
-              }
-            },
-          });
-        } else {
-          Text(this.lastAgentMsgOf(item))
-            .fontSize(scaledFont(14, this.textStep()))
-            .lineHeight(scaledFont(20.5, this.textStep()))
-            .fontColor(this.palette.prose);
-        }
+      if (asksForAccess(perm)) {
+        // The answers stay in view below, so what they would allow comes before a long message.
+        this.PermissionFacts(need, perm);
+        this.LastAgentMessage(item);
+      } else {
+        this.LastAgentMessage(item);
+        this.PermissionFacts(need, perm);
       }
-
-      // Command / target facts
-      Column({ space: 8 }) {
-        if (perm.command !== undefined && perm.command.trim().length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactCommand, perm.command.trim(), true);
-        } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
-        }
-        if (need.folder.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
-        }
-        if (perm.reason !== undefined && perm.reason.trim().length > 0) {
-          Text(perm.reason.trim())
-            .fontSize(scaledFont(13.5, this.textStep()))
-            .lineHeight(scaledFont(19.5, this.textStep()))
-            .fontColor(this.palette.ink2);
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start);
 
       if (perm.diff !== undefined) {
         DiffBlock({

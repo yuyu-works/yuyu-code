@@ -362,6 +362,10 @@ function brandTable(source) {
     ],
     ['with a code', '需访问密码'],
     ['Always deny', '始终拒绝'],
+    [
+      'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
+      '这里没列出它要哪些权限，弄清楚再允许。',
+    ],
     ['None', '无'],
     [PUBLISHING_AS, '将以 %@ 身份发布。'],
     ["A publisher name can't be only digits and hyphens.", '发布者名不能只有数字和连字符。'],

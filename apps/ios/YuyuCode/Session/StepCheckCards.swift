@@ -52,7 +52,7 @@ private struct StepCall {
       accepted = tool.status != .failed
     }
     next = result["next"].flatMap { try? $0.decode(as: CheckNext.self) }
-    answer = tool.content.compactMap { if case .markdown(let text, _) = $0 { text } else { nil } }
+    answer = tool.content.compactMap { if case .markdown(let text, _, _) = $0 { text } else { nil } }
       .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 

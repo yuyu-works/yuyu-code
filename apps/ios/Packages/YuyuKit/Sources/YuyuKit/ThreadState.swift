@@ -527,7 +527,7 @@ public func toolOutputTailPreview(
   // 倒序找到最后一个 markdown 输出块
   var rawMarkdown: String?
   for item in content.reversed() {
-    if case .markdown(let markdown, _) = item {
+    if case .markdown(let markdown, _, _) = item {
       rawMarkdown = markdown
       break
     }

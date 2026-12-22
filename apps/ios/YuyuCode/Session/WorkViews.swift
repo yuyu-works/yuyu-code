@@ -810,7 +810,7 @@ struct ToolCallCard: View {
     if let command = command(tool) { sections.append(.command(command)) }
     for (index, content) in tool.content.enumerated() {
       switch content {
-      case .markdown(let text, _):
+      case .markdown(let text, _, _):
         let label: LocalizedStringKey =
           switch tool.toolKind {
           case .execute: "Output"

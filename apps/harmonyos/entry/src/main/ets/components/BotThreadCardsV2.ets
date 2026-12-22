@@ -64,6 +64,7 @@ import {
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag, BotSourceBadge } from './BotBadges';
 import {
@@ -1512,6 +1513,15 @@ export struct BotWorkRequestCard {
           .padding(9)
           .borderRadius(9)
           .backgroundColor(this.palette.codeBlock);
+      }
+
+      if (this.entry.permission !== undefined && showsAskedAccess(this.entry.permission, this.lang)) {
+        AskedAccessRows({
+          permission: this.entry.permission,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.store.textSizeIndex,
+        });
       }
 
       if (this.actionError.length > 0) {
