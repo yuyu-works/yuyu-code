@@ -13,6 +13,8 @@ final class HandoffTransport: Transport {
     var ready: [Data] = []
     var ended: (any Error)?
     var reader: CheckedContinuation<Data, any Error>?
+    /// The reader was let go of, and the next one has not taken over yet.
+    var released = false
     var pumping = false
     /// The pump waits here while what it read waits for a reader.
     var pump: CheckedContinuation<Void, Never>?
@@ -38,6 +40,7 @@ final class HandoffTransport: Transport {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         let (ready, pump) = state.withLock { state -> (Result<Data, any Error>?, CheckedContinuation<Void, Never>?) in
+          if state.released { return (.failure(Released()), nil) }
           if !state.ready.isEmpty {
             let message = state.ready.removeFirst()
             defer { if state.ready.isEmpty { state.pump = nil } }
@@ -55,13 +58,20 @@ final class HandoffTransport: Transport {
     }
   }
 
-  /// Lets the waiting read go with `Released`; what comes next waits for the next reader.
+  /// Lets the reader go with `Released`: from the read it waits in, or, while it is busy with a
+  /// message, from the next one it asks for. What comes meanwhile waits for the next reader.
   func release() {
     let reader = state.withLock { state in
+      state.released = true
       defer { state.reader = nil }
       return state.reader
     }
     reader?.resume(throwing: Released())
+  }
+
+  /// Lets the next reader read, once the one before is gone.
+  func take() {
+    state.withLock { $0.released = false }
   }
 
   /// Puts a message read but not handled back, for the next reader to get first.
@@ -149,6 +159,7 @@ final class AsideConnection: Sendable {
     var quickQuiet: Duration?
     var quickAnswer: Duration?
     var keepaliveTask: Task<Void, Never>?
+    var reader: Task<Void, Never>?
   }
 
   let transport: HandoffTransport
@@ -168,7 +179,9 @@ final class AsideConnection: Sendable {
     self.normalAnswer = answer
     self.state = Mutex(State(channel: channel, reach: reach))
     self.events = events
-    Task { await read() }
+    transport.take()
+    let reader = Task { await read() }
+    state.withLock { $0.reader = reader }
     scheduleKeepAlive(at: ContinuousClock.now + quiet)
   }
 
@@ -218,9 +231,9 @@ final class AsideConnection: Sendable {
   /// Takes the session over on this connection: the host answers with a welcome naming what it
   /// read, as for a resuming hello. The transport and the channel are the caller's from here on;
   /// nil when the connection ended already.
-  func promote(received: Int) -> (HandoffTransport, NoiseChannel)? {
-    let (channel, task) = state.withLock { state -> (NoiseChannel?, Task<Void, Never>?) in
-      guard !state.done else { return (nil, nil) }
+  func promote(received: Int) async -> (HandoffTransport, NoiseChannel)? {
+    let (channel, task, reader) = state.withLock { state -> (NoiseChannel?, Task<Void, Never>?, Task<Void, Never>?) in
+      guard !state.done else { return (nil, nil, nil) }
       state.done = true
       let task = state.keepaliveTask
       state.keepaliveTask = nil
@@ -229,9 +242,9 @@ final class AsideConnection: Sendable {
           try transport.send(frame)
         }
       } catch {
-        return (nil, task)
+        return (nil, task, nil)
       }
-      return (state.channel, task)
+      return (state.channel, task, state.reader)
     }
     task?.cancel()
     guard let channel else {
@@ -239,6 +252,9 @@ final class AsideConnection: Sendable {
       return nil
     }
     transport.release()
+    // While it is still busy with a message, its next read would take the place of the caller's.
+    await reader?.value
+    transport.take()
     return (transport, channel)
   }
 

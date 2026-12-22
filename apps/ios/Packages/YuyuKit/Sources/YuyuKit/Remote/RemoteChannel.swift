@@ -2377,7 +2377,7 @@ public actor RemoteChannel: HostChannel {
       return nil
     }
     let resume = ResumeRequest(token: token, received: received)
-    guard let (transport, channel) = kept.promote(received: received) else {
+    guard let (transport, channel) = await kept.promote(received: received) else {
       await failed(kept.reach, since: kept.heardAt)
       return nil
     }
