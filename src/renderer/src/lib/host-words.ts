@@ -4,8 +4,8 @@
 
 import type { AgentStatus } from '@shared/agent-host'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
-import { codedText, marketReason, ruleText, templateText } from '@shared/template-text'
-import type { PermissionOption, TurnWaitState } from '@shared/thread'
+import { codedText, listText, marketReason, ruleText, templateText } from '@shared/template-text'
+import type { PermissionOption, ToolContent, TurnWaitState } from '@shared/thread'
 import type { WorkflowProblem } from '@shared/workflow'
 import { currentLocale } from './i18n'
 
@@ -41,6 +41,11 @@ export function problemText(problem: WorkflowProblem | undefined): string | null
 /** What a permission's option is called: one that is remembered says what it covers. */
 export function optionName(option: Pick<PermissionOption, 'name' | 'ruleMeta'>): string {
   return ruleText(option.ruleMeta, currentLocale()) ?? option.name
+}
+
+/** What a tool's text says: the access an agent asks for is a list, worded here. */
+export function toolText(content: Extract<ToolContent, { type: 'markdown' }>): string {
+  return listText(content.permissionLines, currentLocale()) ?? content.markdown
 }
 
 /** Why the model is asked again, with the status its provider answered. */

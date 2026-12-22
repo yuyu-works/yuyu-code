@@ -8,7 +8,14 @@ import yuyu from './locales/en/yuyu.json'
 import extra from './message-templates.json'
 import { templateRoots } from './message-templates'
 import { resetTimeText } from './plan-limits'
-import { alertText, codedText, noticeTemplateText, ruleText, templateText } from './template-text'
+import {
+  alertText,
+  codedText,
+  listText,
+  noticeTemplateText,
+  ruleText,
+  templateText,
+} from './template-text'
 
 const ZH = 'zh-CN'
 
@@ -159,6 +166,23 @@ describe("the words of a host's templates", () => {
       ),
     ).toBe('始终允许 `git push`')
     expect(ruleText(undefined, ZH)).toBeNull()
+  })
+
+  it('lists the access an agent asks for, or none of it', () => {
+    const lines = [
+      { key: 'codex.approval.network' },
+      { key: 'codex.approval.write', params: { path: '/etc/hosts' } },
+    ]
+    expect(listText(lines, ZH)).toBe('- 网络访问\n- 写入 /etc/hosts')
+    expect(listText(lines, 'en')).toBe('- Network access\n- Write /etc/hosts')
+    // One left out would hide what the user allows, so the host's own list stays.
+    expect(listText([...lines, { key: 'codex.approval.melt' }], ZH)).toBeNull()
+    expect(listText([lines[0], { key: 'codex.approval.write' }], ZH)).toBeNull()
+    expect([listText(undefined, ZH), listText([], ZH), listText('all', ZH)]).toEqual([
+      null,
+      null,
+      null,
+    ])
   })
 
   it('words an alert and keeps what the host hid hidden', () => {

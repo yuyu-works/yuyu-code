@@ -300,6 +300,13 @@ function filled(template: unknown, more: Record<string, unknown>): unknown {
   return { key, params: { ...more, ...params } }
 }
 
+/** Templates as the host lists them, a line for each; null with none, or one not known here. */
+export function listText(templates: unknown, locale: Locale): string | null {
+  if (!Array.isArray(templates) || templates.length === 0) return null
+  const lines = templates.map((template) => templateText(template, locale))
+  return lines.includes(null) ? null : lines.map((line) => `- ${line}`).join('\n')
+}
+
 /** An alert in `locale`. One whose text the host held back has no title or no body, and gets none. */
 export function alertText<T extends NotificationTemplates & { title?: string; body?: string }>(
   alert: T,
