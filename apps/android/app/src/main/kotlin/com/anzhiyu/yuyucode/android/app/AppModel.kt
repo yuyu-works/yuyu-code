@@ -2723,19 +2723,12 @@ class AppModel(val context: Context) {
         }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
-            // On cold start from an external link, wait briefly for paired hosts to finish connecting.
-            val scopedArtifact = preferredHostId != null && parsed is YuyuLink.Artifact
-            if (!scopedArtifact && hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
-                val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
-                while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
-                    delay(100L)
-                }
-            }
-            val handles = hostModels.values.map(::HostModelLinkHandle)
+            val hosts = { hostModels.values.map(::HostModelLinkHandle) }
+            awaitLinkHosts(parsed, hosts, preferredHostId)
             when (
                 val resolution = resolveYuyuLink(
                     rawUri = rawUri,
-                    hosts = handles,
+                    hosts = hosts(),
                     preferredHostId = preferredHostId,
                     hostFilter = _state.value.hostFilter,
                     otherAccountHostCount = _state.value.otherAccountHostCount,
@@ -4055,7 +4048,6 @@ class AppModel(val context: Context) {
         private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
-        private const val COLD_START_LINK_WAIT_MS = 2_500L
         private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L
     }
 }

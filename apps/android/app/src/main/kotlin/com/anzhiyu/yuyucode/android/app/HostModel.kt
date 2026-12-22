@@ -1193,6 +1193,18 @@ class HostModel(
     val hasLiveListsSnapshot: Boolean
         get() = hasLiveLists
 
+    /**
+     * Whether this computer may have sessions [state] does not list yet: it is still connecting, or its
+     * session list has not been read since it connected. A session missing until then is not known to be
+     * gone. [hasLiveListsSnapshot] cannot tell, as it also turns true when only the session list failed.
+     */
+    val sessionsPending: Boolean
+        get() = when (_state.value.effectiveLinkVisual(nowMs())) {
+            HostLinkVisual.Online -> sessionsNeedsBaselineSync
+            HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> true
+            HostLinkVisual.Failed, HostLinkVisual.Offline -> false
+        }
+
     /** 最近一次收到本主机实时同步或列表变更事件的时间戳（毫秒）；尚未实时同步时为 0。 */
     val lastLiveSyncTimestampMs: Long
         get() = maxOf(lastListsSyncAtMs, lastLiveSignalAtMs)

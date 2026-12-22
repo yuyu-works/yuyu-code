@@ -7,25 +7,58 @@ import com.anzhiyu.yuyucode.android.ui.common.parseInlineMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.parseMarkdownBlocks
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class YuyuLinkResolverTest {
 
     private class FakeHost(
         override val id: String,
         override val name: String,
-        override val isOnline: Boolean = true,
+        override var isOnline: Boolean = true,
         private val artifacts: Set<String> = emptySet(),
-        override val sessionIds: Set<String> = emptySet(),
+        override var sessionIds: Set<String> = emptySet(),
         private val throwOnProbe: Boolean = false,
+        override var sessionsPending: Boolean = false,
     ) : YuyuLinkHostHandle {
+        /** Gets through to the phone, with its session list still to come. */
+        fun connect() {
+            isOnline = true
+            sessionsPending = true
+        }
+
+        /** Its session list reaches the phone. */
+        fun list(vararg ids: String) {
+            sessionIds = ids.toSet()
+            sessionsPending = false
+        }
+
         override suspend fun hasArtifact(artifactId: String): Boolean {
             if (throwOnProbe) throw IllegalStateException("network timeout")
             return artifactId in artifacts
         }
     }
+
+    private fun connecting(id: String, name: String) =
+        FakeHost(id, name, isOnline = false, sessionsPending = true)
+
+    /** What a tap on [uri] comes to: the wait for the computers, then where it leads. */
+    private suspend fun open(uri: String, vararg hosts: FakeHost): YuyuLinkResolution {
+        awaitLinkHosts(YuyuLink.parse(uri), { hosts.toList() })
+        return resolveYuyuLink(uri, hosts.toList())
+    }
+
+    private fun session(hostId: String, sessionId: String) =
+        YuyuLinkResolution.OpenRoute(AppRoute.Session(SessionRef(hostId, sessionId)))
+
+    private fun words(resolution: YuyuLinkResolution): Pair<String, String?> =
+        (resolution as YuyuLinkResolution.Notice).let { it.messageKey to it.arg }
 
     @Test
     fun `message frame links stay on the source computer even when another has the same id`() = runTest {
@@ -221,6 +254,95 @@ class YuyuLinkResolverTest {
                 hosts = listOf(hostA, hostB),
                 preferredHostId = "h-a",
             ),
+        )
+    }
+
+    @Test
+    fun `a session link waits for the list of a computer that has just connected`() = runTest {
+        val studio = connecting("studio", "Studio")
+        launch {
+            delay(1_000L)
+            studio.connect()
+            delay(1_000L)
+            studio.list("sess_old", "sess_new")
+        }
+
+        assertEquals(session("studio", "sess_new"), open("kettu://session/sess_new", studio))
+    }
+
+    @Test
+    fun `a session link waits for the other computers when one connects first`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", sessionIds = setOf("sess_a"))
+        val studio = connecting("studio", "Studio")
+        launch {
+            delay(4_000L)
+            studio.connect()
+            delay(1_000L)
+            studio.list("sess_b")
+        }
+
+        assertEquals(session("studio", "sess_b"), open("kettu://session/sess_b", laptop, studio))
+    }
+
+    @Test
+    fun `a computer that has not answered yet is neither offline nor without the session`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop")
+        val studio = connecting("studio", "Studio")
+        val notYet = "Can't open this session yet. %@ hasn't sent its list."
+
+        assertEquals(notYet to "Studio", words(open("kettu://session/sess_new", studio)))
+        assertEquals(notYet to "Studio", words(open("kettu://session/sess_new", laptop, studio)))
+
+        studio.connect()
+        assertEquals(notYet to "Studio", words(open("kettu://session/sess_new", laptop, studio)))
+
+        laptop.connect()
+        assertEquals(
+            "Can't open this session yet. Some computers haven't sent their lists." to null,
+            words(open("kettu://session/sess_new", laptop, studio)),
+        )
+    }
+
+    @Test
+    fun `a session is only called missing once every computer in reach has sent its list`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", sessionIds = setOf("sess_a"))
+        val studio = FakeHost("studio", "Studio", sessionIds = setOf("sess_b"))
+
+        assertEquals(
+            "Session not found. It may have been deleted or created on another computer." to null,
+            words(open("kettu://session/sess_gone", laptop, studio)),
+        )
+
+        studio.isOnline = false
+        assertEquals(
+            "Session not found on connected computers. It may belong to another computer or have been deleted." to null,
+            words(open("kettu://session/sess_gone", laptop, studio)),
+        )
+        assertEquals(0L, currentTime)
+
+        laptop.isOnline = false
+        assertEquals(
+            "All computers are offline. Connect a computer to open this session." to null,
+            words(open("kettu://session/sess_gone", laptop, studio)),
+        )
+    }
+
+    @Test
+    fun `a session link that names its computer opens there at once`() = runTest {
+        val studio = connecting("studio", "Studio")
+        assertEquals(session("studio", "sess_new"), open("kettu://session/studio/sess_new", studio))
+
+        studio.connect()
+        assertEquals(session("studio", "sess_new"), open("kettu://session/studio/sess_new", studio))
+
+        studio.isOnline = false
+        studio.sessionsPending = false
+        assertEquals(session("studio", "sess_new"), open("kettu://session/studio/sess_new", studio))
+        assertEquals(0L, currentTime)
+
+        assertEquals(
+            "Session not found. Its computer is not paired on this device." to null,
+            words(open("kettu://session/other/sess_new", studio)),
         )
     }
 }

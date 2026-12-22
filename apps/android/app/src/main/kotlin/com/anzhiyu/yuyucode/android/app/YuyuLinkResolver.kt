@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
@@ -18,6 +19,9 @@ internal interface YuyuLinkHostHandle {
     val isOnline: Boolean
     val sessionIds: Set<String>
 
+    /** Whether this host may have sessions [sessionIds] does not list yet, see [HostModel.sessionsPending]. */
+    val sessionsPending: Boolean
+
     /** Returns true when this host currently holds [artifactId] (live or in trash). */
     suspend fun hasArtifact(artifactId: String): Boolean
 }
@@ -28,6 +32,7 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override val isOnline: Boolean get() = host.isOnline
     override val sessionIds: Set<String>
         get() = host.state.value.sessions.mapTo(HashSet()) { it.id }
+    override val sessionsPending: Boolean get() = host.sessionsPending
 
     override suspend fun hasArtifact(artifactId: String): Boolean {
         val live = runCatching { host.client.artifacts(deleted = false) }.getOrNull()
@@ -59,6 +64,28 @@ internal sealed class YuyuLinkResolution {
     ) : YuyuLinkResolution()
 
     data class OAuth(val rawUri: String) : YuyuLinkResolution()
+}
+
+/** How long a link waits for the first computer to connect, as when it is what started the app. */
+private const val FIRST_HOST_WAIT_MS = 2_500L
+
+private const val LINK_POLL_MS = 100L
+
+/** Gives the paired computers time to connect before [resolveYuyuLink] looks for what [link] points at. */
+internal suspend fun awaitLinkHosts(
+    link: YuyuLink?,
+    hosts: () -> List<YuyuLinkHostHandle>,
+    preferredHostId: String? = null,
+) {
+    // An artifact link tapped on a computer's page is about that computer alone.
+    if (preferredHostId != null && link is YuyuLink.Artifact) return
+    var waitedMs = 0L
+    while (waitedMs < FIRST_HOST_WAIT_MS) {
+        val paired = hosts()
+        if (paired.isEmpty() || paired.any { it.isOnline }) return
+        delay(LINK_POLL_MS)
+        waitedMs += LINK_POLL_MS
+    }
 }
 
 /**
