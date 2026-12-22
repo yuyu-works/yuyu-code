@@ -799,6 +799,11 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /**
+   * Kettu has the session's thread, so a load drops the replay: a session the agent refuses to
+   * load because its process still has it open goes on as it is.
+   */
+  quiet?: boolean
   /** 单会话静态模型服务商直连启动参数（仅在会话显式选用服务商时设置）。 */
   providerLaunch?: SessionProviderLaunchSpec
   /**

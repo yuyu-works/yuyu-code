@@ -30761,7 +30761,10 @@ export class SessionManager {
     }
   }
 
-  /** `session/load` with its replay going nowhere, since the thread is already here. */
+  /**
+   * `session/load` with its replay going nowhere, since the thread is already here. An agent that
+   * still has the session open may go on with it without one.
+   */
   private async loadQuietly(
     live: Live,
     connection: AgentConnection,
@@ -30789,7 +30792,10 @@ export class SessionManager {
     }
     connection.register(record.acpSessionId, quiet)
     try {
-      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
+      return await connection.loadSession(record.acpSessionId, workDir(record), {
+        ...attach,
+        quiet: true,
+      })
     } finally {
       connection.unregister(record.acpSessionId, quiet)
       // Updates after the replay wait for the session, which attaches once its values are set.
