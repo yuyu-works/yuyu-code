@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -90,13 +91,16 @@ private fun modifierKeys(mac: Boolean): List<Triple<RemoteDesktopModifier, Strin
  * lacks sit in a row right above it: modifiers, which a tap arms for one key and two taps lock, then
  * Esc, Tab, Return, Backspace and the arrows.
  *
- * [bottom] is how far the keyboard reaches up from the bottom of the screen, in dp.
+ * [bottom] is how far the keyboard reaches up from the bottom of the screen, [insetLeft] and
+ * [insetRight] what a cutout takes off its sides, all in dp.
  */
 @Composable
 internal fun RemoteDesktopKeyboard(
     bottom: Float,
     width: Float,
     height: Float,
+    insetLeft: Float,
+    insetRight: Float,
     mac: Boolean,
     modifiers: StickyModifierState,
     onModifiersChange: (StickyModifierState) -> Unit,
@@ -141,9 +145,9 @@ internal fun RemoteDesktopKeyboard(
             maxLines = 1,
             overflow = TextOverflow.StartEllipsis,
             modifier = Modifier
-                .absoluteOffset(8.dp, (rowTop - 44f).dp)
+                .absoluteOffset((insetLeft + 8f).dp, (rowTop - 44f).dp)
                 .requiredHeight(38.dp)
-                .widthIn(max = (width - 16f).dp)
+                .widthIn(max = (width - insetLeft - insetRight - 16f).dp)
                 .background(KeyRowBackground, KeyShape)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         )
@@ -160,7 +164,8 @@ internal fun RemoteDesktopKeyboard(
         modifier = Modifier
             .absoluteOffset(0.dp, rowTop.dp)
             .fillMaxWidth()
-            .height(RemoteDesktopMetrics.KEY_ROW_HEIGHT.dp),
+            .height(RemoteDesktopMetrics.KEY_ROW_HEIGHT.dp)
+            .absolutePadding(left = insetLeft.dp, right = insetRight.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(

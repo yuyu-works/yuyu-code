@@ -194,6 +194,23 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun `a tablet makes the picture smaller rather than leave it under the toolbar`() {
+        assertEquals(Rect(0f, 58f, 1216f, 742f), remoteDesktopLayout(input(1280f, 800f)).picture)
+        for (input in everyInput().filter { it.tablet }) {
+            val layout = remoteDesktopLayout(input)
+            val picture = layout.picture
+            assertFalse(layout.toolbarCovers(picture)) { "$picture is under the toolbar on $input" }
+            val scale = picture.width / input.picture.width
+            assertEquals(input.picture.height * scale, picture.height, 0.01f) { "$picture is bent on $input" }
+            if (scale > 0.9999f) continue
+            // No smaller than it has to be.
+            assertTrue(
+                picture.width > layout.clear.width - 0.01f || picture.height > layout.clear.height - 0.01f,
+            ) { "$picture has room to spare in ${layout.clear} on $input" }
+        }
+    }
+
+    @Test
     fun `zoomed, every corner comes out from under the toolbar and the camera, and the pointer stays out`() {
         val corners = listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f, 0.5f to 0.97f, 0.97f to 0.5f)
         for (input in everyInput()) {

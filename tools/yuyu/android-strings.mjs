@@ -838,14 +838,8 @@ function brandTable(source) {
     ['Scroll down', '向下滚动'],
     ['Wait until the computer is connected.', '连上电脑后才能用。'],
     ['View only is on. Turn it off in Controls.', '仅观看已打开，可以在「操作」里关掉。'],
-    [
-      '%@ is controlling this computer. You can take over in Controls.',
-      '%@ 正在控制这台电脑，可以在「操作」里接管。',
-    ],
-    [
-      'You are only viewing this computer. You can take control in Controls.',
-      '现在只能观看这台电脑，可以在「操作」里开始控制。',
-    ],
+    ['%@ is controlling. Take over in Controls.', '%@ 正在控制，可以在「操作」里接管。'],
+    ['You are only viewing. Take control in Controls.', '现在只能观看，可以在「操作」里开始控制。'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

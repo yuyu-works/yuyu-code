@@ -310,8 +310,8 @@ fun RemoteDesktopScreen(
                     YuyuStrings.t("Wait until the computer is connected.")
                 localTouchLocked -> YuyuStrings.t("View only is on. Turn it off in Controls.")
                 otherController != null ->
-                    YuyuStrings.tf("%@ is controlling this computer. You can take over in Controls.", otherController)
-                else -> YuyuStrings.t("You are only viewing this computer. You can take control in Controls.")
+                    YuyuStrings.tf("%@ is controlling. Take over in Controls.", otherController)
+                else -> YuyuStrings.t("You are only viewing. Take control in Controls.")
             },
         )
     }
@@ -385,7 +385,12 @@ fun RemoteDesktopScreen(
         )
         val layout = remember(placement) { remoteDesktopLayout(placement) }
         val fittedRect = with(density) {
-            centeredRect.copy(left = layout.picture.left.dp.toPx(), top = layout.picture.top.dp.toPx())
+            VideoCanvasRect(
+                left = layout.picture.left.dp.toPx(),
+                top = layout.picture.top.dp.toPx(),
+                width = layout.picture.width.dp.toPx(),
+                height = layout.picture.height.dp.toPx(),
+            )
         }
         SideEffect {
             val area = layout.viewportArea
@@ -642,6 +647,8 @@ fun RemoteDesktopScreen(
                     bottom = keyboardBottom,
                     width = maxWidth.value,
                     height = maxHeight.value,
+                    insetLeft = placement.insetLeft,
+                    insetRight = placement.insetRight,
                     mac = isMacHost,
                     modifiers = stickyModifiers,
                     onModifiersChange = { stickyModifiers = it },

@@ -141,12 +141,17 @@ private const val MIDDLE_FROM_EDGE = 88f
 /**
  * Places the picture, the toolbar, the mouse keys and the panel. The controls use the black bars
  * beside the picture and float over it only where the bars are too small. The picture makes room for
- * the toolbar alone, and only by moving into the opposite bar.
+ * the toolbar alone, by moving into the opposite bar and on a tablet also by getting smaller.
  */
 internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
     val landscape = input.width > input.height
     val toolbar = if (landscape) sideToolbar(input) else bottomToolbar(input)
-    val picture = outOfTheWay(input.picture, toolbar, landscape)
+    val clear = if (landscape) {
+        Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
+    } else {
+        Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, toolbar.top)
+    }
+    val picture = outOfTheWay(input, clear, landscape)
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
     if (landscape) {
         // Turning the phone brings the rightmost item to the top.
@@ -161,11 +166,6 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         }
     }
 
-    val clear = if (landscape) {
-        Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
-    } else {
-        Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, toolbar.top)
-    }
     val mouseKeys = if (landscape) sideMouseKeys(input, toolbar) else bottomMouseKeys(input, toolbar, picture)
     // A small split-screen window has no room for them. The gestures on the picture still work.
     if (mouseKeys.values.all { clear.holds(it) } && !anyOverlap(mouseKeys.values.toList())) targets += mouseKeys
@@ -217,10 +217,26 @@ private fun sideToolbar(input: RemoteDesktopLayoutInput): Rect {
     return Rect(right - width, top, input.width, top + height)
 }
 
-/** Moves [picture] from under the [toolbar], as far as the black bar on its other side allows. */
-private fun outOfTheWay(picture: Rect, toolbar: Rect, landscape: Boolean): Rect {
-    val covered = if (landscape) picture.right - toolbar.left else picture.bottom - toolbar.top
-    val step = covered.coerceIn(0f, max(0f, if (landscape) picture.left else picture.top))
+/**
+ * Moves the picture from under the toolbar, as far as the black bar on its other side allows. Where
+ * that is not enough, a phone leaves it there, since it has no size to spare. A tablet makes it fit in
+ * [clear], or a tap on the computer's Dock or taskbar would hit the toolbar.
+ */
+private fun outOfTheWay(input: RemoteDesktopLayoutInput, clear: Rect, landscape: Boolean): Rect {
+    val picture = input.picture
+    val covered = if (landscape) picture.right - clear.right else picture.bottom - clear.bottom
+    val room = max(0f, if (landscape) picture.left else picture.top)
+    if (input.tablet && covered > room) {
+        val size = picture.size * min(clear.width / picture.width, clear.height / picture.height)
+        return Rect(
+            Offset(
+                max(clear.left, min((input.width - size.width) / 2f, clear.right - size.width)),
+                max(clear.top, min((input.height - size.height) / 2f, clear.bottom - size.height)),
+            ),
+            size,
+        )
+    }
+    val step = covered.coerceIn(0f, room)
     return if (landscape) picture.translate(-step, 0f) else picture.translate(0f, -step)
 }
 
