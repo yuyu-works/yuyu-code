@@ -232,6 +232,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
     self.typing = typing
     super.init(frame: .zero)
     delegate = self
+    isAccessibilityElement = false
+    accessibilityElementsHidden = true
     addTarget(self, action: #selector(changed), for: .editingChanged)
     textColor = .clear
     tintColor = .clear
@@ -248,6 +250,9 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// It is larger than it is told to be and lies under the toolbar's keys, which take the finger.
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
 
   /// With an empty field too, the keyboard's delete key goes on while it is held.
   override var hasText: Bool { true }
