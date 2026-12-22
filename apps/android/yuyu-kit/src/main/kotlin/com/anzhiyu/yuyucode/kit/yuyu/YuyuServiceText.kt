@@ -32,4 +32,9 @@ object YuyuServiceText {
         if (chinese) "正在连接 $name…" else "Connecting to $name…"
 
     fun bootLoading(chinese: Boolean): String = if (chinese) "正在载入会话…" else "Loading sessions…"
+
+    fun botReorder(chinese: Boolean): String = if (chinese) "调整顺序" else "Reorder"
+
+    fun botReorderHint(chinese: Boolean): String =
+        if (chinese) "也可以按住头像直接拖动" else "Or hold and drag the avatar"
 }

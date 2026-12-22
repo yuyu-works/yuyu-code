@@ -241,7 +241,10 @@ data class AppUiState(
     val homeFlatProjectOrder: List<String> = emptyList(),
     val pinnedBots: Set<String> = emptySet(),
     val botSortMode: BotSortMode = BotSortMode.LastConversation,
-    /** Per-device ordered Bot keys (`"$hostId/$botId"`) for Home's horizontal Bots strip. */
+    /**
+     * Bot keys (`"$hostId/$botId"`) in this device's own order, which says how several computers' Bots
+     * mix on Home. Each computer keeps the order of its own; this is all there is for one that does not.
+     */
     val homeBotOrder: List<String> = emptyList(),
     val localMode: Boolean = false,
     val relayEnabled: Boolean = true,
@@ -1505,11 +1508,21 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Persists a new per-device order for Home's horizontal Bots strip. */
+    /** Persists this device's own order for Home's horizontal Bots strip. */
     fun setHomeBotOrder(keys: List<String>) {
         val cleaned = keys.filter { it.isNotBlank() }.distinct()
         prefs.edit().putString(KEY_HOME_BOT_ORDER, cleaned.joinToString("\n")).apply()
         _state.update { it.copy(homeBotOrder = cleaned) }
+    }
+
+    /** Whether [hostId] has yet to take the last move of its Bots made here. */
+    internal fun isBotOrderUnsent(hostId: String): Boolean =
+        hostId in prefs.getStringSet(KEY_HOME_BOT_ORDER_UNSENT, null).orEmpty()
+
+    internal fun setBotOrderUnsent(hostId: String, unsent: Boolean) {
+        val saved = prefs.getStringSet(KEY_HOME_BOT_ORDER_UNSENT, null).orEmpty()
+        val next = if (unsent) saved + hostId else saved - hostId
+        prefs.edit().putStringSet(KEY_HOME_BOT_ORDER_UNSENT, next).apply()
     }
 
     /** Moves [key] immediately before [beforeKey] (or to end when null) in Home's Bots strip. */
@@ -3295,6 +3308,7 @@ class AppModel(val context: Context) {
         drafts.remove(hostId)
         BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
+        setBotOrderUnsent(hostId, false)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
         val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)
@@ -4053,6 +4067,7 @@ class AppModel(val context: Context) {
         private const val ONBOARDING_STEPS = "onboardingSteps"
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
+        private const val KEY_HOME_BOT_ORDER_UNSENT = "homeBotOrderUnsent"
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"

@@ -3909,6 +3909,8 @@ sealed class HostEventMessage {
         val personalBotId: String?,
         val routingMode: BotRoutingMode = BotRoutingMode.AUTO,
     ) : HostEventMessage()
+    /** The user's order of the host's Bots changed (`bot.orderChanged`). */
+    data class BotOrderChanged(val order: List<String>) : HostEventMessage()
     /** A dispatched Bot work request or offline pending item changed. */
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
@@ -3985,6 +3987,9 @@ sealed class HostEventMessage {
                 "bot.personalChanged" -> BotPersonalChanged(
                     personalBotId = obj.str("personalBotId")?.trim()?.takeIf { it.isNotEmpty() },
                     routingMode = BotRoutingMode.fromRaw(obj.str("routingMode")),
+                )
+                "bot.orderChanged" -> BotOrderChanged(
+                    ModelJson.decodeFromJsonElement<List<String>>(obj?.get("order") ?: JsonNull),
                 )
                 "bot.request" -> BotRequestUpdated(
                     ModelJson.decodeFromJsonElement<BotRequest>(obj?.get("request") ?: JsonNull),

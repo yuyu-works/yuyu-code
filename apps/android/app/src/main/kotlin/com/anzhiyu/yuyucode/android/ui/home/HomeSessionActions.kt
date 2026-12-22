@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +19,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -38,7 +42,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +80,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
+import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.runningWork
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
@@ -77,6 +88,7 @@ import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.RunningWork
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 
 /** Request payload for confirming archive of a session that has running sub-sessions. */
 internal data class ArchiveSessionAsk(
@@ -877,12 +889,16 @@ internal fun ArchiveProjectConfirmDialog(
 
 /**
  * Bot long-press peek preview & context actions sheet (opened when holding a Bot tile without
- * dragging it to reorder; no standalone `Edit order` entry).
+ * dragging it to reorder). [place] is the Bot's among the [places] a move can take it to, -1 for one
+ * that keeps the front.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BotPeekContextSheet(
     item: HomeBotItem,
+    place: Int,
+    places: Int,
+    onMoveTo: (place: Int) -> Unit,
     onDismiss: () -> Unit,
     onOpenBot: () -> Unit,
     onNewChat: () -> Unit,
@@ -914,6 +930,7 @@ internal fun BotPeekContextSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
@@ -1089,8 +1106,99 @@ internal fun BotPeekContextSheet(
                         onOpenSettings()
                     },
                 )
+                if (place >= 0 && places > 1) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle, modifier = Modifier.padding(start = 46.dp))
+                    BotPeekReorderRow(place = place, places = places, onMoveTo = onMoveTo)
+                }
             }
         }
+    }
+}
+
+/** The moves dragging makes in the strip. The sheet stays open, so that one can follow another. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BotPeekReorderRow(place: Int, places: Int, onMoveTo: (place: Int) -> Unit) {
+    val colors = Palette.colors
+    val chinese = YuyuStrings.isChinese()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        YuyuIconView(icon = YuyuIcon.Drag, size = 18.dp, tint = colors.ink)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp),
+        ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = YuyuServiceText.botReorder(chinese),
+                    style = YuyuType.rowTitle.copy(fontSize = 15.sp),
+                    color = colors.ink,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Text(
+                    text = "${place + 1}/$places",
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                    modifier = Modifier
+                        .alignByBaseline()
+                        .semantics {
+                            contentDescription = YuyuStrings.tf("%lld of %lld", place + 1, places)
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                )
+            }
+            Text(text = YuyuServiceText.botReorderHint(chinese), style = YuyuType.facts, color = colors.ink3)
+        }
+        // The icon set has the arrow to a line on the right only.
+        BotPeekMoveButton(
+            icon = YuyuIcon.ArrowRightToLine,
+            label = YuyuStrings.t("Move to front"),
+            enabled = place > 0,
+            modifier = Modifier.graphicsLayer { scaleX = -1f },
+            onClick = { onMoveTo(0) },
+        )
+        BotPeekMoveButton(
+            icon = YuyuIcon.ArrowLeft,
+            label = YuyuStrings.t("Move left"),
+            enabled = place > 0,
+            onClick = { onMoveTo(place - 1) },
+        )
+        BotPeekMoveButton(
+            icon = YuyuIcon.ArrowRight,
+            label = YuyuStrings.t("Move right"),
+            enabled = place < places - 1,
+            onClick = { onMoveTo(place + 1) },
+        )
+    }
+}
+
+@Composable
+private fun BotPeekMoveButton(
+    icon: YuyuIcon,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberYuyuHaptics()
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button) {
+                haptics.segmentTick()
+                onClick()
+            }
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center,
+    ) {
+        YuyuIconView(icon = icon, size = 18.dp, tint = Palette.colors.ink, contentDescription = label)
     }
 }
 

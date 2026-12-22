@@ -1797,6 +1797,8 @@ data class BotList(
     val channels: List<BotChannelView> = emptyList(),
     val personalBotId: String? = null,
     val routingMode: BotRoutingMode? = null,
+    /** The user's order of these Bots by ID, empty until they set one; null on older hosts. */
+    val order: List<String>? = null,
 ) {
     companion object {
         val EMPTY: BotList = BotList()
