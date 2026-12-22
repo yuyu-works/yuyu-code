@@ -11,6 +11,12 @@ const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
 let holder = { children: [] };
 let shown;
 
+// Where in its layout that is, and what the builders there were given the last time and this time.
+const given = new WeakMap();
+let where = '';
+let before = new Map();
+let now = new Map();
+
 /** Puts a component on screen. Its attributes are noted by name, and `$` adds what it holds. */
 function add(name, args) {
   const node = { name, args, set: {}, children: [] };
@@ -37,15 +43,36 @@ function fill(node, content) {
   return node;
 }
 
+function within(place, content) {
+  const outer = where;
+  where += `/${place}`;
+  try {
+    content();
+  } finally {
+    where = outer;
+  }
+}
+
+/** Calls a builder. As in ArkUI, it keeps what it was first given until the branch or list item it is in goes. */
+const builder = (page, name, site) => (...args) => within(`${name}@${site}`, () => {
+  now.set(where, before.get(where) ?? args);
+  page[name](...now.get(where));
+});
+
+const forEach = (list, item, key = (value, index) => `${index}__${JSON.stringify(value)}`) =>
+  list.forEach((value, index) => within(key(value, index), () => item(value, index)));
+
 /** A name ArkUI brings: a component when called, a set of constants when read. */
-const builtIn = (name) => name === 'ForEach' ? (list, item) => list.forEach(item) : new Proxy(function () {}, {
+const builtIn = (name) => name === 'ForEach' ? forEach : new Proxy(function () {}, {
   apply: (_, __, args) => add(name, args),
   construct: () => ({}),
   get: (_, key) => `${name}.${String(key)}`,
 });
 
-const component = (name, struct) => Object.assign((props) =>
-  add(name, [props]).$(() => Object.assign(new struct(), props).build()), { struct });
+const component = (name, struct) => Object.assign((props) => {
+  const place = `${name}:${holder.children.length}`;
+  return add(name, [props]).$(() => within(place, () => Object.assign(new struct(), props).build()));
+}, { struct });
 
 /** ArkTS as TypeScript: `Row(args) { ... }` becomes `Row(args).$(() => { ... })`, and a struct a class. */
 function plain(source) {
@@ -72,7 +99,9 @@ function plain(source) {
     .replace(/^import\b[\s\S]*?;$/gm, '')
     .replace(/^export /gm, '')
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
-    .replaceAll('$$this', 'this');
+    .replaceAll('$$this', 'this')
+    // Only a lone object literal is passed by reference.
+    .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }
 
 /** What an `.ets` file declares, by name. What it imports from the app is given in `parts`. */
@@ -81,7 +110,7 @@ export function load(path, parts = {}) {
   const declared = [...code.matchAll(/^(?:const|let|function|class) (\w+)/gm)].map(([, name]) => name);
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
-  const scope = { ...parts, component, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  const scope = { ...parts, component, builder, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
 }
@@ -94,6 +123,9 @@ export function open({ struct }, props) {
 
 function draw(page) {
   shown = page;
+  before = given.get(page) ?? new Map();
+  now = new Map();
+  given.set(page, now);
   return fill({ args: [], children: [] }, () => page.build());
 }
 
