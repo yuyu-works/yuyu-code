@@ -583,6 +583,26 @@ function updateTurnFailureError(update: {
   return null
 }
 
+/**
+ * Whether the session still stands where its host's stop cut its turn off. Quitting stops the
+ * agents, so that turn reads as failed as well, until the session's next one.
+ */
+function cutByRestart(update: {
+  status: string
+  interrupted?: SessionInterrupted | null
+}): boolean {
+  return update.interrupted != null && (update.status === 'ready' || update.status === 'closed')
+}
+
+/** Whether work stands as waiting on a card. Read back from disk, only the times of it are left. */
+function hasCard(request: BotRequest): boolean {
+  return (
+    Boolean(request.escalatedEntryId || request.waitingTitle) ||
+    request.waitingUserSince !== undefined ||
+    request.askedAt !== undefined
+  )
+}
+
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
 export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
 
@@ -9029,6 +9049,18 @@ export class BotManager {
       this.finishTrackedWorkPermission(key, tracked, result)
     }
     return cleared
+  }
+
+  /** Takes back the card of work whose session no longer waits on it; false when it has none. */
+  private dropCard(request: BotRequest): boolean {
+    if (!hasCard(request)) return false
+    this.clearTrackedWorkPermissionsSync(request, 'withdrawn')
+    setWaitingTitle(request, null)
+    request.escalatedEntryId = null
+    request.escalatedSessionId = null
+    delete request.waitingUserSince
+    delete request.askedAt
+    return true
   }
 
   private async settleAllWorkPermissions(
@@ -21059,11 +21091,20 @@ export class BotManager {
           (state.lastTurnReason === 'cancelled' ||
             (state.lastTurnEndedAt !== null &&
               ((request.interruptions ?? 0) <= 1 || state.lastTurnEndedAt > request.updatedAt)))
+        const cut = cutByRestart(state)
+        // The agent that asked stopped with the host, and its card with it. Work that had given its
+        // slot up needs none: it carries on from a prompt.
+        const cardLost =
+          cut &&
+          state.permissionCount === 0 &&
+          request.status === 'waiting_user' &&
+          hasCard(request)
         if (
           state.status === 'running' ||
           state.status === 'starting' ||
-          stateFailed ||
-          settledIdle
+          (stateFailed && !cut) ||
+          settledIdle ||
+          cardLost
         ) {
           await this.applySessionState(request, state)
         }
@@ -22205,7 +22246,7 @@ export class BotManager {
     ) {
       return
     }
-    const turnFailure = updateTurnFailureError(update)
+    const turnFailure = cutByRestart(update) ? null : updateTurnFailureError(update)
     if (!wasTerminalOrArchived && isReleased(request)) {
       // Work that gave its slot up stays put while its session still waits on the card.
       const stillWaiting =
@@ -22230,6 +22271,8 @@ export class BotManager {
     // Re-read after any await above so concurrent updates never finish the same request twice.
     const prevStatus = request.status
     const prevAgent = request.agentId
+    let cardDropped = false
+    let assistantAsked: Bot | null = null
     const terminalOrArchived = BOT_TERMINAL_STATUSES.has(prevStatus) || request.archivedAt !== null
     if (!wasTerminalOrArchived && terminalOrArchived) return
     if (!terminalOrArchived) {
@@ -22322,7 +22365,13 @@ export class BotManager {
           )) ||
           update.interrupted != null ||
           update.lastTurnEndedAt === null)
-      if (!interruptedIdle) {
+      if (interruptedIdle) {
+        if (cutByRestart(update) && update.permissionCount === 0) {
+          const assistant = this.assistantAsking(request)
+          cardDropped = this.dropCard(request)
+          if (cardDropped) assistantAsked = assistant
+        }
+      } else {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           if ((update.directPermissionCount ?? 0) > 0 || this.hasEscalatedWorkPermission(request)) {
             request.status = 'waiting_user'
@@ -22499,7 +22548,8 @@ export class BotManager {
       request.agentId === prevAgent &&
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
-      request.cutAt === cutBefore
+      request.cutAt === cutBefore &&
+      !cardDropped
     ) {
       return
     }
@@ -22545,6 +22595,9 @@ export class BotManager {
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+    if (assistantAsked) {
+      await this.emitBotChanged(this.bots.get(assistantAsked.id) ?? assistantAsked)
+    }
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)
     }
