@@ -555,6 +555,9 @@ export interface LiveSessionUpdate {
   importableSessions?: ImportableSessions;
   sessionRequests?: SessionRequestsResult;
   runningWork?: RunningWork[];
+  workingSessionIds?: string[];
+  /** A session read without its thread, by `sessionState`. */
+  sessionState?: SessionSummary;
   // The id and config of the session sessions.prepare opened, as New session's menus show them.
   preparedSessionId?: string;
   preparedConfig?: SessionConfig[];
@@ -693,6 +696,15 @@ interface WireThread {
   seq: number;
   older?: number;
   plan?: WireObject;
+}
+
+/** A position after every entry, so a snapshot from there on holds only the session's state. */
+const STATE_ONLY = Number.MAX_SAFE_INTEGER;
+
+/** Whether the answer is the session's thread, for the one kept here. */
+function readsThread(request: LiveSessionRequest): boolean {
+  return request.method === 'sessions.open' ||
+    (request.method === 'sessions.snapshot' && request.params?.from !== STATE_ONLY);
 }
 
 function optionalObject(value: unknown): WireObject | undefined {
@@ -3398,6 +3410,20 @@ export class LiveSessions {
     return this.request('sessions.snapshot', { sessionId });
   }
 
+  /** The session as it is now, without its entries. The thread kept here stays as it is. */
+  sessionState(sessionId: string): LiveSessionRequest {
+    return this.request('sessions.snapshot', { sessionId: identifier(sessionId), from: STATE_ONLY });
+  }
+
+  /** The sessions in a turn, as far as the host's list and events tell. A subagent counts as its session. */
+  runningSessionIds(): string[] {
+    const ids: string[] = [];
+    for (const [id, raw] of this.summaries.entries()) {
+      if ((raw.status === 'running' || raw.status === 'awaiting_permission') && raw.origin !== 'subagent') ids.push(id);
+    }
+    return ids;
+  }
+
   unwatchSession(sessionId: string): LiveSessionRequest {
     identifier(sessionId);
     this.buffered.delete(sessionId);
@@ -3774,20 +3800,19 @@ export class LiveSessions {
     return this.request('computer.status', null);
   }
 
-  computerHandBack(sessionId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (sessionId !== undefined && sessionId.length > 0) params.sessionId = sessionId;
-    return this.request('computer.handBack', params);
+  // The host does nothing for a session that does not have the computer, and answers as if it had.
+  computerHandBack(sessionId: string): LiveSessionRequest {
+    return this.request('computer.handBack', { sessionId: identifier(sessionId) });
   }
 
-  computerStop(sessionId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (sessionId !== undefined && sessionId.length > 0) params.sessionId = sessionId;
-    return this.request('computer.stop', params);
+  computerStop(sessionId: string): LiveSessionRequest {
+    return this.request('computer.stop', { sessionId: identifier(sessionId) });
   }
 
   // Host Updates / Fleet Update (iOS PR #46)
   updatesStatus(): LiveSessionRequest { return this.request('updates.status', null); }
+  // Every session at work on the host, also the routine runs and workflow steps `sessions.list` leaves out.
+  hostRunningWork(): LiveSessionRequest { return this.request('updates.runningWork', null); }
   updatesCheck(): LiveSessionRequest { return this.request('updates.check', null); }
   updatesDownload(): LiveSessionRequest { return this.request('updates.download', null); }
   updatesConfirm(requestId: string, action: UpdateConfirmationAction): LiveSessionRequest {
@@ -4240,11 +4265,10 @@ export class LiveSessions {
   }
 
   private releaseBuffer(request: LiveSessionRequest): void {
-    if (request.method !== 'sessions.open' && request.method !== 'sessions.snapshot') return;
+    if (!readsThread(request)) return;
     const sessionId = text(request.params?.sessionId);
     for (const pending of this.pending.values()) {
-      if (pending.request.params?.sessionId === sessionId &&
-        (pending.request.method === 'sessions.open' || pending.request.method === 'sessions.snapshot')) return;
+      if (pending.request.params?.sessionId === sessionId && readsThread(pending.request)) return;
     }
     this.buffered.delete(sessionId);
   }
@@ -4271,7 +4295,7 @@ export class LiveSessions {
             code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
-        if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') resyncSessionId = sessionId;
+        if (readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
         update.result = raw.result;
         const ack: LiveSessionAck = { requestId: id, method: request.method, sessionId };
@@ -5612,6 +5636,15 @@ export class LiveSessions {
     }
     if (request.method === 'agents.listSessions') {
       return { importableSessions: mapImportableSessions(result) };
+    }
+    if (request.method === 'updates.runningWork') {
+      return { workingSessionIds: array(object(result).sessions)
+        .map((value: unknown): string => identifier(object(value).sessionId)) };
+    }
+    if (request.method === 'sessions.snapshot' && !readsThread(request)) {
+      const session = object(object(result).session);
+      if (session.id !== request.params?.sessionId) throw new Error('Snapshot session does not match request');
+      return { sessionState: this.mapSummary(session) };
     }
     if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') {
       const raw = object(result);

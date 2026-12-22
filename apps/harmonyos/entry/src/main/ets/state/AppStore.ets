@@ -10502,7 +10502,7 @@ export class AppStore {
     }
   }
 
-  private requireHostClient(hostId: string): HostSessions {
+  requireHostClient(hostId: string): HostSessions {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) {
       throw new Error('offline');
@@ -10831,13 +10831,13 @@ export class AppStore {
     return res.computerUseStatus;
   }
 
-  async computerHandBack(hostId: string, sessionId?: string): Promise<void> {
+  async computerHandBack(hostId: string, sessionId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.computerHandBack(sessionId));
     await this.refreshHostComputerUse(hostId).catch((): void => {});
   }
 
-  async computerStop(hostId: string, sessionId?: string): Promise<void> {
+  async computerStop(hostId: string, sessionId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.computerStop(sessionId));
     await this.refreshHostComputerUse(hostId).catch((): void => {});
