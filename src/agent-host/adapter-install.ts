@@ -19,7 +19,7 @@ import type { Platform } from '@shared/platform'
 import { spawnArguments, type SpawnImpl } from './agent-process'
 import { deleteEnv, needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
-import { t } from './i18n'
+import { t, tYuyu } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { TextRing } from './ring'
 import {
@@ -556,6 +556,9 @@ export function runNpm(options: NpmOptions): Promise<NpmRun> {
 export function npmFailure(output: TextRing): string {
   const lines = output.lastLines(40)
   const errors = lines.filter((line) => /^npm (error|ERR!)/.test(line))
+  // yuyu: What a program says is wrong comes before its advice, which may push it out of the end.
+  const said = lines.slice(0, -3).findIndex((line) => line.startsWith('Error:'))
+  if (errors.length === 0 && said >= 0) return lines.slice(said, said + 2).join(' ')
   return (errors.length > 0 ? errors.slice(-3) : lines.slice(-3)).join(' ')
 }
 
@@ -567,7 +570,12 @@ export function programFailure(name: string, run: ProgramRun, timeoutMs: number)
       ? t('agent.program.timedOutMinutes', { name, minutes: Math.round(timeoutMs / 60_000) })
       : t('agent.program.timedOutSeconds', { name, seconds: timeoutMs / 1000 })
   }
-  if (run.error) return t('agent.program.notStarted', { name, error: run.error })
+  if (run.error) {
+    // yuyu: Such as what a skipped install script leaves in the program's place.
+    return run.errorCode === 'ENOEXEC'
+      ? tYuyu('agentInstall.notAProgram', { name })
+      : t('agent.program.notStarted', { name, error: run.error })
+  }
   if (run.code === 0) return null
   const detail = npmFailure(run.output)
   return (
