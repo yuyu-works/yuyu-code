@@ -11,7 +11,7 @@ import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { countHostRunningBots } from './bot-group-model'
 
 /** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), with any
- * configured Personal Agent pinned to row 1 and the remaining Bots ordered by local drag order. */
+ * configured Personal Agent pinned to row 1 and the remaining Bots in the user's order. */
 export function useHostBots(hostId: string | null, away = false): BotView[] {
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
