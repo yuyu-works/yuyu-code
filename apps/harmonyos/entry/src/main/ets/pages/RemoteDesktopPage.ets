@@ -582,7 +582,7 @@ struct DesktopStage {
     Column() {
       RemoteDesktopKeyRow({
         palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
-        side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
+        wide: this.areaWidth, side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
         sticky: this.sticky, stickyRevision: $stickyRevision,
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onClose: (): void => { this.ime = false; },

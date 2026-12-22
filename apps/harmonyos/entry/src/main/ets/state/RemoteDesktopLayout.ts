@@ -50,6 +50,10 @@ const BAR_MAX = 480;
 const PICTURE_GAP = 12;
 const TILE = 80;
 const TILE_LEAST = 72;
+// The row of keys: 17 of them, with a gap after every four up to the last five.
+const KEYS = 17;
+const KEY_STEP = 54;
+const KEY_GROUP_GAP = 9;
 // Around the pointer, so that what it points at stays readable above the keyboard.
 const POINTER_ROOM = 48;
 
@@ -163,6 +167,22 @@ export function desktopTileWidth(panel: number, count: number, textScale: number
   const room = panel - DESKTOP_PANEL_SIDE;
   const whole = Math.max(1, Math.floor((room - least / 2) / (least + DESKTOP_TILE_GAP)));
   return (room - whole * DESKTOP_TILE_GAP) / (whole + 0.5);
+}
+
+// Text grows with the system's only as far as its longest part, `ems` wide, still fits on a line.
+export function desktopTextScale(room: number, size: number, ems: number): number {
+  return clamp(room / (size * ems), 1, 1.3);
+}
+
+// How far the keys above the keyboard are apart. The edge of the row cuts through one of them, which
+// tells that there are more.
+export function desktopKeyStep(room: number): number {
+  if (room >= KEYS * KEY_STEP + 3 * KEY_GROUP_GAP) return KEY_STEP;
+  for (let whole = KEYS - 1; whole > 0; whole--) {
+    const keys = room - KEY_GROUP_GAP * Math.min(3, Math.floor(whole / 4));
+    if (keys / (whole + 0.3) >= KEY_STEP) return Math.max(KEY_STEP, keys / (whole + 0.7));
+  }
+  return KEY_STEP;
 }
 
 // How far the picture moves up to keep the pointer above the keyboard and its row of keys.

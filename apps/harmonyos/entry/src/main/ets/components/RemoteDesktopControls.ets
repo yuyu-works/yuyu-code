@@ -2,7 +2,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { vibrator } from '@kit.SensorServiceKit';
 import type { RemoteDesktopMouseButton } from '@yuyu/kit';
 import {
-  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, overlaps, within,
+  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, desktopTextScale, overlaps, within,
 } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect } from '../state/RemoteDesktopLayout';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -176,6 +176,8 @@ struct DesktopBarCell {
   @Prop spot: DesktopRect;
   @Prop icon: string;
   @Prop label: string;
+  // The longest of the four names that has to stay on one line.
+  @Prop ems: number;
   @Prop active: boolean = false;
   @Prop dimmed: boolean = false;
   onTap: () => void = () => {};
@@ -188,7 +190,8 @@ struct DesktopBarCell {
   build() {
     Column({ space: 5 }) {
       YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
-      Text(this.label).fontSize(13).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
+      Text(this.label).fontSize(13).maxFontScale(desktopTextScale(this.spot.width - 6, 13, this.ems)).maxLines(2)
+        .textAlign(TextAlign.Center).fontColor(this.ink());
     }
     .width(this.spot.width).height(this.spot.height).position({ x: this.spot.x, y: this.spot.y })
     .padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
@@ -219,6 +222,9 @@ export struct RemoteDesktopControls {
   onScroll: (deltaY: number) => void = () => {};
 
   private copy(): DesktopControlsStrings { return desktopControlsStrings(this.language); }
+
+  // "All windows" may take two lines at the side.
+  private ems(): number { return this.plan.sideways ? 4.45 : 6.1; }
 
   private inReach(spot: DesktopRect): boolean {
     return !this.panelOpen || !overlaps(spot, this.plan.panel);
@@ -271,19 +277,19 @@ export struct RemoteDesktopControls {
           .backgroundColor('#B3000000').hitTestBehavior(HitTestMode.None);
       }
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows,
+        palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onView('windows'),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[1], icon: 'show-desktop', label: this.copy().desktop,
+        palette: this.palette, spot: this.plan.cells[1], icon: 'show-desktop', label: this.copy().desktop, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onView('desktop'),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[2], icon: 'keyboard', label: this.copy().keyboard,
+        palette: this.palette, spot: this.plan.cells[2], icon: 'keyboard', label: this.copy().keyboard, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onKeyboard(),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[3], icon: 'sliders', label: this.copy().controls,
+        palette: this.palette, spot: this.plan.cells[3], icon: 'sliders', label: this.copy().controls, ems: this.ems(),
         active: this.panelOpen, onTap: (): void => this.onPanel(),
       });
     }

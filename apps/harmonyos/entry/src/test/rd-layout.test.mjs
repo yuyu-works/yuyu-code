@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopLift, desktopPicture, desktopTileWidth, overlaps, within,
+  DESKTOP_KEY_ROW, desktopHeight, desktopKeyStep, desktopLayout, desktopLift, desktopPicture, desktopTextScale,
+  desktopTileWidth, overlaps, within,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -133,6 +134,28 @@ test('tiles that do not all fit leave half of one at the edge of the panel', () 
   }
   assert.equal(desktopTileWidth(390, 3, 1), 80);
   assert.ok(desktopTileWidth(390, 3, 1.3) > 90);
+});
+
+test('the edge of the row of keys cuts through one of them while there are more', () => {
+  for (let room = 260; room < 945; room++) {
+    const step = desktopKeyStep(room);
+    assert.ok(step >= 54 && step < 62, `${step} in ${room}`);
+    let end = 0;
+    let key = 0;
+    while (end + step <= room) {
+      end += step;
+      if (++key % 4 === 0 && key < 16) end += 9;
+    }
+    const shown = (room - end) / step;
+    assert.ok(shown > 0.299 && shown < 0.701, `${shown} of key ${key} in ${room}`);
+  }
+  assert.equal(desktopKeyStep(945), 54);
+});
+
+test('text grows with the system only while its longest part fits', () => {
+  assert.equal(desktopTextScale(58, 13, 4.45), 58 / 57.85);
+  assert.equal(desktopTextScale(40, 13, 4.45), 1);
+  assert.equal(desktopTextScale(200, 13, 4.45), 1.3);
 });
 
 test('the keyboard leaves the picture its size, and other changes of the window do not', () => {
