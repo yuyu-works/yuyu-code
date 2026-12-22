@@ -158,14 +158,14 @@ struct RateLimitCard: View {
       }
       return Text("Same-model account \(backup.name) is ready.", tableName: "Yuyu")
     }
+    if !hasOtherAgent {
+      return Text("Wait for the limit to reset, or view usage across your accounts.", tableName: "Yuyu")
+    }
     if let resets, resets.spendable {
       if resets.count == 1 {
         return Text("You hold 1 reset, or another agent can carry on in this session.")
       }
       return Text("You hold \(resets.count) resets, or another agent can carry on in this session.")
-    }
-    if !hasOtherAgent {
-      return Text("Wait for the limit to reset, or view usage across your accounts.", tableName: "Yuyu")
     }
     return Text("Another agent can carry on in this session.")
   }
@@ -205,7 +205,7 @@ struct RateLimitCard: View {
               Image(icon: .refresh)
             }
           }
-          .buttonStyle(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small))
+          .buttonStyle(.asking(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small)))
           .disabled(model.retrying || !connected)
         }
 
