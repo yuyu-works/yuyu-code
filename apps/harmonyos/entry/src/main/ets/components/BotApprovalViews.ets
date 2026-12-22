@@ -12,7 +12,10 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotSourceBadge } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct BotNeedsApprovalCard {
@@ -22,8 +25,27 @@ export struct BotNeedsApprovalCard {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @State selectedIndex: number = 0;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('bot_approval');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`ask:${action}`);
+  }
 
   private current(): WaitingBotWorkItem | undefined {
     if (this.items.length === 0) return undefined;
@@ -62,12 +84,19 @@ export struct BotNeedsApprovalCard {
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
-    } catch { /* ignore */ }
-    this.busy = false;
+    const key = approve ? (overrideOptionId !== undefined ? 'always_bot' : 'approve') : 'deny';
+    await this.pendingActions.run(
+      `ask:${key}`,
+      async (): Promise<void> => {
+        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
+      },
+      {
+        groupKey: 'bot_approval',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -158,7 +187,16 @@ export struct BotNeedsApprovalCard {
         Row({ space: 8 }) {
           if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.primaryInk });
+              if (this.isSpinning('approve')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.primaryInk,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              } else {
+                YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.primaryInk });
+              }
               Text(this.approveButtonLabel(this.currentAsk()!))
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -171,10 +209,10 @@ export struct BotNeedsApprovalCard {
             .justifyContent(FlexAlign.Center)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(10)
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.busy ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && this.store.isHostConnected(this.current()!.targetHostId)) {
+              if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, true);
               }
             });
@@ -199,7 +237,16 @@ export struct BotNeedsApprovalCard {
 
           if (this.currentAsk() !== undefined && this.canDirectDecline(this.currentAsk()!)) {
             Row({ space: 4 }) {
-              YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+              if (this.isSpinning('deny')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.ink,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              } else {
+                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+              }
               Text(botStrings(this.lang).deny)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -210,10 +257,10 @@ export struct BotNeedsApprovalCard {
             .justifyContent(FlexAlign.Center)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.busy ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && this.store.isHostConnected(this.current()!.targetHostId)) {
+              if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, false);
               }
             });
@@ -253,9 +300,28 @@ export struct BotWorkApprovalDock {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @State selectedIndex: number = 0;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onReplyInstead: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('bot_dock');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`dock:${action}`);
+  }
 
   private current(): WaitingBotWorkItem | undefined {
     if (this.items.length === 0) return undefined;
@@ -297,12 +363,19 @@ export struct BotWorkApprovalDock {
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
-    } catch { /* ignore */ }
-    this.busy = false;
+    const key = approve ? (overrideOptionId !== undefined ? 'always_bot' : 'approve') : 'decline';
+    await this.pendingActions.run(
+      `dock:${key}`,
+      async (): Promise<void> => {
+        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
+      },
+      {
+        groupKey: 'bot_dock',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -392,7 +465,16 @@ export struct BotWorkApprovalDock {
 
         if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.primaryInk });
+            if (this.isSpinning('approve')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.primaryInk,
+                dotGridSize: 14,
+                reduceMotion: this.store.reduceMotion,
+              });
+            } else {
+              YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.primaryInk });
+            }
             Text(this.approveButtonLabel(this.currentAsk()!))
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -405,17 +487,26 @@ export struct BotWorkApprovalDock {
           .justifyContent(FlexAlign.Center)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(14)
-          .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.busy ? 1 : 0.45)
+          .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
           .onClick((): void => {
             const ask = this.currentAsk();
-            if (ask !== undefined && this.store.isHostConnected(this.current()!.targetHostId)) {
+            if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
               void this.answer(ask, true);
             }
           });
 
           if (this.currentAsk()!.botMcpOptionId !== undefined) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.control });
+              if (this.isSpinning('always_bot')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.control,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              } else {
+                YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.control });
+              }
               Text(botV2Strings(this.lang).alwaysAllowForBot)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -429,10 +520,11 @@ export struct BotWorkApprovalDock {
             .backgroundColor(this.palette.controlTint)
             .borderRadius(12)
             .border({ width: 0.5, color: this.palette.control })
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.busy ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && ask.botMcpOptionId !== undefined && this.store.isHostConnected(this.current()!.targetHostId)) {
+              if (ask !== undefined && ask.botMcpOptionId !== undefined && !this.isBusy() &&
+                this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, true, ask.botMcpOptionId);
               }
             });
@@ -459,7 +551,16 @@ export struct BotWorkApprovalDock {
         Row({ space: 8 }) {
           if (this.currentAsk() !== undefined && this.canDirectDecline(this.currentAsk()!)) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+              if (this.isSpinning('decline')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.ink,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              } else {
+                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+              }
               Text(botStrings(this.lang).decline)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -470,10 +571,10 @@ export struct BotWorkApprovalDock {
             .justifyContent(FlexAlign.Center)
             .backgroundColor(this.palette.subtle)
             .borderRadius(12)
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.busy ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && this.store.isHostConnected(this.current()!.targetHostId)) {
+              if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, false);
               }
             });

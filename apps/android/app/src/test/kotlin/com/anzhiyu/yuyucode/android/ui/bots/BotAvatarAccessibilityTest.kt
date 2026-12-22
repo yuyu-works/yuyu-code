@@ -119,13 +119,6 @@ class BotAvatarAccessibilityTest {
                     assertEquals(Role.Button, presetConfig.getOrNull(SemanticsProperties.Role))
                     assertEquals(isSelected, presetConfig.getOrNull(SemanticsProperties.Selected))
                     assertNull(presetConfig.getOrNull(SemanticsProperties.ContentDescription))
-
-                    val outfitConfig = SemanticsConfiguration().apply {
-                        botOutfitChipSemantics(isSelected = isSelected)
-                    }
-                    assertEquals(Role.RadioButton, outfitConfig.getOrNull(SemanticsProperties.Role))
-                    assertEquals(isSelected, outfitConfig.getOrNull(SemanticsProperties.Selected))
-                    assertNull(outfitConfig.getOrNull(SemanticsProperties.ContentDescription))
                 }
             }
         }

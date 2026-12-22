@@ -1232,5 +1232,16 @@
       "network": "Couldn’t reach the server. Check your connection and try again.",
       "service": "The server couldn’t complete this request right now. Try again shortly."
     }
+  },
+  "queueReorder": {
+    "drag": "Drag to reorder",
+    "moreActions": "Reorder",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moveToFront": "Move to front",
+    "movedTo": "Moved to position {{position}}",
+    "restoredAt": "Couldn't move. Still at position {{position}}.",
+    "restored": "Order restored.",
+    "failed": "Couldn't reorder: {{reason}}"
   }
 }

@@ -56,7 +56,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarDisplayState
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarPhoto
+import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarRegistry
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.model.SwarmActivityCount
 import com.anzhiyu.yuyucode.kit.model.SwarmMemberColorKey
@@ -203,8 +205,9 @@ fun SwarmMemberMark(
 }
 
 /**
- * Circular "You" avatar for board messages and filter chips: uses the signed-in Kettu account
- * avatar photo when available, or a blue initial / person circle otherwise.
+ * Circular "You" avatar for board messages and filter chips: renders the cached signed-in account
+ * photo synchronously when available, a neutral placeholder on cold load, or a blue initial /
+ * person circle otherwise.
  */
 @Composable
 fun SwarmYouMark(
@@ -215,32 +218,38 @@ fun SwarmYouMark(
     val colors = Palette.colors
     val accountStatus by app.account.status.collectAsState()
     val profile = (accountStatus as? AccountStatus.SignedIn)?.account?.profile
+    val accountId = profile?.id
     val avatarUrl = profile?.avatarUrl?.takeIf { it.isNotBlank() }
     val displayName = profile?.displayName?.takeIf { it.isNotBlank() }
     val initial = displayName?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
+    val attached = AccountAvatarRegistry.isAttached()
+    val state = AccountAvatarRegistry.resolve(rawUrl = avatarUrl, accountId = accountId)
+    val showNeutral = attached && (state is AccountAvatarDisplayState.Ready || state is AccountAvatarDisplayState.Loading)
 
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(colors.control),
+            .background(if (showNeutral) colors.subtle else colors.control),
         contentAlignment = Alignment.Center,
     ) {
-        if (initial != null) {
-            Text(
-                text = initial,
-                color = Color.White,
-                fontSize = (size.value * 0.56f).sp,
-                fontWeight = FontWeight.SemiBold,
-                lineHeight = (size.value * 0.56f).sp,
-                maxLines = 1,
-            )
-        } else {
-            YuyuIconView(
-                icon = YuyuIcon.User,
-                size = size * 0.62f,
-                tint = Color.White,
-            )
+        if (!showNeutral) {
+            if (initial != null) {
+                Text(
+                    text = initial,
+                    color = Color.White,
+                    fontSize = (size.value * 0.56f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = (size.value * 0.56f).sp,
+                    maxLines = 1,
+                )
+            } else {
+                YuyuIconView(
+                    icon = YuyuIcon.User,
+                    size = size * 0.62f,
+                    tint = Color.White,
+                )
+            }
         }
         AccountAvatarPhoto(
             avatarUrl = avatarUrl,
@@ -248,6 +257,7 @@ fun SwarmYouMark(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape),
+            accountId = accountId,
         )
     }
 }

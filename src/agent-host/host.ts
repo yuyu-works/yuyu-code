@@ -306,6 +306,8 @@ import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
+import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -1176,6 +1178,8 @@ export class AgentHost {
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  /** Isolated team task execution boundary (Linux namespace sandbox + per-tool gate). */
+  readonly teamIsolation: TeamIsolationExecutor
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
@@ -1757,6 +1761,42 @@ export class AgentHost {
         this.resolveInboxArtifactInfo(projectPath, artifactId),
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
       post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
+    })
+    const localWindows = (): string[] =>
+      this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id))
+    const hostHomeDir = options.homeDir ?? os.homedir()
+    this.teamIsolation = new TeamIsolationExecutor({
+      platform: options.platform,
+      isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      hostHomeDir,
+      forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
+      resolvePiBinary: async () => {
+        if (options.platform !== 'linux') return null
+        const found = await findCommand('pi', {
+          platform: 'linux',
+          env: { PATH: '/usr/local/bin:/usr/bin:/bin' },
+          isExecutable: (file) => isExecutableFile(file, 'linux'),
+        })
+        if (!found) return null
+        const resolved = await realpath(found).catch(() => null)
+        if (!resolved || (!resolved.startsWith('/usr/') && !resolved.startsWith('/bin/'))) {
+          return null
+        }
+        return found
+      },
+      resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
+      resolveSystemNode: () =>
+        options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
+      onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
+      onConfirmationAsked: (request) =>
+        this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
+      onConfirmationSettled: (runId, requestId, outcome) =>
+        this.hub.send(localWindows(), {
+          type: 'teamIsolation.confirmationSettled',
+          runId,
+          requestId,
+          outcome,
+        }),
     })
     this.sshTools = new SshTools({
       hostName: () => this.localHostName() || 'This computer',
@@ -9731,6 +9771,7 @@ export class AgentHost {
       this.activeWorkflowPlans.clear()
       this.tasks.close()
       this.autofix.beginShutdown()
+      await this.teamIsolation.shutdown()
       await this.routines.shutdown()
       this.webhookConnector.dispose()
       await this.bots.dispose()
@@ -12515,6 +12556,106 @@ export class AgentHost {
       'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)
+      },
+      'teamIsolation.checkSupport': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.checkSupport(params)
+      },
+      'teamIsolation.previewManifest': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.previewManifest(params)
+      },
+      'teamIsolation.startRun': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.startRun(params)
+      },
+      'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        await this.teamIsolation.sendPrompt(runId, text)
+        return { ok: true }
+      },
+      'teamIsolation.getRun': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.getRun(runId)
+      },
+      'teamIsolation.listRuns': (_params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.listRuns()
+      },
+      'teamIsolation.answerToolConfirmation': ({ runId, requestId, decision }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.answerToolConfirmation(runId, requestId, decision)
+      },
+      'teamIsolation.emergencyStop': ({ runId, reason }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.emergencyStop(runId, reason)
+      },
+      'teamIsolation.revoke': ({ target, reason }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.revoke(target, reason)
+      },
+      'teamIsolation.inspectWorktree': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.inspectWorktree(runId)
+      },
+      'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.cleanupWorktree(runId, confirmed)
       },
     }
   }
