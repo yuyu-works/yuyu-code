@@ -306,6 +306,32 @@ import Testing
     }
   }
 
+  @Test func wordsWhatABotsWorkWaitsOn() async throws {
+    func request(_ title: JSONValue, _ template: JSONValue?) throws -> BotRequest {
+      var json: JSONObject = ["id": "w:1", "botId": "b:1", "status": "waiting_user", "waitingTitle": title]
+      json["waitingTitleTemplate"] = template
+      return try JSONValue.object(json).decode()
+    }
+    let plan: JSONValue = ["key": "bot.work.reviewPlan", "params": ["title": "Cache the rates"]]
+    let form: JSONValue = [
+      "key": "joined.dot",
+      "params": ["first": "Linear", "rest": ["key": "elicitation.formTitle", "params": ["server": "Linear"]]],
+    ]
+    let asksForPlan = try request("Review plan · Cache the rates", plan)
+    let asksForForm = try request("Linear · Linear needs some details", form)
+    let answered = try request(.null, plan)
+    let newer = try request("Something new", ["key": "bot.work.newer"])
+    let own = try request("git push --force", nil)
+    try await inChinese {
+      #expect(asksForPlan.shownWaitingTitle == "审阅计划 · Cache the rates")
+      #expect(asksForForm.shownWaitingTitle == "Linear · Linear 需要一些信息")
+      // The computer clears the title alone.
+      #expect(answered.shownWaitingTitle == nil)
+      #expect(newer.shownWaitingTitle == "Something new")
+      #expect(own.shownWaitingTitle == "git push --force")
+    }
+  }
+
   @Test func namesWhatAnAlwaysAllowRemembers() async throws {
     func option(_ id: String, _ name: String, _ ruleMeta: JSONValue?) throws -> PendingPermission.Option {
       var json: JSONObject = ["id": .string(id), "name": .string(name), "kind": "allow_always"]

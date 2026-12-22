@@ -193,6 +193,14 @@ extension BotRequest {
     guard status == .waitingHost, !targetHostName.isEmpty else { return summary }
     return HostMessage("bot.work.waitsForHost", ["host": .string(targetHostName)]).text ?? summary
   }
+
+  /// What the work waits on. The computer clears the title alone once it is answered, so the
+  /// template counts only beside one.
+  public var shownWaitingTitle: String? {
+    guard let title = waitingTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty
+    else { return nil }
+    return waitingTitleTemplate?.text ?? YuyuBrand.toolTitle(title)
+  }
 }
 
 extension BotWorkRequestEntry {

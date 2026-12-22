@@ -588,9 +588,7 @@ struct BotRoutingReceiptCard: View {
   private func answerStrip(_ job: JobPresentation, route: BotChatRoute) -> some View {
     strip(
       icon: .bell, ink: Palette.att, tint: Palette.attTint,
-      text: job.request?.waitingTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        .map(YuyuBrand.toolTitle)
-        ?? String(localized: "Waiting for your answer", table: "Yuyu")
+      text: job.request?.shownWaitingTitle ?? String(localized: "Waiting for your answer", table: "Yuyu")
     ) {
       Button {
         app.open(.botChat(route))
