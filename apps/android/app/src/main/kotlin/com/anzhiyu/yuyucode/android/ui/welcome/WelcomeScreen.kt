@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.welcome
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
@@ -6,13 +7,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -89,7 +88,6 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
@@ -253,11 +251,7 @@ fun WelcomeScreen(
 
     fun openGitHubStar() {
         app.dismissStar()
-        if (!InstanceExternalLinkPolicy.canOpen(GITHUB_REPO_URL)) return
-        runCatching {
-            CustomTabsIntent.Builder().setShowTitle(true).build()
-                .launchUrl(activity, Uri.parse(GITHUB_REPO_URL))
-        }
+        openExternalUrl(activity, GITHUB_REPO_URL, inAppTab = true)
     }
 
     fun applyNotificationChoicesToHosts() {
@@ -501,13 +495,7 @@ fun WelcomeScreen(
                             scope.launch { signedIn(app.signInWithBrowser(activity)) }
                         },
                         onManageDevices = {
-                            val url = app.account.page("/account/devices/")
-                            if (InstanceExternalLinkPolicy.canOpen(url)) {
-                                runCatching {
-                                    CustomTabsIntent.Builder().setShowTitle(true).build()
-                                        .launchUrl(activity, Uri.parse(url))
-                                }
-                            }
+                            openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                         },
                         onUseLocalInstead = {
                             deviceLimitHit = false

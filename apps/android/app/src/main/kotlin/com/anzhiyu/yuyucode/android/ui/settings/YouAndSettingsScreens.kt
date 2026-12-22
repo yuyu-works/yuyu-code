@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.settings
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -109,7 +110,6 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
-import com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -289,17 +289,6 @@ internal fun formatClientLastSeen(epochMs: Long?): String? {
     if (isYesterday) return YuyuStrings.t("Yesterday")
     val pattern = if (isZh) "M月d日" else "MMM d"
     return SimpleDateFormat(pattern, locale).format(Date(epochMs))
-}
-
-/** 在外部浏览器中安全打开确认后的链接。 */
-internal fun openExternalUrl(context: Context, url: String) {
-    if (!InstanceExternalLinkPolicy.canOpen(url)) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
 }
 
 /** Opens Android's per-app notification settings screen. */

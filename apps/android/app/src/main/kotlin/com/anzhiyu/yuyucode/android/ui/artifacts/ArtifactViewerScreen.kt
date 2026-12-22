@@ -1,9 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.artifacts
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.ViewGroup
@@ -990,9 +990,7 @@ fun ArtifactViewerScreen(
         onDismissExternalLink = { pendingExternalLink = null },
         onConfirmExternalLink = { url ->
             pendingExternalLink = null
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }
+            openExternalUrl(context, url)
         },
     )
 }

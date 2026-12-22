@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -107,6 +106,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2913,11 +2913,7 @@ fun SessionScreen(
             url = extUrl,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extUrl)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, extUrl) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )

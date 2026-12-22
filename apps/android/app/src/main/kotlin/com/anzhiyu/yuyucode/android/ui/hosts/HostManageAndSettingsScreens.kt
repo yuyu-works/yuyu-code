@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -7381,9 +7382,7 @@ private fun CodexDeviceSignIn(
                         icon = YuyuIcon.External,
                         compact = true,
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CODEX_DEVICE_URL)))
-                            }.onFailure {
+                            openExternalUrl(context, CODEX_DEVICE_URL) {
                                 app.showToast(if (zh) "无法打开浏览器，请复制链接。" else "Couldn’t open the browser. Copy the link instead.")
                             }
                         },

@@ -175,7 +175,10 @@ enum class SignInFailure(val rawValue: String) {
     POLICY_BLOCKED("policy-blocked"),
 
     /** Company account is not in an allowed sign-in group (`group_not_allowed`). */
-    NOT_ALLOWED("not-allowed");
+    NOT_ALLOWED("not-allowed"),
+
+    /** The company's own sign-in service did not vouch for the user (`provider_failed`). */
+    PROVIDER_FAILED("provider-failed");
 
     companion object {
         fun fromError(error: Throwable): SignInFailure = when (error) {
@@ -192,6 +195,7 @@ enum class SignInFailure(val rawValue: String) {
                 error.status == 426 || error.code == "client_upgrade_required" -> UPGRADE_REQUIRED
                 error.code == "device_limit" -> DEVICE_LIMIT
                 error.code == "group_not_allowed" -> NOT_ALLOWED
+                error.code == "provider_failed" -> PROVIDER_FAILED
                 error.code == "account_disabled" || error.reason == "account_disabled" -> DISABLED
                 else -> SERVICE
             }

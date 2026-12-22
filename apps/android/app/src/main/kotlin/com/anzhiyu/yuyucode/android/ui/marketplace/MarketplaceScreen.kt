@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -1940,7 +1941,7 @@ private fun MarketplaceModalHost(
             url = url,
             onConfirm = {
                 modals.confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { modals.confirmUrl = null },
         )

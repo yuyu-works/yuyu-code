@@ -1638,7 +1638,7 @@ fun LinkConfirmationDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                Text(YuyuStrings.t(if (allowedByPolicy) "Cancel" else "Close"), color = colors.ink2)
             }
         },
     )

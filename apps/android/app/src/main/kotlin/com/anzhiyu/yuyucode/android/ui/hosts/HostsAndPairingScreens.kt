@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -18,7 +19,6 @@ import android.util.Size as AndroidSize
 import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -614,17 +614,6 @@ private fun vibrateConfirm(context: Context) {
             @Suppress("DEPRECATION")
             vibrator.vibrate(45L)
         }
-    }
-}
-
-/** 在系统浏览器打开链接。 */
-internal fun openExternalUrl(context: Context, url: String) {
-    if (!com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 }
 
@@ -2160,13 +2149,7 @@ fun AddComputerScreen(
                                     actionLabel = if (pasteFix == PairingFix.ManageDevices) pasteFix.label() else null,
                                     onAction = if (pasteFix == PairingFix.ManageDevices) {
                                         {
-                                            val url = app.account.page("/account/devices/")
-                                            if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
-                                                runCatching {
-                                                    CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                        .launchUrl(context, Uri.parse(url))
-                                                }
-                                            }
+                                            openExternalUrl(context, app.account.page("/account/devices/"), inAppTab = true)
                                         }
                                     } else {
                                         null
@@ -2648,6 +2631,7 @@ internal fun AccountPairingModalContent(
                 device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                 client = app.clientInfo,
                 deviceKey = { app.deviceKeyStore.key() },
+                open = app.buildRelayAccess().open,
             )
         } else {
             AccountPairing.viaRelay(
@@ -3040,6 +3024,7 @@ internal fun describePairingError(error: Throwable?, paidPlans: Boolean = YuyuBr
     }
     is PairingException.Dropped -> YuyuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> YuyuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
+    is PairingException.NotAllowed -> YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
     is IllegalArgumentException -> YuyuStrings.t("Not a valid Kettu pairing code")
     else -> YuyuStrings.t("Pairing failed")
 }
@@ -3490,13 +3475,7 @@ fun PairingScreen(
                     onAction = when (fix) {
                         PairingFix.ManageDevices -> {
                             {
-                                val url = app.account.page("/account/devices/")
-                                if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
-                                    runCatching {
-                                        CustomTabsIntent.Builder().setShowTitle(true).build()
-                                            .launchUrl(activity, Uri.parse(url))
-                                    }
-                                }
+                                openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                             }
                         }
                         PairingFix.SignIn, PairingFix.SwitchAccount -> {
@@ -3728,13 +3707,7 @@ fun PairingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     if (fix == PairingFix.ManageDevices) {
-                                        val url = app.account.page("/account/devices/")
-                                        if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
-                                            runCatching {
-                                                CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                    .launchUrl(activity, Uri.parse(url))
-                                            }
-                                        }
+                                        openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                                     } else {
                                         signIn(fix == PairingFix.SwitchAccount)
                                     }
@@ -4047,6 +4020,7 @@ internal fun GroupAccountPairingModalContent(
                             client = app.clientInfo,
                             deviceKey = { app.deviceKeyStore.key() },
                             group = group,
+                            open = app.buildRelayAccess().open,
                         )
                     } else {
                         AccountPairing.viaRelay(

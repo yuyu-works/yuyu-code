@@ -549,6 +549,9 @@ fun YuyuAppRoot(
         // Global host action error alert isolated so host streaming updates never recompose YuyuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
 
+        // A link kept in by the active server's policy, whatever screen it was tapped on.
+        HeldBackLinkDialog()
+
         // Full-screen touch-passthrough dust particle dissolve overlay.
         RowDustHostOverlay(coordinator = dustCoordinator)
     }

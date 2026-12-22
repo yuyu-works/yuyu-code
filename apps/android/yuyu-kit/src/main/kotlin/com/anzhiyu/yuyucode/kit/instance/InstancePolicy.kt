@@ -1,20 +1,34 @@
 package com.anzhiyu.yuyucode.kit.instance
 
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
-import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.primOrNull
-import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.remote.OkHttpRelaySocket
+import com.anzhiyu.yuyucode.kit.remote.RelaySocket
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import java.net.URI
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 
-/** Optional policy document delivered by an instance in discovery or policy refresh. */
+/**
+ * Limits a server, or the management settings of this device, put on the app. The JSON names, their
+ * types and what a broken field means are those of `parsePolicyDocument` in the desktop's
+ * `src/shared/instances/protocol.ts`, so one policy reads the same on every client. The push, report,
+ * pairing code and relay limits are the mobile apps' own.
+ */
 @Serializable
 data class InstancePolicyDocument(
     val version: Long = 1L,
@@ -30,24 +44,25 @@ data class InstancePolicyDocument(
     val allowExternalAvatars: Boolean? = null,
     val allowExternalSiteIcons: Boolean? = null,
     val allowCloudSync: Boolean? = null,
+    val allowPublicSharing: Boolean? = null,
     val allowProblemReports: Boolean? = null,
     val allowShortPairingCodes: Boolean? = null,
     val allowedRelayOrigins: List<String>? = null,
     val allowedModelHosts: List<String> = emptyList(),
     val allowedCodeHosts: List<String> = emptyList(),
 ) {
+    fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && nowMs >= expiresAtMs
+
     companion object {
-        /** Policy capabilities understood by this client build; unknown entries fail closed. */
+        /**
+         * What a policy may require: the desktop's list, all of it kept by this app too. It has no
+         * plugin downloads of its own to turn off. Anything else fails closed.
+         */
         val SUPPORTED_FEATURES: Set<String> = setOf(
-            "egress-lock",
             "egress-internal",
             "disallow-personal-space",
-            "cert-pinning",
-            "client-min-version",
             "min-client-version",
-            "account-isolation",
-            "internal-only",
-            "company-recovery-notice",
+            "cert-pinning",
             "disable-public-updates",
             "disable-official-marketplace",
             "disable-official-relay",
@@ -58,260 +73,243 @@ data class InstancePolicyDocument(
             "disable-native-plugin-downloads",
         )
 
-        fun fromJson(json: JsonElement?): InstancePolicyDocument? {
-            val obj = json as? JsonObject ?: return null
-            val versionElem = obj["policyVersion"] ?: obj["version"]
-            val version = versionElem?.primOrNull()?.takeIf { !it.isString }?.longOrNull
-                ?.takeIf { it >= 1L } ?: return null
-            val expiresAtMs = when (val exp = obj["expiresAt"]) {
-                null -> null
-                else -> {
-                    val prim = exp.primOrNull() ?: return null
-                    if (prim.isString) {
-                        runCatching { Instant.parse(prim.content).toEpochMilli() }.getOrNull() ?: return null
-                    } else {
-                        prim.longOrNull?.takeIf { it > 0L } ?: return null
-                    }
+        /** Parses a policy, or returns null when any known field is missing its value or has another type. */
+        fun fromJson(json: JsonElement?): InstancePolicyDocument? =
+            (json as? JsonObject)?.let { obj ->
+                try {
+                    read(PolicyFields(obj))
+                } catch (_: PolicyFormatException) {
+                    null
                 }
             }
-            val requiredFeatures = parseStringList(obj["requiredCapabilities"] ?: obj["requiredFeatures"]) ?: return null
-            val allowedRelayOrigins = if ("allowedRelayOrigins" in obj) {
-                val rawOrigins = parseStringList(obj["allowedRelayOrigins"]) ?: return null
-                val canonical = ArrayList<String>(rawOrigins.size)
-                for (item in rawOrigins) {
-                    val norm = InstanceOrigin.canonicalize(item, allowLoopbackHttp = true) ?: return null
-                    canonical.add(norm)
+
+        internal fun read(fields: PolicyFields): InstancePolicyDocument {
+            // Nothing here downloads plugins or stores team data yet, but a broken value still voids the policy.
+            fields.bool("allowNativePluginDownloads")
+            fields.optional("retentionDays") { raw ->
+                (raw as? JsonObject)?.let { days ->
+                    val counts = PolicyFields(days)
+                    listOf("tasks", "audit").all { (counts.wholeNumber(it) ?: 0L) >= 1L }.takeIf { it }
                 }
-                canonical
-            } else {
-                null
             }
-            val allowedModelHosts = parseStringList(obj["allowedModelEndpoints"] ?: obj["allowedModelHosts"]) ?: return null
-            val allowedCodeHosts = parseStringList(obj["allowedGitHosts"] ?: obj["allowedCodeHosts"]) ?: return null
-            val minVersionRaw = obj["minimumClientVersion"]
-            val minimumClientVersion = if (minVersionRaw == null) {
-                null
-            } else {
-                val parsedVer = minVersionRaw.primOrNull()?.takeIf { it.isString }?.content?.trim()
-                    ?.takeIf { ClientVersion.parse(it) != null } ?: return null
-                parsedVer
-            }
-
-            fun readOptBool(vararg keys: String): Pair<Boolean, Boolean?> {
-                for (key in keys) {
-                    if (key !in obj) continue
-                    val prim = obj[key]?.primOrNull() ?: return false to null
-                    if (prim.isString) return false to null
-                    val value = obj.bool(key) ?: return false to null
-                    return true to value
-                }
-                return true to null
-            }
-
-            val (okDisallowPersonal, disallowPersonalSpace) = readOptBool("disallowPersonalSpace")
-            val (okPublicEgress, allowPublicEgress) = readOptBool("allowPublicEgress")
-            val (okOfficialRelay, allowOfficialRelay) = readOptBool("allowOfficialRelay")
-            val (okPublicMarket, allowPublicMarketplace) = readOptBool("allowOfficialMarketplace", "allowPublicMarketplace")
-            val (okUpdateChecks, allowUpdateChecks) = readOptBool("allowPublicUpdates", "allowUpdateChecks")
-            val (okPushGateway, allowPushGateway) = readOptBool("allowPushGateway")
-            val (okExternalAvatars, allowExternalAvatars) = readOptBool("allowExternalAvatars")
-            val (okExternalSiteIcons, allowExternalSiteIcons) = readOptBool("allowSiteIcons", "allowExternalSiteIcons")
-            val (okCloudSync, allowCloudSync) = readOptBool("allowCloudSync")
-            val (okProblemReports, allowProblemReports) = readOptBool("allowProblemReports")
-            val (okShortPairingCodes, allowShortPairingCodes) = readOptBool("allowShortPairingCodes")
-            if (!okDisallowPersonal || !okPublicEgress || !okOfficialRelay || !okPublicMarket ||
-                !okUpdateChecks || !okPushGateway || !okExternalAvatars || !okExternalSiteIcons ||
-                !okCloudSync || !okProblemReports || !okShortPairingCodes
-            ) {
-                return null
-            }
-
             return InstancePolicyDocument(
-                version = version,
-                expiresAtMs = expiresAtMs,
-                requiredFeatures = requiredFeatures,
-                disallowPersonalSpace = disallowPersonalSpace,
-                minimumClientVersion = minimumClientVersion,
-                allowPublicEgress = allowPublicEgress,
-                allowOfficialRelay = allowOfficialRelay,
-                allowPublicMarketplace = allowPublicMarketplace,
-                allowUpdateChecks = allowUpdateChecks,
-                allowPushGateway = allowPushGateway,
-                allowExternalAvatars = allowExternalAvatars,
-                allowExternalSiteIcons = allowExternalSiteIcons,
-                allowCloudSync = allowCloudSync,
-                allowProblemReports = allowProblemReports,
-                allowShortPairingCodes = allowShortPairingCodes,
-                allowedRelayOrigins = allowedRelayOrigins,
-                allowedModelHosts = allowedModelHosts,
-                allowedCodeHosts = allowedCodeHosts,
+                version = fields.wholeNumber("policyVersion")?.takeIf { it in 1L..MAX_SAFE_INTEGER }
+                    ?: throw PolicyFormatException("policyVersion"),
+                expiresAtMs = fields.text("expiresAt", ::parseTime),
+                requiredFeatures = fields.list("requiredCapabilities", maxLength = 64).orEmpty(),
+                disallowPersonalSpace = fields.bool("disallowPersonalSpace"),
+                minimumClientVersion = fields.text("minimumClientVersion") { ClientVersion.parse(it)?.toString() },
+                allowPublicEgress = fields.bool("allowPublicEgress"),
+                allowOfficialRelay = fields.bool("allowOfficialRelay"),
+                allowPublicMarketplace = fields.bool("allowOfficialMarketplace"),
+                allowUpdateChecks = fields.bool("allowPublicUpdates"),
+                allowPushGateway = fields.bool("allowPushGateway"),
+                allowExternalAvatars = fields.bool("allowExternalAvatars"),
+                allowExternalSiteIcons = fields.bool("allowSiteIcons"),
+                allowCloudSync = fields.bool("allowCloudSync"),
+                allowPublicSharing = fields.bool("allowPublicSharing"),
+                allowProblemReports = fields.bool("allowProblemReports"),
+                allowShortPairingCodes = fields.bool("allowShortPairingCodes"),
+                allowedRelayOrigins = fields.list("allowedRelayOrigins")?.map { origin ->
+                    InstanceOrigin.canonicalize(origin, allowLoopbackHttp = true)
+                        ?: throw PolicyFormatException("allowedRelayOrigins")
+                },
+                allowedModelHosts = fields.list("allowedModelEndpoints").orEmpty(),
+                allowedCodeHosts = fields.list("allowedGitHosts").orEmpty(),
             )
         }
 
-        private fun parseStringList(elem: JsonElement?): List<String>? {
-            if (elem == null) return emptyList()
-            val arr = elem as? JsonArray ?: return null
-            val out = ArrayList<String>(arr.size)
-            for (item in arr) {
-                val value = item.primOrNull()?.takeIf { it.isString }?.content?.trim()
-                    ?.takeIf { it.isNotEmpty() } ?: return null
-                out.add(value)
-            }
-            return out
-        }
+        /** The largest whole number JavaScript clients can hold exactly. */
+        private const val MAX_SAFE_INTEGER: Long = (1L shl 53) - 1
+
+        /** Accepts what the desktop's `Date.parse` does of ISO 8601: a date, or a time with or without a zone. */
+        private fun parseTime(text: String): Long? = sequenceOf<(String) -> Instant>(
+            { OffsetDateTime.parse(it).toInstant() },
+            { LocalDateTime.parse(it).atZone(ZoneId.systemDefault()).toInstant() },
+            { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant() },
+        ).firstNotNullOfOrNull { parse -> runCatching { parse(text).toEpochMilli() }.getOrNull() }
     }
 }
 
-/** Local device-management policy that always takes precedence over server-delivered policies. */
-@Serializable
-data class ManagedInstancePolicy(
-    val lockToCompanyInstances: Boolean = false,
-    val lockedInstanceOrigin: String? = null,
-    /** Optional managed SHA-256 leaf fingerprint pin enforced at startup and on every TLS handshake. */
-    val lockedCertificateSha256: String? = null,
-    val allowOfficialRelay: Boolean = true,
-    val allowPublicMarketplace: Boolean = true,
-    val allowUpdateChecks: Boolean = true,
-    val allowPushGateway: Boolean = true,
-    val allowExternalSiteIcons: Boolean = true,
-    val allowExternalAvatars: Boolean = true,
-) {
-    /** Canonical lowercase 64-char hex pin when [lockedCertificateSha256] is set and valid, else null. */
-    val normalizedLockedCertificateSha256: String?
-        get() = lockedCertificateSha256?.let { FingerprintFormat.normalizeInput(it) }
+/** A policy field that is present but not what it should be, which voids the whole policy. */
+internal class PolicyFormatException(field: String) : Exception("Malformed policy field: $field")
 
-    /** True when [lockedCertificateSha256] was provided in managed config but is malformed. */
-    val hasInvalidLockedCertificate: Boolean
-        get() = lockedCertificateSha256 != null && normalizedLockedCertificateSha256 == null
+/** Reads policy fields strictly: an absent one is null, one of another type throws. */
+internal class PolicyFields(private val obj: JsonObject) {
+    fun <T : Any> optional(name: String, read: (JsonElement) -> T?): T? {
+        val raw = obj[name] ?: return null
+        return read(raw) ?: throw PolicyFormatException(name)
+    }
+
+    fun bool(name: String): Boolean? =
+        optional(name) { raw -> raw.primOrNull()?.takeIf { !it.isString }?.booleanOrNull }
+
+    fun wholeNumber(name: String): Long? =
+        optional(name) { raw -> raw.primOrNull()?.takeIf { !it.isString }?.longOrNull }
+
+    fun <T : Any> text(name: String, read: (String) -> T?): T? =
+        optional(name) { raw -> cleanText(raw, maxLength = 2048)?.let(read) }
+
+    fun list(name: String, maxLength: Int = 256): List<String>? = optional(name) { raw ->
+        (raw as? JsonArray)?.takeIf { it.size <= 64 }?.let { items ->
+            items.mapNotNull { cleanText(it, maxLength) }.takeIf { it.size == items.size }
+        }
+    }
+
+    private fun cleanText(raw: JsonElement, maxLength: Int): String? =
+        raw.primOrNull()?.takeIf { it.isString }?.content?.trim()
+            ?.takeIf { text -> text.length in 1..maxLength && text.none { it.code < 0x20 || it.code == 0x7f } }
+}
+
+/**
+ * What the company that manages this device allows. It always takes precedence over a server's policy.
+ * The rules are those of `parseManagedDevicePolicy` in the desktop's `src/shared/instances/protocol.ts`:
+ * only a device without settings is unmanaged, and settings that cannot be read or understood allow
+ * neither the official service nor a company server.
+ */
+data class ManagedInstancePolicy(
+    val limits: InstancePolicyDocument = InstancePolicyDocument(),
+    val lockedInstanceOrigin: String? = null,
+    val lockedInstanceId: String? = null,
+    val lockedInstanceName: String? = null,
+    /** Lowercase SHA-256 of the only certificate allowed, checked at startup and on every handshake. */
+    val lockedCertificateSha256: String? = null,
+    val isUnreadable: Boolean = false,
+) {
+    /** True when the user's own space on the official service is off limits. */
+    val locksOutPersonalSpace: Boolean
+        get() = isUnreadable || limits.disallowPersonalSpace == true ||
+            lockedInstanceOrigin != null || lockedInstanceId != null
+
+    fun allows(instance: ServerInstance): Boolean = when {
+        isUnreadable -> false
+        instance.isOfficial -> !locksOutPersonalSpace
+        lockedInstanceId != null && instance.instanceId != lockedInstanceId -> false
+        else -> allowsOrigin(instance.origin)
+    }
+
+    /** Whether a server at [origin] may be contacted at all, before its identity is known. */
+    fun allowsOrigin(origin: String): Boolean =
+        !isUnreadable && (lockedInstanceOrigin == null || origin == lockedInstanceOrigin)
+
+    /** Why these settings cannot be followed as a whole, in which case they allow nothing. */
+    fun problem(
+        nowMs: Long,
+        supportedFeatures: Set<String> = InstancePolicyDocument.SUPPORTED_FEATURES,
+    ): InstancePolicyBlock? {
+        val unknown = limits.requiredFeatures.filterNot { it in supportedFeatures }
+        return when {
+            isUnreadable -> InstancePolicyBlock.ManagedSettingsUnreadable
+            limits.isExpired(nowMs) -> InstancePolicyBlock.PolicyExpired(checkNotNull(limits.expiresAtMs), managed = true)
+            unknown.isNotEmpty() -> InstancePolicyBlock.UnsupportedPolicyFeature(unknown, managed = true)
+            else -> null
+        }
+    }
 
     companion object {
-        /** The policy to apply for the settings [read] returns, or null when the device has none. */
+        private const val SCHEMA_VERSION = 1L
+        private const val MAX_NAME_LENGTH = 120
+        private val INSTANCE_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+        /** Settings a management console holds as text, one value or several. */
+        private val LIST_FIELDS =
+            setOf("requiredCapabilities", "allowedModelEndpoints", "allowedGitHosts", "allowedRelayOrigins")
+
+        /**
+         * The policy for the settings [read] returns, or null when the device has none. Settings come
+         * from the operating system only, never from environment variables or files the user can write.
+         */
         fun load(read: () -> Map<String, Any?>?): ManagedInstancePolicy? {
-            val values = runCatching(read).getOrNull() ?: return null
-            return when (val parsed = fromRestrictionMap(values)) {
-                ManagedPolicyLoadResult.None -> null
-                is ManagedPolicyLoadResult.Loaded -> parsed.policy
-                is ManagedPolicyLoadResult.Invalid -> ManagedInstancePolicy(
-                    lockToCompanyInstances = true,
-                    lockedCertificateSha256 = "invalid-managed-policy",
-                    allowOfficialRelay = false,
-                    allowPublicMarketplace = false,
-                    allowUpdateChecks = false,
-                    allowPushGateway = false,
-                    allowExternalSiteIcons = false,
-                    allowExternalAvatars = false,
-                )
+            val settings = try {
+                read()
+            } catch (_: Exception) {
+                return ManagedInstancePolicy(isUnreadable = true)
             }
+            if (settings.isNullOrEmpty()) return null
+            return parse(settings) ?: ManagedInstancePolicy(isUnreadable = true)
+        }
+
+        private fun parse(settings: Map<String, Any?>): ManagedInstancePolicy? = try {
+            val fields = PolicyFields(
+                JsonObject(settings.mapNotNull { (key, value) -> toJson(key, value)?.let { key to it } }.toMap()),
+            )
+            if (fields.wholeNumber("schemaVersion") != SCHEMA_VERSION) throw PolicyFormatException("schemaVersion")
+            ManagedInstancePolicy(
+                limits = InstancePolicyDocument.read(fields),
+                lockedInstanceOrigin = fields.text("lockedInstanceOrigin") { origin ->
+                    (InstanceOrigin.normalizeCompanyInput(origin) as? CompanyOriginResult.Valid)?.origin
+                },
+                lockedInstanceId = fields.text("lockedInstanceId") { id -> id.takeIf(INSTANCE_ID::matches) },
+                lockedInstanceName = fields.text("lockedInstanceName") { name ->
+                    name.takeIf { it.length <= MAX_NAME_LENGTH }
+                },
+                lockedCertificateSha256 = fields.text("lockedCertificateSha256", FingerprintFormat::normalizeInput),
+            )
+        } catch (_: PolicyFormatException) {
+            null
         }
 
         /**
-         * Parses OS-enforced MDM managed restrictions (never environment variables or user-writable
-         * local files). Returns [ManagedPolicyLoadResult.Invalid] on malformed managed entries so
-         * the client fails closed instead of silently unlocking a managed device.
+         * Turns a setting into the JSON the desktop would read. Management consoles send a text the
+         * administrator never filled in as an empty one, so that is no value. A value of a kind no
+         * field takes becomes null, which every known field refuses.
          */
-        fun fromRestrictionMap(values: Map<String, Any?>): ManagedPolicyLoadResult {
-            if (values.isEmpty()) return ManagedPolicyLoadResult.None
-            val managedKeys = setOf(
-                "lockToCompanyInstances",
-                "disallowPersonalSpace",
-                "lockedInstanceOrigin",
-                "lockedCertificateSha256",
-                "allowOfficialRelay",
-                "allowOfficialMarketplace",
-                "allowPublicMarketplace",
-                "allowPublicUpdates",
-                "allowUpdateChecks",
-                "allowPushGateway",
-                "allowSiteIcons",
-                "allowExternalSiteIcons",
-                "allowExternalAvatars",
+        private fun toJson(key: String, value: Any?): JsonElement? = when (value) {
+            null -> null
+            is Boolean -> JsonPrimitive(value)
+            is Number -> JsonPrimitive(value)
+            is String -> when {
+                value.isBlank() -> null
+                key in LIST_FIELDS -> textToList(value.trim())
+                else -> JsonPrimitive(value)
+            }
+            is Array<*> -> valuesToList(value.asList())
+            is List<*> -> valuesToList(value)
+            is Map<*, *> -> JsonObject(
+                value.entries.mapNotNull { (name, inner) ->
+                    toJson(name.toString(), inner)?.let { name.toString() to it }
+                }.toMap(),
             )
-            if (values.keys.none { it in managedKeys }) return ManagedPolicyLoadResult.None
-
-            fun optBool(vararg keys: String, default: Boolean): Pair<Boolean, Boolean> {
-                for (key in keys) {
-                    if (key !in values || values[key] == null) continue
-                    val raw = values[key]
-                    return when (raw) {
-                        is Boolean -> true to raw
-                        else -> false to default
-                    }
-                }
-                return true to default
-            }
-
-            fun optStr(key: String): Pair<Boolean, String?> {
-                if (key !in values || values[key] == null) return true to null
-                val raw = values[key] as? String ?: return false to null
-                val trimmed = raw.trim()
-                return true to trimmed.takeIf { it.isNotEmpty() }
-            }
-
-            val (okLock, lockCompany) = optBool("disallowPersonalSpace", "lockToCompanyInstances", default = false)
-            val (okOrigin, rawOrigin) = optStr("lockedInstanceOrigin")
-            val (okCert, rawCert) = optStr("lockedCertificateSha256")
-            val (okRelay, allowRelay) = optBool("allowOfficialRelay", default = true)
-            val (okMarket, allowMarket) = optBool("allowOfficialMarketplace", "allowPublicMarketplace", default = true)
-            val (okUpdates, allowUpdates) = optBool("allowPublicUpdates", "allowUpdateChecks", default = true)
-            val (okPush, allowPush) = optBool("allowPushGateway", default = true)
-            val (okIcons, allowIcons) = optBool("allowSiteIcons", "allowExternalSiteIcons", default = true)
-            val (okAvatars, allowAvatars) = optBool("allowExternalAvatars", default = true)
-
-            if (!okLock || !okOrigin || !okCert || !okRelay || !okMarket ||
-                !okUpdates || !okPush || !okIcons || !okAvatars
-            ) {
-                return ManagedPolicyLoadResult.Invalid("Malformed managed restriction types")
-            }
-
-            val canonicalOrigin = if (rawOrigin != null) {
-                when (val norm = InstanceOrigin.normalizeCompanyInput(rawOrigin)) {
-                    is CompanyOriginResult.Valid -> norm.origin
-                    is CompanyOriginResult.Invalid -> return ManagedPolicyLoadResult.Invalid("Invalid lockedInstanceOrigin")
-                }
-            } else {
-                null
-            }
-
-            val normalizedCert = if (rawCert != null) {
-                FingerprintFormat.normalizeInput(rawCert)
-                    ?: return ManagedPolicyLoadResult.Invalid("Invalid lockedCertificateSha256")
-            } else {
-                null
-            }
-
-            return ManagedPolicyLoadResult.Loaded(
-                ManagedInstancePolicy(
-                    lockToCompanyInstances = lockCompany || canonicalOrigin != null,
-                    lockedInstanceOrigin = canonicalOrigin,
-                    lockedCertificateSha256 = normalizedCert,
-                    allowOfficialRelay = allowRelay,
-                    allowPublicMarketplace = allowMarket,
-                    allowUpdateChecks = allowUpdates,
-                    allowPushGateway = allowPush,
-                    allowExternalSiteIcons = allowIcons,
-                    allowExternalAvatars = allowAvatars,
-                ),
-            )
+            else -> JsonNull
         }
-    }
-}
 
-/** Result of reading OS-enforced MDM managed restrictions. */
-sealed class ManagedPolicyLoadResult {
-    data object None : ManagedPolicyLoadResult()
-    data class Loaded(val policy: ManagedInstancePolicy) : ManagedPolicyLoadResult()
-    data class Invalid(val reason: String) : ManagedPolicyLoadResult()
+        private fun textToList(text: String): JsonElement =
+            if (text.startsWith("[")) {
+                runCatching { Json.parseToJsonElement(text) }.getOrDefault(JsonNull)
+            } else {
+                JsonArray(text.split(',', ';', '\n').map(String::trim).filter(String::isNotEmpty).map(::JsonPrimitive))
+            }
+
+        private fun valuesToList(values: List<Any?>): JsonElement =
+            JsonArray(values.map { if (it is String) JsonPrimitive(it) else JsonNull })
+    }
 }
 
 /** Blocking reason preventing normal operation under the active instance policy. */
 sealed class InstancePolicyBlock {
+    /** True when nothing may be reached until this is settled, not even the active server. */
+    open val stopsAllTraffic: Boolean get() = false
+
     data class ClientUpgradeRequired(val currentVersion: String, val minimumVersion: String) : InstancePolicyBlock()
-    data class PolicyExpired(val expiresAtMs: Long) : InstancePolicyBlock()
+    data class PolicyExpired(val expiresAtMs: Long, val managed: Boolean = false) : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = managed
+    }
     data class PolicyVersionRollback(val previousVersion: Long, val receivedVersion: Long) : InstancePolicyBlock()
-    data class UnsupportedPolicyFeature(val features: List<String>) : InstancePolicyBlock()
-    data class ManagedLockViolation(val lockedOrigin: String?) : InstancePolicyBlock()
-    data class ManagedCertificateMismatch(val expectedSha256: String, val actualSha256: String?) : InstancePolicyBlock()
-    data object RegistryRecoveryFailed : InstancePolicyBlock()
+    data class UnsupportedPolicyFeature(val features: List<String>, val managed: Boolean = false) : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = managed
+    }
+    data class ManagedLockViolation(val lockedOrigin: String?) : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = true
+    }
+    data class ManagedCertificateMismatch(val expectedSha256: String, val actualSha256: String?) : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = true
+    }
+    data object ManagedSettingsUnreadable : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = true
+    }
+    data object RegistryRecoveryFailed : InstancePolicyBlock() {
+        override val stopsAllTraffic: Boolean get() = true
+    }
     data object HostedCompanyRecoveryForbidden : InstancePolicyBlock()
 }
 
@@ -334,6 +332,7 @@ data class EffectiveInstancePolicy(
     val allowShortPairingCodes: Boolean,
     val allowProblemReportUpload: Boolean,
     val allowCloudSync: Boolean,
+    val allowPublicSharing: Boolean,
     val allowOfficialWebLinks: Boolean,
     val allowPersonalOfficialInstance: Boolean,
     val allowedRelayOrigins: Set<String>?,
@@ -343,6 +342,14 @@ data class EffectiveInstancePolicy(
 ) {
     val canOperate: Boolean
         get() = blocks.isEmpty()
+
+    /** Signing in also needs the way to the account service: the official one is on the public internet. */
+    val canSignIn: Boolean
+        get() = canOperate && (isPrivateInstance || allowOfficialDomains)
+
+    /** True when neither the official service, a company server nor a paired computer may be reached. */
+    val isLockedDown: Boolean
+        get() = blocks.any { it.stopsAllTraffic }
 
     val upgradeRequired: InstancePolicyBlock.ClientUpgradeRequired?
         get() = blocks.filterIsInstance<InstancePolicyBlock.ClientUpgradeRequired>().firstOrNull()
@@ -357,40 +364,32 @@ object InstancePolicyEvaluator {
         managed: ManagedInstancePolicy? = null,
         supportedFeatures: Set<String> = InstancePolicyDocument.SUPPORTED_FEATURES,
     ): EffectiveInstancePolicy {
-        val discovery = instance.discovery
-        val policyDoc = discovery?.policy
-        val isRecoveryBlocked = instance.key == ServerInstance.RECOVERY_BLOCKED_KEY
-        val isPrivate = instance.isInternalOnly || isRecoveryBlocked
-
+        val server = instance.discovery?.policy
+        val device = managed?.limits
+        val isPrivate = instance.isInternalOnly
         val blocks = ArrayList<InstancePolicyBlock>()
 
-        if (isRecoveryBlocked) {
+        if (instance.isRecoveryBlocked) {
             blocks.add(InstancePolicyBlock.RegistryRecoveryFailed)
         }
 
-        if (managed != null) {
-            val canonicalLocked = managed.lockedInstanceOrigin?.let {
-                InstanceOrigin.canonicalize(it, allowLoopbackHttp = true)
+        val deviceProblem = managed?.problem(nowMs, supportedFeatures)
+        if (deviceProblem != null) {
+            blocks.add(deviceProblem)
+        } else if (managed != null) {
+            if (!managed.allows(instance)) {
+                blocks.add(InstancePolicyBlock.ManagedLockViolation(managed.lockedInstanceOrigin))
             }
-            if (managed.lockToCompanyInstances && instance.isOfficial) {
-                blocks.add(InstancePolicyBlock.ManagedLockViolation(canonicalLocked))
-            } else if (canonicalLocked != null && instance.origin != canonicalLocked) {
-                blocks.add(InstancePolicyBlock.ManagedLockViolation(canonicalLocked))
-            }
-            if (managed.hasInvalidLockedCertificate) {
-                blocks.add(InstancePolicyBlock.ManagedLockViolation(canonicalLocked))
-            } else {
-                val lockedCert = managed.normalizedLockedCertificateSha256
-                if (lockedCert != null && !instance.isOfficial) {
-                    val savedFp = instance.certificateTrust?.fingerprintSha256?.let { FingerprintFormat.normalizeInput(it) }
-                    if (savedFp == null || !FingerprintFormat.compareConstantTime(savedFp, lockedCert)) {
-                        blocks.add(
-                            InstancePolicyBlock.ManagedCertificateMismatch(
-                                expectedSha256 = lockedCert,
-                                actualSha256 = savedFp,
-                            ),
-                        )
-                    }
+            val lockedCertificate = managed.lockedCertificateSha256
+            if (lockedCertificate != null && !instance.isOfficial) {
+                val saved = instance.certificateTrust?.fingerprintSha256?.let(FingerprintFormat::normalizeInput)
+                if (saved == null || !FingerprintFormat.compareConstantTime(saved, lockedCertificate)) {
+                    blocks.add(
+                        InstancePolicyBlock.ManagedCertificateMismatch(
+                            expectedSha256 = lockedCertificate,
+                            actualSha256 = saved,
+                        ),
+                    )
                 }
             }
         }
@@ -401,102 +400,46 @@ object InstancePolicyEvaluator {
             blocks.add(InstancePolicyBlock.HostedCompanyRecoveryForbidden)
         }
 
-        val baseMinVersion = instance.minimumClientVersion
-        val policyMinVersion = policyDoc?.minimumClientVersion
-        val effectiveMinVersion = if (policyMinVersion != null && ClientVersion.isBelow(baseMinVersion, policyMinVersion)) {
-            policyMinVersion
-        } else {
-            baseMinVersion
-        }
-        if (ClientVersion.isBelow(clientVersion, effectiveMinVersion)) {
+        val minimumVersion = listOfNotNull(device?.minimumClientVersion, server?.minimumClientVersion)
+            .fold(instance.minimumClientVersion) { highest, other ->
+                if (ClientVersion.isBelow(highest, other)) other else highest
+            }
+        if (ClientVersion.isBelow(clientVersion, minimumVersion)) {
             blocks.add(
                 InstancePolicyBlock.ClientUpgradeRequired(
                     currentVersion = clientVersion,
-                    minimumVersion = effectiveMinVersion,
+                    minimumVersion = minimumVersion,
                 ),
             )
         }
 
-        if (policyDoc != null) {
-            if (instance.lastPolicyVersion > 0L && policyDoc.version < instance.lastPolicyVersion) {
-                blocks.add(
-                    InstancePolicyBlock.PolicyVersionRollback(
-                        previousVersion = instance.lastPolicyVersion,
-                        receivedVersion = policyDoc.version,
-                    ),
-                )
-            }
-            if (policyDoc.expiresAtMs != null && nowMs >= policyDoc.expiresAtMs) {
-                blocks.add(InstancePolicyBlock.PolicyExpired(policyDoc.expiresAtMs))
-            }
-            val unknown = policyDoc.requiredFeatures.filterNot { it in supportedFeatures }
-            if (unknown.isNotEmpty()) {
-                blocks.add(InstancePolicyBlock.UnsupportedPolicyFeature(unknown))
-            }
+        if (server != null && instance.lastPolicyVersion > 0L && server.version < instance.lastPolicyVersion) {
+            blocks.add(
+                InstancePolicyBlock.PolicyVersionRollback(
+                    previousVersion = instance.lastPolicyVersion,
+                    receivedVersion = server.version,
+                ),
+            )
+        }
+        if (server?.expiresAtMs != null && server.isExpired(nowMs)) {
+            blocks.add(InstancePolicyBlock.PolicyExpired(server.expiresAtMs))
+        }
+        val unknownFeatures = server?.requiredFeatures.orEmpty().filterNot { it in supportedFeatures }
+        if (unknownFeatures.isNotEmpty()) {
+            blocks.add(InstancePolicyBlock.UnsupportedPolicyFeature(unknownFeatures))
         }
 
-        val failClosedEgress = blocks.any {
-            it is InstancePolicyBlock.ManagedLockViolation ||
-                it is InstancePolicyBlock.ManagedCertificateMismatch ||
-                it is InstancePolicyBlock.RegistryRecoveryFailed
-        }
+        // Narrow-only intersection: a private instance, or one that is locked down, never reaches the
+        // official domains or public fallbacks, and either policy can take away but not give.
+        val publicEgress = !isPrivate && blocks.none { it.stopsAllTraffic } &&
+            server?.allowPublicEgress != false && device?.allowPublicEgress != false
+        fun allowed(limit: (InstancePolicyDocument) -> Boolean?): Boolean =
+            publicEgress && server?.let(limit) != false && device?.let(limit) != false
 
-        // Narrow-only intersection: private instances and fail-closed managed/recovery states
-        // never allow official domains or public fallbacks.
-        val allowOfficialDomains = !isPrivate && !failClosedEgress && (policyDoc?.allowPublicEgress != false)
-        fun narrow(base: Boolean, serverFlag: Boolean?, managedFlag: Boolean = true): Boolean =
-            base && !failClosedEgress && (policyDoc?.allowPublicEgress != false) && (serverFlag != false) && managedFlag
-
-        val allowOfficialRelay = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowOfficialRelay,
-            managedFlag = managed?.allowOfficialRelay ?: true,
-        )
-        val allowSponsorRelays = allowOfficialRelay && YuyuBrand.SPONSOR_NODES
-        val allowPublicStun = allowOfficialRelay
-        val allowUpdateChecks = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowUpdateChecks,
-            managedFlag = managed?.allowUpdateChecks ?: true,
-        )
-        val allowPublicMarketplace = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowPublicMarketplace,
-            managedFlag = managed?.allowPublicMarketplace ?: true,
-        )
-        val allowPushGateway = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowPushGateway,
-            managedFlag = managed?.allowPushGateway ?: true,
-        )
-        val allowExternalSiteIcons = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowExternalSiteIcons,
-            managedFlag = managed?.allowExternalSiteIcons ?: true,
-        )
-        val allowExternalAvatars = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowExternalAvatars,
-            managedFlag = managed?.allowExternalAvatars ?: true,
-        )
-        val allowShortPairingCodes = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowShortPairingCodes,
-        )
-        val allowProblemReportUpload = narrow(
-            base = !isPrivate,
-            serverFlag = policyDoc?.allowProblemReports,
-        )
-        val allowCloudSync = narrow(
-            base = !isPrivate && YuyuBrand.CLOUD_SYNC,
-            serverFlag = policyDoc?.allowCloudSync,
-        )
-        val allowOfficialWebLinks = !isPrivate && !failClosedEgress
-        val allowPersonalOfficialInstance = managed?.lockToCompanyInstances != true &&
-            managed?.lockedInstanceOrigin == null &&
-            managed?.hasInvalidLockedCertificate != true
-
-        val allowedRelayOrigins = policyDoc?.allowedRelayOrigins
+        val allowOfficialRelay = allowed { it.allowOfficialRelay }
+        val allowedRelayOrigins = listOfNotNull(server?.allowedRelayOrigins, device?.allowedRelayOrigins)
+            .map { it.toSet() }
+            .reduceOrNull { some, others -> some intersect others }
             ?.filterNot { origin ->
                 val host = InstanceOrigin.hostAndPort(origin)?.first
                 isPrivate && host != null && InstanceEgressGuard.isOfficialOrPublicFallbackHost(host)
@@ -505,25 +448,34 @@ object InstancePolicyEvaluator {
 
         return EffectiveInstancePolicy(
             isPrivateInstance = isPrivate,
-            allowOfficialDomains = allowOfficialDomains,
-            allowUpdateChecks = allowUpdateChecks,
+            allowOfficialDomains = publicEgress,
+            allowUpdateChecks = allowed { it.allowUpdateChecks },
             allowOfficialRelay = allowOfficialRelay,
-            allowSponsorRelays = allowSponsorRelays,
-            allowPublicStun = allowPublicStun,
-            allowPublicMarketplace = allowPublicMarketplace,
-            allowPushGateway = allowPushGateway,
-            allowExternalSiteIcons = allowExternalSiteIcons,
-            allowExternalAvatars = allowExternalAvatars,
-            allowShortPairingCodes = allowShortPairingCodes,
-            allowProblemReportUpload = allowProblemReportUpload,
-            allowCloudSync = allowCloudSync,
-            allowOfficialWebLinks = allowOfficialWebLinks,
-            allowPersonalOfficialInstance = allowPersonalOfficialInstance,
+            allowSponsorRelays = allowOfficialRelay && YuyuBrand.SPONSOR_NODES,
+            allowPublicStun = allowOfficialRelay,
+            allowPublicMarketplace = allowed { it.allowPublicMarketplace },
+            allowPushGateway = allowed { it.allowPushGateway },
+            allowExternalSiteIcons = allowed { it.allowExternalSiteIcons },
+            allowExternalAvatars = allowed { it.allowExternalAvatars },
+            allowShortPairingCodes = allowed { it.allowShortPairingCodes },
+            allowProblemReportUpload = allowed { it.allowProblemReports },
+            allowCloudSync = YuyuBrand.CLOUD_SYNC && allowed { it.allowCloudSync },
+            allowPublicSharing = allowed { it.allowPublicSharing },
+            allowOfficialWebLinks = publicEgress,
+            allowPersonalOfficialInstance = deviceProblem == null && managed?.locksOutPersonalSpace != true &&
+                server?.disallowPersonalSpace != true,
             allowedRelayOrigins = allowedRelayOrigins,
-            allowedModelHosts = policyDoc?.allowedModelHosts.orEmpty(),
-            allowedCodeHosts = policyDoc?.allowedCodeHosts.orEmpty(),
+            allowedModelHosts = narrowed(server?.allowedModelHosts, device?.allowedModelHosts),
+            allowedCodeHosts = narrowed(server?.allowedCodeHosts, device?.allowedCodeHosts),
             blocks = blocks,
         )
+    }
+
+    /** Hosts both lists name; a list without entries sets no limit. */
+    private fun narrowed(server: List<String>?, device: List<String>?): List<String> = when {
+        server.isNullOrEmpty() -> device.orEmpty()
+        device.isNullOrEmpty() -> server
+        else -> server.filter { host -> device.any { it.equals(host, ignoreCase = true) } }
     }
 }
 
@@ -588,12 +540,7 @@ object InstanceEgressGuard {
         val host = InstanceOrigin.hostAndPort(origin)?.first
             ?: return EgressDecision.Blocked(EgressBlockReason.INVALID_URL)
 
-        if (policy.blocks.any {
-                it is InstancePolicyBlock.ManagedLockViolation ||
-                    it is InstancePolicyBlock.ManagedCertificateMismatch ||
-                    it is InstancePolicyBlock.RegistryRecoveryFailed
-            }
-        ) {
+        if (policy.isLockedDown) {
             return EgressDecision.Blocked(EgressBlockReason.POLICY_DISABLED)
         }
 
@@ -653,28 +600,26 @@ object InstanceEgressGuard {
             }
 
             EgressCategory.RELAY -> {
-                if (policy.isPrivateInstance) {
-                    if (isOfficialOrPublicFallbackHost(host)) {
-                        return EgressDecision.Blocked(EgressBlockReason.OFFICIAL_DOMAIN_FORBIDDEN)
-                    }
-                    val allowList = policy.allowedRelayOrigins
-                    if (allowList != null && origin !in allowList) {
-                        return EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)
-                    }
-                    EgressDecision.Allowed
-                } else {
-                    val allowList = policy.allowedRelayOrigins
-                    if (!policy.allowOfficialRelay && InstanceOrigin.isOfficialHost(host)) {
+                val allowList = policy.allowedRelayOrigins
+                when {
+                    !policy.allowOfficialRelay && InstanceOrigin.isOfficialHost(host) ->
                         EgressDecision.Blocked(EgressBlockReason.POLICY_DISABLED)
-                    } else if (allowList != null && origin !in allowList) {
+                    allowList != null && origin !in allowList ->
                         EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)
-                    } else {
-                        EgressDecision.Allowed
-                    }
+                    else -> EgressDecision.Allowed
                 }
             }
         }
     }
+
+    /**
+     * Whether the user may open [url] outside the app. Where public links are allowed that is any
+     * address the system takes, plain http and mailto included, which [check] refuses for the app's
+     * own requests.
+     */
+    fun canOpenLink(url: String, instance: ServerInstance, policy: EffectiveInstancePolicy): Boolean =
+        policy.allowOfficialWebLinks ||
+            check(url, EgressCategory.EXTERNAL_LINK, instance, policy) is EgressDecision.Allowed
 
     /** Wraps [delegate] so blocked requests fail immediately before touching the network. */
     fun wrapFetcher(
@@ -683,15 +628,41 @@ object InstanceEgressGuard {
         instanceProvider: () -> ServerInstance,
         policyProvider: () -> EffectiveInstancePolicy,
     ): AccountHttpFetcher = AccountHttpFetcher { request ->
+        val instance = instanceProvider()
         val decision = check(
             url = request.url,
             category = category,
+            instance = instance,
+            policy = policyProvider(),
+        )
+        // Handing a company server its own token back only ends the session, so no policy stops that.
+        val endsSession = category == EgressCategory.ACCOUNT && instance.isSelfHosted &&
+            request.url == instance.origin + instance.endpoints.revoke
+        if (decision is EgressDecision.Blocked && !endsSession) {
+            throw InstanceEgressBlockedException(request.url, category, decision.reason)
+        }
+        delegate.fetch(request)
+    }
+
+    /**
+     * Wraps [open], the dialer for relays of paired computers. A computer names its own relay, so each
+     * socket is checked here, and one the policy leaves out fails before anything is sent.
+     */
+    fun guardRelaySockets(
+        instanceProvider: () -> ServerInstance,
+        policyProvider: () -> EffectiveInstancePolicy,
+        open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
+    ): (url: String, pin: String?) -> RelaySocket = { url, pin ->
+        val decision = check(
+            // Policies name a relay by its http(s) origin, which `Relay.socketUrl` turned into ws(s).
+            url = if (url.startsWith("ws")) "http" + url.drop(2) else url,
+            category = EgressCategory.RELAY,
             instance = instanceProvider(),
             policy = policyProvider(),
         )
         if (decision is EgressDecision.Blocked) {
-            throw InstanceEgressBlockedException(request.url, category, decision.reason)
+            throw InstanceEgressBlockedException(url, EgressCategory.RELAY, decision.reason)
         }
-        delegate.fetch(request)
+        open(url, pin)
     }
 }

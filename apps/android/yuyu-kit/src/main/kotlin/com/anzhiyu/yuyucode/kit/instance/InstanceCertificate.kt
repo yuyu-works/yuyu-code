@@ -48,8 +48,12 @@ data class CertificateInfo(
             ?: FingerprintFormat.extractCommonName(subject)
             ?: subject
 
-    /** What "Copy details" on the certificate page puts on the clipboard, for a message to IT. */
+    /**
+     * What "Copy details" on the certificate page puts on the clipboard, for a message to IT. It
+     * carries [FingerprintFormat.COPIED_FROM_PAGE_MARK], or pasting it back would pass the check.
+     */
     fun copyText(): String = buildString {
+        appendLine(FingerprintFormat.COPIED_FROM_PAGE_MARK)
         appendLine("Host: $host")
         appendLine("Subject: $subject")
         appendLine("Issuer: $issuer")
@@ -126,6 +130,9 @@ sealed class CertificateComparison {
 enum class FingerprintMatchResult {
     EMPTY,
     INVALID_FORMAT,
+
+    /** The text is what this app copied from its own page, so it says nothing about the server. */
+    COPIED_FROM_PAGE,
     MATCH,
     MISMATCH,
 }
@@ -212,6 +219,9 @@ object CertificateVerifier {
 
 /** Formatting and constant-time comparison utilities for X.509 SHA-256 fingerprints. */
 object FingerprintFormat {
+    /** Marks text copied together with the fingerprint a server sent. Every client writes and refuses the same mark. */
+    const val COPIED_FROM_PAGE_MARK: String = "yuyu-code:fingerprint-from-server"
+
     private val HEX_64 = Regex("^[0-9a-f]{64}$")
     private val CN_REGEX = Regex("(?:^|,\\s*)CN=([^,]+)")
 
@@ -243,6 +253,17 @@ object FingerprintFormat {
     fun formatGrouped(raw: String): String {
         val clean = normalizeInput(raw) ?: return raw
         return clean.chunked(4).joinToString(" ")
+    }
+
+    /**
+     * What a fingerprint field keeps of what was typed or pasted into it: only the digits, once a
+     * fingerprint or a part of one can be made out, and otherwise the text as it is.
+     */
+    fun cleanTyped(raw: String): String {
+        if (isCopiedFromPage(raw)) return raw
+        normalizeInput(raw)?.let { return it }
+        val digits = raw.filterNot { it.isWhitespace() || it == ':' || it == '-' }.lowercase(Locale.ROOT)
+        return if (digits.all { it in '0'..'9' || it in 'a'..'f' }) digits else raw
     }
 
     private val OPENSSL_PREFIX_REGEX = Regex("""^(?:sha-?256\s+)?fingerprint\s*[:=]\s*""", RegexOption.IGNORE_CASE)
@@ -293,6 +314,8 @@ object FingerprintFormat {
         return candidate.takeIf { HEX_64.matches(it) }
     }
 
+    fun isCopiedFromPage(raw: String): Boolean = raw.contains(COPIED_FROM_PAGE_MARK, ignoreCase = true)
+
     /** Constant-time equality over UTF-8 strings (case-normalized by caller for hex). */
     fun compareConstantTime(left: String, right: String): Boolean =
         MessageDigest.isEqual(
@@ -303,6 +326,7 @@ object FingerprintFormat {
     /** Compares user-entered IT fingerprint text against the observed certificate's hex SHA-256. */
     fun compareUserInput(rawInput: String?, expectedHex: String): FingerprintMatchResult {
         if (rawInput.isNullOrBlank()) return FingerprintMatchResult.EMPTY
+        if (isCopiedFromPage(rawInput)) return FingerprintMatchResult.COPIED_FROM_PAGE
         val normalizedExpected = normalizeInput(expectedHex) ?: return FingerprintMatchResult.INVALID_FORMAT
         val normalizedInput = normalizeInput(rawInput) ?: return FingerprintMatchResult.INVALID_FORMAT
         return if (compareConstantTime(normalizedInput, normalizedExpected)) {

@@ -237,12 +237,7 @@ class InstanceSelectionAndDiscoveryTest {
         // Managed lock forbidding official instance blocks switching back to official.
         val lockedStore = InstanceRegistryStore(
             file = file,
-            managedPolicy = {
-                ManagedInstancePolicy(
-                    lockToCompanyInstances = true,
-                    lockedInstanceOrigin = origin,
-                )
-            },
+            managedPolicy = { ManagedInstancePolicy(lockedInstanceOrigin = origin) },
         )
         assertEquals(added.key, lockedStore.activeInstance.key)
         assertNull(lockedStore.select(ServerInstance.OFFICIAL_KEY))

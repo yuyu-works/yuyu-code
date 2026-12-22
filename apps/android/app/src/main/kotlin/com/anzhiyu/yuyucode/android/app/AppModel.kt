@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.android.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -12,6 +15,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -96,6 +100,7 @@ import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
+import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
@@ -105,6 +110,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
 import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
@@ -254,7 +260,8 @@ data class AppUiState(
         nowMs = 0L,
     ),
     val pendingCertificateChange: PendingCertificateChange? = null,
-    val managedInstanceLock: ManagedInstancePolicy? = null,
+    /** This device's management settings, or null when nobody manages it. */
+    val managedPolicy: ManagedInstancePolicy? = null,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -267,6 +274,21 @@ data class ExternalNavCommand(
     val stack: List<AppRoute>,
     val needsBackfill: Boolean = false,
 )
+
+/** A browser sign-in to a company server: the one under way, or how the last one failed. */
+internal data class CompanySignIn(
+    val instanceKey: String,
+    val phase: Phase = Phase.Waiting(),
+    /** The page the browser was sent to. */
+    val address: String? = null,
+) {
+    sealed interface Phase {
+        /** Without a browser on this device the user has to open the address on their own. */
+        data class Waiting(val hasBrowser: Boolean = true) : Phase
+        data object TimedOut : Phase
+        data class Failed(val failure: SignInFailure) : Phase
+    }
+}
 
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
@@ -497,6 +519,23 @@ class AppModel(val context: Context) {
 
     private var scopeObserversJob: Job? = null
 
+    private val companyServerMonitor = CompanyServerMonitor(
+        scope = scope,
+        isDeviceOnline = ::isDeviceOnline,
+        discover = { server -> InstanceDiscoveryClient.fetch(server.origin, activeScope.accountFetcher) },
+        probe = ::probeServerCertificate,
+        record = { server, discovery ->
+            withContext(Dispatchers.IO) {
+                instanceManager.registry.recordAnswer(server.key, discovery, System.currentTimeMillis())
+            }
+        },
+        onCertificateChanged = ::reportCertificateChange,
+        onAnswered = ::onCompanyServerAnswered,
+    )
+
+    /** How the company server in use answers, kept up to date while the app is in front. */
+    internal val companyServerWatch: StateFlow<CompanyServerWatch> get() = companyServerMonitor.watch
+
     init {
         YuyuStrings.currentLocale = _state.value.language
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
@@ -511,7 +550,9 @@ class AppModel(val context: Context) {
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
         attachScopeObservers(activeScope)
+        followActiveServer()
         observeNetworkChanges()
+        observeManagedSettings()
         // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
         scope.launch {
             // A bench build never asks, so no update dialog covers what the benches tap.
@@ -584,6 +625,7 @@ class AppModel(val context: Context) {
             activeInstance = activeScope.instance,
             instances = instanceManager.registry.currentState.instances,
             instancePolicy = currentInstancePolicy(),
+            managedPolicy = instanceManager.managedPolicy,
         )
     }
 
@@ -802,19 +844,11 @@ class AppModel(val context: Context) {
     }
 
     /** Evaluates the effective security & egress policy for the active server instance. */
-    fun currentInstancePolicy(): EffectiveInstancePolicy =
-        instanceManager.evaluatePolicy(activeScope.instance)
+    fun currentInstancePolicy(): EffectiveInstancePolicy = activeScope.policyProvider()
 
     /** True when opening [url] in an external browser is allowed under the active server policy. */
-    fun canOpenExternalUrl(url: String): Boolean {
-        val decision = InstanceEgressGuard.check(
-            url = url,
-            category = EgressCategory.EXTERNAL_LINK,
-            instance = activeScope.instance,
-            policy = currentInstancePolicy(),
-        )
-        return decision is EgressDecision.Allowed
-    }
+    fun canOpenExternalUrl(url: String): Boolean =
+        InstanceEgressGuard.canOpenLink(url, activeScope.instance, currentInstancePolicy())
 
     private fun syncExternalLinkPolicy() {
         InstanceExternalLinkPolicy.isAllowed = { url -> canOpenExternalUrl(url) }
@@ -830,20 +864,32 @@ class AppModel(val context: Context) {
         trust: CertificateTrustRecord,
     ): InstanceDiscoveryResult = instanceManager.fetchDiscovery(origin, trust)
 
-    /** Saves a verified company server into the registry and optionally activates it. */
+    /**
+     * Saves a company server the user has checked and trusts. It is not in use before a sign-in there
+     * has worked, see [startCompanySignIn].
+     */
     fun saveCompanyServer(
         origin: String,
         discovery: InstanceDiscovery,
         trust: CertificateTrustRecord,
-        select: Boolean = true,
     ): ServerInstance {
         require(instanceManager.isOriginAllowedByManagedPolicy(origin)) {
             "Server origin is blocked by managed device policy"
         }
+        val saved = instanceManager.registry.upsert(companyServer(origin, discovery, trust))
+        syncInstanceRegistryState()
+        return saved
+    }
+
+    /** The entry a server that answers with [discovery] at [origin] would get. */
+    internal fun companyServer(
+        origin: String,
+        discovery: InstanceDiscovery,
+        trust: CertificateTrustRecord,
+    ): ServerInstance {
         val now = System.currentTimeMillis()
-        val key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId)
-        val instance = ServerInstance(
-            key = key,
+        return ServerInstance(
+            key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId),
             instanceId = discovery.instanceId,
             origin = origin,
             mode = discovery.mode,
@@ -854,13 +900,6 @@ class AppModel(val context: Context) {
             lastVerifiedAtMs = now,
             lastPolicyVersion = discovery.policy?.version ?: 0L,
         )
-        val saved = instanceManager.registry.upsert(instance, select = select)
-        if (select) {
-            activateInstance(saved)
-        } else {
-            syncInstanceRegistryState()
-        }
-        return saved
     }
 
     /** Records an updated user-confirmed certificate for an existing server and rebuilds its TLS scope. */
@@ -883,7 +922,11 @@ class AppModel(val context: Context) {
     /** Switches the active server instance, clearing in-memory state and isolating all storage. */
     fun switchInstance(instanceKey: String): Boolean {
         if (!YuyuBrand.TEAM_INSTANCES && instanceKey != ServerInstance.OFFICIAL_KEY) return false
+        if (instanceKey == ServerInstance.OFFICIAL_KEY && !currentInstancePolicy().allowPersonalOfficialInstance) {
+            return false
+        }
         val target = instanceManager.registry.select(instanceKey) ?: return false
+        cancelCompanySignIn()
         if (activeScope.instance.key == target.key) {
             syncInstanceRegistryState()
             return true
@@ -896,6 +939,7 @@ class AppModel(val context: Context) {
     fun removeCompanyServer(instanceKey: String): Boolean {
         val wasActive = activeScope.instance.key == instanceKey
         val removed = instanceManager.registry.remove(instanceKey) ?: return false
+        if (_companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
         if (wasActive) {
             // Defer storage destruction until the outgoing scope finishes server-side token revocation.
             activateInstance(
@@ -921,20 +965,91 @@ class AppModel(val context: Context) {
     }
 
     private fun syncInstanceRegistryState() {
-        val regState = instanceManager.registry.currentState
-        val policy = instanceManager.evaluatePolicy(activeScope.instance)
+        val registry = instanceManager.registry
+        val policy = currentInstancePolicy()
         syncExternalLinkPolicy()
         _state.update { cur ->
             cur.copy(
-                activeInstance = activeScope.instance,
-                instances = regState.instances,
+                activeInstance = registry.findByKey(activeScope.instance.key) ?: activeScope.instance,
+                instances = registry.currentState.instances,
                 instancePolicy = policy,
+                managedPolicy = instanceManager.managedPolicy,
             )
         }
     }
 
+    /** Looks at this device's management settings now, and again whenever the system says they changed. */
+    private fun observeManagedSettings() {
+        if (!YuyuBrand.TEAM_INSTANCES) return
+        ContextCompat.registerReceiver(
+            context,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = refreshManagedPolicy()
+            },
+            IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    /** Reads this device's management settings again and follows them. */
+    internal fun refreshManagedPolicy() {
+        if (!YuyuBrand.TEAM_INSTANCES) return
+        scope.launch {
+            withContext(Dispatchers.IO) { instanceManager.refreshManagedPolicy() }
+            applyCurrentPolicy()
+        }
+    }
+
+    /**
+     * Brings the server in use, what is shown and what is connected in line with the policy in force
+     * now, which changes with the management settings, with what the server answers and with time.
+     */
+    private fun applyCurrentPolicy() {
+        val target = instanceManager.registry.activeInstance
+        val inUse = activeScope.instance
+        val sameWays = target.endpoints == inUse.endpoints &&
+            target.discovery?.oidcProvider?.start == inUse.discovery?.oidcProvider?.start
+        if (target.key != inUse.key || !sameWays) {
+            if (target.key != inUse.key) cancelCompanySignIn()
+            activateInstance(target)
+            return
+        }
+        val isPolicyNew = _state.value.instancePolicy != currentInstancePolicy()
+        syncInstanceRegistryState()
+        if (isPolicyNew) {
+            rebuildVisibleHosts()
+            syncRegionsActive()
+        }
+    }
+
+    private fun followActiveServer() {
+        companyServerMonitor.follow(activeScope.instance.takeIf { it.isSelfHosted && !it.isRecoveryBlocked })
+    }
+
+    /** Looks again now at how the company server in use answers. */
+    internal fun recheckActiveCompanyServer() {
+        refreshManagedPolicy()
+        companyServerMonitor.checkNow(isAskedFor = true)
+    }
+
+    /** Follows what the company server in use said about itself, and returns how long its sign-in still lasts. */
+    private suspend fun onCompanyServerAnswered(): Long? {
+        val answering = activeScope
+        if (_state.value.pendingCertificateChange?.instanceKey == answering.instance.key) clearPendingCertificateChange()
+        applyCurrentPolicy()
+        if (activeScope !== answering) return null
+        val signedIn = answering.account.check() as? AccountStatus.SignedIn
+        return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
+    }
+
+    private fun isDeviceOnline(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+        return runCatching { cm.activeNetwork != null }.getOrDefault(true)
+    }
+
     private fun activateInstance(
         target: ServerInstance,
+        prepared: InstanceScope? = null,
         onPreviousDeactivated: (() -> Unit)? = null,
     ) {
         val previousScope = activeScope
@@ -958,7 +1073,7 @@ class AppModel(val context: Context) {
         liveUpdateReducer.reset()
         liveUpdates.cancel()
 
-        val nextScope = instanceManager.createScope(target)
+        val nextScope = prepared ?: instanceManager.createScope(target)
         activeScope = nextScope
         syncExternalLinkPolicy()
         SiteIconRegistry.attach(nextScope.siteIcons)
@@ -968,7 +1083,10 @@ class AppModel(val context: Context) {
         nextScope.drafts.warmUpAsync()
 
         scope.launch {
-            previousScope.deactivateForSwitch(onAfterRevoke = onPreviousDeactivated)
+            previousScope.deactivateForSwitch(
+                keepSignIn = previousScope.instance.key == target.key,
+                onAfterRevoke = onPreviousDeactivated,
+            )
             AccountAvatarRegistry.clear()
             SiteIconRegistry.clear()
             val profile = (nextScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile
@@ -976,12 +1094,13 @@ class AppModel(val context: Context) {
         }
 
         val regState = instanceManager.registry.currentState
-        val policy = instanceManager.evaluatePolicy(target)
+        val policy = currentInstancePolicy()
         _state.update { cur ->
             cur.copy(
                 activeInstance = target,
                 instances = regState.instances,
                 instancePolicy = policy,
+                managedPolicy = instanceManager.managedPolicy,
                 hosts = emptyList(),
                 hostFilter = null,
                 otherAccountHostCount = 0,
@@ -992,6 +1111,7 @@ class AppModel(val context: Context) {
         }
         attachScopeObservers(nextScope)
         rebuildVisibleHosts(removedHostIds = previousHostIds)
+        followActiveServer()
     }
 
     private var regionsSyncJob: Job? = null
@@ -1023,7 +1143,9 @@ class AppModel(val context: Context) {
     ) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
-        val desiredIds = groups.current.map { it.id }.toSet()
+        // Locked down, no saved computer is reached either, however it would be.
+        val visible = if (currentInstancePolicy().isLockedDown) emptyList() else groups.current
+        val desiredIds = visible.map { it.id }.toSet()
 
         // Stop host channels that are no longer visible under the active account.
         val toRemove = hostModels.keys.filter { it !in desiredIds && it !in demoHostIds }
@@ -1039,7 +1161,7 @@ class AppModel(val context: Context) {
         }
 
         // Freshly paired channels are already installed by pairComputer.
-        for (known in groups.current) {
+        for (known in visible) {
             if (known.id !in hostModels) {
                 val ch = RemoteChannel(
                     host = known,
@@ -1112,6 +1234,7 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             runCatching { OkHttpRelaySocket.evictConnections() }
             runCatching { AccountService.evictConnections() }
+            runCatching { activeScope.evictConnections() }
             runCatching { AccountAvatarStore.evictConnections() }
             runCatching { RelayRegionService.evictConnections() }
             runCatching { Discovery.evictConnections() }
@@ -1121,6 +1244,7 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
+            companyServerMonitor.checkNow()
             hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = decision.cellularOnly) }
             if (recoveredOrChanged) {
                 lastAutoHealAtMs = 0L
@@ -1985,20 +2109,126 @@ class AppModel(val context: Context) {
     }
 
     /** 通过系统 Chrome Custom Tabs 发起 Kettu 账号 OAuth PKCE 登录。 */
-    suspend fun signInWithBrowser(activityContext: Context): AccountStatus {
-        return account.signIn { authUrl ->
-            oauthResumeCancelJob?.cancel()
-            val deferred = CompletableDeferred<String>()
-            pendingOAuthCallback = deferred
-            try {
-                val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
-                customTabs.launchUrl(activityContext, Uri.parse(authUrl))
-                deferred.await()
-            } finally {
-                // Its page went away: a callback that comes later completes from the kept sign-in.
-                if (pendingOAuthCallback === deferred) pendingOAuthCallback = null
-            }
+    suspend fun signInWithBrowser(activityContext: Context): AccountStatus =
+        account.signIn { authUrl -> awaitCallback { openSignInPage(activityContext, authUrl) } }
+
+    /** Waits for the browser to come back from the page that [open] shows. */
+    private suspend fun awaitCallback(open: () -> Unit): String {
+        oauthResumeCancelJob?.cancel()
+        val deferred = CompletableDeferred<String>()
+        pendingOAuthCallback = deferred
+        try {
+            open()
+            return deferred.await()
+        } finally {
+            // Its page went away: a callback that comes later completes from the kept sign-in.
+            if (pendingOAuthCallback === deferred) pendingOAuthCallback = null
         }
+    }
+
+    private fun openSignInPage(activityContext: Context, address: String) {
+        CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activityContext, Uri.parse(address))
+    }
+
+    private val _companySignIn = MutableStateFlow<CompanySignIn?>(null)
+
+    /**
+     * The browser sign-in to a company server that is under way, or how the last one failed, for
+     * whichever page shows that server. It goes on while the browser covers the app.
+     */
+    internal val companySignIn: StateFlow<CompanySignIn?> = _companySignIn.asStateFlow()
+
+    private class CompanySignInAttempt(val account: YuyuAccount)
+
+    /** The sign-in under way. Another one takes its place at once. */
+    private var companySignInAttempt: CompanySignInAttempt? = null
+
+    /**
+     * Signs in to the saved company server behind [instanceKey] in the browser. A server that is not in
+     * use becomes it only once that has worked, so the user's own computers stay connected until then.
+     */
+    internal fun startCompanySignIn(activityContext: Context, instanceKey: String) {
+        val instance = instanceManager.registry.findByKey(instanceKey)?.takeIf { it.isSelfHosted } ?: return
+        cancelCompanySignIn()
+        val target = activeScope.takeIf { it.instance.key == instanceKey } ?: instanceManager.createScope(instance)
+        val attempt = CompanySignInAttempt(target.account)
+        companySignInAttempt = attempt
+        _companySignIn.value = CompanySignIn(instanceKey)
+        scope.launch {
+            // One that was cancelled a moment ago gives the account up before the next one takes it.
+            target.account.cancelSignIn()
+            var timedOut = false
+            val status = target.account.signIn { address ->
+                if (companySignInAttempt !== attempt) throw SignInCancelledException()
+                withTimeoutOrNull(COMPANY_SIGN_IN_TIMEOUT_MS) {
+                    awaitCallback { showCompanySignInPage(activityContext, CompanySignIn(instanceKey, address = address)) }
+                } ?: run {
+                    timedOut = true
+                    throw SignInCancelledException()
+                }
+            }
+            if (companySignInAttempt === attempt) finishCompanySignIn(target, status, timedOut)
+        }
+    }
+
+    private fun showCompanySignInPage(activityContext: Context, signIn: CompanySignIn) {
+        val opened = runCatching { openSignInPage(activityContext, checkNotNull(signIn.address)) }.isSuccess
+        _companySignIn.value = signIn.copy(phase = CompanySignIn.Phase.Waiting(hasBrowser = opened))
+    }
+
+    /** Shows the browser again for the sign-in under way, or starts over after one that failed. */
+    internal fun retryCompanySignIn(activityContext: Context) {
+        val signIn = _companySignIn.value ?: return
+        if (signIn.phase is CompanySignIn.Phase.Waiting && signIn.address != null) {
+            oauthResumeCancelJob?.cancel()
+            showCompanySignInPage(activityContext, signIn)
+        } else {
+            startCompanySignIn(activityContext, signIn.instanceKey)
+        }
+    }
+
+    /** Ends the sign-in under way without a word, or puts away how the last one failed. */
+    internal fun cancelCompanySignIn() {
+        _companySignIn.value = null
+        val attempt = companySignInAttempt ?: return
+        companySignInAttempt = null
+        cancelPendingOAuth()
+        scope.launch { attempt.account.cancelSignIn() }
+    }
+
+    private suspend fun finishCompanySignIn(target: InstanceScope, status: AccountStatus, timedOut: Boolean = false) {
+        companySignInAttempt = null
+        val key = target.instance.key
+        if (status is AccountStatus.SignedIn) {
+            if (activeScope !== target) {
+                val chosen = instanceManager.registry.select(key)
+                if (chosen == null) {
+                    target.account.signOut()
+                    _companySignIn.value =
+                        CompanySignIn(key, CompanySignIn.Phase.Failed(SignInFailure.POLICY_BLOCKED))
+                    return
+                }
+                activateInstance(chosen, prepared = target)
+            }
+            _companySignIn.value = null
+            if (_state.value.phase == AppPhase.Welcome) finishWelcome()
+            return
+        }
+        val failure = (status as? AccountStatus.SignedOut)?.failure
+        _companySignIn.value = when {
+            timedOut -> CompanySignIn(key, CompanySignIn.Phase.TimedOut)
+            failure != null -> CompanySignIn(key, CompanySignIn.Phase.Failed(failure))
+            else -> null
+        }
+    }
+
+    /** Ends a sign-in to [instance] whose page is gone, as after Android ended the app behind the browser. */
+    private suspend fun resumeCompanySignIn(instance: ServerInstance, callback: String) {
+        val target = activeScope.takeIf { it.instance.key == instance.key } ?: instanceManager.createScope(instance)
+        _companySignIn.value = CompanySignIn(instance.key)
+        if (target !== activeScope && _state.value.phase == AppPhase.Main) navigateTo(AppRoute.AddServer())
+        val status = target.account.completeSignIn(callback)
+        if (status == null) _companySignIn.value = null else finishCompanySignIn(target, status)
     }
 
     private val _resumedSignIn = MutableStateFlow<AccountStatus?>(null)
@@ -2125,7 +2355,14 @@ class AppModel(val context: Context) {
         val waiting = pendingOAuthCallback
         pendingOAuthCallback = null
         if (waiting == null || !waiting.complete(rawUri)) {
-            scope.launch { account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it } }
+            scope.launch {
+                val companyServer = withContext(Dispatchers.IO) { instanceManager.instanceAwaitingCallback(rawUri) }
+                if (companyServer != null) {
+                    resumeCompanySignIn(companyServer, rawUri)
+                } else {
+                    account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it }
+                }
+            }
         }
     }
 
@@ -2226,6 +2463,8 @@ class AppModel(val context: Context) {
         updater.onActivityResumed()
         apkInstaller.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
+        // Without a browser of its own the user goes back and forth to open the address elsewhere.
+        if ((_companySignIn.value?.phase as? CompanySignIn.Phase.Waiting)?.hasBrowser == false) return
         oauthResumeCancelJob?.cancel()
         oauthResumeCancelJob = scope.launch {
             delay(600L)
@@ -2436,6 +2675,7 @@ class AppModel(val context: Context) {
         onRollback: (PairingRollbackOutcome) -> Unit,
     ): Result<KnownHost> {
         fun accountId() = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+        if (currentInstancePolicy().isLockedDown) return Result.failure(PairingException.NotAllowed())
         val owner = accountId()
         if (account.sessionGeneration != session) return Result.failure(PairingException.WrongAccount())
         if (parsed.needsAccount(regions.main) && owner == null) return Result.failure(PairingException.SignedOut())
@@ -2734,6 +2974,8 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        refreshManagedPolicy()
+        companyServerMonitor.setInFront(true)
         pairingRequests.expire()
         syncOwnRelays()
         val regionsForegroundJob = scope.launch { regions.setForeground(true) }
@@ -2788,6 +3030,7 @@ class AppModel(val context: Context) {
 
     fun onEnterBackground() {
         foregroundState.onEnterBackground()
+        companyServerMonitor.setInFront(false)
         lock.onEnterBackground()
         externalPairing.clear()
         scope.launch { regions.setForeground(false) }
@@ -3462,6 +3705,7 @@ class AppModel(val context: Context) {
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L
+        private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L
     }
 }
 

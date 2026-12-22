@@ -44,6 +44,7 @@ import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 
 /** Process-local external-link egress hook kept in sync with the active server instance policy. */
@@ -86,7 +87,13 @@ class InstanceScope(
     val accountService: AccountService,
     val account: YuyuAccount,
     val regions: RelayRegionService,
+    private val pinnedClient: OkHttpClient?,
 ) {
+    /** Drops the company server's idle connections, which a change of network leaves dead. */
+    fun evictConnections() {
+        pinnedClient?.connectionPool?.evictAll()
+    }
+
     /** How a computer paired on this server is reached through relays, while [relayOn] is true. */
     fun relayAccess(relayOn: () -> Boolean = { true }): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
         main = regions.main,
@@ -96,18 +103,20 @@ class InstanceScope(
         regions = regions,
         allowed = { policyProvider().allowOfficialRelay && relayOn() },
         isSignedIn = { account.status.value is AccountStatus.SignedIn },
+        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider),
     )
 
     /**
      * Releases in-memory credentials and pauses background relay polling when switching away.
      * For self-hosted company accounts, revokes the bearer token via this scope's own immutable
      * pinned client before invoking [onAfterRevoke] (e.g. Keystore destruction on removal).
+     * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
      */
-    suspend fun deactivateForSwitch(onAfterRevoke: (() -> Unit)? = null) {
+    suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onAfterRevoke: (() -> Unit)? = null) {
         try {
             runCatching { regions.setActive(false) }
             runCatching { regions.setForeground(false) }
-            runCatching { account.clearInMemoryForSwitch() }
+            runCatching { account.clearInMemoryForSwitch(keepSignIn) }
             runCatching { siteIcons.clear() }
         } finally {
             runCatching { onAfterRevoke?.invoke() }
@@ -127,15 +136,35 @@ class InstanceManager(
     private val initialOfficialOnlyProvider: () -> Boolean,
     private val resetVoiceEngine: () -> Unit,
     private val onCertificateChanged: (PendingCertificateChange) -> Unit,
-    private val managedPolicyProvider: () -> ManagedInstancePolicy? = { loadAndroidManagedPolicy(context) },
+    private val managedPolicyProvider: () -> ManagedInstancePolicy? = {
+        // Without company servers there is none to be held to, as on the desktop.
+        if (YuyuBrand.TEAM_INSTANCES) loadAndroidManagedPolicy(context) else null
+    },
     private val clientVersionProvider: () -> String = { effectiveClientVersion() },
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
 ) {
+    /**
+     * This device's management settings as last read, or null when it has none. Reading them asks
+     * another process, so it happens at start and in [refreshManagedPolicy], not for every request.
+     */
+    @Volatile
+    var managedPolicy: ManagedInstancePolicy? = managedPolicyProvider()
+        private set
+
     val registry = InstanceRegistryStore(
         file = File(context.filesDir, REGISTRY_FILENAME),
-        managedPolicy = managedPolicyProvider,
+        managedPolicy = { managedPolicy },
     )
+
+    /** Reads the management settings again and holds the saved servers to them. True when they changed. */
+    fun refreshManagedPolicy(): Boolean {
+        val current = managedPolicyProvider()
+        if (current == managedPolicy) return false
+        managedPolicy = current
+        registry.reapplyManagedPolicy()
+        return true
+    }
 
     /** Resolves the startup active instance (strictly official when [YuyuBrand.TEAM_INSTANCES] is off). */
     fun initialActiveInstance(): ServerInstance =
@@ -153,22 +182,18 @@ class InstanceManager(
             instance = instance,
             clientVersion = clientVersionProvider(),
             nowMs = nowMs(),
-            managed = managedPolicyProvider(),
+            managed = managedPolicy,
         )
 
-    /** Returns the active OS-enforced managed policy when present, or null on unmanaged devices. */
-    fun activeManagedPolicy(): ManagedInstancePolicy? = managedPolicyProvider()
-
     /** True when [origin] is allowed under any active OS-enforced managed device lock. */
-    fun isOriginAllowedByManagedPolicy(origin: String): Boolean {
-        val managed = managedPolicyProvider() ?: return true
-        if (managed.hasInvalidLockedCertificate) return false
-        val lockedOrigin = managed.lockedInstanceOrigin?.let {
-            com.anzhiyu.yuyucode.kit.instance.InstanceOrigin.canonicalize(it, allowLoopbackHttp = true)
+    fun isOriginAllowedByManagedPolicy(origin: String): Boolean =
+        managedPolicy?.allowsOrigin(origin) != false
+
+    /** The company server a browser sign-in was started for, when its page is gone, as after Android ended the app. */
+    fun instanceAwaitingCallback(callbackUrl: String): ServerInstance? =
+        registry.currentState.companyInstances.firstOrNull { instance ->
+            AccountStore(vaultFactory.secretStoreFor(layoutFor(instance.key))).awaitsCallback(callbackUrl)
         }
-        if (lockedOrigin != null && origin != lockedOrigin) return false
-        return true
-    }
 
     /**
      * Reads saved personal computer display names from the built-in official host list (never
@@ -187,18 +212,15 @@ class InstanceManager(
 
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
     fun createScope(instance: ServerInstance): InstanceScope {
-        val layout = layoutFor(
-            if (instance.isRecoveryBlocked) ServerInstance.OFFICIAL_KEY else instance.key,
-        )
-        if (!instance.isRecoveryBlocked) {
-            layout.ensurePrivateDirectories()
-        }
+        val layout = layoutFor(instance.key)
+        layout.ensurePrivateDirectories()
         // Freeze the instance snapshot for this scope so switching away or removing the server
         // never alters its egress policy or pinned client while server-side token revocation runs.
         val immutableInstance = instance
         val instanceProvider: () -> ServerInstance = { immutableInstance }
+        // Limits follow what the server last said, which may have changed since the scope was built.
         val policyProvider: () -> EffectiveInstancePolicy = {
-            evaluatePolicy(immutableInstance)
+            evaluatePolicy(registry.findByKey(immutableInstance.key) ?: immutableInstance)
         }
 
         val secureStore = vaultFactory.androidStoreFor(layout)
@@ -215,7 +237,7 @@ class InstanceManager(
         val drafts = DraftStore(layout.draftsDir)
 
         val managedPin = if (!instance.isOfficial) {
-            managedPolicyProvider()?.normalizedLockedCertificateSha256
+            managedPolicy?.lockedCertificateSha256
         } else {
             null
         }
@@ -282,7 +304,7 @@ class InstanceManager(
             language = { if (YuyuStrings.isChinese()) "zh-CN" else "en" },
             nowMs = nowMs,
             instanceKey = instance.key,
-            canSignIn = { policyProvider().canOperate },
+            canSignIn = { policyProvider().canSignIn },
         )
 
         val siteIconValidator: (ByteArray) -> Boolean = { bytes ->
@@ -373,6 +395,7 @@ class InstanceManager(
             accountService = accountService,
             account = account,
             regions = regions,
+            pinnedClient = pinnedOkHttp,
         )
     }
 
@@ -381,16 +404,14 @@ class InstanceManager(
         origin: String,
         trust: CertificateTrustRecord,
     ): InstanceDiscoveryResult {
-        val managed = managedPolicyProvider()
-        if (managed?.hasInvalidLockedCertificate == true || !isOriginAllowedByManagedPolicy(origin)) {
+        if (!isOriginAllowedByManagedPolicy(origin)) {
             return InstanceDiscoveryResult.NetworkError("Blocked by managed device policy")
         }
-        val managedPin = managed?.normalizedLockedCertificateSha256
         val client = InstanceTlsClientFactory.createClient(
             origin = origin,
             trust = trust,
             nowMs = nowMs,
-            requiredCertificateSha256 = managedPin,
+            requiredCertificateSha256 = managedPolicy?.lockedCertificateSha256,
         )
         val fetcher = InstanceTlsClientFactory.fetcherFor(client)
         return InstanceDiscoveryClient.fetch(origin = origin, fetcher = fetcher)

@@ -1,8 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -1588,10 +1587,9 @@ private fun ElicitationRequestBody(
                     )
                     YuyuButton(
                         text = YuyuStrings.t("Open in browser"),
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(elicitation.url)))
-                            }
+                        onClick = onClick@{
+                            // Answering says the user was sent there, so a page that never opened leaves it waiting.
+                            if (!openExternalUrl(context, elicitation.url)) return@onClick
                             val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
                             onAnswer(
                                 allowOpt?.kind?.rawValue ?: "allow_once",

@@ -94,6 +94,12 @@ class AccountStore(
         store.delete(PENDING_KEY)
     }
 
+    /** Whether the browser sign-in that [callbackUrl] ends was started with this store and is still open. */
+    fun awaitsCallback(callbackUrl: String): Boolean {
+        val pending = runCatching { readPending() }.getOrNull() ?: return false
+        return pending.state == YuyuAccount.parseQueryParams(callbackUrl)["state"]
+    }
+
     internal val daemonRequests = DaemonRequests(store)
 
     companion object {
@@ -338,6 +344,7 @@ class YuyuAccount(
                 "access_denied" -> setStatusLocked(AccountStatus.PlainSignedOut)
                 "device_limit" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.DEVICE_LIMIT))
                 "group_not_allowed" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.NOT_ALLOWED))
+                "provider_failed" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.PROVIDER_FAILED))
                 "account_disabled" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.DISABLED))
                 "client_upgrade_required" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.UPGRADE_REQUIRED))
                 else -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.SERVICE))
@@ -1026,11 +1033,14 @@ class YuyuAccount(
      * - For self-hosted company accounts, revokes the short-lived bearer token on the server,
      *   clears local storage, and transitions status to [SignedOutReason.EXPIRED] so stale
      *   "Signed in" state never remains.
+     *
+     * With [keepSignIn], as when the same server gets a new scope over the same store, the saved
+     * sign-in stays valid whatever the server.
      */
-    suspend fun clearInMemoryForSwitch() {
+    suspend fun clearInMemoryForSwitch(keepSignIn: Boolean = false) {
         val tokenToRevoke = withContext(NonCancellable) {
             mutex.withLock {
-                if (service.isSelfHosted) {
+                if (service.isSelfHosted && !keepSignIn) {
                     val hadSession = stored != null || access != null || _status.value is AccountStatus.SignedIn
                     val currentAccess = (access?.token ?: stored?.accessToken)?.takeIf { it.isNotEmpty() }
                     forgetStateLocked(if (hadSession) SignedOutReason.EXPIRED else null)

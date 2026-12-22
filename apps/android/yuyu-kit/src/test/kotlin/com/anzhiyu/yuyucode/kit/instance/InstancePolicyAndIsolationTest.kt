@@ -154,10 +154,7 @@ class InstancePolicyAndIsolationTest {
             instance = ServerInstance.official(),
             clientVersion = "0.10.0",
             nowMs = now,
-            managed = ManagedInstancePolicy(
-                lockToCompanyInstances = true,
-                lockedInstanceOrigin = origin,
-            ),
+            managed = ManagedInstancePolicy(lockedInstanceOrigin = origin),
         )
         assertFalse(lockedOfficial.canOperate)
         assertFalse(lockedOfficial.allowPersonalOfficialInstance)
@@ -182,7 +179,6 @@ class InstancePolicyAndIsolationTest {
             clientVersion = "0.10.0",
             nowMs = now,
             managed = ManagedInstancePolicy(
-                lockToCompanyInstances = true,
                 lockedInstanceOrigin = origin,
                 lockedCertificateSha256 = "b".repeat(64),
             ),
@@ -190,24 +186,19 @@ class InstancePolicyAndIsolationTest {
         assertFalse(managedCertMismatch.canOperate)
         assertTrue(managedCertMismatch.blocks.any { it is InstancePolicyBlock.ManagedCertificateMismatch })
 
-        // MDM restriction parser handles valid config and fails closed on malformed values.
-        val loadedMdm = ManagedInstancePolicy.fromRestrictionMap(
+        // The same lock arrives through the device's management settings.
+        val settings = ManagedInstancePolicy.load {
             mapOf(
-                "lockedInstanceOrigin" to "https://yuyu.corp.example",
+                "schemaVersion" to 1,
+                "policyVersion" to 1,
+                "lockedInstanceOrigin" to "https://yuyu.corp.example/",
                 "lockedCertificateSha256" to "B".repeat(64),
-                "allowUpdateChecks" to false,
-            ),
-        )
-        assertTrue(loadedMdm is ManagedPolicyLoadResult.Loaded)
-        val parsedMdm = (loadedMdm as ManagedPolicyLoadResult.Loaded).policy
-        assertTrue(parsedMdm.lockToCompanyInstances)
-        assertEquals("b".repeat(64), parsedMdm.normalizedLockedCertificateSha256)
-        assertFalse(parsedMdm.allowUpdateChecks)
-
-        val malformedMdm = ManagedInstancePolicy.fromRestrictionMap(
-            mapOf("lockedCertificateSha256" to "not-a-valid-hex-fingerprint"),
-        )
-        assertTrue(malformedMdm is ManagedPolicyLoadResult.Invalid)
+                "allowPublicUpdates" to false,
+            )
+        }
+        assertEquals(origin, settings?.lockedInstanceOrigin)
+        assertEquals("b".repeat(64), settings?.lockedCertificateSha256)
+        assertEquals(false, settings?.limits?.allowUpdateChecks)
     }
 
     @Test
@@ -642,10 +633,7 @@ class InstancePolicyAndIsolationTest {
 
         // 2. Managed device locked to a company origin BEFORE that company server is registered:
         //    official active instance MUST fail closed with zero public egress permitted.
-        val managedBeforeReg = ManagedInstancePolicy(
-            lockToCompanyInstances = true,
-            lockedInstanceOrigin = "https://yuyu.locked.example",
-        )
+        val managedBeforeReg = ManagedInstancePolicy(lockedInstanceOrigin = "https://yuyu.locked.example")
         val preRegPolicy = InstancePolicyEvaluator.evaluate(
             instance = ServerInstance.official(),
             clientVersion = "0.10.0",

@@ -84,14 +84,18 @@ data class InstanceStorageLayout(
             }
         }
 
-        /** Resolves isolated storage roots and Keystore names for [instanceKey]. */
+        /**
+         * Resolves isolated storage roots and Keystore names for [instanceKey]. The recovery
+         * placeholder has empty storage of its own: pointed at another server's, the account code
+         * would take that server's sign-in for a stale one and delete it.
+         */
         fun forInstance(
             appFilesDir: File,
             appCacheDir: File,
             appNoBackupDir: File,
             instanceKey: String,
         ): InstanceStorageLayout {
-            require(ServerInstance.isValidStorageKey(instanceKey)) {
+            require(ServerInstance.isValidStorageKey(instanceKey) || instanceKey == ServerInstance.RECOVERY_BLOCKED_KEY) {
                 "Invalid instance storage key: $instanceKey"
             }
             if (instanceKey == ServerInstance.OFFICIAL_KEY) {
@@ -153,6 +157,11 @@ class InstanceIdentityMismatchException(
     val receivedInstanceId: String,
 ) : Exception("Instance identity changed for $origin (expected $expectedInstanceId, got $receivedInstanceId)")
 
+/** Raised when no further company server can be saved on this device. */
+class InstanceLimitReachedException : IllegalStateException(
+    "Maximum configured server limit (${InstanceRegistryStore.MAX_INSTANCES}) reached",
+)
+
 /**
  * Persistent registry of configured server instances (`server_instances.json`).
  * Stores only public instance metadata, discovery snapshots, and confirmed certificate records —
@@ -176,6 +185,8 @@ class InstanceRegistryStore(
     companion object {
         /** Consistent maximum number of stored server instances (including built-in official). */
         const val MAX_INSTANCES: Int = 32
+
+        const val MAX_COMPANY_SERVERS: Int = MAX_INSTANCES - 1
     }
 
     val currentState: InstanceRegistryState
@@ -199,7 +210,7 @@ class InstanceRegistryStore(
     fun select(instanceKey: String): ServerInstance? = synchronized(lock) {
         val current = _state.value
         val target = current.instances.firstOrNull { it.key == instanceKey } ?: return@synchronized null
-        if (!isInstanceAllowedByManagedLock(target)) return@synchronized null
+        if (!isAllowedOnThisDevice(target)) return@synchronized null
         if (current.activeKey == target.key && !current.recoveryBlocked) return@synchronized target
         val next = current.copy(activeKey = target.key, recoveryBlocked = false)
         persist(next)
@@ -227,7 +238,7 @@ class InstanceRegistryStore(
         }
         val existing = existingByOrigin ?: current.instances.firstOrNull { it.key == instance.key }
         if (existing == null && current.instances.size >= MAX_INSTANCES) {
-            throw IllegalStateException("Maximum configured server limit ($MAX_INSTANCES) reached")
+            throw InstanceLimitReachedException()
         }
         val effectivePolicyVersion = maxOf(
             existing?.lastPolicyVersion ?: 0L,
@@ -248,7 +259,7 @@ class InstanceRegistryStore(
         } else {
             current.instances + merged
         }
-        val clearRecovery = select && isInstanceAllowedByManagedLock(merged)
+        val clearRecovery = select && isAllowedOnThisDevice(merged)
         val nextActiveKey = if (clearRecovery) {
             merged.key
         } else {
@@ -267,6 +278,40 @@ class InstanceRegistryStore(
         merged
     }
 
+    /**
+     * Takes in what the server behind [instanceKey] answered at [nowMs]. Hearing from a server is no
+     * choice of it, so this neither selects it nor ends a recovery state.
+     *
+     * @throws InstanceIdentityMismatchException when another installation answers at its address.
+     */
+    fun recordAnswer(instanceKey: String, discovery: InstanceDiscovery, nowMs: Long): ServerInstance? =
+        synchronized(lock) {
+            val current = _state.value
+            val known = current.instances.firstOrNull { it.key == instanceKey && !it.isOfficial }
+                ?: return@synchronized null
+            if (discovery.instanceId != known.instanceId) {
+                throw InstanceIdentityMismatchException(known.origin, known.instanceId, discovery.instanceId)
+            }
+            val updated = known.copy(
+                name = discovery.name,
+                mode = discovery.mode,
+                discovery = discovery,
+                lastVerifiedAtMs = maxOf(known.lastVerifiedAtMs, nowMs),
+                lastPolicyVersion = maxOf(known.lastPolicyVersion, discovery.policy?.version ?: 0L),
+            )
+            val next = current.copy(
+                instances = current.instances.map { if (it.key == instanceKey) updated else it },
+            )
+            persist(next)
+            _state.value = next
+            updated
+        }
+
+    /** Applies the device's management settings again, after they changed while the app was running. */
+    fun reapplyManagedPolicy() = synchronized(lock) {
+        _state.value = normalizeState(_state.value, diskCorrupt = false)
+    }
+
     /** Updates the confirmed certificate trust record for an existing instance. */
     fun updateCertificateTrust(instanceKey: String, trust: CertificateTrustRecord): ServerInstance? = synchronized(lock) {
         val current = _state.value
@@ -283,19 +328,26 @@ class InstanceRegistryStore(
         updated
     }
 
-    /** Removes a company server from the registry (never removes the built-in official entry). */
+    /**
+     * Removes a company server from the registry (never removes the built-in official entry).
+     * Removing one is no choice of another, so a recovery state stays until [select] ends it.
+     */
     fun remove(instanceKey: String): ServerInstance? = synchronized(lock) {
         if (instanceKey == ServerInstance.OFFICIAL_KEY) return@synchronized null
         val current = _state.value
         val removed = current.instances.firstOrNull { it.key == instanceKey } ?: return@synchronized null
         val remaining = current.instances.filterNot { it.key == instanceKey }
         val nextActiveKey = if (current.activeKey == instanceKey) {
-            remaining.firstOrNull { isInstanceAllowedByManagedLock(it) }?.key ?: ServerInstance.OFFICIAL_KEY
+            remaining.firstOrNull { isAllowedOnThisDevice(it) }?.key ?: ServerInstance.OFFICIAL_KEY
         } else {
             current.activeKey
         }
         val next = normalizeState(
-            InstanceRegistryState(activeKey = nextActiveKey, instances = remaining, recoveryBlocked = false),
+            InstanceRegistryState(
+                activeKey = nextActiveKey,
+                instances = remaining,
+                recoveryBlocked = current.recoveryBlocked,
+            ),
             diskCorrupt = false,
         )
         persist(next)
@@ -303,16 +355,8 @@ class InstanceRegistryStore(
         removed
     }
 
-    private fun isInstanceAllowedByManagedLock(instance: ServerInstance): Boolean {
-        val managed = managedPolicy() ?: return true
-        if (managed.hasInvalidLockedCertificate) return false
-        if (managed.lockToCompanyInstances && instance.isOfficial) return false
-        val lockedOrigin = managed.lockedInstanceOrigin?.let {
-            InstanceOrigin.canonicalize(it, allowLoopbackHttp = true)
-        }
-        if (lockedOrigin != null && instance.origin != lockedOrigin) return false
-        return true
-    }
+    private fun isAllowedOnThisDevice(instance: ServerInstance): Boolean =
+        managedPolicy()?.allows(instance) != false
 
     private fun normalizeState(raw: InstanceRegistryState?, diskCorrupt: Boolean): InstanceRegistryState {
         val seenKeys = LinkedHashSet<String>()
@@ -350,13 +394,14 @@ class InstanceRegistryStore(
             bounded.none { it.key == rawActiveKey }
         val isRecoveryBlocked = diskCorrupt || activeMissingOrCorrupt || (raw?.recoveryBlocked == true)
 
-        val preferredActive = rawActiveKey
-            ?.takeIf { key ->
-                val found = bounded.firstOrNull { it.key == key }
-                found != null && isInstanceAllowedByManagedLock(found)
-            }
-            ?: bounded.firstOrNull { isInstanceAllowedByManagedLock(it) }?.key
-            ?: ServerInstance.OFFICIAL_KEY
+        // When nothing is allowed, as with management settings that cannot be read, the choice stays
+        // as it was, so that the device is back where it was once they can.
+        val saved = bounded.firstOrNull { it.key == rawActiveKey }
+        val preferredActive = (
+            saved?.takeIf(::isAllowedOnThisDevice)
+                ?: bounded.firstOrNull(::isAllowedOnThisDevice)
+                ?: saved
+            )?.key ?: ServerInstance.OFFICIAL_KEY
         return InstanceRegistryState(
             activeKey = preferredActive,
             instances = bounded,
