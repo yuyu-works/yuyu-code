@@ -71,6 +71,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { useLetterStore } from '@renderer/stores/letter' // yuyu: ours
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
@@ -143,6 +144,8 @@ const AutoPublishNotice = lazy(() =>
 const MediaViewer = lazy(() =>
   import('@renderer/features/session/media/media-viewer').then((m) => ({ default: m.MediaViewer })),
 )
+// yuyu: the letter New session's pet brings, once it is opened.
+const LetterStage = lazy(() => import('@renderer/features/session/letter/letter-stage'))
 const ShortcutsDialog = lazy(() =>
   import('@renderer/features/shell/shortcuts-dialog').then((m) => ({
     default: m.ShortcutsDialog,
@@ -259,6 +262,7 @@ export function App() {
     useSharingStore((s) => cloud && s.status?.auto.notice === true),
   )
   const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
+  const letterMounted = useMountedOnce(useLetterStore((s) => s.open !== null)) // yuyu: ours
   const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
@@ -426,6 +430,11 @@ export function App() {
         {mediaViewerMounted && (
           <Suspense fallback={null}>
             <MediaViewer />
+          </Suspense>
+        )}
+        {letterMounted && (
+          <Suspense fallback={null}>
+            <LetterStage />
           </Suspense>
         )}
         {shortcutsMounted && (

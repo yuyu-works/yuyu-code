@@ -169,6 +169,7 @@ import {
   hostShortageOpened,
   receiveShortage,
 } from '@renderer/stores/host-shortage' // yuyu: ours
+import { receiveLetter } from '@renderer/stores/letter' // yuyu: ours
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import {
   forgetInboxSession,
@@ -481,6 +482,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'host.shortage': // yuyu: ours
       receiveShortage(hostId, event)
+      return
+    case 'letter.changed': // yuyu: ours
+      receiveLetter(hostId, event.state)
       return
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)

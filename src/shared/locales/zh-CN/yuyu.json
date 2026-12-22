@@ -1320,5 +1320,73 @@
       "unreadable": "这张图片打不开，或者是空白的，换一张再试。图标没有变。",
       "svg": "这个 SVG 太复杂，或者里面有画不出来的内容，导出成 PNG 再选。图标没有变。"
     }
+  },
+  "letter": {
+    "yuan": "{{amount}} 元",
+    "days_other": "{{count}} 天",
+    "hours_other": "{{count}} 小时",
+    "lastHour": "不到 1 小时",
+    "post": {
+      "label": "有你的一封信",
+      "open": "打开",
+      "hide": "不再显示",
+      "hidden": "信收起来了",
+      "hiddenHint": "想看的话，在小宠物的菜单里还能打开。",
+      "again": "看看那封信"
+    },
+    "credit": {
+      "name": "专属",
+      "left": "，剩 {{time}}",
+      "hint": "{{time}} 前有效，只抵扣鱼鱼 Code 发出的请求"
+    },
+    "title": "鱼鱼 Code 年终来信",
+    "seal": "拆开封蜡",
+    "hint": "点一下封蜡，拆开它",
+    "to": "致 这一年的你",
+    "heading": "这一年，辛苦了",
+    "thanks": "谢谢你把这么多活交给鱼鱼 Code，碰到问题还愿意告诉我们。",
+    "gift": "随信附上 {{amount}}额度，拿去做点一直想做、又没顾上的小东西吧。",
+    "soldOut": "{{amount}}额度已经送完了，信还是想送到你手上。",
+    "ended": "{{amount}}额度过了能收的时间，信还是想送到你手上。",
+    "wish": "新的一年，也请多关照。",
+    "year": {
+      "sessions": "个会话",
+      "turns": "轮对话",
+      "latest": "最晚的一次",
+      "note": "你在这台电脑上的 {{year}}，只在本机统计"
+    },
+    "ticket": {
+      "name": "鱼鱼 Code 专属额度",
+      "offer": "收下后 {{period}}内有效，只抵扣鱼鱼 Code 发出的请求",
+      "until": "{{time}} 前有效，只抵扣鱼鱼 Code 发出的请求",
+      "over": "{{time}} 已经到期",
+      "from": "鱼鱼 API 送出",
+      "taken": "已收下"
+    },
+    "take": "收下",
+    "taking": "正在收下…",
+    "retry": "再试一次",
+    "later": "先放着",
+    "connect": "连上鱼鱼 API 再收下",
+    "connectNote": "会打开浏览器登录或注册，大约一分钟",
+    "connecting": "在浏览器里等你确认…",
+    "enterKey": "已经有密钥，直接填",
+    "start": "开始用",
+    "startNote": "已放进你的鱼鱼 API 账户，和余额分开算",
+    "keep": "收好这封信",
+    "notes": {
+      "offline": "没连上鱼鱼 API，看看网络再试一次。",
+      "busy": "这会儿收的人有点多，过一分钟再试。",
+      "limited": "这会儿还送不出去，过一阵或者换个网络再试。",
+      "signIn": "密钥失效了，重新连一次就能收下。",
+      "unavailable": "这把密钥收不了这份额度，换成你个人账户的就可以。"
+    },
+    "changeKey": "换一把密钥",
+    "said": {
+      "arrived": "信到了，点封蜡拆开",
+      "opened": "这一年，辛苦了。随信附上 {{amount}}额度。",
+      "openedBare": "这一年，辛苦了。",
+      "taken": "已收下 {{amount}}额度，{{time}} 前有效"
+    }
   }
 }
