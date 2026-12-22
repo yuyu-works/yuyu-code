@@ -14,6 +14,8 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.artifactVersions
+import com.anzhiyu.yuyucode.kit.client.artifacts
+import com.anzhiyu.yuyucode.kit.client.botWorkspaceRead
 import com.anzhiyu.yuyucode.kit.client.bots
 import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.readArtifact
@@ -551,12 +553,36 @@ class PersonalAgentProtocolTest {
             val legacyDeliveries = state.entries.filterIsInstance<ThreadEntry.BotDelivery>()
 
             assertEquals(3, handoffs.size)
-            assertEquals(1, returnCards.size)
-            assertEquals("ho-demo-quote", returnCards.single().entry.from?.handoff?.id)
+            // A job that ended comes back whether it was done or not.
+            assertEquals(
+                listOf("ho-demo-failed" to "failed", "ho-demo-quote" to "completed"),
+                returnCards.map { card -> card.entry.from?.handoff.let { it?.id to it?.status } },
+            )
             assertEquals(1, receipts.size)
             assertNull(receipts.single().entry.jobs.single().targetBotId)
             assertTrue(legacyDeliveries.isEmpty())
             assertTrue(list.requests.all { it.replyDraft == null && it.replyTo == null })
+        }
+    }
+
+    @Test
+    fun `demo deliverables open, under the titles the artifact list gives them`() = runTest {
+        for (zh in listOf(false, true)) {
+            val client = HostClient(FixtureChannel.demo(includeInboxSamples = true, chinese = zh))
+            val listed = client.artifacts().associateBy { it.id }
+            val delivered = client.bots().requests.flatMap { it.deliverables.orEmpty() }
+            val artifacts = delivered.filterIsInstance<BotDeliverable.Artifact>()
+            assertEquals(2, artifacts.size)
+            for (artifact in artifacts) {
+                assertEquals(artifact.title, listed[artifact.artifactId]?.title)
+                val content = client.readArtifact(artifact.artifactId, artifact.version)
+                assertEquals(artifact.title, content.title)
+                val file = content.files.single()
+                assertEquals(file.size, client.artifactFile(artifact.artifactId, artifact.version, file.path).size)
+                assertEquals(artifact.version, client.artifactVersions(artifact.artifactId).maxOf { it.version })
+            }
+            val csv = delivered.filterIsInstance<BotDeliverable.File>().single()
+            assertEquals(csv.bytes, client.botWorkspaceRead("bot-release-pilot", csv.relativePath).content.toByteArray().size.toLong())
         }
     }
 }

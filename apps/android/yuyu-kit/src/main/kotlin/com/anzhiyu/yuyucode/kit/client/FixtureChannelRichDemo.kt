@@ -1,15 +1,79 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
 import java.util.Base64
 
 internal const val DEMO_PERSONAL_AGENT_SESSION_ID: String = "sess-demo-personal-agent"
+
+private const val DEMO_QUOTE_ARTIFACT_ID = "art-demo-quote"
+private const val DEMO_PRICING_ARTIFACT_ID = "art-demo-pricing"
+
+/** One version of a sample artifact with its only file; [type] is null for a web page. */
+private class DemoArtifact(
+    val title: String,
+    val version: Int,
+    val type: String?,
+    val path: String,
+    val mimeType: String,
+    val text: String,
+) {
+    val bytes: ByteArray = text.toByteArray(Charsets.UTF_8)
+}
+
+private class DemoFile(val name: String, val path: String, val bytes: ByteArray)
+
+private fun demoQuoteArtifactTitle(chinese: Boolean): String =
+    if (chinese) "50 席二季度续费报价单" else "Q2 Renewal Quote (50 Seats)"
+
+/** The breakdown handed back with the quote: a line a month, adding up to the quote's total. */
+private fun demoQuoteCsv(chinese: Boolean): DemoFile {
+    val price = if (chinese) 176 else 24
+    val header = if (chinese) "月份,席位,单价（元）,小计（元）" else "Month,Seats,Unit price (USD),Subtotal (USD)"
+    val months = (1..12).map { month -> "$month,50,$price,${50 * price}" }
+    val total = "${if (chinese) "合计" else "Total"},,,${12 * 50 * price}"
+    val name = if (chinese) "二季度报价明细.csv" else "q2-renewal-breakdown.csv"
+    return DemoFile(
+        name = name,
+        path = "notes/handoffs/ho-demo-quote/$name",
+        bytes = (listOf(header) + months + total).joinToString("\n", postfix = "\n").toByteArray(Charsets.UTF_8),
+    )
+}
+
+/** What the quote job brought back, as the request, the hand-off, its entry and its result all list it. */
+private fun demoQuoteDeliverables(projectPath: String, chinese: Boolean): JsonArray {
+    val csv = demoQuoteCsv(chinese)
+    return buildJsonArray {
+        addJsonObject {
+            put("kind", "artifact")
+            put("artifactId", DEMO_QUOTE_ARTIFACT_ID)
+            put("version", 2)
+            put("title", demoQuoteArtifactTitle(chinese))
+            put("artifactType", "document")
+            put("hostId", JsonNull)
+            put("projectPath", projectPath)
+        }
+        addJsonObject {
+            put("kind", "file")
+            put("name", csv.name)
+            put("relativePath", csv.path)
+            put("bytes", csv.bytes.size)
+            put("mimeType", "text/csv")
+            put("hostId", JsonNull)
+        }
+    }
+}
 
 /**
  * Registers rich offline demo fixtures (Bots, Swarm, Artifacts, Routines, Files/Editor/Changes,
@@ -25,7 +89,7 @@ internal fun registerRichDemoFixtures(
     nowMs: Double,
     chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
 ) {
-    val paName = if (chinese) "个人助理" else "Personal Assistant"
+    val paName = if (chinese) "我的助理" else "My Assistant"
     val paDesc = if (chinese) {
         "你的日常助理。顺手的活交给对口的 Bot，其余自己做完把结果带回来。"
     } else {
@@ -51,9 +115,8 @@ internal fun registerRichDemoFixtures(
     }
     val mainChatTitle = if (chinese) "主对话" else "Main"
     val quoteTitle = if (chinese) "50 席二季度续费报价" else "Q2 Renewal Quote (50 Seats)"
-    val quoteArtifactTitle = if (chinese) "50 席二季度续费报价单" else "Q2 Renewal Quote (50 Seats)"
     val quoteSummary = if (chinese) {
-        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥102,800）与零停服席位迁移排期。"
+        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥105,600）与零停服席位迁移排期。"
     } else {
         "Prepared the **Q2 renewal quote** for 50 seats with **12% annual discount** (\$14,400/yr) and zero-downtime rollout."
     }
@@ -86,7 +149,8 @@ internal fun registerRichDemoFixtures(
     } else {
         "Summarized **Team Annual** and **Enterprise** tiers:\n- **Team Annual**: \$24/seat/mo (**12% off** 50+ seats)\n- **Enterprise**: custom SSO, audit logs, quarterly review\n- Instant license migration with zero downtime."
     }
-    val csvFileName = if (chinese) "二季度报价明细.csv" else "q2-renewal-breakdown.csv"
+    val csv = demoQuoteCsv(chinese)
+    val quoteDeliverables = demoQuoteDeliverables(projectPath, chinese)
 
     // 1. Bots (drives Home collapsible Bots strip + Bots A·V profile + Personal Agent demo)
     val botPersonal = YuyuJson.parseToJsonElement(
@@ -94,7 +158,7 @@ internal fun registerRichDemoFixtures(
         {
           "id": "bot-personal-assistant",
           "name": "$paName",
-          "handle": "assistant",
+          "handle": "me",
           "description": "$paDesc",
           "avatar": { "kind": "preset", "preset": "architect", "palette": "amber" },
           "agentId": "claude-code",
@@ -121,30 +185,11 @@ internal fun registerRichDemoFixtures(
               "status": "completed",
               "createdAt": ${nowMs - 600_000.0},
               "endedAt": ${nowMs - 415_000.0},
-              "workedMs": 185000.0,
-              "summary": "$quoteSummary",
               "routingReason": "$quoteReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
               "projectName": "YuyuApp",
-              "workspace": false,
-              "deliverables": [
-                {
-                  "kind": "artifact",
-                  "artifactId": "art-demo-2",
-                  "version": 2,
-                  "title": "$quoteArtifactTitle",
-                  "artifactType": "document",
-                  "projectPath": "$projectPath",
-                  "bytes": 9340
-                },
-                {
-                  "kind": "file",
-                  "name": "$csvFileName",
-                  "relativePath": "deliverables/q2-renewal-breakdown.csv",
-                  "bytes": 4280
-                }
-              ]
+              "deliverables": $quoteDeliverables
             },
             {
               "id": "ho-demo-needs-you",
@@ -155,10 +200,9 @@ internal fun registerRichDemoFixtures(
               "status": "running",
               "createdAt": ${nowMs - 180_000.0},
               "routingReason": "$stagingReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
-              "projectName": "YuyuApp",
-              "workspace": false
+              "projectName": "YuyuApp"
             },
             {
               "id": "ho-demo-failed",
@@ -169,12 +213,10 @@ internal fun registerRichDemoFixtures(
               "status": "failed",
               "createdAt": ${nowMs - 1_500_000.0},
               "endedAt": ${nowMs - 1_470_000.0},
-              "error": "$failedError",
               "routingReason": "$failedReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
-              "projectName": "YuyuApp",
-              "workspace": false
+              "projectName": "YuyuApp"
             }
           ],
           "createdAt": ${nowMs - 86_400_000.0 * 7},
@@ -323,7 +365,7 @@ internal fun registerRichDemoFixtures(
           "botId": "bot-ci-oncall",
           "title": "$stagingTitle",
           "prompt": "$stagingTitle",
-          "targetHostName": "Demo Mac Studio",
+          "targetHostName": "MacBook Pro",
           "targetPlatform": "darwin",
           "projectPath": "$projectPath",
           "projectName": "YuyuApp",
@@ -347,7 +389,7 @@ internal fun registerRichDemoFixtures(
           "botId": "bot-release-pilot",
           "title": "$quoteTitle",
           "prompt": "$quoteTitle",
-          "targetHostName": "Demo Mac Studio",
+          "targetHostName": "MacBook Pro",
           "targetPlatform": "darwin",
           "projectPath": "$projectPath",
           "projectName": "YuyuApp",
@@ -357,23 +399,7 @@ internal fun registerRichDemoFixtures(
           "source": { "kind": "handoff", "handoffId": "ho-demo-quote" },
           "summary": "$quoteSummary",
           "workedMs": 185000.0,
-          "deliverables": [
-            {
-              "kind": "artifact",
-              "artifactId": "art-demo-2",
-              "version": 2,
-              "title": "$quoteArtifactTitle",
-              "artifactType": "document",
-              "projectPath": "$projectPath",
-              "bytes": 9340
-            },
-            {
-              "kind": "file",
-              "name": "$csvFileName",
-              "relativePath": "deliverables/q2-renewal-breakdown.csv",
-              "bytes": 4280
-            }
-          ],
+          "deliverables": $quoteDeliverables,
           "createdAt": ${nowMs - 600_000.0},
           "updatedAt": ${nowMs - 415_000.0},
           "startedAt": ${nowMs - 595_000.0},
@@ -388,7 +414,7 @@ internal fun registerRichDemoFixtures(
           "botId": "bot-ci-oncall",
           "title": "$failedTitle",
           "prompt": "$failedTitle",
-          "targetHostName": "Demo Mac Studio",
+          "targetHostName": "MacBook Pro",
           "targetPlatform": "darwin",
           "projectPath": "$projectPath",
           "projectName": "YuyuApp",
@@ -413,7 +439,7 @@ internal fun registerRichDemoFixtures(
           "botId": "bot-personal-assistant",
           "title": "$selfTitle",
           "prompt": "$selfTitle",
-          "targetHostName": "Demo Mac Studio",
+          "targetHostName": "MacBook Pro",
           "targetPlatform": "darwin",
           "projectPath": "$projectPath",
           "projectName": "YuyuApp",
@@ -426,12 +452,12 @@ internal fun registerRichDemoFixtures(
           "deliverables": [
             {
               "kind": "artifact",
-              "artifactId": "art-demo-1",
+              "artifactId": "$DEMO_PRICING_ARTIFACT_ID",
               "version": 3,
               "title": "$selfArtifactTitle",
               "artifactType": "page",
-              "projectPath": "$projectPath",
-              "bytes": 18420
+              "hostId": null,
+              "projectPath": "$projectPath"
             }
           ],
           "createdAt": ${nowMs - 1_100_000.0},
@@ -560,6 +586,24 @@ internal fun registerRichDemoFixtures(
         }
         """.trimIndent(),
     )
+    channel.handle("bots.workspaceRead") { params ->
+        if (params.str("path") != csv.path) throw HostRpcException("not_found", "File not found.")
+        buildJsonObject {
+            put("path", csv.path)
+            put("content", String(csv.bytes, Charsets.UTF_8))
+            put("size", csv.bytes.size)
+        }
+    }
+    channel.handle("attachments.add") { params ->
+        val source = params["source"] as? JsonObject
+        val mimeType = source?.str("mimeType") ?: "application/octet-stream"
+        buildJsonObject {
+            put("id", "att-demo-1")
+            put("type", if (mimeType.startsWith("image/")) "image" else "file")
+            put("name", source?.str("name") ?: "file")
+            put("mimeType", mimeType)
+        }
+    }
     channel.respondJson("bots.memoryProposals", "[]")
     channel.respondJson(
         "memory.list",
@@ -618,10 +662,33 @@ internal fun registerRichDemoFixtures(
         """{ "backendId": "builtin", "state": "ready", "healthy": true }""",
     )
 
-    // 2. Artifacts (3 rich items across Page, Document, Canvas; return empty for deleted trash query)
+    // 2. Artifacts (3 rich items across Page, Document, Canvas, plus the assistant's two deliverables;
+    // return empty for deleted trash query)
+    val quoteArtifactTitle = demoQuoteArtifactTitle(chinese)
     val liveArtifactsJson = YuyuJson.parseToJsonElement(
         """
         [
+          {
+            "id": "$DEMO_QUOTE_ARTIFACT_ID",
+            "title": "$quoteArtifactTitle",
+            "project": "$projectPath",
+            "sessionId": "$sessionId",
+            "version": 2,
+            "pages": 1,
+            "size": 9340,
+            "type": "document",
+            "updatedAt": ${nowMs - 415_000.0}
+          },
+          {
+            "id": "$DEMO_PRICING_ARTIFACT_ID",
+            "title": "$selfArtifactTitle",
+            "project": "$projectPath",
+            "sessionId": "$sessionId",
+            "version": 3,
+            "pages": 1,
+            "size": 18420,
+            "updatedAt": ${nowMs - 1_026_000.0}
+          },
           {
             "id": "art-demo-1",
             "title": "Android Hi-Fi Visual Audit Dashboard",
@@ -672,8 +739,8 @@ internal fun registerRichDemoFixtures(
 
         ## 报价概览
         - **方案**：团队年付版（50 席）
-        - **单价**：¥171 / 席 / 月（含 88 折续费优惠）
-        - **年付总计**：**¥102,800**
+        - **单价**：¥176 / 席 / 月（含 88 折续费优惠）
+        - **年付总计**：**¥105,600**
         - **切换安排**：零停服席位迁移，当天生效
 
         ## 包含支持
@@ -699,46 +766,71 @@ internal fun registerRichDemoFixtures(
         3. Dedicated quarterly review
         """.trimIndent()
     }
+    val demoPricingRows = if (chinese) {
+        listOf(
+            listOf("方案", "席位", "单价", "包含"),
+            listOf("团队年付", "50 席起", "¥176 / 席 / 月", "88 折，优先入驻"),
+            listOf("企业版", "定制", "按需报价", "SSO、审计日志、季度复盘"),
+        )
+    } else {
+        listOf(
+            listOf("Plan", "Seats", "Price", "Includes"),
+            listOf("Team Annual", "50+", "$24 / seat / month", "12% off, priority onboarding"),
+            listOf("Enterprise", "Custom", "On request", "SSO, audit logs, quarterly review"),
+        )
+    }
+    val demoPricingHtml =
+        "<!doctype html><html><body style='font-family:sans-serif;padding:16px'><h1>$selfArtifactTitle</h1>" +
+            "<table border='1' cellpadding='8' style='border-collapse:collapse'>" +
+            demoPricingRows.joinToString("") { row -> row.joinToString("", "<tr>", "</tr>") { "<td>$it</td>" } } +
+            "</table></body></html>"
+    val demoArtifacts = mapOf(
+        DEMO_QUOTE_ARTIFACT_ID to
+            DemoArtifact(quoteArtifactTitle, 2, "document", "document.md", "text/markdown", demoQuoteMarkdown),
+        DEMO_PRICING_ARTIFACT_ID to
+            DemoArtifact(selfArtifactTitle, 3, null, "index.html", "text/html", demoPricingHtml),
+    )
+    fun demoArtifact(params: JsonObject): DemoArtifact =
+        demoArtifacts[params.str("id")] ?: throw HostRpcException("not_found", "Artifact not found.")
     channel.handle("artifacts.read") { params ->
-        val aid = params.str("id") ?: "art-demo-2"
-        if (aid == "art-demo-1") {
-            YuyuJson.parseToJsonElement(
-                """
-                {
-                  "title": "$selfArtifactTitle",
-                  "version": 3,
-                  "html": "<!doctype html><html><body style='font-family:sans-serif;padding:24px'><h1>$selfArtifactTitle</h1><p>Team Annual (50 seats): 12% off · Zero-downtime rollout.</p></body></html>",
-                  "files": [{ "path": "index.html", "size": 168, "mime": "text/html" }]
+        val artifact = demoArtifact(params)
+        buildJsonObject {
+            put("title", artifact.title)
+            put("version", artifact.version)
+            put("html", if (artifact.type == null) artifact.text else "")
+            putJsonArray("files") {
+                addJsonObject {
+                    put("path", artifact.path)
+                    put("size", artifact.bytes.size)
+                    put("type", artifact.mimeType)
                 }
-                """.trimIndent(),
-            )
-        } else {
-            YuyuJson.parseToJsonElement(
-                """
-                {
-                  "title": "$quoteArtifactTitle",
-                  "version": 2,
-                  "html": "",
-                  "type": { "name": "document", "version": 1 },
-                  "files": [{ "path": "document.md", "size": ${demoQuoteMarkdown.toByteArray(Charsets.UTF_8).size}, "mime": "text/markdown" }]
+            }
+            if (artifact.type != null) {
+                putJsonObject("type") {
+                    put("name", artifact.type)
+                    put("format", 1)
                 }
-                """.trimIndent(),
-            )
+            }
         }
     }
-    channel.handle("artifacts.file") {
-        val encoded = Base64.getEncoder().encodeToString(demoQuoteMarkdown.toByteArray(Charsets.UTF_8))
-        buildJsonObject { put("bytes", encoded) }
+    channel.handle("artifacts.file") { params ->
+        val artifact = demoArtifact(params)
+        buildJsonObject {
+            put("type", artifact.mimeType)
+            put("bytes", Base64.getEncoder().encodeToString(artifact.bytes))
+        }
     }
-    channel.respondJson(
-        "artifacts.versions",
-        """
-        [
-          { "version": 2, "at": ${nowMs - 120_000.0}, "note": "Applied 12% annual renewal discount" },
-          { "version": 1, "at": ${nowMs - 600_000.0}, "note": "Initial draft" }
-        ]
-        """.trimIndent(),
-    )
+    channel.handle("artifacts.versions") { params ->
+        val latest = demoArtifact(params).version
+        buildJsonArray {
+            for (version in latest downTo 1) {
+                addJsonObject {
+                    put("version", version)
+                    put("createdAt", nowMs - 415_000.0 - (latest - version) * 480_000.0)
+                }
+            }
+        }
+    }
     channel.respondOk("artifacts.watch")
     channel.respondOk("artifacts.unwatch")
     channel.respondJson("sharing.status", """{ "enabled": false, "pages": [] }""")
@@ -1656,7 +1748,7 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
 /**
  * Personal Agent demo conversation built strictly from real host wire entries:
  * - `bot_handoff` linked via `BotRequest.source.handoffId` (failed, returned, waiting_user)
- * - `user` entry carrying `from.handoff` where handed-off deliverables return
+ * - `user` entry carrying `from.handoff` where a handed-off job returns, done or failed
  * - self-done `bot_receipt` (no `targetBotId`/`handoffId`) with inline deliverables & Markdown summary
  */
 internal fun demoPersonalAgentSessionSnapshot(
@@ -1664,7 +1756,7 @@ internal fun demoPersonalAgentSessionSnapshot(
     nowMs: Double,
     chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
 ): JsonObject {
-    val paName = if (chinese) "个人助理" else "Personal Assistant"
+    val paName = if (chinese) "我的助理" else "My Assistant"
     val releaseName = if (chinese) "报价与发布" else "Release Pilot"
     val ciName = if (chinese) "CI 值班" else "CI On-Call"
     val mainChatTitle = if (chinese) "主对话" else "Main"
@@ -1705,9 +1797,8 @@ internal fun demoPersonalAgentSessionSnapshot(
         "Wang asked for a Q2 renewal quote for 50 seats and a CSV breakdown."
     }
     val quoteTitle = if (chinese) "50 席二季度续费报价" else "Q2 Renewal Quote (50 Seats)"
-    val quoteArtifactTitle = if (chinese) "50 席二季度续费报价单" else "Q2 Renewal Quote (50 Seats)"
     val quoteSummary = if (chinese) {
-        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥102,800）与零停服席位迁移排期。"
+        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥105,600）与零停服席位迁移排期。"
     } else {
         "Prepared the **Q2 renewal quote** for 50 seats with **12% annual discount** (\$14,400/yr) and zero-downtime rollout."
     }
@@ -1716,7 +1807,8 @@ internal fun demoPersonalAgentSessionSnapshot(
     } else {
         "Release Pilot maintains the Q2 pricing templates and customer quote workbooks."
     }
-    val csvFileName = if (chinese) "二季度报价明细.csv" else "q2-renewal-breakdown.csv"
+    val csv = demoQuoteCsv(chinese)
+    val quoteDeliverables = demoQuoteDeliverables(projectPath, chinese)
 
     val user4 = if (chinese) {
         "顺手核一下今晚发布前的预发环境清单。"
@@ -1749,7 +1841,7 @@ internal fun demoPersonalAgentSessionSnapshot(
               "botId": "bot-personal-assistant",
               "role": "main",
               "botName": "$paName",
-              "botHandle": "assistant"
+              "botHandle": "me"
             },
             "model": "claude-sonnet-4-6"
           },
@@ -1770,11 +1862,29 @@ internal fun demoPersonalAgentSessionSnapshot(
               "title": "$failedTitle",
               "status": "failed",
               "summary": ${JsonPrimitive(failedError)},
+              "endedAt": ${nowMs - 1_470_000.0},
               "routingReason": "$failedReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
-              "projectName": "YuyuApp",
-              "workspace": false
+              "projectName": "YuyuApp"
+            },
+            {
+              "id": "e-pa-return-failed",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": "" }],
+              "at": ${nowMs - 1_470_000.0},
+              "from": {
+                "sessionId": "sess-demo-edit",
+                "handoff": {
+                  "id": "ho-demo-failed",
+                  "botId": "bot-ci-oncall",
+                  "name": "$ciName",
+                  "title": "$failedTitle",
+                  "status": "failed",
+                  "result": ${JsonPrimitive(failedError)},
+                  "tookMs": 30000.0
+                }
+              }
             },
             {
               "id": "e-pa-user-2",
@@ -1791,21 +1901,20 @@ internal fun demoPersonalAgentSessionSnapshot(
                   "requestId": "breq-pa-self-done",
                   "title": "$selfTitle",
                   "agentId": "claude-code",
-                  "targetHostName": "Demo Mac Studio",
+                  "targetHostName": "MacBook Pro",
                   "projectPath": "$projectPath",
                   "projectName": "YuyuApp",
                   "level": "read",
                   "status": "delivered",
-                  "summary": ${JsonPrimitive(selfSummary)},
                   "deliverables": [
                     {
                       "kind": "artifact",
-                      "artifactId": "art-demo-1",
+                      "artifactId": "$DEMO_PRICING_ARTIFACT_ID",
                       "version": 3,
                       "title": "$selfArtifactTitle",
                       "artifactType": "page",
-                      "projectPath": "$projectPath",
-                      "bytes": 18420
+                      "hostId": null,
+                      "projectPath": "$projectPath"
                     }
                   ]
                 }
@@ -1826,29 +1935,13 @@ internal fun demoPersonalAgentSessionSnapshot(
               "handoffId": "ho-demo-quote",
               "title": "$quoteTitle",
               "status": "completed",
-              "workedMs": 185000.0,
+              "summary": ${JsonPrimitive(quoteSummary)},
+              "endedAt": ${nowMs - 415_000.0},
               "routingReason": "$quoteReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
               "projectName": "YuyuApp",
-              "workspace": false,
-              "deliverables": [
-                {
-                  "kind": "artifact",
-                  "artifactId": "art-demo-2",
-                  "version": 2,
-                  "title": "$quoteArtifactTitle",
-                  "artifactType": "document",
-                  "projectPath": "$projectPath",
-                  "bytes": 9340
-                },
-                {
-                  "kind": "file",
-                  "name": "$csvFileName",
-                  "relativePath": "deliverables/q2-renewal-breakdown.csv",
-                  "bytes": 4280
-                }
-              ]
+              "deliverables": $quoteDeliverables
             },
             {
               "id": "e-pa-return-quote",
@@ -1866,12 +1959,9 @@ internal fun demoPersonalAgentSessionSnapshot(
                   "result": ${JsonPrimitive(quoteSummary)},
                   "tookMs": 185000.0,
                   "files": [
-                    {
-                      "name": "$csvFileName",
-                      "path": "deliverables/q2-renewal-breakdown.csv",
-                      "bytes": 4280
-                    }
-                  ]
+                    { "name": "${csv.name}", "path": "${csv.path}", "bytes": ${csv.bytes.size} }
+                  ],
+                  "deliverables": $quoteDeliverables
                 }
               }
             },
@@ -1891,13 +1981,12 @@ internal fun demoPersonalAgentSessionSnapshot(
               "title": "$stagingTitle",
               "status": "sent",
               "routingReason": "$stagingReason",
-              "targetHostName": "Demo Mac Studio",
+              "targetHostName": "MacBook Pro",
               "projectPath": "$projectPath",
-              "projectName": "YuyuApp",
-              "workspace": false
+              "projectName": "YuyuApp"
             }
           ],
-          "seq": 9
+          "seq": 10
         }
         """.trimIndent(),
     ) as JsonObject
