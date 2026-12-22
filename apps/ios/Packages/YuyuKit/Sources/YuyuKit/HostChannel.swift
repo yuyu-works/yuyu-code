@@ -107,7 +107,10 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.problems = problems
   }
 
-  public var errorDescription: String? { message }
+  /// In the shown language where the reason names a text this app has, else in the host's words.
+  public var errorDescription: String? {
+    reason.flatMap { HostMessage($0, params.mapValues(JSONValue.string)).text } ?? message
+  }
 
   /// True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed.
   public var isOfficialRelayRestricted: Bool {

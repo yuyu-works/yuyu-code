@@ -43,7 +43,7 @@ enum TaskDockWords {
     case .asking(let step, let round, _): "asking/\(step)/\(round)"
     case .blocked(let step, _): "blocked/\(step)"
     case .stuck(let step, let round, _, _): "stuck/\(step)/\(round)"
-    case .endMerge(let step, _, _): "merge/\(step)"
+    case .endMerge(let step, _, _, _): "merge/\(step)"
     case .unknown: "unknown"
     }
   }
@@ -234,10 +234,10 @@ private struct TaskNeedDock: View {
         Text(TaskWords.stuckDetail(reason, step: step, agent: TaskDockWords.agent(round(roundId), host: host))))
       code(detail.map { [$0] } ?? [])
       TaskDockField(placeholder: String(localized: "A note for the step's agent (optional)"), text: $note)
-    case .endMerge(_, let conflicts, let error):
+    case .endMerge(_, let conflicts, let error, let code):
       paragraph(
         Text(
-          error
+          HostMessage.worded(error, code: code)
             ?? String(
               localized:
                 "^[\(conflicts.count) file](inflect: true) conflict. Resolve them in the task's worktree, then retry.")
@@ -470,7 +470,7 @@ private struct TaskNeedDock: View {
           .buttonStyle(.dock(.secondary))
         }
       }
-    case .endMerge(let stepId, _, _):
+    case .endMerge(let stepId, _, _, _):
       DockActions {
         retry(stepId)
       } others: {

@@ -899,7 +899,7 @@ struct NoticeCard: View {
         localized: "The turn failed", table: "Yuyu",
         bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
     }
-    return entry.title
+    return entry.shownTitle
   }
 
   /// A failure, drawn on the red card; a warning or information is a quiet box.
@@ -916,7 +916,7 @@ struct NoticeCard: View {
           .threadFont(15.5, .medium, relativeTo: .callout)
           .foregroundStyle(Palette.threadInk)
           .fixedSize(horizontal: false, vertical: true)
-        if let description = entry.description {
+        if let description = entry.shownDescription {
           Text(linked(description))
             .threadFont(14, relativeTo: .subheadline)
             .foregroundStyle(Palette.threadText)
@@ -944,7 +944,7 @@ struct NoticeCard: View {
             .threadFont(15.5, .medium, relativeTo: .callout)
             .foregroundStyle(Palette.threadInk)
             .fixedSize(horizontal: false, vertical: true)
-          if let description = entry.description {
+          if let description = entry.shownDescription {
             Text(linked(description))
               .threadFont(14, relativeTo: .subheadline)
               .foregroundStyle(Palette.threadMuted)
@@ -994,7 +994,8 @@ struct NoticeCard: View {
   private var details: some View {
     HStack(spacing: 8) {
       Button {
-        UIPasteboard.general.string = [entry.title, entry.description].compactMap(\.self).joined(separator: "\n")
+        UIPasteboard.general.string =
+          [localizedTitle, entry.shownDescription].compactMap(\.self).joined(separator: "\n")
         copied = true
       } label: {
         Label(copied ? "Copied" : "Copy details", image: copied ? .check : .copy)
