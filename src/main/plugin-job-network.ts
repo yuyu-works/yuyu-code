@@ -752,7 +752,8 @@ export async function executeManagedDownload(
     method: 'GET',
     headers: {
       accept: 'image/png, image/jpeg, image/webp, application/octet-stream',
-      'accept-encoding': 'gzip, deflate, br',
+      // The picture is decoded as it was received, so it must not arrive compressed.
+      'accept-encoding': 'identity',
     },
     outputFile: params.outputFile,
     maxRequestBytes: 0,

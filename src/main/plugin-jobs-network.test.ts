@@ -314,6 +314,8 @@ describe('managed plugin job direct public HTTPS network', () => {
       expect(capturedHeaders['x-goog-api-key']).toBeUndefined()
       expect(capturedHeaders['cookie']).toBeUndefined()
       expect(capturedHeaders['referer']).toBeUndefined()
+      // The file is decoded as it was received.
+      expect(capturedHeaders['accept-encoding']).toBe('identity')
     } finally {
       server.close()
     }
