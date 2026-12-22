@@ -80,6 +80,9 @@ class HostCache {
     private val _botRequests = linkedMapOf<String, BotRequest>()
     private var _botChannels: List<BotChannelView> = emptyList()
     private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
+    private var _personalBotId: String? = null
+    private var _botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO
+    private var _supportsPersonalAgent: Boolean = false
     private val archiving = hashMapOf<String, Double>()
     private val leaving = hashMapOf<String, LeavingSubSession>()
     private val pendingDeletes = hashMapOf<String, PendingSessionDelete>()
@@ -122,6 +125,9 @@ class HostCache {
     val botRequests: Map<String, BotRequest> get() = _botRequests.toMap()
     val botChannels: List<BotChannelView> get() = _botChannels
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
+    val personalBotId: String? get() = _personalBotId
+    val botRoutingMode: BotRoutingMode get() = _botRoutingMode
+    val supportsPersonalAgent: Boolean get() = _supportsPersonalAgent
     /** 当前连接专属的预热会话。 */
     var prepared: SessionSummary? = null
         private set
@@ -298,13 +304,30 @@ class HostCache {
         reconcileTaskStepSessions(checkOrphansWithoutRef = true)
     }
 
-    /** Loads Bots, dispatch requests, and installed plugin Bot channels from bots.list. */
+    /** Loads Bots, dispatch requests, personal agent state, and installed plugin Bot channels from bots.list. */
     fun loadBots(list: BotList) {
         _bots.clear()
         for (bot in list.bots) _bots[bot.id] = bot
         _botRequests.clear()
         for (req in list.requests) _botRequests[req.id] = req
         _botChannels = list.channels
+        _personalBotId = list.personalBotId?.takeIf { it in _bots }
+        _botRoutingMode = list.routingMode ?: BotRoutingMode.AUTO
+    }
+
+    /** Updates cached Personal Agent configuration from `bots.setPersonal` or `bot.personalChanged`. */
+    fun updatePersonalBot(personalBotId: String?, routingMode: BotRoutingMode) {
+        _personalBotId = personalBotId?.takeIf { it.isNotBlank() }
+        _botRoutingMode = routingMode
+    }
+
+    /** Updates cached `personal-agent-v1` capability flag reported by host welcome features. */
+    fun updatePersonalAgentSupport(supported: Boolean) {
+        _supportsPersonalAgent = supported
+        if (!supported) {
+            _personalBotId = null
+            _botRoutingMode = BotRoutingMode.AUTO
+        }
     }
 
     /** Upserts a single channel view returned by bots.channelConfigure or pairing. */
@@ -414,6 +437,12 @@ class HostCache {
                 _bots.remove(event.botId)
                 _botRequests.entries.removeAll { it.value.botId == event.botId }
                 _botMemoryProposals.remove(event.botId)
+                if (_personalBotId == event.botId) {
+                    _personalBotId = null
+                }
+            }
+            is HostEventMessage.BotPersonalChanged -> {
+                updatePersonalBot(event.personalBotId, event.routingMode)
             }
             is HostEventMessage.BotRequestUpdated -> {
                 _botRequests[event.request.id] = event.request
@@ -694,6 +723,9 @@ class HostCache {
         bots = _bots.values.toList(),
         botRequests = _botRequests.values.toList(),
         botChannels = _botChannels,
+        personalBotId = _personalBotId,
+        botRoutingMode = _botRoutingMode,
+        supportsPersonalAgent = _supportsPersonalAgent,
     )
 
     /** 从磁盘离线缓存初始化列表。 */
@@ -706,11 +738,14 @@ class HostCache {
         )
         noProject = cached.noProject
         loadTasks(cached.tasks ?: emptyList())
+        _supportsPersonalAgent = cached.supportsPersonalAgent == true
         loadBots(
             BotList(
                 bots = cached.bots ?: emptyList(),
                 requests = cached.botRequests ?: emptyList(),
                 channels = cached.botChannels ?: emptyList(),
+                personalBotId = if (_supportsPersonalAgent) cached.personalBotId else null,
+                routingMode = cached.botRoutingMode,
             ),
         )
     }
@@ -728,6 +763,9 @@ class HostCache {
         _botRequests.clear()
         _botChannels = emptyList()
         _botMemoryProposals.clear()
+        _personalBotId = null
+        _botRoutingMode = BotRoutingMode.AUTO
+        _supportsPersonalAgent = false
         archiving.clear()
         leaving.clear()
         pendingDeletes.clear()
@@ -912,6 +950,9 @@ data class CachedLists(
     val bots: List<BotView>? = null,
     val botRequests: List<BotRequest>? = null,
     val botChannels: List<BotChannelView>? = null,
+    val personalBotId: String? = null,
+    val botRoutingMode: BotRoutingMode? = null,
+    val supportsPersonalAgent: Boolean? = null,
 )
 
 /** 磁盘序列化的单会话离线对话流缓存。 */
