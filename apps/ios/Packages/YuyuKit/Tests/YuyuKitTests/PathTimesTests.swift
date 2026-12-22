@@ -115,6 +115,19 @@ import Testing
     #expect(!times.isCoolingDown(other, at: afterWindow + .seconds(90)))
   }
 
+  @Test func forgetsFailuresAndTheirCooldownsButKeepsRoundTrips() {
+    let now = ContinuousClock.now
+    var times = PathTimes()
+    times.sample(region.key, .milliseconds(20))
+    times.failed(region.key, at: now)
+    times.failed(region.key, at: now)
+    #expect(times.isRepeatedFailureCoolingDown(region.key, at: now))
+    times.clearFailures()
+    #expect(times.recentFailureCount(region.key, at: now) == 0)
+    #expect(!times.isCoolingDown(region.key, at: now))
+    #expect(times.rtt(region.key) == 20)
+  }
+
   @Test func scoresRelayAndDirectPathsWithPenaltyJitterFailuresAndMargin() {
     let now = ContinuousClock.now
     var times = PathTimes()

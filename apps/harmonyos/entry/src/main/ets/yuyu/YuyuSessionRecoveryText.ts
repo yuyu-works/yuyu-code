@@ -20,6 +20,17 @@ export function worktreeGoneCannotContinueText(language: string): string {
     : "This session's worktree and its branch were removed, so it can't continue.";
 }
 
+export function worktreeGoneTitleText(language: string): string {
+  return isZh(language) ? '原工作树和分支已删除' : 'Worktree and branch removed';
+}
+
+/** Above the composer: what the next message does once the worktree and its branch are gone. */
+export function worktreeGoneNextMessageText(language: string): string {
+  return isZh(language)
+    ? '下一条消息会基于最新默认分支自动新建工作树继续'
+    : 'Your next message creates a new worktree from the latest default branch';
+}
+
 export function archiveActionText(language: string): string {
   return isZh(language) ? '归档' : 'Archive';
 }
@@ -100,6 +111,33 @@ export function botWorkStartFailedTitleText(language: string, authRequired: bool
     return isZh(language) ? '需要登录' : 'Sign in required';
   }
   return isZh(language) ? '失败' : 'Failed';
+}
+
+/**
+ * What RateLimitCard's buttons do and when: "Retry with" runs the stopped turn now, a switched agent
+ * waits for the next message. The desktop's words (`session.limitReached`) with the moment added.
+ */
+export function limitCardNoteText(
+  language: string,
+  canSwitchAgent: boolean,
+  backupName: string,
+  backupPercent: number | null,
+): string {
+  const zh = isZh(language);
+  if (backupName.length > 0) {
+    const left = backupPercent === null ? '' : (zh ? `（剩余 ${backupPercent}%）` : ` (${backupPercent}% left)`);
+    return zh
+      ? `检测到同模型可用账号 ${backupName}${left}，可以马上重试。切换智能体则从你的下一条消息开始。`
+      : `Same-model account ${backupName} is ready${left} and can retry now. Another agent takes over from your next message.`;
+  }
+  if (canSwitchAgent) {
+    return zh
+      ? '可以换一个智能体在这个会话里继续，从你的下一条消息开始。'
+      : 'Another agent can carry on in this session from your next message.';
+  }
+  return zh
+    ? '可等待限额重置，或打开用量查看各账号额度。'
+    : 'Wait for the limit to reset, or view usage across your accounts.';
 }
 
 /** Localized window heading for RateLimitCard, including 5h, 7d, and quota pool stops. */

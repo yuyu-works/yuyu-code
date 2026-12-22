@@ -106,6 +106,15 @@ export interface HostSyncConflict {
   remoteUpdatedAt?: number;
 }
 
+/** One item that did not sync while the rest did. */
+export interface HostSyncIssue {
+  domain: string;
+  /** Empty when it is all of a domain. */
+  itemId: string;
+  title: string;
+  reason: string;
+}
+
 export interface HostSyncKeyHandoffRequest {
   requestId: string;
   /** `outgoing` when that computer asked for the key. The other one then confirms it. */
@@ -144,6 +153,8 @@ export interface HostConfigSyncState {
   optionalDomains: Map<string, boolean>;
   pendingApprovals: HostSyncPendingApproval[];
   conflicts: HostSyncConflict[];
+  /** Empty too for a host from before this list. */
+  issues: HostSyncIssue[];
   handoff?: HostSyncKeyHandoffRequest;
 }
 

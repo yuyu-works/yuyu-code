@@ -16,7 +16,41 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-async function makeProject(source: string, tests: unknown) {
+const jobPlatform = {
+  platform: 2,
+  requires: ['yuyu.pages@1', 'yuyu.profiles@1', 'yuyu.jobs@1'],
+  app: '>=0.3.0',
+  permissions: ['yuyu.pages', 'yuyu.profiles.use', 'yuyu.jobs.submit'],
+  pages: [{ id: 'studio', title: 'Studio' }],
+  profiles: [
+    {
+      id: 'images',
+      kind: 'endpoint',
+      auth: 'bearer',
+      secret: { key: 'key', type: 'secret', title: 'Key', access: 'inject', sync: false },
+      operations: [
+        {
+          id: 'create',
+          method: 'POST',
+          path: 'images',
+          body: 'json',
+          parameters: {
+            prompt: { from: 'request.prompt' },
+            n: { from: 'request.count', minimum: 1, maximum: 4, default: 1 },
+          },
+          result: { kind: 'json', each: 'data[]', firstOf: [{ field: 'b64', as: 'base64' }] },
+        },
+      ],
+    },
+  ],
+}
+
+async function makeProject(
+  source: string,
+  tests: unknown,
+  platform: object = {},
+  kettu: object = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-replay-'))
   dirs.push(dir)
   const manifest = {
@@ -29,8 +63,14 @@ async function makeProject(source: string, tests: unknown) {
         script: './sh.kettu/main.js',
         api: 1,
         views: [{ id: 'items', kind: 'list', title: 'Items' }],
+        ...kettu,
       },
-      'com.anzhiyu.yuyucode': { platform: 2, requires: ['yuyu.manifest@1'], app: '>=0.3.0' },
+      'com.anzhiyu.yuyucode': {
+        platform: 2,
+        requires: ['yuyu.manifest@1'],
+        app: '>=0.3.0',
+        ...platform,
+      },
     },
   }
   await writeFile(join(dir, 'plugin.json'), JSON.stringify(manifest))
@@ -192,6 +232,128 @@ describe('plugin kit replay', () => {
     try {
       await expect(preview(host, prepared, {})).rejects.toThrow(
         'view.data: use host fields and semantic tones.',
+      )
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('sends a paid job once, from a page action the user confirmed', async () => {
+    const wasm = await wasmPromise
+    const submit = (values: object, notice: string, restart = false) => ({
+      event: 'yuyu.page.action',
+      payload: { page: 'studio', action: 'draw', values },
+      keys: ['notice'],
+      expect: { notice },
+      restart,
+    })
+    const shown = (text: string, restart = false) => ({
+      event: 'yuyu.page.data',
+      payload: { page: 'studio' },
+      keys: ['body'],
+      expect: { body: [{ type: 'text', text }] },
+      restart,
+    })
+    const { dir, prepared } = await makeProject(
+      `
+        const submit = (request: Record<string, unknown>) =>
+          kettu
+            .call('yuyu.jobs.submit', { profile: 'mine', revision: 1, operation: 'create', request })
+            .then(({ state }) => state, ({ code }) => code)
+        kettu.on('yuyu.page.action', async ({ values }) => ({ notice: await submit(values) }))
+        kettu.on('yuyu.page.data', async () => {
+          const early = await submit({ prompt: 'A cat' })
+          const { jobs } = await kettu.call('yuyu.jobs.list')
+          const text = [early, ...jobs.map((job) => job.state + ' ' + job.items.length)].join(', ')
+          return { body: [{ type: 'text', text }] }
+        })
+      `,
+      [
+        {
+          fixtures: {
+            now: 1_700_000_000_000,
+            profiles: [{ id: 'mine', label: 'Mine', model: 'image-1' }],
+            jobs: [
+              { consent: 'confirm' },
+              { consent: 'decline' },
+              { consent: 'confirm', pending: true },
+              {},
+            ],
+          },
+          steps: [
+            submit({ prompt: 'A cat', style: 'oil' }, 'invalid_params'),
+            submit({ prompt: 'A cat', count: 2 }, 'awaitingConsent'),
+            shown('permission_denied, succeeded 2'),
+            submit({ prompt: 'A dog' }, 'awaitingConsent'),
+            submit({ prompt: 'A fox' }, 'awaitingConsent'),
+            shown('permission_denied, submitting 0, declined 0, succeeded 2'),
+            submit({ prompt: 'A hen' }, 'awaitingConsent', true),
+            submit({ prompt: 'A hen' }, 'busy'),
+            shown('permission_denied, awaitingConsent 0, unknown 0, declined 0, succeeded 2'),
+          ],
+          posts: 2,
+          requests: 2,
+        },
+      ],
+      jobPlatform,
+    )
+    await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
+  })
+
+  it('calls a tool with the arguments it declares', async () => {
+    const wasm = await wasmPromise
+    const add = (payload: object, expect: object) => ({
+      posts: 0,
+      requests: 0,
+      steps: [{ tool: 'add_idea', payload, keys: Object.keys(expect), expect }],
+    })
+    const { dir, prepared } = await makeProject(
+      `
+        exports.add_idea = ({ text, tidy }: { text: string; tidy?: boolean }) =>
+          tidy ? { kept: text.trim() } : 'Kept ' + text
+      `,
+      [
+        add({ text: 'a cat' }, { text: 'Kept a cat' }),
+        add({ text: ' a cat ', tidy: true }, { kept: 'a cat' }),
+      ],
+      {},
+      {
+        permissions: ['tools'],
+        tools: [
+          {
+            name: 'add_idea',
+            description: 'Keeps an idea.',
+            inputSchema: {
+              type: 'object',
+              properties: { text: { type: 'string' }, tidy: { type: 'boolean' } },
+              required: ['text'],
+            },
+          },
+        ],
+      },
+    )
+    await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
+
+    await writeFile(join(dir, 'tests.json'), JSON.stringify([add({ words: 'a cat' }, {})]))
+    await expect(replay(dir, prepared, wasm, true)).rejects.toThrow(
+      'tests.json case 1: Unknown argument "words".',
+    )
+  })
+
+  it('names what is wrong with a page before it is packed', async () => {
+    const wasm = await wasmPromise
+    const { prepared } = await makeProject(
+      `
+        kettu.on('view.data', () => ({ rows: [] }))
+        kettu.on('yuyu.page.data', () => ({ body: [{ type: 'text', style: {} }] } as any))
+      `,
+      [],
+      jobPlatform,
+    )
+    const host = new PluginTestHost({ host: true, wasm })
+    try {
+      await expect(preview(host, prepared, {})).rejects.toThrow(
+        'yuyu.page.data: body[0].style is not allowed.',
       )
     } finally {
       await host.close()

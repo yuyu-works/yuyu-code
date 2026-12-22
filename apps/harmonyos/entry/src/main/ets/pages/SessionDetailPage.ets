@@ -1,6 +1,7 @@
 import type {
   ArtifactSummary,
   BotGrantLevel,
+  BotWorkBackup,
   BotWorkFailureState,
   BoundModelProvider,
   CarriedContentRef,
@@ -48,6 +49,7 @@ import {
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
+  goneWorktreeHidesComposer,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -77,6 +79,8 @@ import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
+import type { LimitBackupAccount } from '../state/LimitBackupAccount';
 import {
   isBackupAccountAvailable,
   resolveComposerTightestLimit,
@@ -113,7 +117,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
-import { WorktreeGoneBar } from '../components/WorktreeGoneBar';
+import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -829,13 +833,14 @@ export struct SessionDetailPage {
     return this.switchAgentChoices().backup?.name ?? '';
   }
 
-  private switchSheetRetriesImmediately(): boolean {
-    if (this.switchAgentSource === 'notice_card' || this.switchAgentSource === 'startup_card') {
-      return true;
-    }
+  /**
+   * The account the limit card can run the stopped turn on right away. Not offered on a computer
+   * whose retry would also send the messages held in a paused queue.
+   */
+  private limitBackup(): LimitBackupAccount | null {
     const summary = this.store.activeSummary;
     const thread = this.store.activeThread;
-    return hasRetryableFailureForSwitch(
+    const retryable = hasRetryableFailureForSwitch(
       thread.entries,
       thread.older !== undefined,
       thread.status ?? summary?.status,
@@ -845,6 +850,22 @@ export struct SessionDetailPage {
       thread.heldOutside === true,
       this.store.isLive(this.sessionId),
     );
+    if (!retryable || this.isLegacyPausedQueueBlocked()) return null;
+    const hId = this.resolvedHostId();
+    return resolveLimitBackupAccount({
+      hosts: this.store.usageLimitHosts,
+      hostId: hId,
+      currentAgentId: this.resolvedAgentId(),
+      config: thread.config,
+      summaryModel: summary?.model ?? '',
+      targets: this.switchAgentChoices().targets,
+      agentOptions: this.store.agentOptionsByHost[hId] ?? [],
+      now: Date.now(),
+    });
+  }
+
+  private switchSheetRetriesImmediately(): boolean {
+    return this.switchAgentSource !== 'limit_card';
   }
 
   private botWorkStartupNoticeEntry(): ThreadEntry {
@@ -940,11 +961,13 @@ export struct SessionDetailPage {
     }
   }
 
-  private async handleRetryWithBackup(): Promise<void> {
+  private async handleRetryWithBackup(
+    backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+  ): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
     const decision = resolveBackupRetryExecution({
-      backup: this.switchAgentChoices().backup,
+      backup,
       language: this.strings.language,
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
@@ -965,20 +988,11 @@ export struct SessionDetailPage {
 
   private async handleSwitchAgentChosen(agentId: string): Promise<void> {
     const choices = this.switchAgentChoices();
-    const summary = this.store.activeSummary;
     const thread = this.store.activeThread;
     const execution = resolveSwitchAgentExecution({
       source: this.switchAgentSource,
       selectedAgentId: agentId,
       choices,
-      entries: thread.entries,
-      hasOlder: thread.older !== undefined,
-      status: thread.status ?? summary?.status,
-      origin: thread.origin ?? summary?.origin,
-      summary,
-      activeAgentId: this.resolvedAgentId(),
-      heldOutside: thread.heldOutside === true,
-      online: this.store.isLive(this.sessionId),
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
       hostVersion: this.activeHostVersion(),
@@ -1687,7 +1701,7 @@ export struct SessionDetailPage {
 
   private shouldShowRequestDock(): boolean {
     if (this.hideComposer || this.isSubAgentSession()) return false;
-    if (this.store.activeSummary !== undefined && isWorktreeGone(this.store.activeSummary.worktree)) return false;
+    if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
     if (this.store.activeHost?.signal === 'offline') return false;
     if (this.pendingDockRequests().length === 0) return false;
@@ -2742,15 +2756,26 @@ export struct SessionDetailPage {
                 limit: this.reachedPlanLimit()!,
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
-                backupName: this.switchAgentChoices().backup?.name ?? '',
+                backup: this.limitBackup(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
+          if (isWorktreeGone(this.store.activeSummary.worktree)) {
+            Column() {
+              WorktreeGoneNote({
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
               });
             }
             .width('100%')

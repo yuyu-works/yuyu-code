@@ -19,8 +19,13 @@ const { brandCatalog, brandResources } = await import(`${ROOT}src/shared/yuyu/br
 
 const read = (file) => JSON.parse(readFileSync(`${ROOT}${file}`, 'utf8'))
 const LANGUAGES = { en: 'en', zh: 'zh-CN' }
-// One param is an id that the apps put into words with these: the status of a session that is busy.
-const roots = { ...templateRoots, host: [...templateRoots.host, 'session.status'] }
+// The apps put some ids into words with these too: the status of a session that is busy, and why an
+// item did not sync, which the Cloud Sync page lists.
+const roots = {
+  ...templateRoots,
+  host: [...templateRoots.host, 'session.status'],
+  yuyu: [...templateRoots.yuyu, 'sync.issues', 'sync.noticeTitle'],
+}
 // These leave out why, which the host's own words say, so the apps keep to those.
 const lossy = ['bot_start_failed', 'git_status_failed']
 const extra = Object.entries(read('src/shared/message-templates.json')).filter(

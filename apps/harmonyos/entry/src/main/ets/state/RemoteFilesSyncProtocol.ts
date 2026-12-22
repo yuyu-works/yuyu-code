@@ -16,6 +16,7 @@ import type {
   HostInboxStatus,
   HostSyncBackendOption,
   HostSyncConflict,
+  HostSyncIssue,
   HostSyncKeyHandoffRequest,
   HostSyncOnlinePeer,
   HostSyncPendingApproval,
@@ -340,6 +341,10 @@ function parseSyncConflict(o: WireObject): HostSyncConflict {
   };
 }
 
+function parseSyncIssue(o: WireObject): HostSyncIssue {
+  return { domain: str(o.domain), itemId: str(o.itemId), title: str(o.title), reason: str(o.reason) };
+}
+
 function parseSyncHandoff(raw: unknown): HostSyncKeyHandoffRequest | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
@@ -381,6 +386,7 @@ export function parseHostConfigSyncState(raw: unknown): HostConfigSyncState {
     optionalDomains: parseSyncSwitches(o.optionalDomains),
     pendingApprovals: syncItems(o.pendingApprovals).map(parseSyncApproval),
     conflicts: syncItems(o.conflicts).map(parseSyncConflict),
+    issues: syncItems(o.issues).map(parseSyncIssue),
     handoff: parseSyncHandoff(o.handoff),
   };
 }

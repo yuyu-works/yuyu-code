@@ -332,6 +332,61 @@ test('the keyboard moves the picture up for the pointer, but not under the finge
   assert.equal(shown(), 96);
 });
 
+test('a zoomed picture stays above the keyboard at the pointer too', t => {
+  const { g } = setup(t);
+  g.pinch(center, 2);
+  g.remote(0.5, 1);
+  g.raise(200);
+  assert.equal(g.cursor().y - g.lift, 120);
+});
+
+test('a zoomed picture fills the screen, and each of its edges can be moved clear of what covers it', t => {
+  const { g, events, tap, wait } = setup(t, false);
+  g.layout(400, 400, 1920, 1080, { x: 0, y: 40, width: 400, height: 300 });
+  assert.deepEqual(g.zoomed(), { x: 0, y: 87.5, width: 400, height: 225 });
+  g.pinch(center, 2);
+  // On what was a black bar.
+  tap(point(200, 60));
+  wait(330);
+  const { x, y } = events.at(-1);
+  assert.deepEqual([x, y.toFixed(4)], [0.5, '0.1889']);
+  const edges = to => {
+    g.touch(fingers(30), true);
+    g.touch(fingers(30, to), false);
+    g.touch([], false);
+    const picture = g.zoomed();
+    return [picture.y, picture.y + picture.height].map(Math.round);
+  };
+  assert.deepEqual(edges(900), [40, 490]);
+  assert.deepEqual(edges(-900), [-110, 340]);
+  // The pointer moves the picture out from under the toolbar.
+  g.mode(true, true, false);
+  g.remote(0.5, 0);
+  assert.equal(Math.round(g.cursor().y), 40);
+  g.remote(0.5, 1);
+  assert.equal(Math.round(g.cursor().y), 340);
+});
+
+test('turning the phone keeps the pointer of a zoomed picture in sight', t => {
+  const { g } = setup(t);
+  g.layout(400, 800, 1920, 1080);
+  g.pinch(point(200, 400), 4);
+  g.remote(0.5, 0.2);
+  assert.ok(g.cursor());
+  g.layout(800, 400, 1920, 1080);
+  assert.ok(g.cursor());
+});
+
+test('a new size of the window that changes nothing here leaves a drag alone', t => {
+  const { g, events } = setup(t);
+  g.mouse(center, 'left', true);
+  g.layout(400, 400, 1920, 1080);
+  assert.equal(g.dragging, true);
+  g.layout(400, 300, 1920, 1080);
+  assert.equal(g.dragging, false);
+  assert.deepEqual(names(events), ['mouseMove', 'down', 'up', 'release']);
+});
+
 test('two fingers distinguish right-click, wheel and gradual pinch, without clicks on lift', t => {
   const { g, events, wait } = setup(t);
   g.touch(fingers(50), true);
