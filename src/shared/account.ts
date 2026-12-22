@@ -30,8 +30,8 @@ export type SignInFailure =
   /** This computer could not start it: no loopback port, or no browser. */
   | 'local'
 
-/** 已登录账号因代理故障导致刷新凭证或拉取账号信息失败的原因分类（恢复后自动清除）。 */
-export type AccountRefreshProblem = 'socks-proxy-auth' | 'proxy'
+/** Transient failures while refreshing a signed-in account. */
+export type AccountRefreshProblem = 'socks-proxy-auth' | 'proxy' | 'keychain'
 
 export interface AccountProfile {
   id: string

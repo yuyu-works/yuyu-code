@@ -86,6 +86,12 @@
         "body": "Yuyu Code will reach it at this link’s addresses and relay. It stays paired. If you did not start this, choose Cancel.",
         "agree": "Update"
       },
+      "wsl": {
+        "title": "Add this WSL distribution?",
+        "body": "Yuyu Code will start this local distribution and install or update its daemon. If you did not start this, choose Cancel.",
+        "distro": "Distribution",
+        "agree": "Add"
+      },
       "ssh": {
         "title": "Add this computer over SSH?",
         "titleMany": "Add these {{count}} computers over SSH?",

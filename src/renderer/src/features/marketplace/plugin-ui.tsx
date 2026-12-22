@@ -2,7 +2,7 @@
 // installed one, its controls and page, and the "From <plugin>" mark on the skills, servers and
 // workflows it brought.
 
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -22,18 +22,23 @@ import { toHandle, type MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import type { MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
-import { useCanPublishNow, useShowsPublished } from './published-hooks'
+import { useCanPublishNow } from './published-hooks'
 import { homeShort } from './model'
 import {
   checkPluginUpdate,
@@ -66,14 +71,11 @@ import {
   type PluginItemRow,
   type PluginTag,
 } from './plugin-model'
+import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function useTagLabel(): (tag: PluginTag) => string {
   const { t } = useTranslation('marketplace')
@@ -130,6 +132,7 @@ function AsksForMore({ plugin }: { plugin: InstalledYuyuPlugin }) {
 export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const [updating, setUpdating] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
@@ -185,7 +188,12 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
               </Button>
             )}
             {plugin.held && (
-              <Button size="md" variant="secondary" onClick={() => setUpdating(true)}>
+              <Button
+                size="md"
+                variant="secondary"
+                disabled={offline}
+                onClick={() => setUpdating(true)}
+              >
                 {t('plugin.row.viewUpdate')}
               </Button>
             )}
@@ -194,6 +202,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
                 size="md"
                 variant="ghost"
                 loading={busy}
+                disabled={offline}
                 icon={<Icon icon={ArrowReloadHorizontalIcon} size={14} />}
                 aria-label={t('plugin.menu.reloadName', { name: title })}
                 onClick={() => void reloadPlugin(scope, plugin)}
@@ -204,7 +213,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
             <SettingSwitch
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
-              disabled={busy}
+              disabled={busy || offline}
               onChange={(on) => void setPluginOn(scope, plugin, on)}
             />
           </>
@@ -227,13 +236,13 @@ export function PluginControls({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
-  const publishing = useShowsPublished()
+  const publishing = useCanPublishNow() && !cloudOff
+  const catalogOff = useMarketplaceCatalogOffHere()
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
-  const [publishOpen, setPublishOpen] = useState(false)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
   const rollBackTo = plugin.previous?.version
@@ -247,19 +256,14 @@ export function PluginControls({
       )),
   )
   const handleCheckUpdates = () => {
-    if (plugin.source.kind === 'kettu' && cloudOff) {
+    if (plugin.source.kind === 'kettu' && catalogOff) {
       toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
       return
     }
     void checkPluginUpdate(scope, plugin)
   }
   const handlePublishClick = () => {
-    if (!canPublish) {
-      toast(t('redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishOpen(true)
+    if (localPath) openPublishFolder({ path: localPath, draftId: null })
   }
   return (
     <>
@@ -277,7 +281,7 @@ export function PluginControls({
       <SettingSwitch
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
-        disabled={busy}
+        disabled={busy || offline}
         onChange={(on) => void setPluginOn(scope, plugin, on)}
       />
       <Dropdown
@@ -287,13 +291,13 @@ export function PluginControls({
             ? {
                 label: t('plugin.menu.reload'),
                 icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
+                disabled: busy || offline,
                 onSelect: () => void reloadPlugin(scope, plugin),
               }
             : {
                 label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
                 icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
+                disabled: busy || offline,
                 onSelect: handleCheckUpdates,
               },
           ...(plugin.previous
@@ -303,7 +307,7 @@ export function PluginControls({
                     ? t('plugin.menu.rollBackTo', { version: rollBackTo })
                     : t('plugin.menu.rollBack'),
                   icon: Undo02Icon,
-                  disabled: busy,
+                  disabled: busy || offline,
                   onSelect: () => void rollBackPlugin(scope, plugin),
                 },
               ]
@@ -312,6 +316,7 @@ export function PluginControls({
             label: t('listing.uninstall'),
             icon: Delete02Icon,
             danger: true,
+            disabled: offline,
             divider: true,
             onSelect: () => setRemoving(true),
           },
@@ -335,15 +340,6 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {publishOpen && localPath && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={{ path: localPath, draftId: null }}
-            onOpenChange={setPublishOpen}
-          />
-        </Suspense>
-      )}
     </>
   )
 }
@@ -369,23 +365,19 @@ export function PluginUninstallDialog({
     activeLayers.length > 0
       ? formatMemoryLayerNames(activeLayers, (layer) => t(`plugin.memoryLayer.${layer}`), locale)
       : ''
-  const body =
-    activeLayers.length > 0 ? (
-      <>
-        <span className="block">{t('plugin.remove.body')}</span>
-        <span className="mt-2 block text-primary">
-          {t('plugin.remove.memoryGuard', { layers: layersText })}
-        </span>
-      </>
-    ) : (
-      t('plugin.remove.body')
-    )
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
       title={t('plugin.remove.title', { name: title })}
-      body={body}
+      body={t('plugin.remove.body')}
+      note={
+        activeLayers.length > 0 ? (
+          <DialogNote tone="info">
+            {t('plugin.remove.memoryGuard', { layers: layersText })}
+          </DialogNote>
+        ) : undefined
+      }
       confirm={t('plugin.remove.confirm')}
       action={async () => {
         await uninstallPlugin(scope, plugin)
@@ -739,6 +731,8 @@ export function PluginRowAction({
   onOpen: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const name = communityName(item, i18n.language)
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
@@ -750,6 +744,7 @@ export function PluginRowAction({
       <Button
         size="md"
         variant="secondary"
+        disabled={offline}
         loading={reading}
         aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
@@ -772,6 +767,8 @@ export function PluginListingAction({
   back: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const install = usePluginInstall()
   const plugin = usePluginOfListing(listing.id)
   const [updating, setUpdating] = useState(false)
@@ -782,7 +779,9 @@ export function PluginListingAction({
       <>
         {plugin.held && (
           <>
-            <Button onClick={() => setUpdating(true)}>{t('plugin.row.viewUpdate')}</Button>
+            <Button disabled={offline} onClick={() => setUpdating(true)}>
+              {t('plugin.row.viewUpdate')}
+            </Button>
             <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
           </>
         )}
@@ -793,6 +792,7 @@ export function PluginListingAction({
   return (
     <>
       <Button
+        disabled={offline}
         loading={reading}
         onClick={() =>
           void install.start(source, {

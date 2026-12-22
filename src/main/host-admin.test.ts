@@ -5,7 +5,14 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
-import { HostAdmin, type AdminRemote, type AdminStorage, type AdminUpdates } from './host-admin'
+import { PortRequestError } from '@shared/port-rpc'
+import {
+  HostAdmin,
+  runnableProgram,
+  type AdminRemote,
+  type AdminStorage,
+  type AdminUpdates,
+} from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
@@ -104,12 +111,23 @@ describe('host-admin-cloud', () => {
       const initial = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in initial && (initial.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       settings.update({ cloud: { enabled: false } })
       const afterOff = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in afterOff && (afterOff.result as HostSettingsPart).cloud).toEqual({
         enabled: false,
+        marketplaceCatalog: false,
+      })
+
+      settings.update({ cloud: { marketplaceCatalog: true } })
+      const afterCatalogOn = await admin.answer(DEVICE_ID, 'settings.get', undefined)
+      expect(
+        'result' in afterCatalogOn && (afterCatalogOn.result as HostSettingsPart).cloud,
+      ).toEqual({
+        enabled: false,
+        marketplaceCatalog: true,
       })
     })
 
@@ -123,7 +141,10 @@ describe('host-admin-cloud', () => {
       expect(events[0]?.deviceId).toBeNull()
       expect(events[0]?.event.type).toBe('settings.changed')
       if (events[0]?.event.type === 'settings.changed') {
-        expect(events[0].event.settings.cloud).toEqual({ enabled: false })
+        expect(events[0].event.settings.cloud).toEqual({
+          enabled: false,
+          marketplaceCatalog: false,
+        })
       }
 
       // Re-notifying with the same state does not emit a duplicate broadcast.
@@ -133,7 +154,10 @@ describe('host-admin-cloud', () => {
       settings.update({ cloud: { enabled: true } })
       expect(events).toHaveLength(2)
       if (events[1]?.event.type === 'settings.changed') {
-        expect(events[1].event.settings.cloud).toEqual({ enabled: true })
+        expect(events[1].event.settings.cloud).toEqual({
+          enabled: true,
+          marketplaceCatalog: false,
+        })
       }
     })
 
@@ -152,6 +176,12 @@ describe('host-admin-cloud', () => {
       })
       expect(settings.get().cloud.enabled).toBe(true)
 
+      const catalogPatch = await admin.answer(DEVICE_ID, 'settings.update', {
+        patch: { cloud: { marketplaceCatalog: true } },
+      })
+      expect(catalogPatch).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().cloud.marketplaceCatalog).toBe(false)
+
       const mixed = await admin.answer(DEVICE_ID, 'settings.update', {
         patch: { git: { backgroundFetch: true }, cloud: { enabled: false } },
       })
@@ -168,6 +198,7 @@ describe('host-admin-cloud', () => {
       const answer = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in answer && (answer.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       // Toggling the unused file key on a cloudAlwaysOn host does not flip what devices read.
@@ -451,6 +482,12 @@ describe('host-admin-remote', () => {
       marketKeys?: {
         setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
       }
+      themes?: {
+        refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
+        hostThemes: () => unknown
+      }
+      sharing?: Partial<import('./host-admin').AdminSharing> | null
+      printPdf?: ((id: unknown, version: unknown) => Promise<Buffer>) | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -572,15 +609,16 @@ describe('host-admin-remote', () => {
       remoteStatus: () => status,
       info: async () => ({}) as never,
       restart: vi.fn(),
-      sharing: null,
+      sharing: (options.sharing ?? null) as never,
       updates: options.updates ?? null,
-      themes: {} as never,
+      themes: (options.themes ?? {}) as never,
       marketKeys: (options.marketKeys ?? {}) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
       sshVault: options.sshVault ?? null,
       thumbnail: null,
       png: null,
+      printPdf: options.printPdf ?? null,
       remotePair: options.remotePair,
       allowWebRemoteAdmin: options.allowWebRemoteAdmin,
       remoteDesktopSupported: options.remoteDesktopSupported,
@@ -1185,6 +1223,57 @@ describe('host-admin-remote', () => {
       expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
     })
 
+    it('validates direct scratchSessionSubdirs against registered projects via remote settings.update (#6564)', async () => {
+      const workRoot = join(dir, 'work')
+      const projectDir = join(workRoot, 'registered-app')
+      const dedicatedDir = join(dir, 'ai-work')
+      await mkdir(projectDir, { recursive: true })
+      await mkdir(dedicatedDir, { recursive: true })
+      await mkdir(join(dir, 'state'), { recursive: true })
+      await writeFile(
+        join(dir, 'state', 'projects.json'),
+        JSON.stringify({
+          version: 1,
+          projects: [{ path: projectDir, name: 'registered-app', addedAt: 1, lastOpenedAt: 1 }],
+        }),
+        'utf8',
+      )
+
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {})
+
+      // Ancestor directory is accepted while per-session scratch-* subfolders stay enabled.
+      const setAncestor = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: workRoot } },
+      })
+      expect('result' in setAncestor).toBe(true)
+      expect(settings.get().general.scratchSessionSubdirs).toBe(true)
+
+      // Turning off scratchSessionSubdirs on an ancestor of a registered project is rejected.
+      const badDirect = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchSessionSubdirs: false } },
+      })
+      expect(badDirect).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchSessionSubdirs).toBe(true)
+
+      // Switching to a disjoint folder and disabling scratchSessionSubdirs succeeds.
+      const okDirect = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: dedicatedDir, scratchSessionSubdirs: false } },
+      })
+      expect('result' in okDirect).toBe(true)
+      expect((okDirect as { result: HostSettingsPart }).result.general).toMatchObject({
+        scratchRoot: dedicatedDir,
+        scratchSessionSubdirs: false,
+      })
+
+      // While direct mode is active, changing scratchRoot to a registered project is rejected.
+      const badRootChange = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: projectDir } },
+      })
+      expect(badRootChange).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
+    })
+
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings, {})
@@ -1284,7 +1373,23 @@ describe('host-admin-remote', () => {
       }
       const scan = vi.fn(async () => scanResult)
       const clean = vi.fn(async () => cleanResult)
-      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
+      const pruneResult = {
+        prunedAt: 1_700_000_002_000,
+        retentionDays: 14,
+        prunedSessionIds: ['bw-old'],
+        prunedThreadCount: 2,
+        reclaimedPages: 4,
+        beforeThreadsBytes: 1024,
+        afterThreadsBytes: 512,
+        freedBytes: 512,
+        scan: { ...scanResult, protectedBytes: 512, totalBytes: 1536 },
+      }
+      const pruneArchivedBotWork = vi.fn(async () => pruneResult)
+      const { admin } = createAdmin(
+        settings,
+        {},
+        { storage: { scan, clean, pruneArchivedBotWork } },
+      )
 
       const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
       expect(scanned).toEqual({ result: scanResult })
@@ -1308,6 +1413,28 @@ describe('host-admin-remote', () => {
       }
       expect(clean).toHaveBeenCalledTimes(1)
 
+      expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined)).toEqual({
+        result: pruneResult,
+      })
+      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith(undefined)
+      expect(
+        await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', { retentionDays: 30 }),
+      ).toEqual({ result: pruneResult })
+      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith({ retentionDays: 30 })
+      for (const bad of [
+        { retentionDays: 0 },
+        { retentionDays: -1 },
+        { retentionDays: 366 },
+        { retentionDays: 14.5 },
+        { retentionDays: '14' },
+        'bad',
+      ]) {
+        expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', bad)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+      expect(pruneArchivedBotWork).toHaveBeenCalledTimes(2)
+
       const withoutStorage = createAdmin(settings, {}, { storage: null })
       expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
         {
@@ -1318,6 +1445,9 @@ describe('host-admin-remote', () => {
         await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
           categories: ['rotatedLogs'],
         }),
+      ).toMatchObject({ error: { code: 'unavailable' } })
+      expect(
+        await withoutStorage.admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined),
       ).toMatchObject({ error: { code: 'unavailable' } })
     })
 
@@ -1683,6 +1813,37 @@ describe('host-admin-remote', () => {
       expect(malformed).toMatchObject({ error: { code: 'invalid_params' } })
     })
 
+    it('returns unavailable when SSH secret writes fail against a read-only SshSecretsStore', async () => {
+      const settings = await SettingsStore.load(dir)
+      const secretsPath = sshSecretsFile(dir)
+      await writeFile(
+        secretsPath,
+        JSON.stringify({ version: 2, encrypted: true, plainText: false, payload: 'eA==' }),
+      )
+      const secrets = await SshSecretsStore.load({
+        file: secretsPath,
+        cipher: null,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-ro'),
+      })
+      const sshVault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-vault-ro'),
+      })
+      const { admin } = createAdmin(settings, {}, { sshVault })
+
+      const res = await admin.answer(CALLER_ID, 'sshVault.upsertCredential', {
+        input: {
+          name: 'ops-pw',
+          authType: 'managed_password',
+          password: 'secret-value',
+        },
+      })
+      expect(res).toMatchObject({ error: { code: 'unavailable' } })
+    })
+
     it('returns invalid_params instead of internal error for invalid marketplace.setAgentEnv params', async () => {
       const settings = await SettingsStore.load(dir)
       const setAgentEnv = vi.fn(async () => {})
@@ -1811,6 +1972,183 @@ describe('host-admin-remote', () => {
       expect(startRemoteDownload).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'remote', deviceId: OTHER_ID }),
       )
+    })
+
+    it('rejects setting a binary path for retired harness harn (#7461)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+
+      const rejected = await admin.answer(CALLER_ID, 'settings.setAgentBinary', {
+        harnessId: 'harn',
+        path: '/usr/local/bin/harn',
+      })
+      expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().agents.harn).toBeUndefined()
+    })
+
+    it('accepts .cjs/.js/.mjs agent scripts (including 0644 on POSIX and win32) while keeping shell selection strict (#7495)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+
+      const cjs = join(dir, 'zcode.cjs')
+      const mjs = join(dir, 'zcode.mjs')
+      const js = join(dir, 'cli.js')
+      const txt = join(dir, 'notes.txt')
+      for (const file of [cjs, mjs, js, txt]) {
+        await writeFile(file, 'console.log("ok")\n', { mode: 0o644 })
+        if (process.platform !== 'win32') await chmod(file, 0o644)
+      }
+
+      // Direct runnableProgram helper validates both Windows and POSIX rules.
+      for (const script of [cjs, mjs, js]) {
+        expect(await runnableProgram(script, 'win32', { allowNodeScripts: true })).toBe(script)
+        expect(await runnableProgram(script, 'darwin', { allowNodeScripts: true })).toBe(script)
+        expect(await runnableProgram(script, 'linux', { allowNodeScripts: true })).toBe(script)
+        await expect(runnableProgram(script, 'win32')).rejects.toThrow()
+        if (process.platform !== 'win32') {
+          await expect(runnableProgram(script, process.platform)).rejects.toThrow()
+        }
+      }
+      await expect(runnableProgram(txt, 'win32', { allowNodeScripts: true })).rejects.toThrow()
+      if (process.platform !== 'win32') {
+        await expect(
+          runnableProgram(txt, process.platform, { allowNodeScripts: true }),
+        ).rejects.toThrow()
+      }
+
+      // settings.setAgentBinary accepts .cjs, whereas settings.setShellPath rejects it.
+      const accepted = await admin.answer(CALLER_ID, 'settings.setAgentBinary', {
+        harnessId: 'zcode',
+        path: cjs,
+      })
+      expect('result' in accepted).toBe(true)
+      expect(settings.get().agents.zcode?.binaryPath).toBe(cjs)
+
+      const rejectedShell = await admin.answer(CALLER_ID, 'settings.setShellPath', {
+        path: cjs,
+      })
+      expect(rejectedShell).toMatchObject({ error: { code: 'invalid_params' } })
+    })
+
+    it('forwards themes.get passive vs force refresh and rescan on refreshThemes (#7278)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const refresh = vi.fn(async () => ({ installed: [], chosen: 'kettu', failed: null }))
+      const hostThemes = vi.fn(() => ({ installed: [], failed: [] }))
+      const { admin } = createAdmin(settings, {}, { themes: { refresh, hostThemes } })
+
+      const passive = await admin.answer(CALLER_ID, 'themes.get', undefined)
+      expect(passive).toEqual({ result: { installed: [], failed: [] } })
+      expect(refresh).toHaveBeenNthCalledWith(1, undefined)
+
+      const forced = await admin.answer(CALLER_ID, 'themes.get', { force: true })
+      expect(forced).toEqual({ result: { installed: [], failed: [] } })
+      expect(refresh).toHaveBeenNthCalledWith(2, { force: true })
+
+      admin.refreshThemes()
+      expect(refresh).toHaveBeenNthCalledWith(3, { rescan: true })
+    })
+
+    it('forwards custom access codes through sharing.publish, sharing.setAccess, and sharing.setCode', async () => {
+      const settings = await SettingsStore.load(dir)
+      const publish = vi.fn(async () => ({ status: {} as never }))
+      const setAccess = vi.fn(async () => ({ status: {} as never }))
+      const setCode = vi.fn(async () => ({ status: {} as never }))
+      const { admin } = createAdmin(settings, {}, { sharing: { publish, setAccess, setCode } })
+
+      await admin.answer(CALLER_ID, 'sharing.publish', {
+        id: 'art_1',
+        version: 2,
+        target: 'kettu',
+        access: 'code',
+        code: 'demo2026',
+      })
+      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026')
+
+      await admin.answer(CALLER_ID, 'sharing.setAccess', {
+        id: 'art_1',
+        access: 'code',
+        code: 'team42',
+      })
+      expect(setAccess).toHaveBeenCalledWith('art_1', 'code', 'team42')
+
+      await admin.answer(CALLER_ID, 'sharing.setCode', {
+        id: 'art_1',
+        code: 'projectalpha2026',
+      })
+      expect(setCode).toHaveBeenCalledWith('art_1', 'projectalpha2026')
+    })
+
+    it('returns base64 PDF and preserves classified PortRequestError codes and log details for artifacts.printPdf (#8348)', async () => {
+      const settings = await SettingsStore.load(dir)
+
+      const noPrint = createAdmin(settings, {}, { printPdf: null })
+      await expect(
+        noPrint.admin.answer(OTHER_ID, 'artifacts.printPdf', {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          version: 1,
+        }),
+      ).resolves.toEqual({
+        error: { code: 'unavailable', message: enMain.hostAdmin.noPrint },
+      })
+
+      const pdf = Buffer.from('%PDF-1.4\nhello\n', 'utf8')
+      const printPdf = vi.fn(async (id: unknown) => {
+        if (id === 'art_html') return pdf
+        if (id === 'art_canvas') {
+          throw new PortRequestError({
+            code: 'unsupported',
+            message: enMain.artifacts.pdfUnsupported,
+            log: 'Canvas artifacts do not support PDF export',
+          })
+        }
+        if (id === 'art_failed') {
+          throw new PortRequestError({
+            code: 'unavailable',
+            message: enMain.artifacts.hostSilent,
+            log: 'Agent host did not answer artifact content request',
+          })
+        }
+        throw new PortRequestError({
+          code: 'not_found',
+          message: enMain.artifacts.notFound,
+          log: 'Artifact version not found',
+        })
+      })
+      const { admin } = createAdmin(settings, {}, { printPdf })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_html', version: 1 }),
+      ).resolves.toEqual({ result: pdf.toString('base64') })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_canvas', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'unsupported',
+          message: enMain.artifacts.pdfUnsupported,
+          log: 'Canvas artifacts do not support PDF export',
+        },
+      })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_failed', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'unavailable',
+          message: enMain.artifacts.hostSilent,
+          log: 'Agent host did not answer artifact content request',
+        },
+      })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_missing', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'not_found',
+          message: enMain.artifacts.notFound,
+          log: 'Artifact version not found',
+        },
+      })
     })
   })
 })

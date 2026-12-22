@@ -86,6 +86,12 @@
         "body": "以后会用这条链接里的地址和中继连它，不用重新配对。不是你发起的，就点取消。",
         "agree": "更新"
       },
+      "wsl": {
+        "title": "添加这个 WSL 发行版？",
+        "body": "鱼鱼 Code 会启动本机的这个发行版，并在里面安装或更新后台服务。如果不是你发起的，请点取消。",
+        "distro": "发行版",
+        "agree": "添加"
+      },
       "ssh": {
         "title": "用 SSH 添加这台电脑？",
         "titleMany": "用 SSH 添加这 {{count}} 台电脑？",
@@ -189,7 +195,6 @@
       "body": "这台电脑上的内容之前和另一个账号同步过。要合并到现在这个账号吗？"
     },
     "issues": {
-      "title_one": "{{count}} 项没有同步",
       "title_other": "{{count}} 项没有同步",
       "body": "其余内容照常同步。",
       "open": "查看",
@@ -954,7 +959,6 @@
       "working": "{{count}} 件在做",
       "queued": "{{count}} 件排队",
       "waitingHost": "{{count}} 件等电脑",
-      "needsYou_one": "{{count}} 件等你",
       "needsYou_other": "{{count}} 件等你",
       "failed": "{{count}} 件没做成",
       "done": "{{count}} 件交回了"
@@ -1126,7 +1130,6 @@
       "scopeOverviewTitle": "当前可自动派活的常驻 Bot",
       "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
-      "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）",
       "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
     }
   }
