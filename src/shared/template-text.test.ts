@@ -183,6 +183,11 @@ describe("the words of a host's templates", () => {
       null,
       null,
     ])
+    // The list is Markdown, which would drop some of a path or hide the lines after it.
+    const reads = (path: string) => listText([{ key: 'codex.approval.read', params: { path } }], ZH)
+    expect(reads('/src/**/*_[a].ts')).toBe('- 读取 /src/&#42;&#42;/&#42;&#95;&#91;a&#93;.ts')
+    expect(reads('C:\\Users\\me\\.codex')).toBe('- 读取 C:&#92;Users&#92;me&#92;.codex')
+    expect(reads('/a <!--\n$b')).toBe('- 读取 /a &#60;!--&#10;&#36;b')
   })
 
   it('words an alert and keeps what the host hid hidden', () => {

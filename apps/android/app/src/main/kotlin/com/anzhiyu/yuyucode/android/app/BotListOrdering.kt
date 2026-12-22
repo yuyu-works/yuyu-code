@@ -159,6 +159,7 @@ data class BotSortEntry<T>(
     val bot: BotView,
     val lastConversationAt: Double?,
     val payload: T,
+    val isPersonalAgent: Boolean = false,
 ) {
     val pinKey: String get() = botPinKey(hostId, bot.id)
 }
@@ -170,13 +171,14 @@ private fun <T> botComparator(
     pinnedBotKeys: Set<String>,
     sortMode: BotSortMode,
 ): Comparator<BotSortEntry<T>> {
-    val byPinned = compareByDescending<BotSortEntry<T>> { it.pinKey in pinnedBotKeys }
+    val byPersonalThenPinned = compareByDescending<BotSortEntry<T>> { it.isPersonalAgent }
+        .thenByDescending { it.pinKey in pinnedBotKeys }
     val withMode = when (sortMode) {
-        BotSortMode.LastConversation -> byPinned
+        BotSortMode.LastConversation -> byPersonalThenPinned
             .thenByDescending { it.lastConversationAt != null }
             .thenByDescending { it.lastConversationAt ?: Double.NEGATIVE_INFINITY }
 
-        BotSortMode.StatusPriority -> byPinned
+        BotSortMode.StatusPriority -> byPersonalThenPinned
             .thenBy { it.bot.homePriority }
             .thenByDescending { it.bot.needsYouCount }
             .thenByDescending { it.lastConversationAt != null }

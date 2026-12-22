@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RemoteDesktopOrientation } from '../main/ets/state/RemoteDesktopOrientation.ts';
+import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../main/ets/state/RemoteDesktopOrientation.ts';
 
 function setup(current) {
   const win = { current, writes: [] };
@@ -54,4 +54,17 @@ test('an orientation that cannot be read is left alone', () => {
   orientation.turn(true);
   orientation.leave();
   assert.deepEqual(win.writes, []);
+});
+
+test('the window hears about the status bar only when it changes', () => {
+  const writes = [];
+  const bar = new RemoteDesktopStatusBar(shown => writes.push(shown));
+  bar.hide(false);
+  assert.deepEqual(writes, []);
+  // Turning the phone changes the width and the height one after the other.
+  for (let i = 0; i < 6; i++) bar.hide(true);
+  assert.deepEqual(writes, [false]);
+  bar.hide(false);
+  bar.hide(false);
+  assert.deepEqual(writes, [false, true]);
 });

@@ -1,4 +1,6 @@
+import OSLog
 import UIKit
+import YuyuKit
 
 /// Manages dynamic interface orientations on compact iPhones: standard pages stay portrait,
 /// explicit viewers (Artifacts, video) temporarily unlock landscape, and unfolded dual-screen
@@ -9,12 +11,16 @@ enum OrientationLock {
   /// (e.g. iPhone Duo inner screen at 669×951 pt vs folded 466×678 pt and standard iPhones ≤440 pt).
   private static let freeRotationMinSide: CGFloat = 600
 
-  /// Active viewer tokens that explicitly unlock landscape on compact portrait-locked phones.
-  private static var landscapeTokens: Set<UUID> = []
+  /// What the open viewers and their rotate button ask of compact portrait-locked phones.
+  private static var turn = ScreenTurn()
 
   /// Interface orientations permitted on compact portrait-locked phone displays.
   static var allowed: UIInterfaceOrientationMask {
-    landscapeTokens.isEmpty ? .portrait : .allButUpsideDown
+    switch turn.allowed {
+    case .upright: .portrait
+    case .sideways: .landscape
+    case .followsPhone: .allButUpsideDown
+    }
   }
 
   /// True when `window` (or the active scene) is on iPad or an unfolded regular-canvas phone
@@ -52,25 +58,35 @@ enum OrientationLock {
 
   /// Unlocks landscape rotation while a viewer holds `token`.
   static func allowLandscape(_ token: UUID) {
-    let wasEmpty = landscapeTokens.isEmpty
-    landscapeTokens.insert(token)
-    if wasEmpty { notifyOrientationUpdate() }
+    turn.open(token)
+    notifyOrientationUpdate()
   }
 
   /// Revokes landscape permission for `token` and restores portrait on portrait-locked phones.
   static func disallowLandscape(_ token: UUID) {
-    landscapeTokens.remove(token)
-    guard landscapeTokens.isEmpty else { return }
+    turn.close(token)
     notifyOrientationUpdate()
-    if !supportsFreeRotation(), isLandscape {
+    if turn.allowed == .upright, !supportsFreeRotation(), isLandscape {
       request(.portrait)
     }
   }
 
-  /// Manually toggles landscape/portrait on portrait-locked phones inside landscape-enabled viewers.
-  static func toggleOrientation() {
-    guard !supportsFreeRotation(), !landscapeTokens.isEmpty else { return }
-    request(isLandscape ? .portrait : .landscapeRight)
+  /// Turns the page the other way inside landscape-enabled viewers on portrait-locked phones, however
+  /// the phone is held. `refused` runs when iOS keeps the page as it was.
+  static func toggleOrientation(refused: @escaping @MainActor () -> Void = {}) {
+    guard !supportsFreeRotation() else { return }
+    let device = UIDevice.current.orientation
+    let phone: ScreenTurn.Side? = device.isLandscape ? .sideways : device.isPortrait ? .upright : nil
+    guard let side = turn.turn(from: isLandscape ? .sideways : .upright, phone: phone) else { return }
+    notifyOrientationUpdate()
+    // The interface's right is the device's left. Turn to the side the phone already lies on.
+    let sideways: UIInterfaceOrientationMask = device == .landscapeRight ? .landscapeLeft : .landscapeRight
+    request(side == .sideways ? sideways : .portrait) {
+      turn.refused()
+      notifyOrientationUpdate()
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      refused()
+    }
   }
 
   private static var activeScene: UIWindowScene? {
@@ -80,15 +96,27 @@ enum OrientationLock {
       ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
   }
 
+  /// iOS goes by the page in front, so the pages over the root have to hear of the change as well.
   private static func notifyOrientationUpdate() {
     guard let scene = activeScene else { return }
     for window in scene.windows {
-      window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+      var page = window.rootViewController
+      while let current = page {
+        current.setNeedsUpdateOfSupportedInterfaceOrientations()
+        page = current.presentedViewController
+      }
     }
   }
 
-  private static func request(_ mask: UIInterfaceOrientationMask) {
+  private static func request(_ mask: UIInterfaceOrientationMask, refused: @escaping @MainActor () -> Void = {}) {
     guard let scene = activeScene else { return }
-    scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+      Logger.orientation.error("iOS did not turn the page: \(error.localizedDescription, privacy: .public)")
+      Task { @MainActor in refused() }
+    }
   }
+}
+
+extension Logger {
+  nonisolated static let orientation = Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "orientation")
 }

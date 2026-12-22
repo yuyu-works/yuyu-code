@@ -31,7 +31,7 @@ import {
   type TeamTranslate,
   type TeamWorkspaceTranslate,
 } from '@renderer/features/team/team-i18n'
-import { openTeam } from '@renderer/features/team/team-landing'
+import { openServer, openTeam } from '@renderer/features/team/team-landing'
 import { teamSwitcherStatusKind } from '@renderer/features/team/team-ui-model'
 import {
   resolveServerDisplayStatus,
@@ -47,13 +47,12 @@ import {
   switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   ONLINE_HOSTS,
-  openNewSession,
   openSettings,
   openTeamCreate,
   openTeamInvite,
@@ -235,7 +234,7 @@ function WebSpaceMenu({
           onSelect:
             activeCompany || activeTeamId
               ? () => {
-                  void leaveTeamOrCompany()
+                  void openServer(OFFICIAL_INSTANCE_ID)
                 }
               : undefined,
         }
@@ -482,7 +481,7 @@ function HostMenu({
   const inTeamOrCompany = activeCompany !== null || activeTeamId !== null
   const memberSep = t('account.workspaceMemberSep')
   const pickHost = (choice: string | null) => async () => {
-    if (inTeamOrCompany && (!(await leaveTeamOrCompany()) || hosts.length === 0)) return
+    if (inTeamOrCompany && (!(await openServer(OFFICIAL_INSTANCE_ID)) || hosts.length === 0)) return
     choose(choice, hosts)
   }
 
@@ -680,10 +679,8 @@ function buildTeamSectionItems(options: {
       checked: activeTeamId === team.teamId,
       onSelect: () => {
         void (async () => {
-          if (team.instanceId !== snapshot?.activeInstanceId) {
-            await switchActiveInstance(team.instanceId)
-          }
-          await openTeam(team.teamId)
+          const here = team.instanceId === snapshot?.activeInstanceId
+          if (here || (await switchActiveInstance(team.instanceId))) await openTeam(team.teamId)
         })()
       },
     }
@@ -737,16 +734,7 @@ function buildTeamSectionItems(options: {
       description,
       logo: <CompanyTile />,
       checked: activeCompany?.id === inst.id && activeTeamId === null,
-      onSelect: () => {
-        void selectActiveTeam(null)
-        if (activeCompany?.id === inst.id) {
-          openNewSession(null, null)
-        } else {
-          void switchActiveInstance(inst.id).then((res) => {
-            if (res.ok) openNewSession(null, null)
-          })
-        }
-      },
+      onSelect: () => void openServer(inst.id),
     }
   })
 
@@ -906,14 +894,6 @@ function noteTextOf(
   if (kind === 'connecting') return ts('hosts.state.connecting')
   if (kind === 'offline') return ts('hosts.state.offline')
   return undefined
-}
-
-/** Closes the open team or company server and shows New session, unless the switch is refused. */
-async function leaveTeamOrCompany(): Promise<boolean> {
-  await selectActiveTeam(null)
-  if (!(await switchActiveInstance(OFFICIAL_INSTANCE_ID)).ok) return false
-  openNewSession(null, null)
-  return true
 }
 
 function choose(choice: string | null, hosts: readonly OtherHost[]): void {

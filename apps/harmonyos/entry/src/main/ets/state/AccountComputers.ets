@@ -20,6 +20,26 @@ let ownRefreshGeneration: number = 0;
 let publishedAccount: string | undefined;
 let publishedSession: number | undefined;
 let publishedOwnSignature: string = '';
+let officialDiscoveryAllowed: () => boolean = (): boolean => true;
+let ownRelayAllowed: (origin: string) => boolean = (): boolean => true;
+
+export function setOfficialDiscoveryAllowed(predicate: () => boolean): void {
+  officialDiscoveryAllowed = predicate;
+}
+
+export function setOwnRelayAllowed(predicate: (origin: string) => boolean): void {
+  ownRelayAllowed = predicate;
+}
+
+export function resetAccountComputersForInstanceSwitch(): void {
+  refreshGeneration++;
+  ownRefreshGeneration++;
+  publishedAccount = undefined;
+  publishedSession = undefined;
+  publishedOwnSignature = '';
+  publish({ status: 'signedOut', computers: [] });
+  publishOwnRelay(emptyOwnRelayComputers());
+}
 
 export interface AccountComputersState {
   /** loading: never asked or asking now; ready: merged rows are current;
@@ -129,6 +149,12 @@ async function fetchHosts(
  * without a token is unavailable rather than signed out when the account is still signed in. */
 export async function refreshAccountComputers(known: KnownHostRef[]): Promise<AccountHost[] | null> {
   const generation = ++refreshGeneration;
+  if (!officialDiscoveryAllowed()) {
+    publishedAccount = undefined;
+    publishedSession = undefined;
+    publish({ status: 'signedOut', computers: [] });
+    return null;
+  }
   const session = accountSession.sessionGeneration;
   const account = accountSession.state.reading?.account.id;
   if (accountSession.state.status !== 'signedIn' || account === undefined) {
@@ -225,6 +251,9 @@ async function fetchOwnRelayHosts(
     return null;
   }
   if (isOwnRelayOfficialHost(origin)) {
+    return null;
+  }
+  if (!ownRelayAllowed(origin)) {
     return null;
   }
   if (parsed.protocol === 'http:' && !isOwnRelayLoopbackHost(parsed.hostname)) {
@@ -336,6 +365,9 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   const answers: SingleOwnDiscoveryResult[] = await Promise.all(
     entries.map(async (entry: OwnRelayDiscoveryEntry): Promise<SingleOwnDiscoveryResult> => {
+      if (!ownRelayAllowed(entry.url)) {
+        return { entry, status: 'unreachable', hosts: [] };
+      }
       const accessKey = await ownRelayDiscoveryStore.loadAccessKeyFor(entry.id);
       if (accessKey === null || accessKey.length === 0) {
         return { entry, status: 'keyRefused', hosts: [] };

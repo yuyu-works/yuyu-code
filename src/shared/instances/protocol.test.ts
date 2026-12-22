@@ -62,6 +62,16 @@ describe('normalizeInstanceOrigin', () => {
     expect(normalizeInstanceOrigin('https://yuyu.shanque.example#frag')).toBeNull()
     expect(normalizeInstanceOrigin('https://user:pass@yuyu.shanque.example')).toBeNull()
   })
+
+  it('takes no text for a host name that could not be one, as setup text cut off early', () => {
+    for (const text of ['{"origin":', '{"origin"', '{"origin":443', '{', '"origin":']) {
+      expect(normalizeInstanceOrigin(text), text).toBeNull()
+    }
+    expect(normalizeInstanceOrigin('10.0.0.8:8443')).toBe('https://10.0.0.8:8443')
+    expect(normalizeInstanceOrigin('[FD00::8]')).toBe('https://[fd00::8]')
+    expect(normalizeInstanceOrigin('yuyu_dev.corp')).toBe('https://yuyu_dev.corp')
+    expect(normalizeInstanceOrigin('bücher.example')).toBe('https://xn--bcher-kva.example')
+  })
 })
 
 describe('parseInstanceDiscovery', () => {

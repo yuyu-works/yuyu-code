@@ -1,0 +1,59 @@
+import type {
+  RemoteDesktopKeyInputEvent, RemoteDesktopModifier,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+
+const REPEAT_EVERY = 70;
+
+const REPEATING = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight'];
+
+export function desktopKeyRepeats(code: string): boolean {
+  return REPEATING.includes(code);
+}
+
+export class DesktopKeyRepeat {
+  private timer = -1;
+
+  start(send: () => void): void {
+    this.stop();
+    this.timer = setInterval(send, REPEAT_EVERY);
+    send();
+  }
+
+  stop(): void {
+    if (this.timer !== -1) clearInterval(this.timer);
+    this.timer = -1;
+  }
+}
+
+// On an external keyboard, Ctrl and Command both stand for the computer's own shortcut key, so that
+// Ctrl+C and Command+C copy on every computer. Holding both sends both.
+export class DesktopKeyboardMap {
+  private readonly sent = new Map<string, string>();
+
+  apply(event: RemoteDesktopKeyInputEvent, mac: boolean): RemoteDesktopKeyInputEvent {
+    const held = event.modifiers ?? [];
+    const own: RemoteDesktopModifier = mac ? 'meta' : 'ctrl';
+    const modifiers = held.includes('ctrl') && held.includes('meta') ? held :
+      held.map((key): RemoteDesktopModifier => key === 'ctrl' || key === 'meta' ? own : key);
+    return { kind: 'key', code: this.code(event, mac), action: event.action, modifiers };
+  }
+
+  clear(): void {
+    this.sent.clear();
+  }
+
+  // A key goes up as the key that went down, even when the other one was pressed in between.
+  private code(event: RemoteDesktopKeyInputEvent, mac: boolean): string {
+    const code = event.code;
+    const key = /^(Control|Meta)(Left|Right)$/.exec(code);
+    if (!key) return code;
+    let target = this.sent.get(code);
+    if (target === undefined) {
+      const both = Array.from(this.sent.keys()).some(other => !other.startsWith(key[1]));
+      target = (mac !== both ? 'Meta' : 'Control') + key[2];
+    }
+    if (event.action === 'down') this.sent.set(code, target);
+    else this.sent.delete(code);
+    return target;
+  }
+}

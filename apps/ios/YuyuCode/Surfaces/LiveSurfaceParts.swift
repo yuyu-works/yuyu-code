@@ -128,7 +128,7 @@ struct SurfaceOperatorCard: View {
       busy: Bool = false,
       onStop: () -> Void,
       canTakeOver: Bool = true,
-      onTakeOver: () -> Void
+      onTakeOver: (() -> Void)?
     )
     case paused(
       title: Text,
@@ -136,7 +136,7 @@ struct SurfaceOperatorCard: View {
       busy: Bool,
       onHandBack: () -> Void,
       canTakeOver: Bool,
-      onTakeOver: () -> Void
+      onTakeOver: (() -> Void)?
     )
     case asks(
       title: Text,
@@ -200,19 +200,21 @@ struct SurfaceOperatorCard: View {
             .buttonStyle(YuyuButtonStyle(kind: paused ? .secondary : .danger, size: .large, fill: true, pill: true))
             .disabled(busy)
 
-            Button(action: onTakeOver) {
-              HStack(spacing: 6) {
-                if busy {
-                  ProgressView().controlSize(.small)
-                } else {
-                  Image(icon: .hand).font(Typography.icon(16))
+            if let onTakeOver {
+              Button(action: onTakeOver) {
+                HStack(spacing: 6) {
+                  if busy {
+                    ProgressView().controlSize(.small)
+                  } else {
+                    Image(icon: .hand).font(Typography.icon(16))
+                  }
+                  Text("Take over").lineLimit(1)
                 }
-                Text("Take over").lineLimit(1)
+                .frame(maxWidth: .infinity)
               }
-              .frame(maxWidth: .infinity)
+              .buttonStyle(YuyuButtonStyle(kind: .primary, size: .large, fill: true, pill: true))
+              .disabled(busy || !canTakeOver)
             }
-            .buttonStyle(YuyuButtonStyle(kind: .primary, size: .large, fill: true, pill: true))
-            .disabled(busy || !canTakeOver)
           }
         }
         .padding(14)

@@ -38,11 +38,23 @@ export interface PluginCallContext {
   syncBackend?: boolean
 }
 
+/**
+ * An answer with secrets in it, which both hosts mask in their logs from before the script gets it
+ * until the script is unloaded, or is given others for the same `name`.
+ */
+export class SecretAnswer {
+  constructor(
+    readonly name: string,
+    readonly result: unknown,
+    readonly secrets: readonly (string | null | undefined)[],
+  ) {}
+}
+
 export interface PluginApiCall {
   permission: CallPermission
   /** Sensitive calls must start and finish on the same active script. */
   requiresActiveScript?: boolean
-  /** `args` come from the plugin's script: validate each one. */
+  /** `args` come from the plugin's script: validate each one. A secret goes in a `SecretAnswer`. */
   run(context: PluginCallContext, args: unknown[]): unknown
 }
 

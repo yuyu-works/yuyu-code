@@ -1,8 +1,10 @@
-// The page a team opens on, for the main area, the sidebar and every way into a team.
+// The page a team opens on, for the main area, the sidebar and every way into a team or out of it.
 
 import type { TeamDetailSnapshot } from '@shared/teams'
+import { switchActiveInstance, useInstancesStore } from '@renderer/stores/instances'
 import { selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
 import {
+  openNewSession,
   openTeamDevices,
   openTeamMembers,
   openTeamProject,
@@ -43,4 +45,16 @@ export async function openTeam(teamId: string): Promise<void> {
   if (view.kind === 'team-devices') openTeamDevices(teamId)
   else if (view.kind === 'team-members') openTeamMembers(teamId)
   else openTeamProject(teamId, view.projectId)
+}
+
+/**
+ * Leaves the open team and shows New session on a server, or on this computer. Everything stays as
+ * it was when the switch fails.
+ */
+export async function openServer(instanceId: string): Promise<boolean> {
+  const active = useInstancesStore.getState().snapshot?.activeInstanceId
+  if (instanceId !== active && !(await switchActiveInstance(instanceId))) return false
+  await selectActiveTeam(null)
+  openNewSession(null, null)
+  return true
 }

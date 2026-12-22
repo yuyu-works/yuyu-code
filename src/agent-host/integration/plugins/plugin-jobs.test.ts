@@ -123,67 +123,70 @@ const TINY_WEBP = new Uint8Array(
   Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64'),
 )
 
-function makePlatform(operation?: Pick<PlatformOperation, 'body' | 'parameters'>) {
-  return parseManifest(
-    JSON.stringify({
-      $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
-      name: 'image-studio',
-      displayName: 'Image Studio',
-      extensions: {
-        'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
-        'com.anzhiyu.yuyucode': {
-          app: '*',
-          platform: 2,
-          requires: ['yuyu.manifest@1', 'yuyu.pages@1', 'yuyu.profiles@1', 'yuyu.jobs@1'],
-          permissions: ['yuyu.pages', 'yuyu.profiles.use', 'yuyu.jobs.submit'],
-          pages: [{ id: 'studio', title: 'Studio' }],
-          profiles: [
-            {
-              id: 'openai',
-              kind: 'endpoint',
-              auth: 'bearer',
-              secret: {
-                key: 'apiKey',
-                type: 'secret',
-                title: 'API Key',
-                access: 'inject',
-                sync: false,
-              },
-              downloadDomains: ['cdn.example.com'],
-              operations: [
-                {
-                  id: 'edit',
-                  method: 'POST',
-                  path: 'v1/images/edits',
-                  body: 'multipart',
-                  parameters: [
-                    { name: 'model', from: 'profile.model' },
-                    { name: 'prompt', from: 'request.prompt', type: 'string', maxLength: 8000 },
-                    {
-                      name: 'n',
-                      from: 'request.n',
-                      type: 'integer',
-                      minimum: 1,
-                      maximum: 4,
-                      default: 1,
-                    },
-                    { name: 'image[]', each: 'refs', minItems: 0, maxItems: 4 },
-                  ],
-                  result: {
-                    kind: 'json',
-                    each: 'data[]',
-                    firstOf: [{ field: 'b64_json', as: 'base64' }],
-                  },
-                  ...operation,
-                },
-              ],
+function makeManifest(operation?: Pick<PlatformOperation, 'body' | 'parameters'>) {
+  return JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+    name: 'image-studio',
+    displayName: 'Image Studio',
+    extensions: {
+      'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
+      'com.anzhiyu.yuyucode': {
+        app: '*',
+        platform: 2,
+        requires: ['yuyu.manifest@1', 'yuyu.pages@1', 'yuyu.profiles@1', 'yuyu.jobs@1'],
+        permissions: ['yuyu.pages', 'yuyu.profiles.use', 'yuyu.jobs.submit'],
+        settings: [{ key: 'token', type: 'secret', title: 'Token' }],
+        pages: [{ id: 'studio', title: 'Studio' }],
+        profiles: [
+          {
+            id: 'openai',
+            kind: 'endpoint',
+            auth: 'bearer',
+            secret: {
+              key: 'apiKey',
+              type: 'secret',
+              title: 'API Key',
+              access: 'inject',
+              sync: false,
             },
-          ],
-        },
+            downloadDomains: ['cdn.example.com'],
+            operations: [
+              {
+                id: 'edit',
+                method: 'POST',
+                path: 'v1/images/edits',
+                body: 'multipart',
+                parameters: [
+                  { name: 'model', from: 'profile.model' },
+                  { name: 'prompt', from: 'request.prompt', type: 'string', maxLength: 8000 },
+                  {
+                    name: 'n',
+                    from: 'request.n',
+                    type: 'integer',
+                    minimum: 1,
+                    maximum: 4,
+                    default: 1,
+                  },
+                  { name: 'image[]', each: 'refs', minItems: 0, maxItems: 4 },
+                ],
+                result: {
+                  kind: 'json',
+                  each: 'data[]',
+                  firstOf: [{ field: 'b64_json', as: 'base64' }],
+                },
+                ...operation,
+              },
+            ],
+          },
+        ],
       },
-    }),
-    { kettu: '0.1.85', app: '0.3.0', profiles: true },
-  ).platform!
+    },
+  })
+}
+
+function makePlatform(operation?: Pick<PlatformOperation, 'body' | 'parameters'>) {
+  const versions = { kettu: '0.1.85', app: '0.3.0', profiles: true }
+  return parseManifest(makeManifest(operation), versions).platform!
 }
 
 const PLUGIN_ID = 'p0123456789ab'
@@ -823,6 +826,106 @@ describe('platform 2 managed plugin jobs end-to-end (QuickJS + pages + TLS + rec
       await window.request('plugins.setEnabled', { pluginId, enabled: false })
       expect(await confirm(1).catch(() => null)).not.toMatchObject({ outcome: 'accepted' })
       expect(sent()).toHaveLength(1)
+    } finally {
+      clearInterval(main)
+      await host.stop()
+    }
+  })
+
+  it.each([
+    ['a secret', 'held-by-the-script', '"<redacted>"'],
+    ['a long secret', 'held-by-the-script'.repeat(4), 'of 72 characters'],
+  ])('shows nothing of %s in the logs when a job fails', async (_, token, name) => {
+    const host = await startTestHost({ isDesktopApp: true, appVersion: '1.0.0', pluginHost: true })
+    const { profileRequests, pluginJobBridge } = host.host
+    const main = setInterval(() => {
+      for (const message of host.sent) {
+        if (message.type === 'host:profile-request') profileRequests.finish(message.id, token)
+        else if (message.type === 'host:plugin-job-prepare')
+          pluginJobBridge.finishPrepare(message.callId, {
+            ok: true,
+            profileLabel: 'Studio',
+            model: 'm1',
+            target: 'https://images.example.com/v1/images/edits',
+            auth: 'bearer',
+            templateId: 'openai',
+            downloadDomains: [],
+            bindingDigest: 'bound',
+          })
+        else if (message.type === 'host:plugin-job-execute')
+          pluginJobBridge.finishExecute(message.callId, {
+            ok: false,
+            sent: true,
+            failureCode: 'service_error',
+          })
+      }
+    }, 10)
+    try {
+      const window = host.connect()
+      const folder = await tempFolder('yuyu-e2e-jobs-logs-')
+      await mkdir(path.join(folder, 'sh.kettu'))
+      await writeFile(path.join(folder, 'plugin.json'), makeManifest())
+      await writeFile(
+        path.join(folder, 'sh.kettu/main.js'),
+        `
+          let token
+          const submit = (more) =>
+            kettu.call('yuyu.jobs.submit', {
+              profile: 'prof-1',
+              revision: 1,
+              operation: 'edit',
+              request: { prompt: 'a boat' },
+              ...more,
+            })
+          kettu.on('yuyu.page.data', async () => {
+            token = await kettu.call('yuyu.settings.secret', { key: 'token' })
+            return { body: [{ type: 'button', action: 'draw', label: 'Draw' }] }
+          })
+          kettu.on('yuyu.page.action', async () => {
+            for (const more of [{ [token]: 1 }, { request: { [token]: 1 } }]) {
+              await submit(more).catch((error) => console.error('Refused: ' + error.message))
+            }
+            await submit()
+          })
+          kettu.on('yuyu.job.changed', async ({ job, state }) => {
+            if (state !== 'failed') return
+            const { failureCode } = await kettu.call('yuyu.jobs.get', { job })
+            console.error('Ended with ' + token + ': ' + failureCode)
+          })
+        `,
+      )
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+        platform: 2,
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+      const page = { pluginId, pageId: 'studio', widthClass: 'wide' as const }
+      const { instance, revision } = await window.request('plugins.pageData', page)
+      const press = { pluginId, instance, revision, action: 'draw' }
+      expect((await window.request('plugins.pageAction', press)).result.ok).toBe(true)
+      const card = () => window.events.find((event) => event.type === 'plugins.jobConsentAsked')
+      await window.until(() => card() !== undefined)
+      await new Promise((r) => setTimeout(r, PLUGIN_JOB_LIMITS.consentArmMs + 50))
+      const { job, token: consent } = card()!.ask
+      await window.request('plugins.answerJobConsent', { job, token: consent, allow: true })
+
+      const refused = [`Unknown option ${name}`, `Undeclared request field ${name}`]
+      const failed = 'Ended with <redacted>: service_error'
+      await vi.waitFor(() => expect(host.pluginLogs.join()).toContain('service_error'), 5_000)
+      expect(host.pluginLogs.map((line) => line.replace(/^\S+ /, ''))).toEqual([
+        'info Loaded',
+        ...refused.map((text) => `error Refused: ${text}`),
+        `error ${failed}`,
+      ])
+      const { logs } = await window.request('plugins.logs', { pluginId })
+      expect(logs.map(({ text }) => text)).toEqual([
+        'Loaded',
+        ...refused.flatMap((text) => [
+          `Host call "yuyu.jobs.submit" failed: ${text}`,
+          `Refused: ${text}`,
+        ]),
+        failed,
+      ])
     } finally {
       clearInterval(main)
       await host.stop()

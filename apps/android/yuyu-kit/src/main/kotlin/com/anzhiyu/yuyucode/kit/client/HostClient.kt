@@ -363,7 +363,9 @@ class HostClient(
     data class RetrySwitchAgent(
         val agentId: String,
         val options: Map<String, ConfigValue> = emptyMap(),
-        val provider: SessionProviderArg = SessionProviderArg.Official,
+        /** Null leaves it to the computer, which starts another agent on its default. */
+        val provider: SessionProviderArg? = SessionProviderArg.Official,
+        val summarize: Boolean = false,
     )
 
     suspend fun retry(sessionId: String, switchAgent: RetrySwitchAgent? = null) {
@@ -373,7 +375,8 @@ class HostClient(
                 put("switchAgent", buildJsonObject {
                     put("agentId", switchAgent.agentId)
                     put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
-                    put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.summarize) put("summarize", true)
                 })
             }
         })

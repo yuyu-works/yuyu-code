@@ -833,7 +833,9 @@ export interface InstalledCli {
 
 export type InstalledCliProblem =
   | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
-  | { kind: 'failed'; reason: string } // its version could not be read
+  // its version could not be read; `inconclusive` when it did not answer in time or its file was
+  // busy, which does not say that it cannot run
+  | { kind: 'failed'; reason: string; inconclusive?: true }
   | { kind: 'too-old'; minimum: string }
 
 /**

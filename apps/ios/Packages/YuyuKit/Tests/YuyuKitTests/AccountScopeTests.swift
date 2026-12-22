@@ -125,6 +125,26 @@ extension Setup {
     await channel.stop()
   }
 
+  @Test func retryDialsAHostThatOnlyTurnedThisAccountAwayAtOnce() async throws {
+    let setup = await Setup()
+    await setup.host.signIn("acct-a")
+    let channel = setup.channel(account: SignedIn("acct-b"))
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.closings == [.otherAccount] && $0.states.last == .unreachable }
+
+    // Still signed in to the other account, it says so again.
+    await channel.retry()
+    try await recorder.until { $0.closings == [.otherAccount, .otherAccount] }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(await setup.host.connections == 2)
+
+    await setup.host.signIn("acct-b")
+    await channel.retry()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.hosts.last?.refusedAccount == nil)
+    await channel.stop()
+  }
+
   @Test func triesAHostThatOnlyTurnedThisAccountAwayAgainAtStart() async throws {
     let setup = await Setup()
     await setup.host.signIn("acct-a")

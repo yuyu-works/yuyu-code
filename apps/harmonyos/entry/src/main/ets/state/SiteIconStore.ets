@@ -95,6 +95,12 @@ export class SiteIconStore {
   private failed: Map<string, FailedFetch> = new Map();
   private inFlight: Map<string, Promise<string | null>> = new Map();
   private generation: number = 0;
+  private externalFetchAllowed: () => boolean = (): boolean => true;
+
+  /** Registers an instance-policy gate; when false, no third-party favicon requests leave the device. */
+  setExternalFetchAllowed(predicate: () => boolean): void {
+    this.externalFetchAllowed = predicate;
+  }
 
   /** Synchronously returns a cached data URL if already loaded in memory. */
   cachedForUrl(rawUrl: string): string | null {
@@ -196,6 +202,10 @@ export class SiteIconStore {
         return diskHit;
       }
 
+      if (!this.externalFetchAllowed()) {
+        continue;
+      }
+
       const outcome = await this.fetchRemote(host);
       if (gen !== this.generation) return null;
 
@@ -276,6 +286,9 @@ export class SiteIconStore {
   }
 
   private async fetchRemote(host: string): Promise<FetchOutcome> {
+    if (!this.externalFetchAllowed()) {
+      return { kind: 'unreachable' };
+    }
     const url = siteIconServiceUrlForSite(host);
     if (url === null) return { kind: 'missing' };
     const req = http.createHttp();

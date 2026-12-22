@@ -1,14 +1,13 @@
 // The requests `codex app-server` sends for the user to answer, as Kettu's permission requests:
 // each option is a decision the request lists, under the option ids codex-acp used.
 
-import { template, type MessageTemplate } from '@shared/message-templates'
+import { template } from '@shared/message-templates'
 import type {
   FormValues,
   PendingPermission,
   PendingQuestion,
   PermissionKind,
   QuestionAnswer,
-  ToolContent,
   ToolEntry,
 } from '@shared/thread'
 import { commandSteps, unsafeArgvPrefix, unsafeCommand } from '../command-safety'
@@ -17,10 +16,10 @@ import { formFields, isWebUrl } from '../elicitation'
 import { t } from '../i18n'
 import { answerWords } from '../question-answers'
 import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
+import { askedAccess } from './asked-access'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { commandFacts, type ThreadMapper } from './mapper'
 import type {
-  AdditionalPermissions,
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalParams,
   FileChangeRequestApprovalParams,
@@ -67,22 +66,14 @@ function output(): MapperOutput {
   return { patches: [], effects: [] }
 }
 
-function permissionsText(permissions: AdditionalPermissions | null | undefined): ToolContent[] {
-  const permissionLines: MessageTemplate[] = []
-  const lines: string[] = []
-  if (permissions?.network?.enabled) permissionLines.push(template('codex.approval.network'))
-  if (permissions?.network?.enabled) lines.push(t('codex.approval.network'))
-  for (const file of permissions?.fileSystem?.read ?? []) {
-    permissionLines.push(template('codex.approval.read', { path: file }))
-    lines.push(t('codex.approval.read', { path: file }))
-  }
-  for (const file of permissions?.fileSystem?.write ?? []) {
-    permissionLines.push(template('codex.approval.write', { path: file }))
-    lines.push(t('codex.approval.write', { path: file }))
-  }
-  return lines.length > 0
-    ? [{ type: 'markdown', permissionLines, markdown: lines.map((l) => `- ${l}`).join('\n') }]
-    : []
+/** A request's options: only those for this time when its card cannot list all that they give. */
+function offered(
+  options: Option[],
+  unlisted: boolean,
+): Pick<PermissionRequest, 'options' | 'risk' | 'unlisted'> {
+  if (!unlisted) return { options }
+  const once = options.filter((option) => option.kind !== 'allow_always')
+  return { options: once, risk: 'risky', unlisted: true }
 }
 
 /**
@@ -204,11 +195,12 @@ export function commandApproval(
   const facts = params.command
     ? commandFacts(params.command, params.cwd ?? '', params.commandActions)
     : null
+  const access = askedAccess(params.additionalPermissions)
   const content = [
     ...(network
       ? [{ type: 'markdown' as const, markdown: t('codex.approval.networkHost', network) }]
       : []),
-    ...permissionsText(params.additionalPermissions),
+    ...access.content,
   ]
   const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
@@ -232,7 +224,12 @@ export function commandApproval(
     .filter((choice) => choice !== null)
   const options = ordered(choices.map((choice) => choice.option))
   return {
-    request: { toolCallId: params.itemId, toolEntryId: entryId, output: out, options },
+    request: {
+      toolCallId: params.itemId,
+      toolEntryId: entryId,
+      output: out,
+      ...offered(options, access.unlisted),
+    },
     respond: (answer) => {
       const chosen =
         answer === 'cancelled'
@@ -280,12 +277,13 @@ export function permissionsApproval(
   ctx: MapperContext,
 ): Approval {
   const out = output()
+  const access = askedAccess(params.permissions, true)
   const entryId = mapper.tool(ctx, out, params.itemId, {
     title: t('codex.approval.permissionsTitle'),
     // Never an edit or a command, so a routine's scope never answers it.
     toolKind: 'other',
     status: 'pending',
-    content: permissionsText(params.permissions),
+    content: access.content,
     ...(params.reason ? { description: params.reason } : {}),
   })
   const options: Option[] = [
@@ -298,7 +296,12 @@ export function permissionsApproval(
     { id: 'reject_permissions', name: t('codex.approval.decline'), kind: 'reject_once' },
   ]
   return {
-    request: { toolCallId: params.itemId, toolEntryId: entryId, output: out, options },
+    request: {
+      toolCallId: params.itemId,
+      toolEntryId: entryId,
+      output: out,
+      ...offered(options, access.unlisted),
+    },
     respond: (answer) => {
       const id = answer === 'cancelled' ? 'reject_permissions' : answer.optionId
       if (id === 'allow_permissions_turn') return { permissions: params.permissions, scope: 'turn' }

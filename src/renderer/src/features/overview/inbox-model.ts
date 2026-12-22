@@ -8,13 +8,14 @@ import {
   formatHomeBadgeCount,
   hasOwnBlockingTaskNeed,
 } from '@shared/home-inbox'
-import type {
-  AgentId,
-  PendingPermission,
-  ThreadEntry,
-  ThreadState,
-  ToolEntry,
-  ToolKind,
+import {
+  askedAccessOf,
+  type AgentId,
+  type PendingPermission,
+  type ThreadEntry,
+  type ThreadState,
+  type ToolEntry,
+  type ToolKind,
 } from '@shared/thread'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
@@ -319,7 +320,9 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, true)
+    // A row has no room for the access a request lists, so only its card allows it.
+    const listed = askedAccessOf(entry.content).length > 0
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, !listed)
     const display = toolDisplayTitle(entry, summary.projectPath)
     return {
       source: 'entry',
@@ -423,7 +426,9 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, true)
+    // A row has no room for the access a request lists, so only its card allows it.
+    const listed = askedAccessOf(entry.content).length > 0
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, !listed)
     const display = toolDisplayTitle(
       {
         toolKind: entry.toolKind,

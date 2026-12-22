@@ -41,6 +41,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
@@ -699,6 +700,39 @@ class OverviewWorkbenchModelTest {
 
         scope.cancel()
         host.stop()
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. What a batch may allow
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `a batch leaves out a request for more access`() {
+        val host = testHost("Studio", 15)
+        val waiting = session("s-access", status = SessionStatus.AWAITING_PERMISSION)
+        val state = HostUiState(
+            id = host.id,
+            name = host.knownHost.name,
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(waiting),
+            loaded = true,
+        )
+        val read = permissionWaitingEntry("perm-1", host, state, waiting)
+        assertTrue(isInboxEntryBatchEligible(read))
+
+        val permission = PendingPermission(
+            requestId = "perm-2",
+            risk = PermissionRisk.SAFE,
+            options = listOf(
+                PendingPermission.Option(
+                    id = "allow_permissions_turn",
+                    name = "Allow for this turn",
+                    kind = PermissionKind.ALLOW_ONCE,
+                ),
+            ),
+        )
+        val access = ToolEntry(id = "tool-perm-2", title = "More permissions", permission = permission)
+        assertFalse(isInboxEntryBatchEligible(read.copy(request = ThreadRequest.Permission(access, permission))))
     }
 
     companion object {

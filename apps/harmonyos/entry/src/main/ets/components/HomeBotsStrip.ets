@@ -12,10 +12,12 @@ import {
   botTotalWaitingCount,
   homeBotOrderId,
   isBotIdleEligible,
+  orderBotsWithPersonalFirst,
   orderHomeBots,
 } from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, Routine } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import type { ThemePalette } from '../theme/Palette';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -57,7 +59,11 @@ export struct HomeBotsStrip {
     const filtered = scope === null
       ? this.store.bots
       : this.store.bots.filter((b: BotView): boolean => b.hostId === scope);
-    return orderHomeBots(filtered, this.store.homeBotOrder);
+    return orderBotsWithPersonalFirst(
+      orderHomeBots(filtered, this.store.homeBotOrder),
+      this.store.personalBotIdMap(),
+      this.store.personalAgentSupportedHostSet(),
+    );
   }
 
   private visibleKeys(): string[] {
@@ -174,6 +180,18 @@ export struct HomeBotsStrip {
           .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'tasks'));
       }
       MenuItemGroup() {
+        if (this.store.hostSupportsPersonalAgent(bot.hostId)) {
+          MenuItem({
+            content: this.store.isPersonalBot(bot)
+              ? personalAgentCopy(this.lang).unsetPersonalAction
+              : personalAgentCopy(this.lang).setAsPersonalAction,
+          })
+            .enabled(this.store.isHostConnected(bot.hostId))
+            .onClick((): void => {
+              const nextId = this.store.isPersonalBot(bot) ? null : bot.id;
+              void this.store.setPersonalBot(bot.hostId, nextId).catch(() => {});
+            });
+        }
         MenuItem({ content: bot.paused ? projectStrings(this.lang).resume : projectStrings(this.lang).pause })
           .enabled(this.store.isHostConnected(bot.hostId))
           .onClick((): void => {
@@ -285,6 +303,9 @@ export struct HomeBotsStrip {
     }
     .width(72)
     .alignItems(HorizontalAlign.Center)
+    .accessibilityText(this.store.isPersonalBot(bot)
+      ? `${bot.name}, ${personalAgentCopy(this.lang).assistantBadge}`
+      : '')
     .onClick((): void => this.onOpenBot(bot.hostId, bot.id))
     .bindContextMenu(this.BotContextMenu(bot), ResponseType.LongPress);
   }

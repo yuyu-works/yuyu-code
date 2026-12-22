@@ -9,7 +9,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import * as kit from '../main/ets/index.ts';
+import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { mediaBytesToDataUrl } from '../../../entry/src/main/ets/state/MediaProtocol.ts';
+import * as liveRequests from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
+import * as syncRequests from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
+import { yuyuInstanceCopy } from '../../../entry/src/main/ets/yuyu/YuyuInstanceText.ts';
+import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
+import { controls, load, open } from './ets-page.mjs';
 import { mismatch, readClientRequests, readHostContract } from './host-contract.mjs';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -22,7 +30,8 @@ function sources(folder, extension) {
 
 // The order the remote host looks a method up in, so an earlier table wins.
 const TABLES = ['HostAdminContract', 'TerminalContract', 'DeviceContract', 'RemoteDesktopRemoteContract', 'HostContract'];
-const contract = readHostContract(sources('src/shared', /\.ts$/).map(({ source }) => source), TABLES);
+const shared = sources('src/shared', /\.ts$/).map(({ source }) => source);
+const contract = readHostContract(shared, TABLES);
 
 // What the remote host answers without a table.
 const remoteHost = readFileSync(`${root}src/remote-host/server.ts`, 'utf8');
@@ -47,12 +56,22 @@ const ALLOWED = new Map([
 
 // Known to fail, by the issue that tracks them. Remove a method here once its requests are right.
 const KNOWN_GAPS = new Map(Object.entries({
-  674: [
+}).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
+
+// Requests the host does not take yet. The pages offer them only to a host that announces their feature.
+const BEHIND_FEATURE = {
+  [kit.BROWSER_CONTROL_FEATURE]: [
     'browser.takeOver', 'browser.navigate', 'browser.newTab', 'browser.closeTab', 'browser.reload',
     'browser.goBack', 'browser.goForward', 'browser.resize', 'browser.screenshot', 'browser.revokeAccess',
-    'sync.resolveGateItems',
+    'browser.handedBack',
   ],
-}).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
+  [kit.SYNC_APPROVALS_FEATURE]: ['sync.resolveGateItems', 'sync.approveKeyHandoff', 'sync.rejectKeyHandoff'],
+};
+// In the host's table for the computer that shows the browser. The host refuses it from a phone.
+const NOT_FROM_PHONES = 'browser.handedBack';
+const features = Object.keys(BEHIND_FEATURE);
+const announced = features.filter((feature) => [remoteHost, ...shared].some((source) => source.includes(`'${feature}'`)));
+const waiting = new Set(features.filter((feature) => !announced.includes(feature)).flatMap((feature) => BEHIND_FEATURE[feature]));
 
 const problems = requests.flatMap(({ file, line, method, shapes }) => {
   const at = `${file}:${line} ${method}`;
@@ -66,12 +85,89 @@ const problems = requests.flatMap(({ file, line, method, shapes }) => {
 });
 
 test('every request names a host method and the params it takes', () => {
-  assert.deepEqual(problems.filter(({ method }) => !KNOWN_GAPS.has(method)).map(({ text }) => text), []);
+  assert.deepEqual(problems.filter(({ method }) => !KNOWN_GAPS.has(method) && !waiting.has(method))
+    .map(({ text }) => text), []);
 });
 
 test('the known gaps are still gaps', () => {
   const failing = new Set(problems.map(({ method }) => method));
   assert.deepEqual([...KNOWN_GAPS.keys()].filter((method) => !failing.has(method)), []);
+});
+
+test('the host announces a feature once it takes all of its requests', () => {
+  for (const feature of features) {
+    const missing = BEHIND_FEATURE[feature].filter((method) => !contract.has(method));
+    assert.equal(announced.includes(feature), missing.length === 0, `${feature} is missing ${missing.join(', ')}`);
+  }
+});
+
+/** Presses everything on a page, two controls in a row, each time from its opening. Tells what the host is asked. */
+async function pressAll(page, theirs, answers) {
+  const asked = new Set();
+  const refused = {};
+  const paths = [[]];
+  for (const path of paths) {
+    const pressed = [];
+    const requestHost = async (_, method) => {
+      asked.add(method);
+      if ((contract.has(method) && method !== NOT_FROM_PHONES)
+        || theirs.some((feature) => BEHIND_FEATURE[feature].includes(method))) return answers[method] ?? null;
+      refused[method] ??= pressed.join(', then ') || 'opened';
+      throw new HostCallError('unknown_method', `Unknown method: ${method}`);
+    };
+    const store = {
+      hosts: [], hostById: () => undefined, isHostConnected: () => true, hostWelcomeFeatures: () => theirs,
+      findSession: () => undefined, browserTabsForSession: () => [], onHostEvent: () => () => {},
+      requestHost, sessionAction: async () => {}, setDraft() {}, showToast() {},
+    };
+    const shown = open(page, { store, hostId: 'mac', sessionId: 'mac/s', palette: {} });
+    await new Promise(setImmediate);
+    for (const index of path) {
+      const { label, press } = controls(shown)[index];
+      pressed.push(label);
+      press();
+      await new Promise(setImmediate);
+    }
+    if (path.length < 2) controls(shown).forEach((_, index) => paths.push([...path, index]));
+    shown.aboutToDisappear?.();
+  }
+  return { asked, refused };
+}
+
+test('a page offers a control only to a host that takes its request', async () => {
+  const pasteboard = { createData() {}, getSystemPasteboard: () => ({ setData: async () => {} }) };
+  const parts = {
+    ...kit, ...liveRequests, ...syncRequests, HostCallError, mediaBytesToDataUrl, yuyuUiCopy, pasteboard,
+    yuyuInstanceCopy, emptyInstanceSnapshot: () => ({ policy: { allowCloudSync: true } }),
+    ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
+    askLinkConfirmation() {}, scaledFont: (size) => size,
+  };
+  const { BrowserLivePage } = load('pages/BrowserLivePage.ets', { ...parts, ...load('components/LiveSurfaceParts.ets', parts) });
+  const { CloudSyncPage } = load('pages/CloudSyncPage.ets', parts);
+
+  const tab = { id: 't', url: 'https://example.com', title: 'Example', active: true, by: 'agent', allowed: true };
+  const driven = { ...tab, canGoBack: true, canGoForward: true };
+  const asks = { title: 'Sign in', entryId: 'e' };
+  const synced = { enabled: true, keyInitialized: true, keyFingerprint: 'ab12' };
+  const handoff = { requestId: 'r', peerDeviceName: 'Studio', sasCode: '482 917', status: 'pending' };
+  const states = [
+    ...[
+      [], [tab], [driven], [{ ...driven, control: 'agent' }], [{ ...driven, control: 'asks', asks }],
+      [{ ...driven, control: 'you' }], [{ ...tab, released: true }],
+    ].map((tabs) => [BrowserLivePage, { 'browser.tabs': { tabs } }]),
+    ...[
+      { ...synced, handoff }, { ...synced, pendingApprovals: [{ id: 'a', itemId: 'x', summary: 'x' }] },
+      { enabled: false, keyInitialized: false },
+    ].map((status) => [CloudSyncPage, { 'sync.status': status, 'sync.now': status }]),
+  ];
+
+  const today = await Promise.all(states.map(([page, answers]) => pressAll(page, announced, answers)));
+  assert.deepEqual(Object.assign({}, ...today.map(({ refused }) => refused)), {});
+  assert.ok(today.some(({ asked }) => asked.has('control.answerAsk')));
+
+  const later = await Promise.all(states.map(([page, answers]) => pressAll(page, features, answers)));
+  const asked = new Set(later.flatMap((state) => [...state.asked]));
+  assert.deepEqual(Object.values(BEHIND_FEATURE).flat().filter((method) => !asked.has(method)), []);
 });
 
 test('the reader still sees the tables and nearly every request', () => {

@@ -340,6 +340,14 @@ public let sessionListDeltaFeature = "session-list-delta"
 /// `sessions.moveQueued`.
 public let queueReorderFeature = "queue-reorder"
 
+/// Welcome feature of a host that lets a phone drive a session's browser: take a tab over, open,
+/// close and resize tabs, and move between pages. Without it the phone only watches.
+public let browserControlFeature = "browser-control"
+
+/// Welcome feature of a host that lets a phone approve synced items and key transfers. Without it
+/// they are confirmed on the computer.
+public let syncApprovalsFeature = "sync-approvals"
+
 /// Feature declared in `hello.features` when the client opts into explicit `devices.watchList` /
 /// `devices.unwatchList` polling while the device list is on screen.
 public let deviceListWatchFeature = "device-list-watch"

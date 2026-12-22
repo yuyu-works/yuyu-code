@@ -449,7 +449,9 @@ export function buildCatalog(
     MUSE,
     CODEWHALE,
     KIMCHI,
-    supportsDevEco(platform) ? { ...DEVECO, installs: { npm: '@deveco/deveco-code' } } : DEVECO,
+    supportsDevEco(platform)
+      ? { ...DEVECO, installs: { npm: '@deveco/deveco-code', needsInstallScript: true } }
+      : DEVECO,
     DEVIN,
     CORTEX_CODE,
     CORUST_AGENT,
@@ -465,7 +467,7 @@ export function buildCatalog(
     KIRO,
     TRAE,
     supportsDoubao(platform, arch)
-      ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli' } }
+      ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli', needsInstallScript: true } }
       : DOUBAO,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
@@ -983,7 +985,7 @@ function cliProblem(
       }
     case 'failed':
       return {
-        detail: t('detect.cliFailed', { agent, reason: problem.reason }),
+        detail: t('detect.cliFailed', { agent, path: file, reason: problem.reason }),
         reason: {
           kind: 'cannot-run',
           why: t('detect.why.versionUnread', { command: cli.command, reason: problem.reason }),

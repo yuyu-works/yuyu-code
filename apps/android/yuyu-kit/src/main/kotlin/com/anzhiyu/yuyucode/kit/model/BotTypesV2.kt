@@ -747,6 +747,20 @@ data class BotHandoffView(
     val endedAt: Double? = null,
     val summary: String? = null,
     val error: String? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val routingReason: String? = null,
+    val targetHostId: String? = null,
+    val targetHostName: String? = null,
+    val projectPath: String? = null,
+    val projectName: String? = null,
+    val workspace: Boolean? = null,
+    val originalPromptUnavailable: Boolean? = null,
+    val workedMs: Double? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
 )
 
 /** Summary of an in-session resource or SSH grant ask awaiting owner approval. */
@@ -1721,6 +1735,7 @@ data class BotHandoffDispatchRef(
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val sessionId: String? = null,
     val targetHostId: String? = null,
+    val targetHostName: String? = null,
     val projectPath: String = "",
     val projectName: String = "",
 )
@@ -2077,6 +2092,14 @@ data class BotReceiptJob(
     val sessionId: String? = null,
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val waitsFor: String? = null,
+    val targetBotId: String? = null,
+    val targetBotName: String? = null,
+    val handoffId: String? = null,
+    val routingReason: String? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
 ) {
     val id: String get() = requestId
 }
@@ -2139,7 +2162,7 @@ data class BotEventEntry(
     }
 }
 
-/** Code delivery status card inside a Bot conversation (`kind: "bot_delivery"`). */
+/** Code and artifact delivery status card inside a Bot conversation (`kind: "bot_delivery"`). */
 @Serializable
 data class BotDeliveryEntry(
     val id: String,
@@ -2151,6 +2174,36 @@ data class BotDeliveryEntry(
     val targetHostId: String? = null,
     val branch: String? = null,
     val sessionId: String? = null,
-    val delivery: BotDelivery,
+    val delivery: BotDelivery = BotDelivery(),
     val after: String? = null,
-)
+    val fromBotId: String? = null,
+    val fromBotName: String? = null,
+    val workedMs: Double? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
+    val failed: Boolean? = null,
+    val error: String? = null,
+) {
+    /**
+     * True when this delivery carries only non-code deliverables (artifacts/files) or has failed,
+     * so it must not surface a git code-delivery choice dock (`Discard / Push PR / Merge`).
+     */
+    fun isArtifactOnlyDelivery(resolved: BotDelivery = delivery): Boolean {
+        if (failed == true) return true
+        val list = deliverables ?: return false
+        if (list.any { it is BotDeliverable.CodeChange }) return false
+        val hasGitPayload = resolved.steps.isNotEmpty() ||
+            resolved.checks.isNotEmpty() ||
+            resolved.rule != null ||
+            resolved.choice != null ||
+            resolved.held == true ||
+            resolved.files != null ||
+            resolved.added != null ||
+            resolved.removed != null ||
+            !resolved.base.isNullOrBlank() ||
+            !branch.isNullOrBlank()
+        return !hasGitPayload
+    }
+}

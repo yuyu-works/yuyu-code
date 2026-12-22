@@ -27,6 +27,7 @@ import {
   type BotPairingCode,
   type BotRequest,
 } from '@shared/bots'
+import { redactLogStart } from '@shared/log/process-log'
 import type { PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,
@@ -42,6 +43,7 @@ import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
+import { SecretAnswer } from '../../plugin-runtime/call'
 import type { InstalledBotChannel } from '../../plugins/service'
 import { writeFileAtomic, type LogFn } from '../../storage'
 import {
@@ -538,6 +540,17 @@ function declaredValues(
     if (typeof value === 'string' && value !== '') out[field.key] = value
   }
   return out
+}
+
+/** A connection's credentials as its plugin's script gets them, those declared as secrets marked. */
+function credentialsAnswer(
+  name: string,
+  fields: readonly PluginSetting[],
+  values: Readonly<Record<string, string>> | null,
+): SecretAnswer {
+  const declared = declaredValues(fields, values)
+  const secrets = fields.filter((field) => field.type === 'secret').map(({ key }) => declared[key])
+  return new SecretAnswer(name, declared, secrets)
 }
 
 export class BotChannelManager {
@@ -1738,9 +1751,10 @@ export class BotChannelManager {
 
     if (answer.ok === false) {
       const pluginCode = shortString(answer.code, 64)
-      const msg =
-        shortString(answer.error, MAX_REPLY_ERROR_CHARS) ??
-        `Channel "${target.channelTitle}" failed to deliver the message.`
+      const error = typeof answer.error === 'string' ? answer.error.trim() : ''
+      const msg = error
+        ? redactLogStart(error, MAX_REPLY_ERROR_CHARS)
+        : `Channel "${target.channelTitle}" failed to deliver the message.`
       if (pluginCode === 'unsupported') {
         rate.release()
         return auditAndFail('unsupported', msg, {
@@ -2211,7 +2225,7 @@ export class BotChannelManager {
   }
 
   /** A connection's credentials, for the plugin whose channel it is on; credentials under test too. */
-  handlePluginCredentials(pluginId: string, rawOptions: unknown): Record<string, string> {
+  handlePluginCredentials(pluginId: string, rawOptions: unknown): SecretAnswer {
     const channelId = this.requireChannelId(pluginId, rawOptions)
     const key = botChannelKey(pluginId, channelId)
     const installed = this.findInstalled(key)!
@@ -2222,12 +2236,13 @@ export class BotChannelManager {
     const draft = this.drafts.get(id)
     if (draft) {
       if (draft.channelKey !== key) throw new PluginCallError('not_found', 'Unknown connection')
-      return declaredValues(fields, draft.values)
+      // Named by the Bot, so that the next ones it tests replace these.
+      return credentialsAnswer(`${key} under test for ${draft.botId}`, fields, draft.values)
     }
     const conn = this.connections.get(id)
     if (!conn || conn.channelKey !== key)
       throw new PluginCallError('not_found', 'Unknown connection')
-    return declaredValues(fields, this.deps.credentials.get(conn.id))
+    return credentialsAnswer(conn.id, fields, this.deps.credentials.get(conn.id))
   }
 
   async handlePluginInbound(

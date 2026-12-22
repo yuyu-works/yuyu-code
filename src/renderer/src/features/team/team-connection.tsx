@@ -1,5 +1,6 @@
 // Says why a team shows what was saved, since when, and what to do about it.
 
+import { useTranslation } from 'react-i18next'
 import {
   InformationCircleIcon,
   Login01Icon,
@@ -14,6 +15,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
+import { companySignInProblem, ownSignInProblem } from './server-sign-in'
 import { useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 
@@ -32,19 +34,29 @@ export function TeamConnectionNotice({
 }) {
   const { t } = useTeamWorkspaceText()
   const { t: ty } = useTeamText()
+  const { t: ts } = useTranslation('settings')
   const now = useNow()
-  const { connection, instanceId, instanceName: server, syncedAt, teamId } = summary
+  const { connection, instanceId, instanceName: server, instanceOrigin, syncedAt, teamId } = summary
   const official = instanceId === OFFICIAL_INSTANCE_ID
   const syncing = useTeamsStore((s) => s.syncing)
-  const officialSigningIn = useAccountStore((s) => s.status?.state === 'signing-in')
-  const companySigningIn = useInstancesStore(
-    (s) => s.snapshot?.accounts[instanceId]?.state === 'signing-in',
-  )
-  const signingIn = official ? officialSigningIn : companySigningIn
+  const ownStatus = useAccountStore((s) => s.status)
+  const session = useInstancesStore((s) => s.snapshot?.accounts[instanceId])
+  const clientVersion = useInstancesStore((s) => s.snapshot?.clientVersion ?? '')
+  const signingIn = (official ? ownStatus : session)?.state === 'signing-in'
 
   if (connection === 'online') return null
 
   const signedOut = connection === 'signed-out'
+  const problem = !signedOut
+    ? null
+    : official
+      ? ownSignInProblem(ty, ts, ownStatus)
+      : companySignInProblem(
+          ty,
+          { id: instanceId, name: server, origin: instanceOrigin },
+          session,
+          clientVersion,
+        )
   const body = ((): string | null => {
     if (connection === 'partial') return showsSaved ? t('teamWorkspace.common.partlyRead') : null
     if (waiting) {
@@ -80,7 +92,8 @@ export function TeamConnectionNotice({
         size={16}
       />
       <div className="yy-team-banner__content">
-        {signedOut && <b>{ty('teamInstances.home.expiredTitle', { server })}</b>}
+        {signedOut && <b>{problem?.title ?? ty('teamInstances.home.expiredTitle', { server })}</b>}
+        {problem && <span>{problem.body}</span>}
         {body && <span>{body}</span>}
         {signedOut && isWeb && !official && (
           <span>{ty('teamInstances.addServer.webSignInNote', { server })}</span>
@@ -110,9 +123,11 @@ export function TeamConnectionNotice({
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => void (official ? signIn() : signInInstance(instanceId))}
+            onClick={
+              problem?.fix?.run ?? (() => void (official ? signIn() : signInInstance(instanceId)))
+            }
           >
-            {ty('teamInstances.common.signIn')}
+            {problem?.fix?.text ?? ty('teamInstances.common.signIn')}
           </Button>
         )
       )}

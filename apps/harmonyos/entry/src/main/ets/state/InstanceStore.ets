@@ -1,0 +1,1142 @@
+// Central HarmonyOS multi-instance store coordinating Official Hosted and Company Self-Hosted
+// servers: persists non-secret instance metadata + trusted certificate records, evaluates client
+// policies and outbound egress rules, isolates per-instance vaults/caches/hosts on switch, and
+// surfaces runtime certificate change alerts.
+
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { fileIo } from '@kit.CoreFileKit';
+import {
+  AccountError,
+  AccountInstanceConfig,
+  AccountResponse,
+  buildCompanyInstanceRecord,
+  buildTrustedCertificateRecord,
+  canonicalizeCompanyServerOrigin,
+  CanonicalOriginFail,
+  CanonicalOriginOk,
+  certificateHostOfOrigin,
+  displayHostOfOrigin,
+  CertificateEvaluationResult,
+  constantTimeHexEqual,
+  createOfficialInstanceRecord,
+  defaultAccountInstanceConfig,
+  EffectiveInstancePolicy,
+  evaluateCertificateTrust,
+  evaluateInstancePolicy,
+  InstanceDiscoveryDocument,
+  InstanceProbeResult,
+  InstanceRegistry,
+  InstanceSwitchTransition,
+  isOutboundUrlAllowed,
+  ManagedDevicePolicy,
+  managedPolicyForbidsPersonalUse,
+  managedPolicyHold,
+  OFFICIAL_INSTANCE_ID,
+  OutboundRequestContext,
+  parseCompanyServerInput,
+  ParsedCertificate,
+  PinnedCertificateError,
+  PinnedCertificateFailureReason,
+  pinnedInstanceHttpRequest,
+  probeInstanceServer,
+  RECOVERY_INSTANCE_ID,
+  SavedInstanceRecord,
+  storageScopeKeyForInstance,
+  TEAM_INSTANCES,
+  TrustedCertificateRecord,
+  UpsertInstanceFail,
+  UpsertInstanceOk,
+} from '@yuyu/kit';
+import { accountAvatarStore } from './AccountAvatarStore';
+import {
+  resetAccountComputersForInstanceSwitch,
+  setOfficialDiscoveryAllowed,
+  setOwnRelayAllowed,
+} from './AccountComputers';
+import {
+  AccountInstanceBinding,
+  AccountOutboundContext,
+  applyAccountInstanceBinding,
+  leaveActiveSelfHostedAccount,
+} from './AccountState';
+import { SecureAccountVault } from './AccountVault';
+import { appUpdateStore } from './AppUpdateStore';
+import { getAppVersionName } from './AppVersion';
+import { botAvatarImageStore } from './BotAvatarImageStore';
+import { purgeInstanceCache, setDeviceCacheScope } from './DeviceCacheStore';
+import { LiveHost, setHostStorageScope } from './LiveHost';
+import { ManagedPolicyLoadResult, unmanagedPolicyResult } from './ManagedPolicySource';
+import { ownRelayDiscoveryStore } from './OwnRelayDiscoveryStore';
+import { relayRegions } from './RelayRegionStore';
+import { siteIcons } from './SiteIconStore';
+
+export const INSTANCE_STATE_KEY: string = 'yuyu_instance_state';
+export const INSTANCE_VERIFY_TARGET_KEY: string = 'yuyu_instance_verify_target';
+
+export interface InstanceVerifyTarget {
+  origin: string;
+  autoProbe: boolean;
+  isReverify: boolean;
+  rev: number;
+}
+
+let verifyTargetRev: number = 0;
+
+export function emptyInstanceVerifyTarget(): InstanceVerifyTarget {
+  return { origin: '', autoProbe: false, isReverify: false, rev: 0 };
+}
+
+export function setInstanceVerifyTarget(origin: string, autoProbe: boolean, isReverify: boolean): void {
+  verifyTargetRev++;
+  const next: InstanceVerifyTarget = { origin, autoProbe, isReverify, rev: verifyTargetRev };
+  try {
+    AppStorage.setOrCreate<InstanceVerifyTarget>(INSTANCE_VERIFY_TARGET_KEY, next);
+  } catch {
+    // Ignore outside UIAbility stage lifecycle.
+  }
+}
+
+const PREFS_NAME: string = 'yuyu-instances';
+const KEY_REGISTRY_JSON: string = 'registryJson';
+const KEY_SERVER_CHOSEN: string = 'serverChosen';
+
+export type RuntimeCertAlertReason = PinnedCertificateFailureReason;
+
+export interface RuntimeCertificateAlert {
+  instanceId: string;
+  recordId: string;
+  instanceName: string;
+  origin: string;
+  previous: TrustedCertificateRecord;
+  observed: ParsedCertificate | null;
+  reason: RuntimeCertAlertReason;
+  detectedAtMs: number;
+}
+
+/**
+ * Why the app opens no server, for the page that says so:
+ * - `recovery`: which server was in use is not known; the user picks one
+ * - `managed_server`: the company wants its own server used on this device, and none is in use yet
+ * - `managed_*`: the company's settings for this device cannot be read, ran out, or ask for more than this version has
+ */
+export type InstanceGate =
+  | ''
+  | 'recovery'
+  | 'managed_server'
+  | 'managed_unreadable'
+  | 'managed_expired'
+  | 'managed_capability'
+  | 'managed_version';
+
+export type CompanyServerReachability = 'unknown' | 'reachable' | 'offline' | 'server_error';
+
+export interface InstanceViewSnapshot {
+  initialized: boolean;
+  onboardingPending: boolean;
+  activeId: string;
+  activeInstance: SavedInstanceRecord;
+  instances: SavedInstanceRecord[];
+  policy: EffectiveInstancePolicy;
+  gate: InstanceGate;
+  /** This device may only use the server its company named. */
+  managedLocked: boolean;
+  managedOrigin: string;
+  managedName: string;
+  /** SHA-256 of the certificate the company named for its server, or ''. */
+  managedFingerprint: string;
+  /** The official service, and with it the user's own computers, may be picked. */
+  personalAllowed: boolean;
+  /** The app may look for a new version itself, here or after going back to the official service. */
+  updatesAllowed: boolean;
+  /** No other company server can be added. */
+  listFull: boolean;
+  serverReachability: CompanyServerReachability;
+  certAlert: RuntimeCertificateAlert | null;
+  rev: number;
+}
+
+export type CompanyProbeErrorCode =
+  | ''
+  | 'empty'
+  | 'not_https'
+  | 'invalid_url'
+  | 'invalid_config'
+  | 'has_credentials'
+  | 'has_path_or_query'
+  | 'official_domain'
+  | 'managed_locked'
+  | 'limit_reached'
+  | 'network'
+  | 'timeout'
+  | 'invalid_certificate'
+  | 'hostname_mismatch'
+  | 'expired'
+  | 'not_yet_valid'
+  | 'redirect_refused'
+  | 'origin_mismatch'
+  | 'server_error'
+  | 'http_error'
+  | 'discovery_invalid'
+  | 'instance_id_changed';
+
+export interface CompanyServerProbeOutcome {
+  ok: boolean;
+  error: CompanyProbeErrorCode;
+  httpStatus: number;
+  origin: string;
+  suggestedFingerprint: string;
+  certificate: ParsedCertificate | null;
+  trustedBySystem: boolean;
+  discovery: InstanceDiscoveryDocument | null;
+  existing: SavedInstanceRecord | null;
+  trust: CertificateEvaluationResult | null;
+  policy: EffectiveInstancePolicy | null;
+}
+
+export interface ConfirmCompanyServerResult {
+  ok: boolean;
+  error: string;
+  record: SavedInstanceRecord | null;
+  policy: EffectiveInstancePolicy | null;
+}
+
+export function emptyInstanceSnapshot(): InstanceViewSnapshot {
+  const official = createOfficialInstanceRecord();
+  const policy = evaluateInstancePolicy(official, getAppVersionName(), Date.now(), {
+    onboardingPending: TEAM_INSTANCES,
+  });
+  return {
+    initialized: false,
+    onboardingPending: TEAM_INSTANCES,
+    activeId: OFFICIAL_INSTANCE_ID,
+    activeInstance: official,
+    instances: [official],
+    policy,
+    gate: '',
+    managedLocked: false,
+    managedOrigin: '',
+    managedName: '',
+    managedFingerprint: '',
+    personalAllowed: true,
+    updatesAllowed: true,
+    listFull: false,
+    serverReachability: 'unknown',
+    certAlert: null,
+    rev: 0,
+  };
+}
+
+/** The outcome of a check that ended before any request went out. */
+function refusedProbe(
+  error: CompanyProbeErrorCode,
+  origin: string,
+  suggestedFingerprint: string,
+  existing: SavedInstanceRecord | null = null,
+): CompanyServerProbeOutcome {
+  return {
+    ok: false,
+    error,
+    httpStatus: 0,
+    origin,
+    suggestedFingerprint,
+    certificate: null,
+    trustedBySystem: false,
+    discovery: null,
+    existing,
+    trust: null,
+    policy: null,
+  };
+}
+
+function fileExistsSync(path: string): boolean {
+  if (path.length === 0) {
+    return false;
+  }
+  try {
+    return fileIo.accessSync(path);
+  } catch {
+    return false;
+  }
+}
+
+export class InstanceStore {
+  /** Hook attached by AppStore to tear down old hosts/UI state and restore the newly active instance. */
+  onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
+
+  private readonly registry: InstanceRegistry = new InstanceRegistry();
+  private prefs: preferences.Preferences | undefined = undefined;
+  private filesDir: string = '';
+  private initialized: boolean = false;
+  private onboardingPending: boolean = TEAM_INSTANCES;
+  private managedPolicy: ManagedDevicePolicy | null = null;
+  private managedCorrupted: boolean = false;
+  private openScopeKey: string = OFFICIAL_INSTANCE_ID;
+  private serverReachability: CompanyServerReachability = 'unknown';
+  private certAlert: RuntimeCertificateAlert | null = null;
+  private readonly observedPolicyVersions: Map<string, number> = new Map();
+  private rev: number = 0;
+
+  initialize(
+    context: common.Context,
+    filesDir: string,
+    managedPolicy: ManagedPolicyLoadResult | null = null,
+  ): void {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    this.filesDir = filesDir;
+
+    // Default-OFF feature gate: when TEAM_INSTANCES is disabled, stay strictly on Official Hosted
+    // with zero behavioral change to existing onboarding, updates, relays, or account storage.
+    if (!TEAM_INSTANCES) {
+      this.onboardingPending = false;
+      this.installStoreGates();
+      this.publish();
+      return;
+    }
+
+    try {
+      this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
+    } catch {
+      this.prefs = undefined;
+    }
+    this.restoreRegistry();
+
+    this.applyManagedPolicy(managedPolicy ?? unmanagedPolicyResult());
+
+    const savedInstances = this.registry.listInstances();
+    for (let i = 0; i < savedInstances.length; i++) {
+      const item = savedInstances[i];
+      this.observedPolicyVersions.set(item.id, item.policy.policyVersion);
+    }
+
+    const chosen = this.readBool(KEY_SERVER_CHOSEN, false);
+    const hasCompanyServer = savedInstances.length > 1;
+    const hasLegacyOfficialVault = fileExistsSync(`${filesDir}/account-v1.sealed`);
+    this.onboardingPending = !chosen && !hasCompanyServer && !hasLegacyOfficialVault;
+    if (!chosen && !this.onboardingPending) {
+      this.writePref(KEY_SERVER_CHOSEN, true);
+    }
+
+    this.installStoreGates();
+    this.applyActiveScope(false);
+    this.publish();
+  }
+
+  /**
+   * Takes over what the company set for this device. It comes only from the read-only configuration the caller read,
+   * never from app storage, so a lock ends with the settings that set it.
+   */
+  private applyManagedPolicy(load: ManagedPolicyLoadResult): void {
+    this.managedPolicy = load.kind === 'valid' ? load.policy : null;
+    this.managedCorrupted = load.kind === 'corrupted' || (load.kind === 'valid' && load.policy === null);
+    if (!this.registry.setManagedLock(
+      this.managedPolicy?.lockedInstanceId ?? null,
+      this.managedPolicy?.lockedInstanceOrigin ?? null,
+    )) {
+      this.managedCorrupted = true;
+    }
+    const active = this.registry.activeInstance();
+    const lockedFp = this.lockedCertSha256();
+    if (lockedFp !== null && active.certificate !== null &&
+      !constantTimeHexEqual(active.certificate.fingerprintSha256.trim().toLowerCase(), lockedFp)) {
+      this.certAlert = {
+        instanceId: active.instanceId,
+        recordId: active.id,
+        instanceName: active.name,
+        origin: active.origin,
+        previous: active.certificate,
+        observed: null,
+        reason: 'certificate_changed',
+        detectedAtMs: Date.now(),
+      };
+    }
+  }
+
+  /** Takes over the company's settings again after they could not be read. True once they can be. */
+  recheckManagedPolicy(load: ManagedPolicyLoadResult): boolean {
+    if (this.managedCorrupted) {
+      this.applyManagedPolicy(load);
+    }
+    this.refreshPolicy();
+    return !this.managedCorrupted;
+  }
+
+  /** Looks again at what time changes on its own, such as settings that ran out while the app was away. */
+  refreshPolicy(): void {
+    if (!this.initialized || !TEAM_INSTANCES) {
+      return;
+    }
+    if (this.openScopeKey !== this.activeScopeKey()) {
+      this.applyActiveScope(true);
+    }
+    this.publish();
+  }
+
+  gate(nowMs: number = Date.now()): InstanceGate {
+    if (!TEAM_INSTANCES) {
+      return '';
+    }
+    if (this.managedCorrupted) {
+      return 'managed_unreadable';
+    }
+    const active = this.registry.activeInstance();
+    const usesCompanyServer = active.mode === 'self-hosted' && this.registry.canSelect(active.id) &&
+      !this.registry.isRecoveryPending();
+    if (usesCompanyServer) {
+      return ''; // Its own page says what is wrong.
+    }
+    if (this.managedPolicy !== null) {
+      switch (managedPolicyHold(this.managedPolicy, getAppVersionName(), nowMs)) {
+        case 'expired':
+          return 'managed_expired';
+        case 'unsupported_capability':
+          return 'managed_capability';
+        case 'client_too_old':
+          return 'managed_version';
+        default:
+          break;
+      }
+      if (managedPolicyForbidsPersonalUse(this.managedPolicy)) {
+        return 'managed_server';
+      }
+    }
+    return this.registry.isRecoveryPending() ? 'recovery' : '';
+  }
+
+  /** A list that cannot be read is not an empty one: every server stays closed until the user picks one. */
+  private restoreRegistry(): void {
+    if (this.prefs === undefined) {
+      this.registry.enterRecovery();
+      return;
+    }
+    try {
+      const saved = this.prefs.getSync(KEY_REGISTRY_JSON, false);
+      if (saved === false) {
+        return; // Never saved.
+      }
+      if (typeof saved !== 'string' || !this.registry.restoreFromJson(saved)) {
+        this.registry.enterRecovery();
+      }
+    } catch {
+      this.registry.enterRecovery();
+    }
+  }
+
+  private lockedCertSha256(): string | null {
+    return this.managedPolicy?.lockedCertificateSha256 ?? null;
+  }
+
+  /** The company may rule out personal use for this device or, while its server is in use, for whoever uses it. */
+  private isPersonalAllowed(): boolean {
+    if (this.managedCorrupted || this.registry.isManagedLocked() || this.managedPolicy?.disallowPersonalSpace === true) {
+      return false;
+    }
+    return this.registry.isRecoveryPending() || this.activePolicy().allowPersonalMode;
+  }
+
+  private isUpdateCheckAllowed(): boolean {
+    if (this.activePolicy().allowPublicUpdateCheck) {
+      return true;
+    }
+    return this.isPersonalAllowed() &&
+      evaluateInstancePolicy(createOfficialInstanceRecord(), getAppVersionName(), Date.now(), {
+        managedPolicy: this.managedPolicy ?? undefined,
+      }).allowPublicUpdateCheck;
+  }
+
+  /**
+   * Makes way for an update check the user asked for. It needs the public internet, so from a company server the app
+   * goes back to the official service first.
+   */
+  prepareUpdateCheck(): void {
+    if (!this.activePolicy().allowPublicUpdateCheck && this.isUpdateCheckAllowed()) {
+      this.switchInstance(OFFICIAL_INSTANCE_ID);
+    }
+  }
+
+  private installStoreGates(): void {
+    appUpdateStore.setUpdateCheckAllowed((): boolean => this.activePolicy().allowPublicUpdateCheck);
+    relayRegions.setOfficialRelayAllowed((): boolean => this.activePolicy().allowOfficialRelay);
+    relayRegions.setOwnRelayAllowed((origin: string): boolean => this.isUrlAllowed(origin, 'own_relay'));
+    setOfficialDiscoveryAllowed((): boolean => {
+      const policy = this.activePolicy();
+      return policy.allowOfficialRelay && policy.allowDeviceListManagement;
+    });
+    setOwnRelayAllowed((origin: string): boolean => this.isUrlAllowed(origin, 'own_relay'));
+    siteIcons.setExternalFetchAllowed((): boolean => this.activePolicy().allowExternalSiteIcons);
+    accountAvatarStore.setUrlAllowed((url: string): boolean => this.isUrlAllowed(url, 'avatar'));
+  }
+
+  activeInstance(): SavedInstanceRecord {
+    return this.registry.activeInstance();
+  }
+
+  /** While no server may be used, neither the official service's nor a company's saved data is opened. */
+  activeScopeKey(): string {
+    return this.gate() !== ''
+      ? RECOVERY_INSTANCE_ID
+      : storageScopeKeyForInstance(this.registry.activeInstance());
+  }
+
+  listInstances(): SavedInstanceRecord[] {
+    return this.registry.listInstances();
+  }
+
+  isManagedLocked(): boolean {
+    return this.managedCorrupted || this.registry.isManagedLocked();
+  }
+
+  isManagedCorrupted(): boolean {
+    return this.managedCorrupted;
+  }
+
+  isRegistryRecoveryPending(): boolean {
+    return this.registry.isRecoveryPending();
+  }
+
+  isOnboardingPending(): boolean {
+    return this.onboardingPending;
+  }
+
+  currentCertAlert(): RuntimeCertificateAlert | null {
+    return this.certAlert;
+  }
+
+  setServerReachability(state: CompanyServerReachability): void {
+    if (this.serverReachability === state) {
+      return;
+    }
+    this.serverReachability = state;
+    this.publish();
+  }
+
+  /** Re-probes the currently active company server to refresh reachability and certificate status. */
+  async recheckActiveCompanyServer(nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome | null> {
+    const active = this.registry.activeInstance();
+    if (active.mode !== 'self-hosted') {
+      return null;
+    }
+    const outcome = await this.probeCompanyServer(active.origin, nowMs);
+    if (outcome.ok) {
+      if (outcome.trust !== null && outcome.trust.changeStatus === 'changed' && outcome.certificate !== null) {
+        this.reportRuntimeCertificateChange(active, outcome.certificate, 'certificate_changed');
+      } else {
+        this.serverReachability = 'reachable';
+        this.publish();
+      }
+    } else if (outcome.error === 'server_error') {
+      this.serverReachability = 'server_error';
+      this.publish();
+    } else if (outcome.error === 'network' || outcome.error === 'timeout') {
+      this.serverReachability = 'offline';
+      this.publish();
+    }
+    return outcome;
+  }
+
+  activePolicy(nowMs: number = Date.now()): EffectiveInstancePolicy {
+    const active = this.registry.activeInstance();
+    const hasCertAlert = this.certAlert !== null && this.certAlert.recordId === active.id;
+    return evaluateInstancePolicy(active, getAppVersionName(), nowMs, {
+      previousPolicyVersion: this.observedPolicyVersions.get(active.id),
+      managedPolicy: this.managedPolicy ?? undefined,
+      onboardingPending: this.onboardingPending,
+      certificateChanged: hasCertAlert,
+      managedPolicyCorrupted: this.managedCorrupted,
+      registryRecoveryPending: this.registry.isRecoveryPending(),
+    });
+  }
+
+  policyForInstance(record: SavedInstanceRecord, nowMs: number = Date.now()): EffectiveInstancePolicy {
+    const hasCertAlert = this.certAlert !== null && this.certAlert.recordId === record.id;
+    return evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
+      previousPolicyVersion: this.observedPolicyVersions.get(record.id),
+      managedPolicy: this.managedPolicy ?? undefined,
+      onboardingPending: this.onboardingPending && record.id === OFFICIAL_INSTANCE_ID,
+      certificateChanged: hasCertAlert,
+      managedPolicyCorrupted: this.managedCorrupted,
+      registryRecoveryPending: this.registry.isRecoveryPending(),
+    });
+  }
+
+  isUrlAllowed(rawUrl: string, context: OutboundRequestContext): boolean {
+    return isOutboundUrlAllowed(rawUrl, context, this.activePolicy()).allowed;
+  }
+
+  /** Ends the first onboarding on the official service. Picks no server, so it does not end recovery. */
+  markServerChosen(): void {
+    if (!this.onboardingPending || this.gate() !== '') {
+      return;
+    }
+    this.onboardingPending = false;
+    this.writePref(KEY_SERVER_CHOSEN, true);
+    this.publish();
+    if (this.activePolicy().allowOfficialRelay) {
+      relayRegions.accountChanged();
+    }
+  }
+
+  clearCertificateAlert(): void {
+    if (this.certAlert === null) {
+      return;
+    }
+    this.certAlert = null;
+    this.publish();
+  }
+
+  /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
+  async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
+    if (this.managedCorrupted) {
+      return refusedProbe('managed_locked', '', '');
+    }
+    const parsedInput = parseCompanyServerInput(rawInput);
+    if (parsedInput.badConfig) {
+      return refusedProbe('invalid_config', '', '');
+    }
+    const canonical = canonicalizeCompanyServerOrigin(parsedInput.originRaw);
+    if (canonical.ok === false) {
+      return refusedProbe((canonical as CanonicalOriginFail).error, '', parsedInput.suggestedFingerprint);
+    }
+    const validOrigin = (canonical as CanonicalOriginOk).origin;
+
+    const existing = this.registry.findByOrigin(validOrigin);
+    if (this.registry.isManagedLocked()) {
+      const lockedOrigin = this.registry.managedLockedOrigin();
+      if (lockedOrigin !== null && lockedOrigin.toLowerCase() !== validOrigin.toLowerCase()) {
+        return refusedProbe('managed_locked', validOrigin, parsedInput.suggestedFingerprint, existing);
+      }
+    }
+    if (existing === null && this.registry.isFull()) {
+      return refusedProbe('limit_reached', validOrigin, parsedInput.suggestedFingerprint);
+    }
+
+    const probe: InstanceProbeResult = await probeInstanceServer(validOrigin, 15000);
+    const previousTrust = existing?.certificate ?? null;
+    const host = certificateHostOfOrigin(validOrigin);
+    const lockedCertFp = this.lockedCertSha256();
+
+    if (!probe.ok) {
+      const cert = probe.certificate;
+      const trust = cert !== null
+        ? evaluateCertificateTrust({
+            certificate: cert,
+            hostname: host,
+            nowMs,
+            trustedBySystem: probe.trustedBySystem,
+            previous: previousTrust,
+            userEnteredFingerprint: '',
+            lockedCertificateSha256: lockedCertFp,
+          })
+        : null;
+      let mappedError: CompanyProbeErrorCode = 'network';
+      if (probe.error === 'invalid_certificate' || probe.error === 'hostname_mismatch' ||
+        probe.error === 'expired' || probe.error === 'not_yet_valid' ||
+        probe.error === 'redirect_refused' || probe.error === 'http_error' ||
+        probe.error === 'network' || probe.error === 'timeout' ||
+        probe.error === 'origin_mismatch' || probe.error === 'server_error') {
+        mappedError = probe.error;
+      } else {
+        mappedError = 'discovery_invalid';
+      }
+      return {
+        ok: false,
+        error: mappedError,
+        httpStatus: probe.httpStatus,
+        origin: validOrigin,
+        suggestedFingerprint: '',
+        certificate: cert,
+        trustedBySystem: probe.trustedBySystem,
+        discovery: null,
+        existing,
+        trust,
+        policy: null,
+      };
+    }
+
+    const doc = probe.discovery!;
+    const cert = probe.certificate!;
+    if (existing !== null && existing.instanceId !== doc.instanceId) {
+      return {
+        ok: false,
+        error: 'instance_id_changed',
+        httpStatus: probe.httpStatus,
+        origin: validOrigin,
+        suggestedFingerprint: '',
+        certificate: cert,
+        trustedBySystem: probe.trustedBySystem,
+        discovery: doc,
+        existing,
+        trust: evaluateCertificateTrust({
+          certificate: cert,
+          hostname: host,
+          nowMs,
+          trustedBySystem: probe.trustedBySystem,
+          previous: previousTrust,
+          userEnteredFingerprint: '',
+          lockedCertificateSha256: lockedCertFp,
+        }),
+        policy: null,
+      };
+    }
+
+    const trust = evaluateCertificateTrust({
+      certificate: cert,
+      hostname: host,
+      nowMs,
+      trustedBySystem: probe.trustedBySystem,
+      previous: previousTrust,
+      userEnteredFingerprint: '',
+      lockedCertificateSha256: lockedCertFp,
+    });
+    const previewCert = buildTrustedCertificateRecord(
+      cert,
+      trust.resultingTrustMode,
+      false,
+      nowMs,
+    );
+    const previewRecord = buildCompanyInstanceRecord(doc, previewCert, nowMs, existing?.addedAtMs);
+    if (!this.registry.allowsServer(previewRecord)) {
+      return {
+        ok: false,
+        error: 'managed_locked',
+        httpStatus: probe.httpStatus,
+        origin: validOrigin,
+        suggestedFingerprint: '',
+        certificate: cert,
+        trustedBySystem: probe.trustedBySystem,
+        discovery: null,
+        existing,
+        trust: null,
+        policy: null,
+      };
+    }
+    const policy = evaluateInstancePolicy(previewRecord, getAppVersionName(), nowMs, {
+      previousPolicyVersion: existing?.policy.policyVersion,
+      managedPolicy: this.managedPolicy ?? undefined,
+      onboardingPending: false,
+    });
+
+    return {
+      ok: true,
+      error: '',
+      httpStatus: probe.httpStatus,
+      origin: validOrigin,
+      suggestedFingerprint: '',
+      certificate: cert,
+      trustedBySystem: probe.trustedBySystem,
+      discovery: doc,
+      existing,
+      trust,
+      policy,
+    };
+  }
+
+  /**
+   * Commits an explicitly user-verified company server, saves its pinned certificate record,
+   * and switches the app into its isolated storage scope.
+   */
+  confirmAndSelectCompanyServer(
+    probe: CompanyServerProbeOutcome,
+    userItFingerprint: string,
+    nowMs: number = Date.now(),
+  ): ConfirmCompanyServerResult {
+    if (this.managedCorrupted) {
+      return { ok: false, error: 'managed_policy_corrupted', record: null, policy: null };
+    }
+    if (!probe.ok || probe.certificate === null || probe.discovery === null) {
+      return { ok: false, error: 'probe_incomplete', record: null, policy: null };
+    }
+    const existing = this.registry.findByOrigin(probe.origin);
+    const evaluation = evaluateCertificateTrust({
+      certificate: probe.certificate,
+      hostname: certificateHostOfOrigin(probe.origin),
+      nowMs,
+      trustedBySystem: probe.trustedBySystem,
+      previous: existing?.certificate ?? null,
+      userEnteredFingerprint: userItFingerprint,
+      lockedCertificateSha256: this.lockedCertSha256(),
+    });
+    if (!evaluation.canConfirmTrust) {
+      return {
+        ok: false,
+        error: evaluation.hardBlockReason !== 'none' ? evaluation.hardBlockReason : 'certificate_not_confirmed',
+        record: null,
+        policy: null,
+      };
+    }
+    const trustedCert = buildTrustedCertificateRecord(
+      probe.certificate,
+      evaluation.resultingTrustMode,
+      evaluation.userFingerprintStatus === 'matched',
+      nowMs,
+    );
+    const record = buildCompanyInstanceRecord(probe.discovery, trustedCert, nowMs, existing?.addedAtMs);
+    const policy = evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
+      previousPolicyVersion: existing?.policy.policyVersion,
+      managedPolicy: this.managedPolicy ?? undefined,
+      onboardingPending: false,
+      managedPolicyCorrupted: this.managedCorrupted,
+    });
+    if (policy.policyBlocked) {
+      return {
+        ok: false,
+        error: policy.policyBlockReasons[0] ?? 'policy_blocked',
+        record: null,
+        policy,
+      };
+    }
+
+    const upsert = this.registry.upsertCompanyInstance(record);
+    if (upsert.ok === false) {
+      const fail = upsert as UpsertInstanceFail;
+      return { ok: false, error: fail.error, record: null, policy };
+    }
+    const okUpsert = upsert as UpsertInstanceOk;
+    const prevVersion = this.observedPolicyVersions.get(okUpsert.record.id) ?? 0;
+    if (okUpsert.record.policy.policyVersion > prevVersion) {
+      this.observedPolicyVersions.set(okUpsert.record.id, okUpsert.record.policy.policyVersion);
+    }
+
+    const previousActive = this.registry.activeInstance();
+    const switchingAway = previousActive.id !== okUpsert.record.id || this.registry.isRecoveryPending();
+    if (switchingAway && previousActive.mode === 'self-hosted' && this.registry.canSelect(okUpsert.record.id)) {
+      leaveActiveSelfHostedAccount();
+    }
+    const transition = this.registry.select(okUpsert.record.id);
+    if (!transition.ok) {
+      return { ok: false, error: transition.error, record: null, policy };
+    }
+
+    this.onboardingPending = false;
+    this.serverReachability = 'reachable';
+    this.writePref(KEY_SERVER_CHOSEN, true);
+    if (this.certAlert !== null && this.certAlert.recordId === okUpsert.record.id) {
+      this.certAlert = null;
+    }
+    this.persistRegistry();
+    this.applyActiveScope(switchingAway || okUpsert.replacedExisting);
+    this.publish();
+    return { ok: true, error: '', record: okUpsert.record, policy: this.activePolicy(nowMs) };
+  }
+
+  /** Records a successful certificate re-check when the saved certificate is unchanged (no re-paste required). */
+  acknowledgeUnchangedCertificate(probe: CompanyServerProbeOutcome, nowMs: number = Date.now()): boolean {
+    if (this.managedCorrupted || !probe.ok || probe.existing === null || probe.certificate === null || probe.discovery === null) {
+      return false;
+    }
+    const existing = this.registry.findByOrigin(probe.origin);
+    if (existing === null || existing.certificate === null) {
+      return false;
+    }
+    const evaluation = evaluateCertificateTrust({
+      certificate: probe.certificate,
+      hostname: certificateHostOfOrigin(probe.origin),
+      nowMs,
+      trustedBySystem: probe.trustedBySystem,
+      previous: existing.certificate,
+      userEnteredFingerprint: '',
+      lockedCertificateSha256: this.lockedCertSha256(),
+    });
+    if (evaluation.hardBlocked || evaluation.changeStatus !== 'unchanged') {
+      return false;
+    }
+    const refreshedCert: TrustedCertificateRecord = {
+      fingerprintSha256: existing.certificate.fingerprintSha256,
+      spkiPin: existing.certificate.spkiPin,
+      issuer: probe.certificate.issuer,
+      subject: probe.certificate.subject,
+      sans: existing.certificate.sans.slice(),
+      notBeforeMs: probe.certificate.notBeforeMs,
+      notAfterMs: probe.certificate.notAfterMs,
+      trustMode: existing.certificate.trustMode,
+      trustedAtMs: existing.certificate.trustedAtMs,
+      verifiedOutOfBand: existing.certificate.verifiedOutOfBand,
+    };
+    const updated = buildCompanyInstanceRecord(probe.discovery, refreshedCert, nowMs, existing.addedAtMs);
+    const upsert = this.registry.upsertCompanyInstance(updated);
+    if (!upsert.ok) {
+      return false;
+    }
+    if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
+      this.certAlert = null;
+    }
+    if (this.registry.activeInstance().id === existing.id) {
+      this.serverReachability = 'reachable';
+    }
+    this.persistRegistry();
+    this.publish();
+    return true;
+  }
+
+  /** Switches active server instance (Official Hosted or a saved Company Server). */
+  switchInstance(id: string): InstanceSwitchTransition {
+    const previousActive = this.registry.activeInstance();
+    if (this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
+      return {
+        ok: false,
+        error: 'managed_locked',
+        previousId: previousActive.id,
+        nextId: previousActive.id,
+        previousScope: storageScopeKeyForInstance(previousActive),
+        nextScope: storageScopeKeyForInstance(previousActive),
+      };
+    }
+    if (previousActive.id !== id && previousActive.mode === 'self-hosted' && this.registry.canSelect(id)) {
+      leaveActiveSelfHostedAccount();
+    }
+    const transition = this.registry.select(id);
+    if (!transition.ok) {
+      return transition;
+    }
+    this.onboardingPending = false;
+    this.serverReachability = 'unknown';
+    this.writePref(KEY_SERVER_CHOSEN, true);
+    this.persistRegistry();
+    if (transition.error !== 'unchanged') {
+      if (this.certAlert !== null && this.certAlert.recordId !== id) {
+        this.certAlert = null;
+      }
+      this.applyActiveScope(true);
+    }
+    this.publish();
+    return transition;
+  }
+
+  /** Removes a saved company server and purges its isolated vault, hosts, discovery links, and cache. */
+  async removeCompanyServer(id: string): Promise<boolean> {
+    if (this.managedCorrupted) {
+      return false;
+    }
+    const previousActive = this.registry.activeInstance();
+    if (!this.registry.canRemove(id)) {
+      return false;
+    }
+    if (previousActive.id === id && previousActive.mode === 'self-hosted') {
+      leaveActiveSelfHostedAccount();
+    }
+    const result = this.registry.remove(id);
+    if (!result.removed) {
+      return false;
+    }
+    if (this.certAlert !== null && this.certAlert.recordId === id) {
+      this.certAlert = null;
+    }
+    this.observedPolicyVersions.delete(id);
+    this.persistRegistry();
+
+    // Purge all isolated per-instance data for the removed scope.
+    SecureAccountVault.purgeScope(this.filesDir, result.removedScope);
+    purgeInstanceCache(result.removedScope);
+    await LiveHost.purgeScopeHosts(result.removedScope);
+    await ownRelayDiscoveryStore.purgeScope(result.removedScope);
+
+    if (result.transition !== null) {
+      this.applyActiveScope(true);
+    }
+    this.publish();
+    return true;
+  }
+
+  reportRuntimeCertificateChange(
+    record: SavedInstanceRecord,
+    observed: ParsedCertificate | null,
+    reason: RuntimeCertAlertReason,
+  ): void {
+    if (record.certificate === null) {
+      return;
+    }
+    this.certAlert = {
+      instanceId: record.instanceId,
+      recordId: record.id,
+      instanceName: record.name,
+      origin: record.origin,
+      previous: record.certificate,
+      observed,
+      reason,
+      detectedAtMs: Date.now(),
+    };
+    this.publish();
+  }
+
+  private buildAccountConfig(instance: SavedInstanceRecord): AccountInstanceConfig {
+    if (instance.mode === 'hosted') {
+      return defaultAccountInstanceConfig();
+    }
+    return {
+      mode: 'self-hosted',
+      instanceId: instance.instanceId,
+      origin: instance.origin,
+      oidcStartPath: instance.oidcStartPath,
+      tokenPath: instance.tokenPath,
+      revokePath: instance.revokePath,
+      mePath: instance.mePath,
+      minimumClientVersion: instance.minimumClientVersion,
+    };
+  }
+
+  private buildAccountBinding(instance: SavedInstanceRecord, scopeKey: string): AccountInstanceBinding {
+    const config = this.buildAccountConfig(instance);
+    const boundRecord = instance;
+    const boundCert = instance.certificate;
+    const binding: AccountInstanceBinding = {
+      scopeKey,
+      filesDir: this.filesDir,
+      config,
+      // Always this instance's own policy as it stands now: leaving or removing a server can still revoke at its
+      // own origin after the active instance switches, and settings that ran out stop new requests at once.
+      isOutboundAllowed: (url: string, context: AccountOutboundContext): boolean => {
+        const record = this.registry.findById(boundRecord.id) ?? boundRecord;
+        return isOutboundUrlAllowed(url, context, this.policyForInstance(record)).allowed;
+      },
+    };
+    if (boundRecord.mode === 'self-hosted') {
+      binding.pinnedRequest = async (
+        path: string,
+        method: string,
+        headers: Record<string, string>,
+        body: string,
+      ): Promise<AccountResponse> => {
+        const latest = this.registry.findById(boundRecord.id);
+        const cert = latest !== null ? latest.certificate : boundCert;
+        const targetRecord = latest !== null ? latest : boundRecord;
+        if (cert === null) {
+          throw new AccountError('certificate_changed');
+        }
+        if (this.certAlert !== null && this.certAlert.recordId === targetRecord.id) {
+          throw new AccountError('certificate_changed');
+        }
+        if (this.managedCorrupted) {
+          throw new AccountError('policy_blocked');
+        }
+        const lockedFp = this.lockedCertSha256();
+        if (lockedFp !== null &&
+          !constantTimeHexEqual(cert.fingerprintSha256.trim().toLowerCase(), lockedFp)) {
+          this.reportRuntimeCertificateChange(targetRecord, null, 'certificate_changed');
+          throw new AccountError('certificate_changed');
+        }
+        try {
+          const response = await pinnedInstanceHttpRequest(
+            targetRecord.origin,
+            cert,
+            method,
+            path,
+            headers,
+            body,
+            15000,
+            lockedFp,
+          );
+          if (this.registry.activeInstance().id === targetRecord.id) {
+            if (response.status >= 500 && response.status < 600) {
+              this.setServerReachability('server_error');
+            } else {
+              this.setServerReachability('reachable');
+            }
+          }
+          return { status: response.status, body: response.body };
+        } catch (error) {
+          if (error instanceof PinnedCertificateError) {
+            this.reportRuntimeCertificateChange(targetRecord, error.observed, error.reason);
+            throw new AccountError('certificate_changed');
+          }
+          if (this.registry.activeInstance().id === targetRecord.id) {
+            this.setServerReachability('offline');
+          }
+          throw error as Error;
+        }
+      };
+    }
+    return binding;
+  }
+
+  private applyActiveScope(isSwitch: boolean): void {
+    const active = this.registry.activeInstance();
+    const scopeKey = this.activeScopeKey();
+    this.openScopeKey = scopeKey;
+    setHostStorageScope(scopeKey);
+    setDeviceCacheScope(scopeKey);
+    if (isSwitch) {
+      accountAvatarStore.onInstanceSwitched();
+      botAvatarImageStore.clearMemory();
+      siteIcons.clear();
+      resetAccountComputersForInstanceSwitch();
+      appUpdateStore.resetForInstanceSwitch();
+    }
+    ownRelayDiscoveryStore.switchScope(scopeKey);
+    applyAccountInstanceBinding(this.buildAccountBinding(active, scopeKey));
+    if (isSwitch) {
+      relayRegions.onInstanceSwitched();
+      this.onInstanceSwitched?.(scopeKey);
+    }
+  }
+
+  private persistRegistry(): void {
+    this.writePref(KEY_REGISTRY_JSON, this.registry.serialize());
+  }
+
+  private readBool(key: string, fallback: boolean): boolean {
+    const val = this.prefs?.getSync(key, fallback);
+    return typeof val === 'boolean' ? val : fallback;
+  }
+
+  private writePref(key: string, value: string | boolean): void {
+    if (this.prefs === undefined) {
+      return;
+    }
+    try {
+      this.prefs.putSync(key, value);
+      void this.prefs.flush().catch((): void => {});
+    } catch {
+      // Non-fatal persistence error; in-memory state stays authoritative for this session.
+    }
+  }
+
+  private publish(): void {
+    this.rev++;
+    const active = this.registry.activeInstance();
+    const snapshot: InstanceViewSnapshot = {
+      initialized: this.initialized,
+      onboardingPending: this.onboardingPending,
+      activeId: active.id,
+      activeInstance: active,
+      instances: this.registry.listInstances(),
+      policy: this.activePolicy(),
+      gate: this.gate(),
+      managedLocked: this.isManagedLocked(),
+      managedOrigin: this.registry.managedLockedOrigin() ?? '',
+      managedName: this.managedPolicy?.lockedInstanceName ?? '',
+      managedFingerprint: this.lockedCertSha256() ?? '',
+      personalAllowed: this.isPersonalAllowed(),
+      updatesAllowed: this.isUpdateCheckAllowed(),
+      listFull: this.registry.isFull(),
+      serverReachability: this.serverReachability,
+      certAlert: this.certAlert,
+      rev: this.rev,
+    };
+    try {
+      AppStorage.setOrCreate<InstanceViewSnapshot>(INSTANCE_STATE_KEY, snapshot);
+    } catch {
+      // Ignore outside UIAbility stage lifecycle (e.g. unit tests).
+    }
+  }
+}
+
+export const instanceStore: InstanceStore = new InstanceStore();
+
+/** What to call the server a managed device is limited to. */
+export function managedServerName(state: InstanceViewSnapshot): string {
+  if (state.managedName.length > 0) {
+    return state.managedName;
+  }
+  return state.managedOrigin.length > 0 ? displayHostOfOrigin(state.managedOrigin) : state.activeInstance.name;
+}
+
+export function initializeInstanceStore(
+  context: common.Context,
+  filesDir: string,
+  managedPolicy: ManagedPolicyLoadResult | null = null,
+): void {
+  instanceStore.initialize(context, filesDir, managedPolicy);
+}
