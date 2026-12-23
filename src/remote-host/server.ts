@@ -288,6 +288,8 @@ export interface ServerRegions {
   sponsorPreferred?(deviceId: string, value: unknown): void
   /** A device connected, which keeps its preference. */
   seen(deviceId: string): void
+  /** A device was removed, and its preference with it. */
+  forget?(deviceId: string): void
 }
 
 export interface RemoteServerOptions {
@@ -775,6 +777,7 @@ export class RemoteServer {
         await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
+      this.options.regions?.forget?.(id)
       if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
     }

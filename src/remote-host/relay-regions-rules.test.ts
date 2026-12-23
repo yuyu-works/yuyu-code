@@ -254,6 +254,38 @@ describe('the remote host’s relay regions', () => {
     expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
   })
 
+  it('keeps the region each device names first, whichever connected last', async () => {
+    const region = (id: string) => ({ id, name: id, url: `https://${id}.relay.kettu.sh` })
+    const wished = Array.from({ length: 8 }, (_, i) => `wish-${i}`)
+    const list = signedList(42, [
+      { ...region('main'), url: MAIN, state: 'active' },
+      ...['own-1', 'own-2', ...wished].map((id) => ({ ...region(id), state: 'active' as const })),
+    ])
+    answers.signedList = list
+    let now = Date.now()
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      now: () => now,
+    })
+    const planned = (): string[] => t.plans.at(-1)?.map(({ id }) => id) ?? []
+    await expect.poll(planned).toEqual(['main', 'own-1', 'own-2'])
+    // Four devices name two each, for which five places are left. The first two connect again.
+    const device = (i: number): string => i.toString(16).padStart(32, '0')
+    const say = async (i: number): Promise<void> => {
+      now += 1000
+      t.regions.seen(device(i))
+      const named = wished.slice(2 * i, 2 * i + 2)
+      await t.regions.preferred(device(i), { type: 'relay.prefer', regions: named, list })
+    }
+    for (const i of [0, 1, 2, 3]) await say(i)
+    const first = ['wish-0', 'wish-2', 'wish-4', 'wish-6']
+    expect(planned()).toEqual(expect.arrayContaining(first))
+    const plans = t.plans.length
+    for (const i of [1, 0]) await say(i)
+    expect(t.plans).toHaveLength(plans)
+  })
+
   it('signs in to no region a device preferred from a list older than the newest seen', async () => {
     // 固定时钟，避免模拟瞬时 ping 跨越真实毫秒边界导致等权区域 RTT 排序抖动。
     const now = Date.now()
@@ -968,6 +1000,7 @@ describe('the sponsor nodes a host signs in to, by the whole path', () => {
         if (stays) online.add(DEVICES[device]!)
         t.regions.seen(DEVICES[device]!)
       },
+      remove: (device: number) => t.regions.forget(DEVICES[device]!),
       /** What a device says: its two fastest, and unless it is older, its leg to every node. */
       hear: async (device: number, own: Record<string, number | null>, older = false) => {
         now += 1000
@@ -1043,13 +1076,39 @@ describe('the sponsor nodes a host signs in to, by the whole path', () => {
     expect(await t.hear(1, { a: 300, b: 300, c: 10, d: 40 })).toEqual(['a', 'c'])
   })
 
-  it('keeps the nodes named last when another older device only connects again', async () => {
+  // A device where a node was picked by hand names it first, and no legs, as an older one does.
+  const picks = (id: string): Record<string, number> => ({ a: 2, b: 3, c: 4, d: 5, [id]: 1 })
+
+  it('keeps a node picked by hand when an older device says its own again', async () => {
     const t = await host({ a: 50, b: 50, c: 50, d: 50 })
-    await t.hear(0, { a: 10, b: 40, c: 300, d: 300 }, true)
-    expect(await t.hear(1, { a: 300, b: 300, c: 10, d: 40 }, true)).toEqual(['c', 'd'])
+    const older = { a: 10, b: 40, c: 300, d: 300 }
+    expect(await t.hear(0, older, true)).toEqual(['a', 'b'])
+    expect(await t.hear(1, picks('d'), true)).toEqual(['a', 'd'])
+    const plans = t.plans.length
+    // It does so whenever it connects.
     t.connect(0)
-    t.replan()
-    expect(t.picked().sort()).toEqual(['c', 'd'])
+    expect(await t.hear(0, older, true)).toEqual(['a', 'd'])
+    expect(t.plans).toHaveLength(plans)
+  })
+
+  it('keeps the nodes picked by hand on two devices, until others are picked', async () => {
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await t.hear(0, picks('a'), true)
+    await t.hear(1, picks('d'), true)
+    expect(await t.hear(2, { a: 300, b: 10, c: 40, d: 300 })).toEqual(['a', 'd'])
+    const plans = t.plans.length
+    for (const [device, id] of [
+      [0, 'a'],
+      [1, 'd'],
+      [0, 'a'],
+    ] as const) {
+      await t.hear(device, picks(id), true)
+    }
+    expect(t.plans).toHaveLength(plans)
+    expect(await t.hear(0, picks('c'), true)).toEqual(['c', 'd'])
+    // Of three, those picked last.
+    expect(await t.hear(2, picks('b'), true)).toEqual(['b', 'c'])
+    expect(await t.hear(1, picks('d'), true)).toEqual(['b', 'c'])
   })
 
   it('settles for three devices apart, whatever order they are heard in', async () => {
@@ -1115,6 +1174,20 @@ describe('the sponsor nodes a host signs in to, by the whole path', () => {
     await connected.hear(0, one)
     connected.later(PREFERENCE_TTL_MS)
     expect(await connected.hear(1, two)).toEqual(['a', 'c'])
+  })
+
+  it('keeps no place for a device that was removed or gone for 30 days', async () => {
+    const two = { a: 300, b: 300, c: 10, d: 40 }
+    const gone = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await gone.hear(0, picks('a'), true)
+    gone.later(PREFERENCE_TTL_MS)
+    expect(await gone.hear(1, two)).toEqual(['c', 'd'])
+
+    const removed = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await removed.hear(0, picks('a'), true)
+    expect(await removed.hear(1, two)).toEqual(['a', 'c'])
+    removed.remove(0)
+    expect(removed.picked().sort()).toEqual(['c', 'd'])
   })
 
   it('makes room for a new device by dropping one that is away, never one connected', async () => {

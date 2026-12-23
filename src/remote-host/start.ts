@@ -1301,6 +1301,7 @@ export function startRemoteHost(
             }
           : {}),
         seen: (deviceId: string) => regions?.seen(deviceId),
+        forget: (deviceId: string) => regions?.forget(deviceId),
       },
       notifications: () => notifications,
     })

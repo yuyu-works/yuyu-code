@@ -40,6 +40,7 @@ import {
   PREFERENCE_TTL_MS,
   asRelay,
   hostRegions,
+  inTurns,
   isRegionId,
   parseRelayPrefer,
   parseRelayPreferSponsor,
@@ -82,6 +83,8 @@ const MAX_PREFERENCES = 64
 
 interface Preference {
   seenAt: number
+  /** When the device came to name the first of its regions. */
+  namedAt: number
   /** The regions' ids, as the device sent them. */
   ids: string[]
   list: SignedRegionList
@@ -92,8 +95,8 @@ interface Preference {
 }
 
 interface SponsorPreference {
-  /** When the device last named its nodes, which orders the devices that say no legs. */
-  saidAt: number
+  /** When the device came to name the first of its nodes. */
+  namedAt: number
   /** When it was last known to be connected. */
   connectedAt: number
   ids: string[]
@@ -102,7 +105,10 @@ interface SponsorPreference {
 
 interface PreferencesFile {
   version: 1
-  devices: Record<string, { seenAt: number; ids: string[]; list: SignedRegionList }>
+  devices: Record<
+    string,
+    { seenAt: number; namedAt: number; ids: string[]; list: SignedRegionList }
+  >
 }
 
 interface RegionsFile {
@@ -171,6 +177,16 @@ export interface RemoteRegionsOptions {
   log: LogFn
   now?: () => number
 }
+
+/**
+ * Since when a device names the first of `ids` first, which orders the devices' choices. It says
+ * them again whenever it connects, and that must take no place from another device.
+ */
+const namedSince = (
+  before: { ids: string[]; namedAt: number } | undefined,
+  ids: string[],
+  now: number,
+): number => (before && before.ids[0] === ids[0] ? before.namedAt : now)
 
 function normalizeSelectedRegions(regions: readonly string[] | null | undefined): string[] | null {
   if (!regions || regions.length === 0) return null
@@ -984,19 +1000,21 @@ export class RemoteRegions {
         .map((region) => [region.id, region]),
     )
     const newest = this.source.serial.current
-    return [...this.preferences.values()]
-      .sort((a, b) => b.seenAt - a.seenAt)
-      .flatMap((preference) =>
-        preference.ids.flatMap((id) => {
-          // Resolve against the host's current verified list first so unrelated serial bumps do
-          // not wipe 30-day offline device preferences (and always pick up rotated URLs/pins).
-          const current = ownById.get(id)
-          if (current) return [current]
-          if (preference.serial < newest) return []
-          const forwarded = preference.regions.find((region) => region.id === id)
-          return forwarded ? [forwarded] : []
-        }),
-      )
+    return inTurns(
+      [...this.preferences.values()]
+        .sort((a, b) => b.namedAt - a.namedAt)
+        .map((preference) =>
+          preference.ids.flatMap((id) => {
+            // Resolve against the host's current verified list first so unrelated serial bumps do
+            // not wipe 30-day offline device preferences (and always pick up rotated URLs/pins).
+            const current = ownById.get(id)
+            if (current) return [current]
+            if (preference.serial < newest) return []
+            const forwarded = preference.regions.find((region) => region.id === id)
+            return forwarded ? [forwarded] : []
+          }),
+        ),
+    )
   }
 
   /**
@@ -1026,19 +1044,17 @@ export class RemoteRegions {
     const list = this.sponsorsOn ? this.sponsors?.list : null
     if (!list) return regions
     this.noteOnline()
-    const heard = [...this.sponsorPreferences.values()].sort((a, b) => b.saidAt - a.saidAt)
-    const preferred = heard.flatMap(({ ids, legs }) => (legs ? [] : ids))
-    // Every device counts the same here, so one long gone must not go on deciding.
+    // Every device has its say here, so one long gone must not go on deciding.
     const cutoff = this.now() - PREFERENCE_TTL_MS
-    const devices = heard.flatMap(({ legs, connectedAt }) =>
-      legs && connectedAt >= cutoff ? [legs] : [],
-    )
+    const heard = [...this.sponsorPreferences.values()]
+      .filter(({ connectedAt }) => connectedAt >= cutoff)
+      .sort((a, b) => b.namedAt - a.namedAt)
     const planned = withSponsors(regions, {
       list,
-      preferred: [...new Set(preferred)],
+      preferred: heard.flatMap(({ ids, legs }) => (legs ? [] : [ids])),
       hostRtt: (region) => this.hostWait(region),
       hostFailed: (region) => this.times.failed(region),
-      devices,
+      devices: heard.flatMap(({ legs }) => (legs ? [legs] : [])),
       held: this.heldSponsors,
     })
     this.heldSponsors = new Set(
@@ -1229,9 +1245,9 @@ export class RemoteRegions {
   async sponsorPreferred(deviceId: string, value: unknown): Promise<void> {
     const message = parseRelayPreferSponsor(value)
     if (!message || !(await this.sponsors?.verify(message.list))) return
-    this.sponsorPreferences.delete(deviceId)
+    const before = this.sponsorPreferences.get(deviceId)
     this.sponsorPreferences.set(deviceId, {
-      saidAt: this.now(),
+      namedAt: namedSince(before?.legs ? undefined : before, message.regions, this.now()),
       connectedAt: this.now(),
       ids: message.regions,
       legs: message.rtts ? new Map(message.rtts.map(({ id, rtt }) => [id, rtt])) : null,
@@ -1274,6 +1290,7 @@ export class RemoteRegions {
       .filter((region): region is ListedRegion => region?.state === 'active')
     this.preferences.set(deviceId, {
       seenAt: this.now(),
+      namedAt: namedSince(this.preferences.get(deviceId), message.regions, this.now()),
       ids: message.regions,
       list: message.list,
       serial: list.serial,
@@ -1293,6 +1310,13 @@ export class RemoteRegions {
     if (!preference) return
     preference.seenAt = this.now()
     this.savePreferences()
+  }
+
+  /** A device was removed, and what it asked for with it. */
+  forget(deviceId: string): void {
+    const named = this.preferences.delete(deviceId)
+    if (named) this.savePreferences()
+    if (this.sponsorPreferences.delete(deviceId) || named) this.replan()
   }
 
   /** A sign-in to a region was made or failed. */
@@ -1583,8 +1607,8 @@ export class RemoteRegions {
 
   private savePreferences(): void {
     const devices: PreferencesFile['devices'] = {}
-    for (const [deviceId, { seenAt, ids, list }] of this.preferences) {
-      devices[deviceId] = { seenAt, ids, list }
+    for (const [deviceId, { seenAt, namedAt, ids, list }] of this.preferences) {
+      devices[deviceId] = { seenAt, namedAt, ids, list }
     }
     this.files.preferences.save({ version: 1, devices })
   }
@@ -1594,11 +1618,17 @@ function parsePreferences(value: unknown): PreferencesFile['devices'] {
   const devices: PreferencesFile['devices'] = {}
   if (typeof value !== 'object' || value === null) return devices
   for (const [deviceId, entry] of Object.entries(value)) {
-    const { seenAt, ids, list } = (entry ?? {}) as Record<string, unknown>
+    const { seenAt, namedAt, ids, list } = (entry ?? {}) as Record<string, unknown>
     const signed = parseSignedRegionList(list)
     if (!DEVICE_ID.test(deviceId) || typeof seenAt !== 'number' || !signed) continue
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) continue
-    devices[deviceId] = { seenAt, ids: ids.slice(0, 2) as string[], list: signed }
+    devices[deviceId] = {
+      seenAt,
+      // Older versions did not keep it.
+      namedAt: typeof namedAt === 'number' ? namedAt : seenAt,
+      ids: ids.slice(0, 2) as string[],
+      list: signed,
+    }
   }
   return devices
 }
