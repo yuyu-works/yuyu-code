@@ -160,12 +160,17 @@ public struct MediaBytesPayload: Equatable, Sendable {
   public var revision: UInt64
   /// True when this load replaced previously cached content with updated bytes from the host.
   public var contentChanged: Bool
+  /// True when the picture itself could not be read and `data` is only its thumbnail.
+  public var isThumbnail: Bool
 
-  public init(data: Data, media: MediaFile?, revision: UInt64, contentChanged: Bool) {
+  public init(
+    data: Data, media: MediaFile?, revision: UInt64, contentChanged: Bool, isThumbnail: Bool = false
+  ) {
     self.data = data
     self.media = media
     self.revision = revision
     self.contentChanged = contentChanged
+    self.isThumbnail = isThumbnail
   }
 }
 
@@ -433,6 +438,24 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         s.entries[key]?.lastAccessedAt = clock()
       }
       return MediaThumbnailPayload(thumbnail: kept.thumbnail, revision: kept.revision, contentChanged: false)
+    }
+  }
+
+  /// The largest decoded thumbnail of `key`, whichever size it was drawn at.
+  public func keptThumbnail(for key: MediaCacheKey) -> Thumbnail? {
+    let variants = state.withLock { $0.thumbnailVariantsByKey[key] ?? [] }
+    let largestFirst = variants.sorted { $0.width * $0.height * $0.scale > $1.width * $1.height * $1.scale }
+    return largestFirst.lazy.compactMap { self.keptThumbnail(for: key, variant: $0)?.thumbnail }.first
+  }
+
+  /// The bytes held for `key` however long ago the host confirmed them, to show while it is asked
+  /// again. Nil once they are known to have changed or gone.
+  public func keptBytes(for key: MediaCacheKey) -> MediaBytesPayload? {
+    state.withLock { s in
+      guard let kept = byteCache.object(forKey: key.storageKey as NSString),
+        !key.isMutableFile || s.entries[key]?.revision == kept.revision
+      else { return nil }
+      return MediaBytesPayload(data: kept.data, media: kept.media, revision: kept.revision, contentChanged: false)
     }
   }
 
