@@ -85,7 +85,6 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -113,6 +112,9 @@ import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.InlineMdNode
+import com.anzhiyu.yuyucode.android.ui.common.appendLinkText
+import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
+import com.anzhiyu.yuyucode.android.ui.common.artifactTitlesFor
 import com.anzhiyu.yuyucode.android.ui.common.parsePlainTextLinks
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -2097,17 +2099,16 @@ internal fun UserMessageBubble(
                     }
                 }
                 if (text.isNotEmpty()) {
-                    val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
-                        buildLinkedText(
-                            text = text,
-                            query = highlightQuery,
-                            markColor = colors.searchMark,
-                            linkColor = colors.control,
-                            onLinkClick = onLinkClick,
-                        )
-                    }
+                    val annotatedBubbleText = rememberLinkedText(
+                        text = text,
+                        query = highlightQuery,
+                        markColor = colors.searchMark,
+                        linkColor = colors.control,
+                        onLinkClick = onLinkClick,
+                    )
                     Text(
                         text = annotatedBubbleText,
+                        inlineContent = artifactIconContent(colors.control),
                         style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp),
                         color = colors.ink,
                         maxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE,
@@ -3235,16 +3236,14 @@ internal fun NoticeCard(
         NoticeIconKind.INFO -> YuyuIcon.Info
     }
     val description = entry.shownDescription?.takeIf { it.isNotBlank() }
-    val linkedDescription = remember(description, colors.control, onLinkClick) {
-        description?.let {
-            buildLinkedText(
-                text = it,
-                query = "",
-                markColor = Color.Transparent,
-                linkColor = colors.control,
-                onLinkClick = onLinkClick,
-            )
-        }
+    val linkedDescription = description?.let {
+        rememberLinkedText(
+            text = it,
+            query = "",
+            markColor = Color.Transparent,
+            linkColor = colors.control,
+            onLinkClick = onLinkClick,
+        )
     }
     var copied by remember(entry.id) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -3279,6 +3278,7 @@ internal fun NoticeCard(
                         if (linkedDescription != null) {
                             Text(
                                 text = linkedDescription,
+                                inlineContent = artifactIconContent(colors.control),
                                 style = YuyuType.facts,
                                 color = colors.ink2,
                             )
@@ -5752,18 +5752,38 @@ internal fun extractPluginLinkMatches(
     return out
 }
 
-internal fun buildLinkedText(
+/**
+ * [text] with its links, which [onLinkClick] opens, and [query] marked. It is drawn with
+ * [artifactIconContent] in [linkColor].
+ */
+@Composable
+internal fun rememberLinkedText(
     text: String,
     query: String,
     markColor: Color,
     linkColor: Color,
     onLinkClick: ((String) -> Unit)?,
 ): AnnotatedString {
-    val nodes = parsePlainTextLinks(text)
+    val nodes = remember(text) { parsePlainTextLinks(text) }
+    val artifactTitles = artifactTitlesFor(nodes)
+    return remember(nodes, artifactTitles, query, markColor, linkColor, onLinkClick) {
+        buildLinkedText(text, nodes, artifactTitles, query, markColor, linkColor, onLinkClick)
+    }
+}
+
+private fun buildLinkedText(
+    text: String,
+    nodes: List<InlineMdNode>,
+    artifactTitles: Map<String, String>,
+    query: String,
+    markColor: Color,
+    linkColor: Color,
+    onLinkClick: ((String) -> Unit)?,
+): AnnotatedString {
     val hasLinks = nodes.any { it is InlineMdNode.Link }
     if (!hasLinks && query.isBlank()) return AnnotatedString(text)
     return buildAnnotatedString {
-        val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+        val linkStyle = SpanStyle(color = linkColor)
         for (node in nodes) {
             when (node) {
                 is InlineMdNode.Text -> append(node.text)
@@ -5776,10 +5796,10 @@ internal fun buildLinkedText(
                                 linkInteractionListener = { onLinkClick(node.url) },
                             ),
                         )
-                        append(node.label)
+                        appendLinkText(node, artifactTitles)
                         pop()
                     } else {
-                        withStyle(linkStyle) { append(node.label) }
+                        withStyle(linkStyle) { appendLinkText(node, artifactTitles) }
                     }
                 }
                 else -> Unit

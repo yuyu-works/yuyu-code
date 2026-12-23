@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
+import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.deliverableFileDisplayName
 import com.anzhiyu.yuyucode.android.ui.common.openDeliverableFile
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
@@ -334,6 +335,7 @@ fun OverviewDetailScreen(
                                 text = overviewMessageText(summary) { url ->
                                     app.openOverviewLink(url, host.id) { pendingExternalUrl = it }
                                 },
+                                inlineContent = artifactIconContent(colors.control),
                                 style = YuyuType.body,
                                 color = colors.ink,
                             )

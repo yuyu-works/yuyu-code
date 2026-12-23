@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
+import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
@@ -84,7 +85,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
-import com.anzhiyu.yuyucode.android.ui.session.buildLinkedText
+import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -945,6 +946,7 @@ private fun StageItemHeader(
             text = if (item is OverviewReviewItem.InboxMessage) {
                 overviewMessageText(row.title, onOpenLink)
             } else AnnotatedString(row.title),
+            inlineContent = artifactIconContent(colors.control),
             style = if (row.isTitleMono) {
                 YuyuType.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             } else {
@@ -976,9 +978,9 @@ internal fun AppModel.openOverviewLink(url: String, hostId: String, confirmWebLi
 
 @Composable
 internal fun overviewMessageText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
-    if (!text.contains("kettu://artifact/", ignoreCase = true)) return AnnotatedString(text)
+    if (!YuyuLink.mentionsArtifact(text)) return AnnotatedString(text)
     val colors = Palette.colors
-    return buildLinkedText(text, "", colors.searchMark, colors.control, onOpenLink)
+    return rememberLinkedText(text, "", colors.searchMark, colors.control, onOpenLink)
 }
 
 @Composable
@@ -1091,6 +1093,7 @@ private fun BlockingStageBody(
                     )
                     Text(
                         text = overviewMessageText(lastAgentText.take(500), onOpenLink),
+                        inlineContent = artifactIconContent(colors.control),
                         style = YuyuType.body.copy(fontSize = 13.5.sp),
                         color = colors.ink2,
                     )
