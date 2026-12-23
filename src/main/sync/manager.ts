@@ -2380,10 +2380,18 @@ export class ConfigSyncManager {
           } else {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
+            // yuyu: this provider was kept over the cloud's. The computer that sent that one does so
+            // once more after its update, with the fields added since: no reason to ask again.
+            const declined =
+              pair && !isKeyOfProvider && conflict.remoteValue !== null
+                ? conflict.remoteChecksum
+                : null
             // A remote choice may still include fields that only exist here.
             const baseChecksum =
               pluginBase ??
-              (choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null))
+              (choice === 'remote'
+                ? chosenChecksum
+                : (declined ?? prev?.record.baseChecksum ?? null))
             if (checksumOf(current) !== chosenChecksum) {
               batch.upserts.push({
                 domain: conflict.domain,

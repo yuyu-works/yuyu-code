@@ -677,6 +677,24 @@ describe('a provider of a preset that 0.2.6 synced, without the fields added sin
     }
   })
 
+  it('is asked about once when the other computer is updated right after the answer', async () => {
+    const { gateway, a, b } = await synced()
+    const syncB = reopen(b, gateway, 'dev-b')
+    await a.providers().update(ID, { name: 'Named on A' })
+    await b.providers().update(ID, { name: 'Named on B' })
+    await a.sync.sync()
+    const { conflicts } = await syncB.sync()
+    expect(conflicts.map(({ itemId }) => itemId)).toEqual([PROVIDER])
+    await syncB.resolveConflict(conflicts[0]!.id, 'local')
+
+    // The update sends the same provider once more, with what was not known before.
+    const syncA = reopen(a, gateway, 'dev-a')
+    expect(await syncA.sync()).toMatchObject({ conflicts: [], pushed: 1 })
+    expect(await syncB.sync()).toMatchObject({ conflicts: [], pushed: 1 })
+    await syncA.sync()
+    expect(a.providers().get(ID)?.name).toBe('Named on B')
+  })
+
   it('keeps a change made here after the update when the other computer only updated', async () => {
     const { gateway, a, b } = await synced()
     // The one that added it sends it once more with what it did not know before.
