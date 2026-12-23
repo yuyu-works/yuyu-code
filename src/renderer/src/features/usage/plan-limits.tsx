@@ -1475,7 +1475,7 @@ function QuotaCardFooter({
           t={t}
           i18nKey="quota.failure.proxyHint"
           components={{
-            link: !away ? (
+            a: !away ? (
               <button
                 type="button"
                 className="k-u-qfoot__link"

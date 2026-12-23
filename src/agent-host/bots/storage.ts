@@ -2585,6 +2585,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2866,13 +2869,24 @@ export class BotStorage {
   /** Loads the Home Host local dispatch ledger and offline pending queue. */
   async loadRequests(): Promise<BotRequest[]> {
     const text = await readText(this.requestsFile)
-    if (!text) return []
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return []
+    }
     try {
       const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+      if (!Array.isArray(parsed.requests)) {
+        this.workUnread = true
+        return []
+      }
+      const requests = parsed.requests
+        .map(parseRequest)
+        .filter((item): item is BotRequest => item !== null)
+      if (requests.length < parsed.requests.length) this.workUnread = true
+      return requests
     } catch (error) {
       this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return []
     }
   }
@@ -2916,7 +2930,10 @@ export class BotStorage {
     requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
+    }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2924,6 +2941,9 @@ export class BotStorage {
             .map(parseHandoff)
             .filter((item): item is BotHandoffRecord => item !== null)
         : []
+      if (!Array.isArray(parsed.handoffs) || handoffs.length < parsed.handoffs.length) {
+        this.workUnread = true
+      }
       const history = Array.isArray(parsed.history)
         ? parsed.history
             .map(parseHandoffView)
@@ -2942,6 +2962,7 @@ export class BotStorage {
       return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }

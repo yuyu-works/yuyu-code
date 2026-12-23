@@ -108,6 +108,7 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
     hardwareEncoder: true,
     permissions: { screenRecording: true, accessibility: true },
     displays: structuredClone(TEST_DISPLAYS),
+    capabilities: [],
   }
   readonly viewerHandles = new Map<string, MockViewerHandle>()
   disconnectAllCalls = 0
@@ -1398,6 +1399,107 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
+  it('takes the capabilities of the plugin that runs now, not of the one before it', async () => {
+    const socketDir = await makeTempDir()
+    // The second plugin is older and has no such field.
+    const named: (string[] | undefined)[] = [['input.releaseAll', 'input.clicks'], undefined]
+    const bridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+      materializeHelperApp: async (binaryPath) => ({
+        appPath: binaryPath,
+        executablePath: binaryPath,
+        updated: false,
+      }),
+      spawnProcess: () => {
+        const capabilities = named.shift()
+        const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
+        let exitListener: ((code: number | null, signal: string | null) => void) | null = null
+        const emit = (message: object): void => {
+          for (const l of stdoutListeners) l(Buffer.from(`${JSON.stringify(message)}\n`, 'utf8'))
+        }
+        const state = {
+          hardwareEncoder: true,
+          permissions: { screenRecording: true, accessibility: true },
+          displays: TEST_DISPLAYS,
+        }
+        return {
+          write: (line: string) => {
+            const msg = JSON.parse(line.trim()) as Record<string, unknown>
+            if (msg.type === 'kettu.handshake') {
+              emit({ type: 'rd.ready', version: '1.1.2', ...state, capabilities })
+            } else if (msg.type === 'rd.probe') {
+              emit({ type: 'rd.probe.result', id: msg.id, ...state })
+            } else if (msg.type === 'quit') {
+              exitListener?.(0, null)
+            }
+          },
+          onStdout: (listener) => stdoutListeners.push(listener),
+          onStderr: () => {},
+          onExit: (listener) => {
+            exitListener = listener
+          },
+          kill: () => {},
+        }
+      },
+    })
+
+    expect(bridge.state.capabilities).toEqual([])
+    expect((await bridge.ensureStarted('/mock/new')).capabilities).toEqual(['input.clicks'])
+    // Only `rd.ready` names them, so another message without them changes nothing.
+    expect((await bridge.probe()).capabilities).toEqual(['input.clicks'])
+    expect((await bridge.ensureStarted('/mock/old')).capabilities).toEqual([])
+    await bridge.dispose()
+  })
+
+  it.each([
+    { plugin: 'names', capabilities: ['input.clicks'], sent: { clicks: 2 } },
+    { plugin: 'does not name', capabilities: [], sent: {} },
+  ])(
+    'answers with input.clicks and passes clicks on when the plugin $plugin it',
+    async ({ capabilities, sent }) => {
+      const bridge = new MockPluginBridge()
+      bridge.state.capabilities = capabilities
+      const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'win32',
+        getSettings: () => settings,
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        bridge,
+      })
+      const port = createMemoryPortPair()
+      service.connectLocalPort(port.host)
+      const event = { kind: 'mouseButton', button: 'left', action: 'down', x: 0.5, y: 0.5 }
+      const inputs = (viewerId: string): RemoteDesktopHostToPluginControl[] =>
+        bridge.viewerHandles.get(viewerId)!.sentControls.filter((c) => c.type === 'input')
+
+      const control = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+        capabilities?: string[]
+      }
+      expect(control.capabilities).toEqual(capabilities)
+      const { viewerId } = control
+      await port.rpc('remoteDesktop.input', { viewerId, event: { ...event, clicks: 2 } })
+      // An older viewer gives no count, and a count out of range is none.
+      await port.rpc('remoteDesktop.input', { viewerId, event })
+      await port.rpc('remoteDesktop.input', { viewerId, event: { ...event, clicks: 10 } })
+      expect(inputs(viewerId)).toEqual([
+        { type: 'input', event: { ...event, ...sent } },
+        { type: 'input', event },
+        { type: 'input', event },
+      ])
+
+      const view = (await port.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+      await port.rpc('remoteDesktop.input', {
+        viewerId: view.viewerId,
+        event: { ...event, clicks: 2 },
+      })
+      expect(inputs(view.viewerId)).toEqual([])
+      await service.dispose()
+    },
+  )
+
   it('resolves LocalRemoteDesktopPluginBridge.stop() immediately when the child process already exited', async () => {
     const socketDir = await makeTempDir()
     const bridge = new LocalRemoteDesktopPluginBridge({
@@ -1470,6 +1572,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
       displays: structuredClone(TEST_DISPLAYS),
+      capabilities: [],
     }
 
     let starts = 0
@@ -1558,6 +1661,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         hardwareEncoder: true,
         permissions: { screenRecording: true, accessibility: true },
         displays: structuredClone(TEST_DISPLAYS),
+        capabilities: [],
       }
     }
 
@@ -1614,6 +1718,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         hardwareEncoder: true,
         permissions: { screenRecording: true, accessibility: true },
         displays: structuredClone(TEST_DISPLAYS),
+        capabilities: [],
       }
     }
 
@@ -1997,6 +2102,7 @@ describe('Remote Desktop Data Lane', () => {
 
   it('streams binary rd/video + rd/control over P2P Data Lane with video.ack, localCursor, session.stats, ping/pong, and SCTP backpressure protection', async () => {
     const bridge = new MockPluginBridge()
+    bridge.state.capabilities = ['input.clicks']
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -2226,6 +2332,10 @@ describe('Remote Desktop Data Lane', () => {
     expect(
       receivedControls.some((m) => m.type === 'session.ready' && m.viewerId === 'rd_p2p_1'),
     ).toBe(true)
+    // A viewer on the data lane has no open result and learns them here.
+    expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
+      capabilities: ['input.clicks'],
+    })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
       receivedControls.some(
@@ -4711,6 +4821,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
       displays: structuredClone(TEST_DISPLAYS),
+      capabilities: [],
     }
 
     let awake = false
@@ -4782,6 +4893,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       hardwareEncoder: true,
       permissions: { screenRecording: false, accessibility: true },
       displays: [],
+      capabilities: [],
     }
 
     let awake = false
@@ -4920,6 +5032,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
       displays: [],
+      capabilities: [],
     }
     let inspectedState: 'asleep' | 'none' = 'asleep'
     const wakeDisplay = vi.fn(async () => true)
@@ -5023,6 +5136,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
       displays: [],
+      capabilities: [],
     }
     let awake = false
     const wakeDisplay = vi.fn(async () => {
@@ -5105,6 +5219,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
       displays: [],
+      capabilities: [],
     }
     const stuckService = new RemoteDesktopHostService({
       supported: true,

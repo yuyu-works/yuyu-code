@@ -425,6 +425,7 @@ export function SettingSelect<T extends string>({
   className,
   fullWidth,
   align,
+  ref,
 }: {
   label: string
   value: T
@@ -456,6 +457,8 @@ export function SettingSelect<T extends string>({
   fullWidth?: boolean
   /** 弹出菜单相对触发器的对齐边，默认满宽时左对齐、其余场景右对齐。 */
   align?: 'start' | 'end'
+  /** yuyu: The field itself, to which a dialog that a choice opens hands the focus back. */
+  ref?: Ref<HTMLButtonElement>
 }) {
   const chosen = options.find((o) => o.value === value)
   const shown = chosen ?? selected
@@ -480,6 +483,7 @@ export function SettingSelect<T extends string>({
         }))}
         trigger={({ open, toggle }) => (
           <button
+            ref={ref}
             type="button"
             data-kettu-slot="select"
             className={cn('ui-ss-select k-select', isFull && 'k-select--full', className)}
