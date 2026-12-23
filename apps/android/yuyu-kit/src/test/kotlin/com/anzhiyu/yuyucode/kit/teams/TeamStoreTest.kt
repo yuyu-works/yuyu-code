@@ -86,7 +86,7 @@ class TeamStoreTest {
             // What the other side sees of it and compares is the same as before.
             assertEquals(asked.code, kept.code)
             assertEquals(asked.digits, kept.digits)
-            assertEquals(asked.shown(ME), kept.shown(ME))
+            assertEquals(asked.shown(ME, OTHER), kept.shown(ME, OTHER))
         }
         assertNotNull(whole.code)
         assertNotNull(whole.digits)

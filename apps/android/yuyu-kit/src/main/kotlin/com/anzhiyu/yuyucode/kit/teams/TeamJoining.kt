@@ -137,6 +137,7 @@ internal class TeamJoining(private val api: TeamApi, private val server: TeamSer
         /** What is kept of [invitation] before it is taken up. */
         fun kept(invitation: TeamInvitation, preview: InvitePreview) = SavedInvite(
             inviter = preview.inviter,
+            isOpen = preview.isOpen,
             facts = preview.facts.takeIf { !preview.isChecked },
             anchor = invitation.anchor?.let(::SavedHead),
         )

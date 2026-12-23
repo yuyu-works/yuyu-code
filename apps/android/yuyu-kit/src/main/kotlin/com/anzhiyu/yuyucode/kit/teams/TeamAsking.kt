@@ -31,6 +31,9 @@ internal class TeamAsking(
             session.saved = session.saved.copy(view = value)
         }
 
+    /** Whom the team belongs to, by its checked records. */
+    private val owner: String? get() = session.ledger?.state?.owner?.takeIf { it.isNotEmpty() }?.let(TeamIds::textOfHex)
+
     /** What came of looking after the request. */
     enum class Look {
         /** Nothing that changes whether this phone is in. */
@@ -205,11 +208,11 @@ internal class TeamAsking(
             val facts = TeamJoining.factsOf(state)
             if (before != null && before != facts) return changed(request, before, facts)
             if (session.confirmed != facts) {
-                val shown = request.shown(account, RequestStage.CONFIRMING)
+                val shown = request.shown(account, owner, RequestStage.CONFIRMING)
                 view = view.copy(
                     request = shown.copy(
                         facts = facts,
-                        owner = TeamIds.textOfHex(state.owner),
+                        owner = owner,
                         approver = TeamIds.textOfHex(state.devices.getValue(TeamSuite.hexEncode(commit.signer)).account),
                     ),
                 )
@@ -312,7 +315,7 @@ internal class TeamAsking(
     }
 
     private fun show(request: OwnRequest, stage: RequestStage = request.stage) {
-        view = view.copy(request = request.shown(account, stage, session.offers))
+        view = view.copy(request = request.shown(account, owner, stage, session.offers))
     }
 
     /** The request is over without having let anybody in. */

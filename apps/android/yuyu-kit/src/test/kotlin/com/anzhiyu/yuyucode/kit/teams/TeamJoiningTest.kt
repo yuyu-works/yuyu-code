@@ -92,6 +92,7 @@ class TeamJoiningTest {
         assertEquals(TeamStanding.APPROVED, view.standing)
         assertNull(view.request)
         assertNull(view.invitedBy)
+        assertNull(view.joinedBy)
         assertFalse(view.isGuest)
         assertNotNull(phone.keys(team)!!.team[records.state.epoch])
         assertTrue(world.alarms.isEmpty())
@@ -258,7 +259,7 @@ class TeamJoiningTest {
         assertNull(join(team.appLink(invite)))
         assertSame(tang, invite.claimedBy)
         assertEquals(TeamStanding.NOT_APPROVED, view.standing)
-        assertEquals("Lin Xiao", view.invitedBy)
+        assertEquals("Lin Xiao" to JoinedBy.APP_LINK, view.invitedBy to view.joinedBy)
         assertFalse(view.isGuest)
         assertEquals(RequestStage.WAITING, request.stage)
         assertTrue(request.isByLink)
@@ -343,6 +344,7 @@ class TeamJoiningTest {
         val seen = preview(link)
         assertNull(join(link))
         assertFalse(view.isGuest)
+        assertEquals(JoinedBy.WEB_LINK, view.joinedBy)
         compare()
         team.approve(request.id, by = desk, method = 4)
         look()
@@ -407,6 +409,7 @@ class TeamJoiningTest {
         assertNull(join(invite.webLink()))
         val id = request.id
         assertWaiting(id)
+        assertEquals(JoinedBy.OPEN_INVITE, view.joinedBy)
         assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
         assertNull(asked.mac)
 

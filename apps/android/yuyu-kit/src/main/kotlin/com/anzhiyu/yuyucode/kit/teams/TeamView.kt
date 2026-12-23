@@ -140,6 +140,8 @@ data class DeviceCheck(
     val fingerprint: String,
     val expiresAtMs: Long,
     val isMine: Boolean = false,
+    /** Whether the team belongs to that person, by its records. */
+    val isOwner: Boolean = false,
 )
 
 /** Who can read a team apart from its members. */
@@ -351,6 +353,8 @@ data class TeamView(
     val devices: List<TeamDeviceView> = emptyList(),
     /** Who sent the invitation that this account came with, while this phone is not in. */
     val invitedBy: String? = null,
+    /** What kind of invitation that was. */
+    val joinedBy: JoinedBy? = null,
     /** The account is not in the team before somebody who manages it lets this phone in. */
     val isGuest: Boolean = false,
     /** This phone's own request, while it waits to be let in. */

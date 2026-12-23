@@ -815,7 +815,10 @@ class TeamAskingTest {
         team.promote(he)
         look()
         assertEquals(listOf(TeamIds.text(his.id)), request.checks.map { it.device })
-        assertFalse(request.checks.single().isMine)
+        assertFalse(request.checks.single().isMine || request.checks.single().isOwner)
+        team.check(id, team.owner)
+        look()
+        assertEquals(TeamIds.text(team.owner.id), request.checks.single { it.isOwner }.device)
     }
 
     // Somebody new.

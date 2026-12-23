@@ -601,6 +601,7 @@ class TeamDirectory internal constructor(
         val view = if (saved.isClearing) saved.view.copy(ending = null, lastRequest = null) else saved.view
         return view.copy(
             invitedBy = saved.invited?.inviter,
+            joinedBy = saved.invited?.joinedBy,
             isGuest = isGuest,
             stop = stops[null] ?: trouble,
             projects = view.projects.map { it.copy(stop = stops[it.id]) },

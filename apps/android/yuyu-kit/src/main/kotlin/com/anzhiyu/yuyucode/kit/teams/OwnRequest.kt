@@ -26,7 +26,8 @@ internal class OfferedCheck(
 ) {
     val id: ByteArray get() = TeamSuite.deviceId(keys)
 
-    fun shown(me: String) = DeviceCheck(
+    /** [owner] is the account that the team belongs to. */
+    fun shown(me: String, owner: String?) = DeviceCheck(
         device = TeamIds.text(id),
         account = account,
         name = name,
@@ -34,6 +35,7 @@ internal class OfferedCheck(
         fingerprint = TeamIdentity.fingerprint(keys),
         expiresAtMs = expiresAtMs,
         isMine = account == me,
+        isOwner = account == owner,
     )
 
     fun encoded(): CborValue = TeamCbor.fields(
@@ -111,14 +113,19 @@ internal data class OwnRequest(
     fun isAnsweredBy(keys: DeviceKeys, answer: ByteArray): Boolean =
         secret != null && TeamSuite.equalConstantTime(TeamIdentity.scanAnswer(enrollment, secret, keys), answer)
 
-    fun shown(me: String, stage: RequestStage = this.stage, offers: List<OfferedCheck> = emptyList()) = RequestView(
+    fun shown(
+        me: String,
+        owner: String?,
+        stage: RequestStage = this.stage,
+        offers: List<OfferedCheck> = emptyList(),
+    ) = RequestView(
         id = id,
         stage = stage,
         fingerprint = TeamIdentity.fingerprint(device.keys()),
         canBeScanned = secret != null,
         isByLink = enrollment.mac != null,
         expiresAtMs = expiresAtMs,
-        checks = (check?.let(::listOf) ?: offers).map { it.shown(me) },
+        checks = (check?.let(::listOf) ?: offers).map { it.shown(me, owner) },
     )
 
     override fun toString(): String = "OwnRequest(isSent=${expiresAtMs != null}, isRevealed=$isRevealed, isMatched=$isMatched)"

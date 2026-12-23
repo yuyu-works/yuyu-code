@@ -75,11 +75,20 @@ internal data class SavedInvite(
     val isPending: Boolean = true,
     /** The name of who sent it. */
     val inviter: String? = null,
+    /** Whether anybody could take it up. */
+    val isOpen: Boolean = false,
     /** What was shown about the team before, when nothing could be checked then. */
     val facts: TeamFacts? = null,
     /** A record that the team has to have. */
     val anchor: SavedHead? = null,
-)
+) {
+    val joinedBy: JoinedBy
+        get() = when {
+            anchor != null -> JoinedBy.APP_LINK
+            isOpen -> JoinedBy.OPEN_INVITE
+            else -> JoinedBy.WEB_LINK
+        }
+}
 
 /** Something that did not pass, still to be told to whoever runs the server. */
 @Serializable
@@ -218,8 +227,10 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         val found = store.request(account, id)
         isRequestRead = true
         request = found
-        val before = saved.view.request?.takeIf { it.id == found?.id && it.stage in SAID_ELSEWHERE }
-        saved = saved.copy(view = saved.view.copy(request = before ?: found?.shown(account)))
+        val before = saved.view.request?.takeIf { it.id == found?.id }
+        val owner = before?.checks?.firstOrNull { it.isOwner }?.account
+        val shown = before?.takeIf { it.stage in SAID_ELSEWHERE } ?: found?.shown(account, owner)
+        saved = saved.copy(view = saved.view.copy(request = shown))
     }
 
     /** Keeps the request before anything else is done about it. */
