@@ -6170,9 +6170,10 @@ export class TeamManager {
       if (pass.behind) return { ok: false, code: 'chain_conflict' }
     }
 
-    // The server does not have these, or does not know yet that this account is in them.
+    // The server does not have these, or does not know yet that this account is in them. One that
+    // is not shown any more was left earlier, even if its keys and an older record are still here.
     const me = bytesToHex(uuidToBytes(ctx.accountId))
-    for (const projectId of Object.keys(localState.projectChains)) {
+    for (const { projectId } of this.lastDetail(ctx, teamId, secrets)?.projects ?? []) {
       if (projectIds.includes(projectId) || !secrets?.projectKeys[projectId]) continue
       const saved = await this.savedProject(ctx, teamId, projectId, localState)
       if (saved.project && saved.team && active(saved.project.state, saved.team.state, me)) {

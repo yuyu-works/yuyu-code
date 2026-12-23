@@ -4348,6 +4348,27 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(contentOf(owner, teamId).projects).toEqual(['Checkout', 'Later'])
     })
 
+    it('2 says nothing of a project that was left before the backup', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const lead = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await lead.syncTeam(server.instanceId, teamId)
+      expect((await lead.removeProjectMember(teamId, projectId, ownerId)).ok).toBe(true)
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(contentOf(owner, teamId).projects).toEqual([])
+      // Who led a project keeps its keys, and has no record of being taken out of it.
+      expect((await secretsOf(ownerDir, ownerId, teamId))!.projectKeys).toHaveProperty(projectId)
+
+      server.restore(server.backUp())
+      for (const manager of [owner, makeManager(ownerDir, ownerId)]) {
+        await manager.syncAllTeams()
+        const nothing = { ok: true, data: { applied: 0, left: [] } }
+        expect(await manager.replayRestoreHistory(teamId)).toEqual(nothing)
+      }
+    })
+
     it('3 compares the records of a server that lacks nothing', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId } = await teamWithContent(owner)
