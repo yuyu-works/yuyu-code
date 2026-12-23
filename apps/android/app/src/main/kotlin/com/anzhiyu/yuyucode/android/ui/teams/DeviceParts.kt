@@ -201,7 +201,7 @@ internal fun rememberReminding(app: AppModel, request: String?, text: String): R
 
 // Making sure that it is the user.
 
-/** Has the user show that it is them before something that gives access away or takes it. */
+/** Has the user show that it is them before something that gives access away. */
 internal class OwnerCheck(private val app: AppModel, private val activity: AppCompatActivity) {
     /** There is nothing on this phone to show it with, which has to change first. */
     var lacksLock by mutableStateOf(false)

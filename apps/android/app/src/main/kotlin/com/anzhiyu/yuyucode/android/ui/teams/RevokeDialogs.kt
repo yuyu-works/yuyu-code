@@ -48,7 +48,6 @@ internal fun RevokeDialogs(
         }
         return
     }
-    val owner = rememberOwnerCheck(app, activity)
     // What is asked stays as it was while the device goes off the list.
     val isLast = remember(device.id) { view.devices.none { it.id != device.id && !it.isLost && !it.isLeaving } }
     StepDialog(
@@ -70,7 +69,6 @@ internal fun RevokeDialogs(
             },
         ),
         note = when {
-            owner.lacksLock -> t("Set a screen lock first")
             progress is TeamProgress.Stuck -> troubleText(progress.trouble)
             else -> when ((progress as? TeamProgress.Running)?.waitsFor) {
                 TeamWait.SERVER ->
@@ -80,11 +78,10 @@ internal fun RevokeDialogs(
                 null -> null
             }
         },
-        confirm = if (owner.lacksLock) {
-            StepAction(t("Open Settings"), style = YuyuButtonStyle.Primary, run = owner::openSettings)
-        } else {
-            StepAction(t(if (isLast) "Revoke anyway" else "Revoke"), isBusy = progress is TeamProgress.Running) {
-                owner.before(t("Confirm it’s you before revoking this device")) { app.teams.revoke(view.id, device.id) }
+        confirm = StepAction(t(if (isLast) "Revoke anyway" else "Revoke"), isBusy = progress is TeamProgress.Running) {
+            // Without a screen lock there is nothing to show it with, and that does not keep a device in.
+            app.lock.verifySensitiveAction(activity, t("Confirm it’s you before revoking this device")) {
+                app.teams.revoke(view.id, device.id)
             }
         },
         cancel = StepAction(YuyuStrings.t("Cancel"), settles = false) {
