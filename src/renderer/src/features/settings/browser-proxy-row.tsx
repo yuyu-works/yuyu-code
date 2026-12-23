@@ -1,4 +1,5 @@
-// 设置 › 浏览器 › 网络 › 代理：内置浏览器三态独立代理（跟随全局 / 不使用代理 / 自定义）。
+// Settings > Advanced > Network > Proxy of the built-in browser: its own three-state proxy
+// (Follow global / No proxy / Custom).
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -101,7 +102,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               i18nKey="browser.proxy.followGlobalCustomNote"
               values={{ url: notice.redactedUrl }}
               components={{
-                link: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+                a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
               }}
             />
           ) : (
@@ -109,7 +110,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               ns="settings"
               i18nKey="browser.proxy.followSystemNote"
               components={{
-                link: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+                a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
               }}
             />
           )}

@@ -825,7 +825,7 @@ export class CustomProxyAuthHandler {
           : 'Environment proxy'
     const hint =
       sourceKind === 'browser-custom'
-        ? 'check proxy credentials in Settings > Browser > Proxy.'
+        ? "check the built-in browser's proxy credentials in Settings > Advanced > Proxy."
         : sourceKind === 'global-custom'
           ? 'check proxy credentials in Settings > Advanced > Proxy.'
           : 'check proxy credentials in your environment variables.'

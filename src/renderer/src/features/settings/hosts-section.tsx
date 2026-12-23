@@ -548,9 +548,7 @@ export function HostsNote() {
           t={t}
           i18nKey="hosts.note"
           components={{
-            link: (
-              <button type="button" onClick={() => openSettings('remote')} className="k-link" />
-            ),
+            a: <button type="button" onClick={() => openSettings('remote')} className="k-link" />,
           }}
         />
       </GroupNote>
