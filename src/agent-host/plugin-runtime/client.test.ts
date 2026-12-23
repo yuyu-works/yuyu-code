@@ -138,7 +138,7 @@ function setup(
   options?: {
     now?: () => number
     redact?: (pluginId: string, text: string) => string
-    askPermission?: (id: string, permission: string) => Promise<boolean>
+    askPermission?: (id: string, permission: string) => Promise<boolean | null>
     limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
   },
 ): Setup {
@@ -1016,6 +1016,64 @@ describe('the plugin API', () => {
     await client.unregister('optional')
     await load()
     expect(await call('yuyu.api.info')).toMatchObject({ ok: { granted: ['tools'] } })
+  })
+
+  it('asks once for what the user refuses, until they next use the plugin', async () => {
+    let answer: boolean | null = false
+    const askPermission = vi.fn(async () => answer)
+    const { client, add } = setup(
+      {
+        'usage.limits.list': { permission: 'usage.read', run: () => 'ready' },
+        'sessions.read': { permission: 'sessions.content', run: () => 'ready' },
+      },
+      { askPermission },
+    )
+    const load = async () => {
+      add(
+        'asker',
+        `
+          const ask = (name = 'usage.limits.list') =>
+            kettu.call(name).then(() => 'ready', (error) => error.code)
+          const later = () => new Promise((resolve) => setTimeout(() => ask().then(resolve), 0))
+          const three = async () => [await ask(), await ask(), await later()].join()
+          for (const event of ['yuyu.page.action', 'view.action', 'action.run']) kettu.on(event, three)
+          kettu.on('yuyu.page.data', () => ask())
+          kettu.on('mention.search', () => ask('sessions.read'))
+          exports.tool = three
+        `,
+        undefined,
+        [],
+        ['usage.read', 'sessions.content'],
+      )
+      await client.activate('asker', 'command:run')
+    }
+    await load()
+    const no = 'permission_denied'
+    const all = (code: string) => [[code, code, code].join()]
+    // A press or an agent's call of a tool may ask, once: not again there, in a timer or after it.
+    for (const event of ['yuyu.page.action', 'view.action', 'action.run']) {
+      askPermission.mockClear()
+      expect(await client.hook('asker', event, {}, 'call')).toEqual(all(no))
+      expect(await client.hook('asker', 'yuyu.page.data', {}, 'call')).toEqual([no])
+      expect(askPermission.mock.calls).toEqual([['asker', 'usage.read']])
+    }
+    askPermission.mockClear()
+    expect(await client.call('asker', 'tool', [])).toBe(all(no)[0])
+    expect(askPermission).toHaveBeenCalledTimes(1)
+    // Another permission is another question, and so is the same one of a script loaded again.
+    expect(await client.hook('asker', 'mention.search', {}, 'call')).toEqual([no])
+    expect(askPermission).toHaveBeenLastCalledWith('asker', 'sessions.content')
+    await client.unregister('asker')
+    await load()
+    askPermission.mockClear()
+    expect(await client.hook('asker', 'yuyu.page.data', {}, 'call')).toEqual([no])
+    expect(askPermission).toHaveBeenCalledTimes(1)
+    // No answer is no refusal, and the next press may still get a yes.
+    answer = null
+    expect(await client.hook('asker', 'yuyu.page.action', {}, 'call')).toEqual(all(no))
+    expect(askPermission).toHaveBeenCalledTimes(4)
+    answer = true
+    expect(await client.hook('asker', 'yuyu.page.data', {}, 'call')).toEqual(['ready'])
   })
 
   it('asks for the matching optional domain even when another domain is granted', async () => {

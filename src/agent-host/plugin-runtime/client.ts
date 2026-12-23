@@ -39,6 +39,7 @@ import {
   type PluginApiCall,
   type PluginInvocationContext,
 } from './call'
+import { ACTION_HOOKS } from './views'
 
 const STALE_CALL = {
   code: 'unavailable',
@@ -59,7 +60,8 @@ export interface PluginHostClientOptions {
    * answered only to a plugin that has the permission the entry names.
    */
   functions: Readonly<Record<string, PluginApiCall>>
-  askPermission?(pluginId: string, permission: string): Promise<boolean>
+  /** Asks the user for an optional permission; null when no answer came. */
+  askPermission?(pluginId: string, permission: string): Promise<boolean | null>
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -117,6 +119,8 @@ export class PluginHostClient {
   private readonly plugins = new Map<string, PluginScript>()
   private readonly optional = new Map<string, readonly string[]>()
   private readonly grants = new Map<string, readonly string[]>()
+  /** What the user refused each plugin since they last pressed something of it or an agent called it. */
+  private readonly refusals = new Map<string, Set<string>>()
   private readonly generations = new Map<string, number>()
   private readonly activeGeneration = new Map<string, number>()
   private readonly inFlightActivations = new Map<string, number>()
@@ -297,13 +301,14 @@ export class PluginHostClient {
     }
   }
 
-  /** Calls a function an active plugin exported. */
+  /** Calls a function an active plugin exported, which an agent does for a tool. */
   call(
     pluginId: string,
     name: string,
     args: unknown[],
     deadline: PluginDeadline = 'call',
   ): Promise<unknown> {
+    this.refusals.delete(pluginId)
     return this.request({ type: 'call', pluginId, name, args, deadline })
   }
 
@@ -334,6 +339,7 @@ export class PluginHostClient {
     deadline: PluginDeadline = 'before-send',
     invocation?: string,
   ): Promise<PluginHookReply> {
+    if (ACTION_HOOKS.has(name)) this.refusals.delete(pluginId)
     const reply = await this.request({
       type: 'hook',
       pluginId,
@@ -711,16 +717,27 @@ export class PluginHostClient {
       args,
     )
     if (requested && this.options.askPermission) {
+      const deny = () =>
+        fail({
+          code: 'permission_denied',
+          message: `Permission "${requested}" was not granted`,
+        })
+      if (this.refusals.get(pluginId)?.has(requested)) {
+        deny()
+        return
+      }
       void this.options
         .askPermission(pluginId, requested)
-        .catch(() => false)
+        .catch(() => null)
         .then((allow) => {
+          const replaced = generation !== this.generationOf(pluginId)
+          if (allow === false && !replaced) {
+            const refused = this.refusals.get(pluginId) ?? new Set<string>()
+            this.refusals.set(pluginId, refused.add(requested))
+          }
           if (this.port !== port) return
-          if (!allow || generation !== this.generationOf(pluginId)) {
-            fail({
-              code: 'permission_denied',
-              message: `Permission "${requested}" was not granted`,
-            })
+          if (!allow || replaced) {
+            deny()
             return
           }
           const current = this.grants.get(pluginId) ?? []
@@ -853,6 +870,7 @@ export class PluginHostClient {
   private bumpGeneration(pluginId: string): number {
     const next = this.generationOf(pluginId) + 1
     this.generations.set(pluginId, next)
+    this.refusals.delete(pluginId)
     for (const [id, inv] of this.invocations) {
       if (inv.pluginId === pluginId) this.invocations.delete(id)
     }
