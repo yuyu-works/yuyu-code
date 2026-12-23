@@ -481,17 +481,20 @@ function isRemoteOfflineError(error: unknown, message: string): boolean {
 
 /** 将远端 RPC 异常统一映射为结构化 BotRemoteAnswer 错误码。 */
 export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
+  // It tells a session whose record did not read from one that is gone.
+  const data = isPortError(error) && error.data !== undefined ? { data: error.data } : {}
   if (isPortError(error) && error.code === 'not_found') {
-    return { ok: false, code: 'not_found', message: error.message }
+    return { ok: false, code: 'not_found', message: error.message, ...data }
   }
   const message = remoteErrorMessage(error)
   if (isPortError(error) && error.code === 'timeout') {
-    return { ok: false, code: 'timeout', message }
+    return { ok: false, code: 'timeout', message, ...data }
   }
   return {
     ok: false,
     code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
     message,
+    ...data,
   }
 }
 

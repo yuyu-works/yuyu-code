@@ -17,6 +17,7 @@ import {
   clearReturnedDraft,
   takeReturnedMessages,
 } from '@renderer/app/actions'
+import { tellDamagedRecords } from '@renderer/app/damaged-records' // yuyu: ours
 import { boot } from '@renderer/boot/boot'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
@@ -1057,6 +1058,7 @@ export function bootstrap(): Promise<unknown> {
     hostBrowserTabsOpened(null)
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
     void removeEmptySessions()
+    void tellDamagedRecords(null) // yuyu: ours
     draftReportHostOpened(null)
     void loadHostState()
     artifactsChanged()
@@ -1180,6 +1182,7 @@ export function bootstrap(): Promise<unknown> {
         botPreparedHostRestarted(hostId)
         hostLoadOpened(hostId)
         hostShortageOpened(hostId) // yuyu: ours
+        void tellDamagedRecords(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)
         rewatchHost(hostId, { failed: true })
@@ -1290,6 +1293,7 @@ export function bootstrap(): Promise<unknown> {
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(() => {
     boot.step('sessions')
+    void tellDamagedRecords(null) // yuyu: ours
     return hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
       scheduleMarketplaceWarmup()

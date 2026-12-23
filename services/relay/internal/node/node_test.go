@@ -113,6 +113,12 @@ type world struct {
 	log        *logs
 	ahead      *atomic.Int64
 	timing     Timing
+	version    string
+	updates    Updates
+	// releases answers under /relay/, where a node looks for new versions.
+	releases http.Handler
+	// over is closed once the node that was started last has ended.
+	over <-chan struct{}
 }
 
 const nodeID, region = "nd_0123456789abcdef", "s-1a2b3c4d"
@@ -130,14 +136,18 @@ func freePort(t *testing.T) int {
 func newWorld(t *testing.T, operator string) *world {
 	t.Helper()
 	w := &world{
-		t: t, api: fakeapi.New(), dir: t.TempDir(), log: &logs{}, ahead: &atomic.Int64{},
+		t: t, api: fakeapi.New(), dir: t.TempDir(), log: &logs{}, ahead: &atomic.Int64{}, version: "0.2.0",
+		releases: http.NotFoundHandler(),
 		timing: Timing{
 			JoinRetry: 20 * time.Millisecond, JoinPatience: time.Minute, Heartbeat: 30 * time.Millisecond, Jitter: time.Millisecond,
 			Distrust: 50 * time.Millisecond, Leave: 100 * time.Millisecond, Tick: 10 * time.Millisecond, Save: 20 * time.Millisecond,
 		},
 	}
 	w.api.Add(fakeapi.Node{ID: nodeID, Region: region, Operator: operator, LimitMbps: 200})
-	w.srv = httptest.NewServer(w.api)
+	mux := http.NewServeMux()
+	mux.Handle("/", w.api)
+	mux.HandleFunc("/relay/", func(res http.ResponseWriter, req *http.Request) { w.releases.ServeHTTP(res, req) })
+	w.srv = httptest.NewServer(mux)
 	t.Cleanup(w.srv.Close)
 	return w
 }
@@ -158,27 +168,29 @@ func (w *world) start() (n *Node, stop func() error) {
 	n, err := New(Options{
 		STUNListen: w.stunListen,
 		Account:    w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
-		Version: "0.2.0", Logf: w.log.logf, Timing: w.timing,
+		Version: w.version, Logf: w.log.logf, Timing: w.timing, Updates: w.updates,
 		Now: func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 	})
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- n.Run(ctx) }()
-	var once sync.Once
+	over := make(chan struct{})
+	w.over = over
 	var result error
+	go func() {
+		result = n.Run(ctx)
+		close(over)
+	}()
 	stop = func() error {
-		once.Do(func() {
-			cancel()
-			select {
-			case result = <-done:
-			case <-time.After(15 * time.Second):
-				w.t.Error("the node did not stop")
-			}
-		})
-		return result
+		cancel()
+		select {
+		case <-over:
+			return result
+		case <-time.After(15 * time.Second):
+			w.t.Error("the node did not stop")
+			return nil
+		}
 	}
 	w.t.Cleanup(func() { stop() })
 	return n, stop

@@ -2,9 +2,12 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.ui.common.InlineMdNode
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.MdBlock
 import com.anzhiyu.yuyucode.android.ui.common.documentBlockIndex
+import com.anzhiyu.yuyucode.android.ui.common.linkText
 import com.anzhiyu.yuyucode.android.ui.common.parseInlineMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.parseMarkdownBlocks
+import com.anzhiyu.yuyucode.android.ui.common.parsePlainTextLinks
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -140,6 +143,45 @@ class YuyuLinkResolverTest {
             ),
             resolve(FakeHost("source", "Laptop")),
         )
+    }
+
+    @Test
+    fun `an artifact's address in a reply reads as its title and opens its place, in either scheme`() = runTest {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        val host = FakeHost("source", "Laptop", artifacts = setOf(id))
+        for (scheme in listOf("kettu", "yuyu")) {
+            val address = "$scheme://artifact/$id/frame/rewards"
+            for (form in listOf(address, "<$address>", "[$address]($address)", "[kettu://artifact/$id]($address)")) {
+                for (nodes in listOf(parseInlineMarkdown("见 $form。"), parsePlainTextLinks("见 $form。"))) {
+                    assertEquals(listOf("见 ", "。"), nodes.filterIsInstance<InlineMdNode.Text>().map { it.text })
+                    val link = nodes.filterIsInstance<InlineMdNode.Link>().single()
+                    assertEquals("Points", linkText(link, mapOf(id to "Points")))
+                    assertTrue(linkText(link, emptyMap()) in listOf("Artifact", "产物"))
+                    val tap = routeLinkTap(link.url, projectPath = null) as LinkTapDecision.OpenYuyuUri
+                    assertEquals(
+                        YuyuLinkResolution.OpenRoute(AppRoute.Artifact("source", id, initialPlace = "frame/rewards")),
+                        resolveYuyuLink(tap.uri, listOf(host), preferredHostId = host.id),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an artifact link keeps the name it was given, and code keeps the address`() {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        for (scheme in listOf("kettu", "yuyu")) {
+            val address = "$scheme://artifact/$id"
+            val named = mapOf("[Plan]($address)" to "Plan", "[Plan \\[v2\\]]($address)" to "Plan [v2]")
+            for ((markdown, name) in named) {
+                for (nodes in listOf(parseInlineMarkdown(markdown), parsePlainTextLinks(markdown))) {
+                    assertEquals(name, linkText(nodes.single() as InlineMdNode.Link, mapOf(id to "Title")))
+                }
+            }
+            assertEquals(listOf(InlineMdNode.Code(address)), parseInlineMarkdown("`$address`"))
+            assertEquals(listOf(InlineMdNode.Text("`open $address`")), parsePlainTextLinks("`open $address`"))
+            assertEquals(listOf(MdBlock.CodeBlock("", address)), parseMarkdownBlocks("```\n$address\n```"))
+        }
     }
 
     @Test

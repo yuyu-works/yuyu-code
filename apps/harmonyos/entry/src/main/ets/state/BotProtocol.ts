@@ -1067,6 +1067,7 @@ export function parseBotDelivery(value: unknown): BotDelivery | undefined {
     cleanedAt: optNum(raw.cleanedAt),
     empty: optBool(raw.empty),
     stoppedAt: optNum(raw.stoppedAt),
+    passedAt: optNum(raw.passedAt),
     reportedAt: num(raw.reportedAt, 0),
   };
 }

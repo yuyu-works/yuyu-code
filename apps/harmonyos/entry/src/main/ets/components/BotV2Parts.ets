@@ -37,6 +37,7 @@ import {
   sshLevelTone,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -265,6 +266,10 @@ export struct BotDeliveryDetailBlock {
     return botV2Strings(this.lang);
   }
 
+  private confirmDiscard(): void {
+    confirmBotDiscard(this.getUIContext(), this.palette, this.lang, (): void => this.onAction('discard'));
+  }
+
   private stepColor(state: BotDeliveryStepState): string {
     switch (state) {
       case 'done': return this.palette.online;
@@ -436,7 +441,7 @@ export struct BotDeliveryDetailBlock {
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .enabled(!this.busy && !this.disabledState)
-              .onClick((): void => this.onAction('discard'));
+              .onClick((): void => this.confirmDiscard());
           }
           .width('100%');
         }
@@ -492,7 +497,7 @@ export struct BotDeliveryDetailBlock {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.onAction('discard'));
+            .onClick((): void => this.confirmDiscard());
         }
         .width('100%');
       } else if (botDeliveryCanHold(this.delivery)) {
@@ -513,7 +518,7 @@ export struct BotDeliveryDetailBlock {
           .borderRadius(10)
           .enabled(!this.busy && !this.disabledState)
           .onClick((): void => this.onAction('hold'));
-      } else if (this.delivery.held === true) {
+      } else if (this.delivery.held === true && this.delivery.passedAt === undefined) {
         Row({ space: 8 }) {
           Text(this.s().heldBeforeMerging)
             .fontSize(scaledFont(12.5, this.textSizeIndex))

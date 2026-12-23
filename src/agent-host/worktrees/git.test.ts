@@ -1664,7 +1664,7 @@ describe('createWorktreeGit', () => {
     await writeFile(path.join(savedPath, 'node_modules', 'pkg.json'), '{}')
 
     const state = await worktrees.inspect(project, record)
-    expect(state).toMatchObject({ exists: true, branchExists: false, uncommitted: 0 })
+    expect(state).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
 
     const removed = await worktrees.remove(project, record, { branch: 'delete', expected: state })
     expect(removed).toEqual({ branchDeleted: true })
@@ -2128,7 +2128,7 @@ describe('createWorktreeGit', () => {
       await writeFile(path.join(record.path, 'node_modules', 'pkg.json'), '{}')
 
       const leftoverState = await worktrees.inspect(subReal, record)
-      expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 0 })
+      expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
       expect(
         await worktrees.remove(subReal, record, { branch: 'delete', expected: leftoverState }),
       ).toEqual({ branchDeleted: true })

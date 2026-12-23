@@ -1632,6 +1632,16 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       code: 'not_found',
       message: 'Session not found.',
     })
+    // What the error carries comes along: it tells a session that did not read from one that is gone.
+    const data = { reason: 'record_damaged' }
+    for (const [code, answered] of [
+      ['not_found', 'not_found'],
+      ['timeout', 'timeout'],
+      ['internal', 'failed'],
+    ] as const) {
+      const answer = botRemoteErrorAnswer({ code, message: 'It did not read.', data })
+      expect(answer).toEqual({ ok: false, code: answered, message: 'It did not read.', data })
+    }
     expect(botRemoteErrorAnswer({ code: 'internal', message: 'Database locked' })).toEqual({
       ok: false,
       code: 'failed',

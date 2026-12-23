@@ -7,7 +7,8 @@
 // zero Node/DOM globals).
 
 import type { BotRequest } from './BotModels';
-import type { BotDelivery, BotDeliveryStep } from './BotModelsV2';
+import { botDeliveryAwaitsAction, isBotDeliveryMerged } from './BotModelsV2';
+import type { BotDelivery } from './BotModelsV2';
 
 export const AGENT_INBOX_FORMAT: number = 1;
 
@@ -212,11 +213,6 @@ export interface OverviewDoneDayGroup<T> {
   kind: OverviewDoneDayBucketKind;
   dayStartMs: number;
   items: T[];
-}
-
-export interface BotDeliveryStuckInfo {
-  step: BotDeliveryStep;
-  failed: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1358,16 +1354,6 @@ export class AgentInboxStore {
 // Bot Worktree Pending Delivery & Three-Tier Overview Grouping
 // ---------------------------------------------------------------------------
 
-/** Whether a delivery's change is merged, by its `merge` step. */
-export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean {
-  if (delivery === undefined) return false;
-  for (let i = 0; i < delivery.steps.length; i++) {
-    const step = delivery.steps[i];
-    if (step.kind === 'merge' && step.state === 'done') return true;
-  }
-  return false;
-}
-
 /** Pull request number opened by a delivery, if recorded on its `pr` step. */
 export function botDeliveryPrNumber(delivery: BotDelivery | undefined): number | undefined {
   if (delivery === undefined) return undefined;
@@ -1379,41 +1365,14 @@ export function botDeliveryPrNumber(delivery: BotDelivery | undefined): number |
 }
 
 /**
- * The step a delivery with steps did not get through: one that failed, or once its turn ended,
- * the first non-cleanup step still unfinished (excluding a user-held merge).
- */
-export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
-  if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
-  if (delivery.cleanedAt !== undefined || isBotDeliveryMerged(delivery)) return null;
-  for (let i = 0; i < delivery.steps.length; i++) {
-    const step = delivery.steps[i];
-    if (step.kind === 'cleanup') continue;
-    if (step.state === 'failed') return { step, failed: true };
-  }
-  if (delivery.stoppedAt === undefined) return null;
-  for (let i = 0; i < delivery.steps.length; i++) {
-    const step = delivery.steps[i];
-    if (step.kind === 'cleanup') continue;
-    if (step.state !== 'done' && !(delivery.held === true && step.kind === 'merge')) {
-      return { step, failed: false };
-    }
-  }
-  return null;
-}
-
-/**
  * Whether a `BotDelivery` is waiting on a user decision (Merge / Push & PR / Discard / Continue).
  * Mirrors `isBotDeliveryPendingDecision` in Kettu desktop.
  */
 export function isBotDeliveryPendingDecision(delivery: BotDelivery | undefined): boolean {
   if (delivery === undefined || delivery.empty === true) return false;
-  if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') return false;
+  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.choice === 'discard') return false;
   if (isBotDeliveryMerged(delivery)) return false;
-  if (delivery.held === true) return true;
-  const awaitingChoice =
-    delivery.choice === undefined &&
-    (delivery.rule === undefined || delivery.rule.trim().length === 0 || delivery.steps.length === 0);
-  return awaitingChoice || findBotDeliveryStuck(delivery) !== null;
+  return delivery.held === true || botDeliveryAwaitsAction(delivery);
 }
 
 /**

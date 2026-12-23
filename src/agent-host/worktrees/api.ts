@@ -6,6 +6,8 @@ import type {
   WorktreeKeptRepository,
   WorktreeRepositoryRecord,
 } from '@shared/git'
+import { HostError } from '../errors'
+import { t } from '../i18n'
 import type { WorktreeRecord } from '../storage'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
@@ -81,12 +83,17 @@ export function worktreeUnsettled(
   state: WorktreeInspection,
   finishLeftover = false,
 ): WorktreeUnsettled | null {
-  if (state.uncommitted > 0) return 'uncommitted'
   if (state.outOfReach || (state.unlisted && !finishLeftover)) return 'unknown'
+  if (state.uncommitted > 0) return 'uncommitted'
   if (!state.branchExists) return 'unknown'
   if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
   if (!state.merged || state.unsavedHead) return 'unpushed'
   return null
+}
+
+/** Nobody can tell whether a worktree is there, since the folder it is in cannot be looked at. */
+export function worktreeOutOfReach(folder: string): HostError {
+  return new HostError('conflict', t('worktree.outOfReach', { path: folder }))
 }
 
 /** Outcome of removing a worktree or task folder. */
@@ -198,9 +205,9 @@ export interface WorktreeGit {
   ): Promise<WorktreeInspection>
   /**
    * Removes the worktree, and its branch when asked and safe. Rejects with `conflict` when the
-   * worktree no longer matches `expected`, and never forces a dirty worktree away. Unless they are
-   * to be discarded, commits on no branch that a detached HEAD holds make it reject with
-   * `restricted`.
+   * worktree no longer matches `expected` or is out of reach, and never forces a dirty worktree
+   * away. Unless they are to be discarded, commits on no branch that a detached HEAD holds make it
+   * reject with `restricted`.
    */
   remove(
     projectPath: string,
@@ -209,14 +216,21 @@ export interface WorktreeGit {
   ): Promise<RemoveWorktreeResult>
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>
-  /** Puts the worktree back at its path from its branch, after pruning git's stale entry. */
+  /**
+   * Puts the worktree back at its path: makes it again from its branch when it was deleted, and has
+   * git know it again, with every file as it is, when only git's entry is gone. Rejects with
+   * `not_found` when both the folder and the branch are gone, and with `conflict`, changing nothing
+   * there, when the folder is out of reach or holds what the branch does not have.
+   */
   recreate(
     projectPath: string,
     record: WorktreeRecord,
     options?: RecreateWorktreeOptions,
   ): Promise<void>
-  /** Drops git's entries for worktrees whose folders are gone. */
-  prune(projectPath: string, record?: WorktreeRecord): Promise<void>
+  /** Drops git's entries for the worktree, and no others, where its folder is gone for sure. */
+  prune(projectPath: string, record: WorktreeRecord): Promise<void>
+  /** Whether the worktree's folder is gone for sure, not only out of reach as on a drive. */
+  isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
   /** Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. */
   isIntact?(record: WorktreeRecord): Promise<boolean>
 }

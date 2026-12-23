@@ -1752,10 +1752,30 @@ export const ALREADY_ANSWERED = 'already_answered'
  */
 export const NOT_QUEUED = 'not_queued'
 
+/**
+ * The `reason` in the `data` of the `not_found` for a session that is not listed because its record
+ * did not read, so it is not gone; hosts before it answer with a bare `not_found`.
+ */
+export const RECORD_DAMAGED = 'record_damaged'
+
+/** Whether the `data` of an error says that the session's record only did not read. */
+export function isRecordDamaged(data: unknown): boolean {
+  return (data as { reason?: unknown } | null | undefined)?.reason === RECORD_DAMAGED
+}
+
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
   sessionId: string | null
   content: UserContent[]
+}
+
+/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
+export interface DamagedRecordsNotice {
+  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
+  /** How many records did not read, or null when the file gave nothing at all. */
+  count: number | null
+  /** The copy's path on the host's computer. */
+  backup: string
 }
 
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
@@ -3982,6 +4002,8 @@ export interface HostContract {
     params: { id: string; confirmed: boolean }
     result: ShortageStopResult
   }
+  // yuyu: the files that did not all read since the last time anyone asked, each told once
+  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -5692,6 +5714,7 @@ export const HOST_METHODS = [
   'host.shortage.watch', // yuyu: ours
   'host.shortage.unwatch', // yuyu: ours
   'host.shortage.stop', // yuyu: ours
+  'host.takeDamagedRecords', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
