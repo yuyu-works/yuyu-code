@@ -7,7 +7,7 @@ import type {
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
 import type { PluginCallContext, PluginInvocationContext } from './call'
 import { PluginFilePicks } from './file-picks'
-import { PluginMedia } from './media'
+import { PluginMedia, sameOrigin, type MediaOrigin } from './media'
 
 const pixel = new Uint8Array(
   Buffer.from(
@@ -48,7 +48,7 @@ function press(more: Partial<PluginInvocationContext> = {}): PluginCallContext {
 function fixture() {
   const opened: PluginPickRequest[] = []
   const told: { pluginId: string; result: PluginPageResultEvent }[] = []
-  const state = { image: png as ProcessedImage | null, granted: true }
+  const state = { image: png as ProcessedImage | null, granted: true, closed: [] as MediaOrigin[] }
   const media = new PluginMedia({
     device: (portId) => (portId === 'phone' ? 'phone' : null),
     generation: () => (state.granted ? 1 : null),
@@ -61,6 +61,7 @@ function fixture() {
   })
   const picks = new PluginFilePicks({
     window: (portId) => (portId === 'phone' ? null : 7),
+    pageOpen: (page) => !state.closed.some((closed) => sameOrigin(closed, page)),
     title: (pluginId) => `The ${pluginId} plugin`,
     open: (request) => {
       opened.push(request)
@@ -209,6 +210,17 @@ describe('images a user chooses for a page', () => {
     const before = opened.length
     await expect(picks.pick(press(), {})).rejects.toMatchObject({ code: 'busy' })
     expect(opened).toHaveLength(before)
+  })
+
+  it('opens no picker once the page has closed, though its action still runs', async () => {
+    const { picks, opened, state, open } = fixture()
+    state.closed.push(origin)
+    const late = picks.pick(press(), {})
+    expect(opened).toEqual([])
+    await expect(late).rejects.toMatchObject(denied)
+    // Its window may show another page by now.
+    await open({}, press({ pageInstance: 'pg_2' }))
+    expect(opened).toHaveLength(1)
   })
 
   it('reads nothing the user chose after the page closed', async () => {

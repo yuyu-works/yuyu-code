@@ -23,6 +23,8 @@ const OPEN_MS = 15_000
 export interface PluginFilePicksDeps {
   /** The window a port belongs to; null for a device's port and for none of this app's windows. */
   window(portId: string): number | null
+  /** Whether that window still has the page open. */
+  pageOpen(page: MediaOrigin): boolean
   title(pluginId: string): string
   /** Asks main for the picker; it answers through `answer`. */
   open(request: PluginPickRequest): void
@@ -104,6 +106,7 @@ export class PluginFilePicks {
     if (invocation?.kind !== 'pageAction' || !invocation.pageInstance)
       throw new PluginCallError('permission_denied', 'Only an action on a page may open the picker')
     const { portId, pageInstance: instance } = invocation
+    const page = { pluginId, portId, instance }
     const options = choice(input)
     const windowId = this.deps.window(portId)
     if (windowId === null)
@@ -113,13 +116,17 @@ export class PluginFilePicks {
       if (origin.portId === portId) busy('Another choice of images is not finished')
     }
     if (this.deps.media.full(pluginId)) busy('Release images first')
+    // An action can outlast its page, and so can the prompt for its permission. Nothing below waits,
+    // so this still holds as the picker opens.
+    if (!this.deps.pageOpen(page))
+      throw new PluginCallError('permission_denied', 'The page has closed')
     this.used.add(invocation)
     const id = 'pick_' + randomBytes(18).toString('base64url')
     const opening = Promise.withResolvers<{ pending: string }>()
     // Recorded before main is asked, which may answer at any time after.
     this.pending.set(id, {
       ...options,
-      origin: { pluginId, portId, instance },
+      origin: page,
       opening,
       timer: this.timer(id, OPEN_MS),
     })

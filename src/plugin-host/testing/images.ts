@@ -37,6 +37,8 @@ export class TestImages {
   /** The calls of `yuyu.files.*` and `yuyu.media.*`. */
   readonly calls: PluginImagesDeps
   private readonly picks: PluginFilePicks
+  /** Until a step closes the page. A case may start with an action, whose page is open then. */
+  private pageOpen = true
   private readonly open: string[] = []
   private told = Promise.withResolvers<boolean>()
   private chosen: TestPick = {}
@@ -56,6 +58,7 @@ export class TestImages {
     })
     this.picks = new PluginFilePicks({
       window: () => 1,
+      pageOpen: () => this.pageOpen,
       title: () => deps.title,
       open: ({ id }) => {
         this.open.push(id)
@@ -91,8 +94,14 @@ export class TestImages {
     }
   }
 
+  /** The user opened the page, again if a step had closed it. */
+  show(): void {
+    this.pageOpen = true
+  }
+
   /** The page closed, or the script stopped. */
   close(): void {
+    this.pageOpen = false
     this.open.length = 0
     this.picks.close(this.deps.page)
     this.media.close(this.deps.page)

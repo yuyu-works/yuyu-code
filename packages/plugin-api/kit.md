@@ -143,5 +143,6 @@ are `pm_offline-1`, `pm_offline-2` and so on, and the script hears of them in `y
 the next step. `"close": "cancel"` has the user close the picker, `"close": "expire"` leaves it until its
 time is over, and `failure` names a reason the images themselves do not show, such as `unavailable`. A
 picker without an entry in `picks` stays open. A `yuyu.page.closed` step with `{ "instance": "test" }`
-closes the page and ends its images. `permission` is needed only while `yuyu.files.pick` is optional and
-the script does not hold it yet.
+closes the page and ends its images, and no picker opens until a `yuyu.page.data` step opens the page
+again. `permission` is needed only while `yuyu.files.pick` is optional and the script does not hold it
+yet.

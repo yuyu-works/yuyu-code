@@ -1370,6 +1370,8 @@ export class AgentHost {
   /** Images users choose for plugins' pages, in the picker main opens over the page's window. */
   readonly pluginFilePicks: PluginFilePicks = new PluginFilePicks({
     window: (portId) => this.hub.windowOf(portId),
+    pageOpen: ({ portId, pluginId, instance }) =>
+      this.pluginPages.origin(portId, pluginId, instance) !== null,
     title: (id) => this.plugins.infoOf(id, this.settings.locale)?.title ?? id,
     open: (request) => this.options.send({ type: 'host:plugin-files-pick', ...request }),
     media: this.pluginMedia,
