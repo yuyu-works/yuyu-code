@@ -43,6 +43,7 @@ vi.mock(import('react'), async (original) => {
 
 import { useTeamsStore } from '@renderer/stores/teams'
 import { TaskBoard } from './board'
+import { codeNow, type ResultCode } from './model'
 import {
   command,
   createTask,
@@ -477,6 +478,34 @@ describe('asking for something', () => {
     await createTask(input)
     await createTask(input)
     expect(new Set(tasks.asked).size).toBe(3)
+  })
+})
+
+describe('the code that is sent with a result', () => {
+  const base = '0'.repeat(40)
+  const first = '1'.repeat(40)
+  const second = '2'.repeat(40)
+  const copyAt = (headCommit: string) => ({
+    ...{ runId: 'r1', branch: 'task/7', baseCommit: base, headCommit },
+    ...{ exists: true, dirtyFiles: [], aheadCommits: 1 },
+  })
+  const nothing: ResultCode = { branch: '', commit: '', typed: {} }
+
+  it('is what its copy has once the member has committed the rest', () => {
+    expect(codeNow(nothing, copyAt(base))).toEqual({ ...nothing, branch: 'task/7' })
+    const before = codeNow(nothing, copyAt(first))
+    expect(before).toEqual({ ...nothing, branch: 'task/7', commit: first })
+    expect(codeNow(before, copyAt(second))).toEqual({ ...before, commit: second })
+  })
+
+  it('is what the member typed, and what was there before the copy was gone', () => {
+    const typed = { ...nothing, branch: 'fix/links', typed: { branch: true } }
+    const before = codeNow(typed, copyAt(first))
+    expect(before).toEqual({ ...typed, commit: first })
+    const own = { ...before, commit: second, typed: { branch: true, commit: true } }
+    expect(codeNow(own, copyAt(first))).toEqual(own)
+    expect(codeNow(before, { ...copyAt(first), exists: false })).toEqual(before)
+    expect(codeNow(before, null)).toEqual(before)
   })
 })
 

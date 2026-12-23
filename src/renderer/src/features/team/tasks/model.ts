@@ -1,7 +1,11 @@
 // What a task is to the member who looks at it: whose turn it is, which group of the list it
 // belongs to, and how far its ring has come. Pure, from what the shared contract gives.
 
-import type { TeamPermissionLevel, TeamToolConfirmationRequest } from '@shared/team-isolation'
+import type {
+  TeamPermissionLevel,
+  TeamToolConfirmationRequest,
+  TeamWorktreeInspection,
+} from '@shared/team-isolation'
 import type {
   TeamDetailSnapshot,
   TeamProjectSummary,
@@ -202,6 +206,33 @@ export function isWithin(level: TeamTaskPermission, most: TeamTaskPermission): b
  */
 export function mayGoOn({ endedAt, run }: TeamTaskRun): boolean {
   return endedAt !== null && run?.processesGone === false
+}
+
+/** The code that a result names. */
+export interface ResultCode {
+  branch: string
+  commit: string
+  /** What the member typed themselves. The rest goes with the copy of the code. */
+  typed: { branch?: boolean; commit?: boolean }
+}
+
+/**
+ * The code to send with a result. The member commits and pushes elsewhere while the page waits, so
+ * it is what the copy has now. One that is gone or could not be looked at does not change it.
+ */
+export function codeNow<Code extends ResultCode>(
+  code: Code,
+  copy: TeamWorktreeInspection | null | undefined,
+): Code {
+  if (!copy?.exists) return code
+  const { branch, baseCommit, headCommit } = copy
+  // Where the copy started is no work of this task.
+  const commit = headCommit === baseCommit ? '' : (headCommit ?? '')
+  return {
+    ...code,
+    branch: code.typed.branch ? code.branch : branch,
+    commit: code.typed.commit ? code.commit : commit,
+  }
 }
 
 /** As much of a commit as people read out to each other. */

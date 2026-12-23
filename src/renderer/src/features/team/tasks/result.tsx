@@ -27,7 +27,15 @@ import {
 } from '../team-parts'
 import { ask } from './client'
 import { OpenCopy } from './copies'
-import { isMine, isViewOnly, lastAttempt, peopleOf, utf8Bytes, withoutSentence } from './model'
+import {
+  codeNow,
+  isMine,
+  isViewOnly,
+  lastAttempt,
+  peopleOf,
+  utf8Bytes,
+  withoutSentence,
+} from './model'
 import {
   Banner,
   DockNote,
@@ -49,9 +57,20 @@ import {
 import { failureText, useTaskText, type TaskTextKey } from './text'
 
 type TextField = 'summary' | 'tests' | 'unfinished'
-type Switched = ResultDraft['off'][number]
+type Switched = keyof ResultDraft['on']
 
 const FULL_COMMIT = /^[0-9a-f]{40}$/i
+
+const NEW_DRAFT: ResultDraft = {
+  summary: '',
+  tests: '',
+  unfinished: '',
+  branch: '',
+  commit: '',
+  typed: {},
+  pullRequest: '',
+  on: {},
+}
 
 const PROBLEM_TEXT = {
   local_path: ['deliver.pathTitle', 'deliver.pathBody'],
@@ -73,7 +92,10 @@ function useCopy(runId: string | null | undefined): TeamWorktreeInspection | nul
     let over = false
     const look = () =>
       void ask((client) => client.inspectWorktree({ runId })).then((result) => {
-        if (!over) setCopy({ runId, found: result.ok ? result.data : null })
+        if (over) return
+        if (result.ok) setCopy({ runId, found: result.data })
+        // What was seen of it before still holds.
+        else setCopy((last) => (last?.runId === runId ? last : { runId, found: null }))
       })
     look()
     window.addEventListener('focus', look)
@@ -161,28 +183,22 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const copy = useCopy(run?.runId)
 
   const repoId = content?.repositories[0]?.repoId ?? project.repo?.repoId ?? null
-  const known = {
-    branch: copy?.branch ?? run?.run?.manifest.repository.branch ?? '',
-    // Where the copy started is no work of this task.
-    commit: (copy?.headCommit !== copy?.baseCommit && copy?.headCommit) || '',
-  }
-  const isKnown = known.branch !== '' && known.commit !== ''
-  const draft: ResultDraft = drafts[attemptId] ?? {
-    summary: '',
-    tests: '',
-    unfinished: '',
-    ...known,
-    pullRequest: '',
-    off: isKnown ? [] : ['branch', 'pullRequest'],
-  }
+  const draft = codeNow(
+    drafts[attemptId] ?? { ...NEW_DRAFT, branch: run?.run?.manifest.repository.branch ?? '' },
+    copy,
+  )
   const set = (change: Partial<ResultDraft>) => keepResultDraft(attemptId, { ...draft, ...change })
-  const isOn = (field: Switched) => !draft.off.includes(field)
-  const turn = (field: Switched, on: boolean) =>
+  // Not switched yet, the branch comes on with the first commit in it, and the link with it.
+  const isOn = (field: Switched): boolean =>
+    draft.on[field] ??
+    (field === 'pullRequest' ? isOn('branch') : field !== 'branch' || draft.commit !== '')
+  const turn = (field: Switched, on: boolean) => set({ on: { ...draft.on, [field]: on } })
+  const typeCode = (field: keyof ResultDraft['typed'], value: string) =>
     set({
-      off: on ? draft.off.filter((one) => one !== field) : [...draft.off, field],
-      ...(field === 'branch' && on && !draft.commit
-        ? { branch: draft.branch || known.branch, commit: known.commit }
-        : {}),
+      [field]: value,
+      typed: { ...draft.typed, [field]: true },
+      // It stays open while the member empties it to type another.
+      on: { ...draft.on, branch: true },
     })
 
   const branch = draft.branch.trim()
@@ -394,7 +410,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                     uncommitted > 0 && (
                       <div className="yy-task-uncommitted">
                         <p className="yy-team-inline-hint">
-                          {t(known.commit ? 'deliver.uncommitted' : 'deliver.commitFirst', {
+                          {t(copy?.aheadCommits ? 'deliver.uncommitted' : 'deliver.commitFirst', {
                             count: uncommitted,
                           })}
                         </p>
@@ -411,7 +427,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                       aria-label={t('deliver.branchHint')}
                       placeholder={t('deliver.branchHint')}
                       value={draft.branch}
-                      onChange={(event) => set({ branch: event.target.value })}
+                      onChange={(event) => typeCode('branch', event.target.value)}
                     />
                     <SetInput
                       type="text"
@@ -421,7 +437,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                       aria-invalid={commit !== '' && !FULL_COMMIT.test(commit)}
                       placeholder={t('deliver.commitHint')}
                       value={draft.commit}
-                      onChange={(event) => set({ commit: event.target.value })}
+                      onChange={(event) => typeCode('commit', event.target.value)}
                     />
                   </div>
                   {commit !== '' && !FULL_COMMIT.test(commit) && (

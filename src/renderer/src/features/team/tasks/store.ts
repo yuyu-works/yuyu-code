@@ -30,7 +30,15 @@ import {
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { ask, taskClient } from './client'
-import { isClosed, isMine, lastDecline, turnOf, type ReadWith, type TaskFilter } from './model'
+import {
+  isClosed,
+  isMine,
+  lastDecline,
+  turnOf,
+  type ReadWith,
+  type ResultCode,
+  type TaskFilter,
+} from './model'
 
 /** Neither data nor an error: not read yet. Data with an error: the last known, as reading failed. */
 export interface Reading<T> {
@@ -53,14 +61,13 @@ export interface TaskDraft {
 }
 
 /** A result as it is being checked. What is switched off keeps its text and is not sent. */
-export interface ResultDraft {
+export interface ResultDraft extends ResultCode {
   summary: string
   tests: string
   unfinished: string
-  branch: string
-  commit: string
   pullRequest: string
-  off: Array<'tests' | 'unfinished' | 'branch' | 'pullRequest'>
+  /** What the member switched on or off themselves. */
+  on: Partial<Record<'tests' | 'unfinished' | 'branch' | 'pullRequest', boolean>>
 }
 
 interface TaskStore {
