@@ -811,6 +811,16 @@ private final class Viewing: Sendable {
       }
     }.first
   }
+  /// What the computer let it do, in order, and who was in control.
+  var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?)] {
+    all.compactMap {
+      switch $0 {
+      case .control(.sessionReady(_, let mode?, _, _, _, _, _, _, let controller, _)): (mode, controller)
+      case .control(.modeChanged(_, let mode, let controller)): (mode, controller)
+      default: nil
+      }
+    }
+  }
   /// Whether another one follows it by itself.
   @MainActor var comesBack: Bool {
     let rule = RemoteDesktopReconnect(readiness: { .over }, isAllowed: { true }, open: {}, giveUp: {})
@@ -878,11 +888,13 @@ private final class NodeBench: Sendable {
 
   /// Opens a viewer, whose node is agreed to each time somebody is asked.
   func watch(
-    after last: RemoteDesktopBinarySession.Route? = nil, keepalive: ClientDataLane.Keepalive = .desktop
+    after last: RemoteDesktopBinarySession.Route? = nil, mode: RemoteDesktopMode = .control,
+    keepalive: ClientDataLane.Keepalive = .desktop
   ) -> Viewing {
     Viewing(
       RemoteDesktopBinarySession.open(
-        via: control, after: last, approvalTimeout: .seconds(10), keepalive: keepalive
+        via: control, params: RemoteDesktopBinaryOpenParams(mode: mode), after: last, approvalTimeout: .seconds(10),
+        keepalive: keepalive
       ) { [phone] node in
         phone.asked.withLock { $0.append(node) }
         return true
@@ -940,6 +952,7 @@ private final class NodeBench: Sendable {
   private(set) var viewers: [Viewing] = []
   /// Whether it is left to the user.
   private(set) var isOver = false
+  private var claim = RemoteDesktopControlClaim()
   private lazy var rule = RemoteDesktopReconnect(
     clock: RemoteDesktopWatchdogClock(
       now: { [start] in (ContinuousClock.now - start) * 10 }, sleep: { try await Task.sleep(for: $0 / 10) }),
@@ -955,13 +968,15 @@ private final class NodeBench: Sendable {
   var pictures: Int { viewers.filter { $0.pictures > 0 }.count }
 
   private func open() {
-    let viewer = bench.watch(after: viewers.last { $0.pictures > 0 }?.session.route)
+    let viewer = bench.watch(after: viewers.last { $0.pictures > 0 }?.session.route, mode: claim.mode)
     viewers.append(viewer)
     Task {
       while viewer.ending == nil {
         if viewer.pictures > 0 { rule.stop() }
         try? await Task.sleep(for: .milliseconds(5))
       }
+      let own = Set(viewers.map(\.session.viewerId))
+      for given in viewer.modes { claim.granted(given.mode, controller: given.controller, own: own) }
       isOver = !rule.ended(viewer.ending!, hadPicture: viewer.pictures > 0)
       await bench.control.checkConnection()
     }
@@ -1143,6 +1158,23 @@ extension RDRegionTests {
     bench.desktop.endAll()
     try await waitFor { viewer.ending != nil }
     #expect(viewer.ending == .over)
+    await bench.control.stop()
+  }
+
+  /// Control that the computer's owner took does not come back with the picture.
+  @Test(arguments: [false, true]) func bringsThePictureBackInControlUnlessItWasTaken(_ isTaken: Bool) async throws {
+    let bench = try await NodeBench()
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    let viewer = try #require(await screen.viewers.first)
+    if isTaken {
+      try await bench.desktop.say(
+        ["type": "mode.changed", "viewerId": .string(viewer.session.viewerId), "mode": "view", "activeController": nil])
+      try await waitFor { viewer.modes.last?.mode == .view }
+    }
+    bench.node.close(nil)
+    try await waitFor { await screen.pictures == 2 }
+    #expect(bench.desktop.openings.map { $0["mode"] } == ["control", isTaken ? "view" : "control"])
     await bench.control.stop()
   }
 

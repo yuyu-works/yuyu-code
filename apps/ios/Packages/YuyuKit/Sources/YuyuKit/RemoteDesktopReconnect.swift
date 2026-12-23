@@ -146,3 +146,25 @@ extension RemoteDesktopReconnect.Ending {
     self = !transportDropped ? .over : routeKind == nil ? .cut : .lost
   }
 }
+
+/// The mode a remote desktop asks for as it opens, from one picture to the next. Control that the
+/// computer's owner or another device took is only asked for again once the user wants it back.
+public struct RemoteDesktopControlClaim: Sendable {
+  public private(set) var mode: RemoteDesktopMode = .control
+
+  public init() {}
+
+  /// The user asked for `mode`.
+  public mutating func asked(for mode: RemoteDesktopMode) { self.mode = mode }
+
+  /// The computer gave this device `mode`, and says who is in control. Returns whether that is still
+  /// one of `viewerIds`, its own: the last picture was in control, and the new one goes on with it.
+  @discardableResult
+  public mutating func granted(
+    _ mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?, own viewerIds: Set<String>
+  ) -> Bool {
+    if self.mode == .control, mode == .view, let controller, viewerIds.contains(controller.viewerId) { return true }
+    self.mode = mode
+    return false
+  }
+}

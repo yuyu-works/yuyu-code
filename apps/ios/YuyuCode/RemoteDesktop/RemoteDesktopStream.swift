@@ -162,6 +162,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var lastRoute: RemoteDesktopBinarySession.Route?
   /// This phone's viewers. The computer may hold one in control until it notices that it is gone.
   @ObservationIgnored private var ownViewerIds: Set<String> = []
+  /// What the next picture asks for.
+  @ObservationIgnored private var claim = RemoteDesktopControlClaim()
   /// What was so when the user, or the computer coming online, had the picture opened.
   @ObservationIgnored private var terms = Terms()
   /// How the last try ended, for once no other follows.
@@ -478,6 +480,7 @@ final class RemoteDesktopStream {
   func takeOver() {
     guard viewerId != nil, !isTakingOver else { return }
     touchLocked = false
+    claim.asked(for: .control)
     #if DEBUG
       if RemoteDesktopGallery.isOn {
         mode = .control
@@ -518,6 +521,8 @@ final class RemoteDesktopStream {
   func setTouchLocked(_ locked: Bool) {
     guard touchLocked != locked else { return }
     touchLocked = locked
+    // Unlocking does not take control from another device.
+    claim.asked(for: locked || controlledByAnotherDevice ? .view : .control)
     if locked { releaseInput() }
     let nextMode: RemoteDesktopMode = locked ? .view : .control
     if let session = binarySession {
@@ -969,7 +974,7 @@ final class RemoteDesktopStream {
     recentByteSamples.removeAll()
     recentIdrTimes.removeAll()
 
-    let desiredMode: RemoteDesktopMode = touchLocked ? .view : .control
+    let desiredMode = claim.mode
     let desiredQuality = quality
     let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
 
@@ -1083,7 +1088,7 @@ final class RemoteDesktopStream {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
       // Its last viewer had control, which this one goes on with.
-      if mode == .view, !touchLocked, let controller, ownViewerIds.contains(controller.viewerId) {
+      if let readyMode, claim.granted(readyMode, controller: controller, own: ownViewerIds) {
         binarySession?.send(.sessionTakeOver)
       }
       startPingLoop(generation: gen)
@@ -1110,6 +1115,7 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
+      claim.granted(nextMode, controller: controller, own: ownViewerIds)
       isTakingOver = false
       if nextMode == .control { touchLocked = false }
 
@@ -1218,7 +1224,7 @@ final class RemoteDesktopStream {
     self.routeKind = routeKind
     openBuffer.reset()
 
-    let desiredMode: RemoteDesktopMode = touchLocked ? .view : .control
+    let desiredMode = claim.mode
     let desiredQuality = quality
     let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
 
@@ -1248,6 +1254,7 @@ final class RemoteDesktopStream {
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
+        self.claim.granted(result.mode, controller: result.activeController, own: self.ownViewerIds)
         if result.width > 0, result.height > 0 {
           self.pictureSize = CGSize(width: result.width, height: result.height)
         }
@@ -1365,6 +1372,7 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
+      claim.granted(nextMode, controller: controller, own: ownViewerIds)
       if nextMode == .control { touchLocked = false }
 
     case .notice(let eventViewerId, let code, let rawCode, let message):

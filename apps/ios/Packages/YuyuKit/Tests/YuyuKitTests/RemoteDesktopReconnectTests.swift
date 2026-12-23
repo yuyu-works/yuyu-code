@@ -261,3 +261,49 @@ private final class HandClock: Sendable {
     #expect(Ending(transportDropped: false, routeKind: nil) == .over)
   }
 }
+
+@Suite struct RemoteDesktopControlClaimTests {
+  private static let phone = controller("last")
+  private static let tablet = controller("tablet")
+
+  private static func controller(_ viewerId: String) -> RemoteDesktopControllerInfo {
+    RemoteDesktopControllerInfo(viewerId: viewerId, deviceId: viewerId, deviceName: viewerId)
+  }
+
+  private var claim = RemoteDesktopControlClaim()
+
+  /// Whether the picture that came goes on with the control of the last one.
+  private mutating func granted(_ mode: RemoteDesktopMode, _ controller: RemoteDesktopControllerInfo?) -> Bool {
+    claim.granted(mode, controller: controller, own: ["last", "now"])
+  }
+
+  /// By the computer's owner, or by another device.
+  @Test(arguments: [nil, tablet]) mutating func onlyWatchesOnceControlWasTaken(by taker: RemoteDesktopControllerInfo?) {
+    #expect(claim.mode == .control)
+    var goesOn = granted(.control, Self.controller("now"))
+    #expect(!goesOn && claim.mode == .control)
+    goesOn = granted(.view, taker)
+    #expect(!goesOn && claim.mode == .view)
+    // It comes back while nobody is in control any more.
+    goesOn = granted(.view, nil)
+    #expect(!goesOn && claim.mode == .view)
+    claim.asked(for: .control)
+    #expect(claim.mode == .control)
+  }
+
+  /// The computer may still count the last picture as the one in control.
+  @Test mutating func goesOnWithItsOwnControl() {
+    var goesOn = granted(.view, Self.phone)
+    #expect(goesOn && claim.mode == .control)
+    goesOn = granted(.view, Self.tablet)
+    #expect(!goesOn && claim.mode == .view)
+    goesOn = granted(.view, Self.phone)
+    #expect(!goesOn && claim.mode == .view)
+  }
+
+  @Test mutating func onlyWatchesWhileTheUserWantsNoMore() {
+    claim.asked(for: .view)
+    let goesOn = granted(.view, Self.phone)
+    #expect(!goesOn && claim.mode == .view)
+  }
+}
