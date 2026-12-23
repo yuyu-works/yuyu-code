@@ -480,6 +480,7 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["rd_host_unsupported", { en: "Remote Desktop is not supported on this host.", zh: "此主机不支持远程桌面。" }],
   ["rd_local_only", { en: "Method \"{{method}}\" is only allowed locally on the host computer.", zh: "只能在主机本地调用「{{method}}」。" }],
   ["rd_not_installed", { en: "Install the Remote Desktop plugin first.", zh: "请先安装远程桌面插件。" }],
+  ["rd_owner_disconnected", { en: "Someone at that computer disconnected this session. Open Remote Desktop again to reconnect.", zh: "那台电脑上的人断开了这次连接。要继续使用，请重新打开远程桌面。" }],
   ["rd_permissions_missing", { en: "Grant the required Remote Desktop permissions on this computer.", zh: "请在此电脑上授予远程桌面所需的权限。" }],
   ["rd_restricted", { en: "Use a direct connection or a supported relay for Remote Desktop.", zh: "请使用直连或支持远程桌面的中继。" }],
   ["rd_too_many_requests", { en: "Too many remote desktop requests in flight.", zh: "正在处理的远程桌面请求过多。" }],

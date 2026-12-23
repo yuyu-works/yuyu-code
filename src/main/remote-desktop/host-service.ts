@@ -186,6 +186,8 @@ interface ClientPortEntry {
 interface ViewerRecord {
   readonly viewerId: string
   readonly caller: RemoteDesktopCaller
+  /** The viewer this one said it takes the place of, as the device named it. */
+  readonly replaces: string | null
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
@@ -392,6 +394,26 @@ function toPortError(error: unknown): PortError {
   }
 }
 
+/** Most viewers the owner's decisions are kept for; the oldest go first. */
+const MAX_OWNER_DECISIONS = 128
+/** The longest viewer id a device may name in `replaces`, as for a viewer over a node. */
+const MAX_REPLACES_LENGTH = 128
+
+/** What the owner did at this computer to a viewer. */
+type OwnerDecision = 'disconnected' | 'read-only'
+
+function replacesOf(value: unknown): string | null {
+  const id = typeof value === 'string' ? value.trim() : ''
+  return id && id.length <= MAX_REPLACES_LENGTH ? id : null
+}
+
+const ownerDisconnected = (): PortRequestError =>
+  new PortRequestError({
+    code: 'forbidden',
+    message: 'The owner of this computer disconnected this Remote Desktop session',
+    data: desktopReason('rd_owner_disconnected', 'owner_disconnected'),
+  })
+
 export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
   private readonly log: NativePluginLogger
@@ -416,6 +438,11 @@ export class RemoteDesktopHostService {
   private lastNotifiedViewerCount = 0
 
   private activeControllerId: string | null = null
+  /**
+   * By device and viewer id, so that a device learns nothing about another's viewers. A viewer whose
+   * line broke may come back before or after this computer notices, and finds the decision here.
+   */
+  private readonly ownerDecisions = new Map<string, OwnerDecision>()
   private readonly windowGates = new Set<PortChannel>()
   private windowController: PortChannel | null = null
   private pluginState: RemoteDesktopPluginState
@@ -1411,6 +1438,7 @@ export class RemoteDesktopHostService {
     const controller = this.viewers.get(this.activeControllerId)
     this.activeControllerId = null
     if (controller) {
+      this.recordReadOnly(controller)
       controller.mode = 'view'
       const agentSession = this.agentByViewerId.get(controller.viewerId)
       if (agentSession) {
@@ -1434,6 +1462,56 @@ export class RemoteDesktopHostService {
     }
     this.syncIndicator()
     this.broadcastStatus()
+  }
+
+  /** Ends every viewer because the owner asked for it here, so none comes back by itself. */
+  disconnectByOwner(): Promise<void> {
+    for (const viewer of this.viewers.values()) this.recordDecision(viewer, 'disconnected')
+    return this.disconnectAll('host_disconnected')
+  }
+
+  private decisionKey(caller: RemoteDesktopCaller, viewerId: string): string {
+    return `${caller.deviceId}\n${viewerId}`
+  }
+
+  private decisionOn(caller: RemoteDesktopCaller, viewerId: string | null): OwnerDecision | null {
+    if (viewerId === null) return null
+    return this.ownerDecisions.get(this.decisionKey(caller, viewerId)) ?? null
+  }
+
+  /** Also under the id it replaced: a device that never heard this one's id still names that. */
+  private recordDecision(viewer: ViewerRecord, decision: OwnerDecision): void {
+    if (viewer.caller.kind === 'agent') return
+    for (const id of [viewer.replaces, viewer.viewerId]) {
+      if (id === null) continue
+      const key = this.decisionKey(viewer.caller, id)
+      this.ownerDecisions.delete(key)
+      this.ownerDecisions.set(key, decision)
+    }
+    for (const key of this.ownerDecisions.keys()) {
+      if (this.ownerDecisions.size <= MAX_OWNER_DECISIONS) break
+      this.ownerDecisions.delete(key)
+    }
+  }
+
+  /** The controller may be a dead line the device has replaced already, so its successors count. */
+  private recordReadOnly(controller: ViewerRecord): void {
+    const ids = new Set([controller.viewerId])
+    this.recordDecision(controller, 'read-only')
+    // In the order they opened, so a successor comes after the viewer it replaced.
+    for (const viewer of this.viewers.values()) {
+      if (viewer.replaces === null || !ids.has(viewer.replaces)) continue
+      if (viewer.caller.deviceId !== controller.caller.deviceId) continue
+      ids.add(viewer.viewerId)
+      this.recordDecision(viewer, 'read-only')
+    }
+  }
+
+  /** The user took control again, which settles what the owner decided before. */
+  private forgetDecision(viewer: ViewerRecord): void {
+    for (const id of [viewer.replaces, viewer.viewerId]) {
+      if (id !== null) this.ownerDecisions.delete(this.decisionKey(viewer.caller, id))
+    }
   }
 
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
@@ -1559,7 +1637,7 @@ export class RemoteDesktopHostService {
       }
 
       case 'remoteDesktop.disconnectAll':
-        await this.disconnectAll('host_disconnected')
+        await this.disconnectByOwner()
         return { ok: true }
 
       case 'remoteDesktop.open': {
@@ -2080,6 +2158,7 @@ export class RemoteDesktopHostService {
           ? { mapPrimaryModifier: meta.mapPrimaryModifier }
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
+        ...(typeof meta?.replaces === 'string' ? { replaces: meta.replaces } : {}),
       }
       // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
       if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
@@ -2354,6 +2433,9 @@ export class RemoteDesktopHostService {
 
     abortIfClosed()
     const plugin = this.assertHostReadyForStreaming()
+    const replaces = replacesOf(params.replaces)
+    // Before anything wakes the display or starts the plugin.
+    if (this.decisionOn(caller, replaces) === 'disconnected') throw ownerDisconnected()
     const settings = this.deps.getSettings()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
@@ -2444,11 +2526,14 @@ export class RemoteDesktopHostService {
       this.openingViewers--
     }
 
-    if (this.disposed || isAborted?.()) {
+    // Read again: the owner may have decided while this was opening.
+    const decision = this.decisionOn(caller, replaces)
+    if (this.disposed || isAborted?.() || decision === 'disconnected') {
       await pluginStreams.close().catch(() => {})
       if (this.viewers.size === 0 && this.openingViewers === 0) {
         await this.bridge.disconnectAll().catch(() => {})
       }
+      if (decision === 'disconnected') throw ownerDisconnected()
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop connection closed during handshake',
@@ -2463,7 +2548,7 @@ export class RemoteDesktopHostService {
     // Enforce Single-Controller Mutex atomically.
     let grantedMode: RemoteDesktopMode = 'view'
     let demotedPrevious: ViewerRecord | null = null
-    if (requestedMode === 'control' && !this.windowController) {
+    if (requestedMode === 'control' && !this.windowController && decision !== 'read-only') {
       if (this.activeControllerId === null) {
         grantedMode = 'control'
         this.activeControllerId = viewerId
@@ -2479,6 +2564,7 @@ export class RemoteDesktopHostService {
     const viewer: ViewerRecord = {
       viewerId,
       caller,
+      replaces,
       portEntry,
       pluginStreams,
       videoDecoder: new RemoteDesktopVideoStreamDecoder(),
@@ -2514,6 +2600,7 @@ export class RemoteDesktopHostService {
     }
 
     this.viewers.set(viewerId, viewer)
+    if (decision === 'read-only') this.recordDecision(viewer, decision)
     portEntry?.viewerIds.add(viewerId)
     this.syncDisplaySleepBlocker()
 
@@ -2593,6 +2680,7 @@ export class RemoteDesktopHostService {
         data: desktopReason('rd_window_busy', 'window_viewer_busy'),
       })
     }
+    this.forgetDecision(viewer)
     const previousId = this.activeControllerId
     if (previousId !== viewer.viewerId) {
       const previous = previousId ? this.viewers.get(previousId) : undefined
@@ -3660,6 +3748,7 @@ export class RemoteDesktopHostService {
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
+      replaces: null,
       portEntry: null,
       pluginStreams,
       videoDecoder: new RemoteDesktopVideoStreamDecoder(),
