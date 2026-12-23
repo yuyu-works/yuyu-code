@@ -115,6 +115,7 @@ struct RemoteDesktopView: View {
         cursor: stream.cursor,
         cursorIncluded: stream.cursorIncluded,
         canControl: stream.canControl,
+        countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
         keyboardTop: keyboardTop,
