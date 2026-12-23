@@ -35,6 +35,7 @@ import {
   sessionsFile,
   writeFileAtomic,
   writeFileAtomicExclusive,
+  type DamagedFile,
   type Migration,
   type SessionRecord,
 } from './storage'
@@ -252,6 +253,138 @@ describe('JsonFile', () => {
     const store = make(file)
     await store.load()
     expect(store.status).toBe('corrupt')
+  })
+
+  describe('a list with records that do not read', () => {
+    interface List {
+      version: 1
+      items: string[]
+    }
+    const damagedList = '{"version":1,"items":["a",7,"b"]}'
+    const at = Date.UTC(2026, 9, 20, 12, 0, 0)
+    const makeList = (
+      file: string,
+      told: DamagedFile[],
+      isWritten = (): boolean => true,
+    ): JsonFile<List> =>
+      new JsonFile<List>({
+        file,
+        version: 1,
+        migrations: {},
+        parse: (data, damaged) => {
+          if (!Array.isArray(data.items)) return 'items is not a list'
+          const items: string[] = []
+          for (const item of data.items as unknown[]) {
+            if (typeof item === 'string') items.push(item)
+            else damaged(item)
+          }
+          return { version: 1, items }
+        },
+        empty: () => ({ version: 1, items: [] }),
+        log,
+        debounceMs: 20,
+        retryMs: 60_000,
+        now: () => at,
+        onDamaged: async (damaged) => {
+          told.push(damaged)
+          return isWritten()
+        },
+      })
+
+    it('goes on with the others and keeps the file as it was, once', async () => {
+      const file = path.join(dir, 'list.json')
+      await writeFile(file, damagedList)
+      const told: DamagedFile[] = []
+      const store = makeList(file, told)
+      expect(await store.load()).toEqual({ version: 1, items: ['a', 'b'] })
+      const backup = corruptName(file, at)
+      expect(store.status).toBe('corrupt')
+      expect(store.backupPath).toBe(backup)
+      expect(await readFile(backup, 'utf8')).toBe(damagedList)
+      expect(told).toEqual([{ backup, records: [7] }])
+
+      // The file itself holds what read by now, so the next start has nothing to keep or to tell.
+      const next = makeList(file, told)
+      expect(await next.load()).toEqual({ version: 1, items: ['a', 'b'] })
+      expect(next.status).toBe('ok')
+      expect(told).toHaveLength(1)
+      expect((await readdir(dir)).sort()).toEqual([path.basename(file), path.basename(backup)])
+    })
+
+    it('writes nothing over the file while it cannot be kept', async () => {
+      const file = path.join(dir, 'list.json')
+      await writeFile(file, damagedList)
+      const backup = corruptName(file, at)
+      await mkdir(backup)
+      const told: DamagedFile[] = []
+      const store = makeList(file, told)
+      expect(await store.load()).toEqual({ version: 1, items: ['a', 'b'] })
+      expect(told).toEqual([{ backup, records: [7] }])
+      store.save({ version: 1, items: ['a', 'b', 'c'] })
+      expect(await store.flushWritten()).toBe(false)
+      expect(await readFile(file, 'utf8')).toBe(damagedList)
+
+      await rm(backup, { recursive: true })
+      expect(await store.flushWritten()).toBe(true)
+      expect(await readFile(backup, 'utf8')).toBe(damagedList)
+      expect(JSON.parse(await readFile(file, 'utf8')).items).toEqual(['a', 'b', 'c'])
+      expect(told).toHaveLength(1)
+    })
+
+    it.each([
+      ['a record of it', damagedList, [7]],
+      ['any of it', damagedList.slice(0, -9), null],
+    ])(
+      'leaves the file until it is written down that %s did not read',
+      async (_, text, records) => {
+        const file = path.join(dir, 'list.json')
+        await writeFile(file, text)
+        const backup = corruptName(file, at)
+        const told: DamagedFile[] = []
+        let written = false
+        const store = makeList(file, told, () => written)
+        await store.load()
+        expect(store.status).toBe('corrupt')
+        store.save({ version: 1, items: ['c'] })
+        expect(await store.flushWritten()).toBe(false)
+        // As it was, so that a start after this one finds the same.
+        expect(await readFile(file, 'utf8')).toBe(text)
+        expect(await readdir(dir)).toEqual([path.basename(file)])
+
+        written = true
+        expect(await store.flushWritten()).toBe(true)
+        expect(await readFile(backup, 'utf8')).toBe(text)
+        expect(JSON.parse(await readFile(file, 'utf8')).items).toEqual(['c'])
+        const times = told.length
+        store.save({ version: 1, items: ['d'] })
+        expect(await store.flushWritten()).toBe(true)
+        expect(told).toHaveLength(times)
+        expect(new Set(told.map((damaged) => damaged.backup))).toEqual(new Set([backup]))
+        expect(told[0]!.records).toEqual(records)
+      },
+    )
+
+    it('tells of a file that gave nothing at all', async () => {
+      const file = path.join(dir, 'list.json')
+      await writeFile(file, damagedList.slice(0, -9))
+      const told: DamagedFile[] = []
+      const store = makeList(file, told)
+      expect(await store.load()).toEqual({ version: 1, items: [] })
+      expect(told).toEqual([{ backup: corruptName(file, at), records: null }])
+      expect(await readFile(corruptName(file, at), 'utf8')).toBe(damagedList.slice(0, -9))
+    })
+
+    it('keeps and tells nothing of a file that reads', async () => {
+      const file = path.join(dir, 'list.json')
+      await writeFile(file, '{"version":1,"items":["a"]}')
+      const told: DamagedFile[] = []
+      const store = makeList(file, told)
+      expect(await store.load()).toEqual({ version: 1, items: ['a'] })
+      store.save({ version: 1, items: ['b'] })
+      await store.flush()
+      expect(told).toEqual([])
+      expect(await readdir(dir)).toEqual([path.basename(file)])
+    })
   })
 
   it('says whether the last write reached the disk', async () => {
@@ -580,6 +713,22 @@ describe('the host files', () => {
     await store.flush()
     expect(store.file).toBe(path.join(dir, 'state', 'sessions.json'))
     expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [session] })
+  })
+
+  it('lists the sessions beside one that does not read', async () => {
+    const damaged = { ...session, id: 's2', agentId: 7 }
+    const last = { ...session, id: 's3' }
+    const text = JSON.stringify({ version: 1, sessions: [session, damaged, last] })
+    const store = sessionsFile(dir, log)
+    await mkdir(path.dirname(store.file), { recursive: true })
+    await writeFile(store.file, text)
+    expect(await store.load()).toEqual({ version: 1, sessions: [session, last] })
+    expect(store.status).toBe('corrupt')
+    expect(await readFile(store.backupPath!, 'utf8')).toBe(text)
+    expect(JSON.parse(await readFile(store.file, 'utf8'))).toEqual({
+      version: 1,
+      sessions: [session, last],
+    })
   })
 
   it('validates every session field', () => {

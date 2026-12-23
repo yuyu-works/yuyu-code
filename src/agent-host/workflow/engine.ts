@@ -7,7 +7,7 @@ import type { ErrorTemplate } from '@shared/message-templates'
 import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ContinuePausedInfo } from '@shared/agent-host'
+import { isRecordDamaged, type ContinuePausedInfo } from '@shared/agent-host'
 import type { WorktreeRepositoryRecord } from '@shared/git'
 import {
   MAX_CHECKED_STEP_PATHS,
@@ -251,6 +251,8 @@ export interface TaskSessions {
   pendingRequests?(sessionId: string): readonly PendingSessionRequest[]
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   /** Whether a step session lacks Kettu MCP and reports via a fenced JSON block. */
   usesStructuredReport?(sessionId: string): boolean
   /** Updates structured workflow step metadata (dynamic title, task title, round) on the session. */
@@ -957,7 +959,10 @@ export class TaskEngine implements TaskSessionHooks {
   private remoteDeferred = false
   private pendingBootRemoteRefresh = false
   private pendingBootReconcile: { taskId: string; roundId: string }[] = []
-  /** Remote rounds marked stuck because their host was unreachable on boot; auto-recovered on reconnect. */
+  /**
+   * Remote rounds marked stuck because their host was unreachable on boot or could not read their
+   * session's record; auto-recovered on reconnect.
+   */
   private readonly interruptedRemoteOnBoot = new Set<string>()
   /** Cancel callbacks for in-flight bounded remote bridge calls, drained on close(). */
   private readonly pendingRemoteCalls = new Set<() => void>()
@@ -1055,6 +1060,10 @@ export class TaskEngine implements TaskSessionHooks {
           }
           // Tasks paused by a tripped circuit breaker stay safely paused across restarts.
           if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) continue
+          if (round.state === 'stuck' && round.stuck?.unread && this.deps.remote) {
+            this.interruptedRemoteOnBoot.add(round.id)
+            toReconcile.push({ taskId: task.id, roundId: round.id })
+          }
           if (round.state === 'starting') {
             // Its session may not have been made before the restart; make it again.
             round.state = 'queued'
@@ -1092,9 +1101,7 @@ export class TaskEngine implements TaskSessionHooks {
               if (interactiveWorking && round.awaitingUser === true) {
                 // 交互式步骤在重启前已处于等待用户自由回复态：保持存活静候用户输入，绝不误发催促续跑消息。
                 if (!this.deps.sessions.has(round.sessionId)) {
-                  this.bySession.delete(round.sessionId)
-                  round.sessionId = null
-                  this.stick(round, 'session_gone', null)
+                  this.stickWithoutSession(round, round.sessionId)
                   changed = true
                 }
                 continue
@@ -5245,7 +5252,12 @@ export class TaskEngine implements TaskSessionHooks {
           round.state === 'working' ||
           (round.state === 'stuck' && this.interruptedRemoteOnBoot.has(round.id))
         if (!canSettle) return
-        if (answer.code === 'not_found') {
+        if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
+          this.stickUnreadRemote(round)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        } else if (answer.code === 'not_found') {
           this.interruptedRemoteOnBoot.delete(round.id)
           this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
           this.remoteRuntime.delete(roundId)
@@ -5551,7 +5563,11 @@ export class TaskEngine implements TaskSessionHooks {
       if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
       if (round.state !== 'working' && round.state !== 'picking') return
       if (round.hostId !== hostId || round.sessionId !== sessionId) return
-      if (answer.code === 'not_found') {
+      if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
+        // Its agent never got the message, so a reminder is still owed once the session reads.
+        round.reminded = false
+        this.stickUnreadRemote(round)
+      } else if (answer.code === 'not_found') {
         this.interruptedRemoteOnBoot.delete(round.id)
         this.byRemoteSession.delete(remoteSessionKey(hostId, sessionId))
         round.sessionId = null
@@ -6680,6 +6696,27 @@ export class TaskEngine implements TaskSessionHooks {
         void this.deps.sessions.cancel(sessionId).catch(() => {})
       }
     }
+  }
+
+  /** Sticks a round whose session is not listed; one that only did not read stays the round's. */
+  private stickWithoutSession(round: RoundRecord, sessionId: string): void {
+    if (this.deps.sessions.mayBeDamaged?.(sessionId)) {
+      this.stick(round, 'start_failed', t('session.recordDamaged'))
+      return
+    }
+    this.bySession.delete(sessionId)
+    round.sessionId = null
+    this.stick(round, 'session_gone', null)
+  }
+
+  /**
+   * Sticks a round whose computer could not read its session's record. The session stays the
+   * round's, and is looked at again once that computer is back.
+   */
+  private stickUnreadRemote(round: RoundRecord): void {
+    this.stick(round, 'start_failed', t('session.recordDamaged'))
+    round.stuck!.unread = true
+    this.interruptedRemoteOnBoot.add(round.id)
   }
 
   private stick(round: RoundRecord, reason: StuckReason, detail: string | null): void {
@@ -8124,9 +8161,7 @@ export class TaskEngine implements TaskSessionHooks {
             } else if (this.deps.sessions.has(round.sessionId)) {
               void this.message(round.sessionId, message)
             } else {
-              this.bySession.delete(round.sessionId)
-              round.sessionId = null
-              this.stick(round, 'session_gone', null)
+              this.stickWithoutSession(round, round.sessionId)
             }
           } else {
             round.state = 'queued'
@@ -8576,9 +8611,7 @@ export class TaskEngine implements TaskSessionHooks {
           ) {
             return
           }
-          this.bySession.delete(sessionId)
-          found.round.sessionId = null
-          this.stick(found.round, 'session_gone', null)
+          this.stickWithoutSession(found.round, sessionId)
           this.save(found.task)
           this.pump()
         })

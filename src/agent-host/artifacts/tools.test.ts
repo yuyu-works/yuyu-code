@@ -74,6 +74,7 @@ async function call(name: string, input: unknown) {
   return {
     error: result.isError ? (result.structuredContent as { code: string; message: string }) : null,
     value: result.structuredContent as Record<string, unknown>,
+    text: result.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
   }
 }
 
@@ -221,10 +222,10 @@ describe('the links in the artifact tools results', () => {
     })
     expect(error).toBeNull()
     const id = value.id as string
-    expect(value.link).toBe(`kettu://artifact/${id}`)
+    expect(value.link).toBe(`[App](kettu://artifact/${id})`)
     expect(value.places).toEqual([
-      { kind: 'frame', name: 'Home · PA', link: `kettu://artifact/${id}/frame/pa` },
-      { kind: 'frame', name: 'Home · PB', link: `kettu://artifact/${id}/frame/pb` },
+      { kind: 'frame', name: 'Home · PA', link: `[Home · PA](kettu://artifact/${id}/frame/pa)` },
+      { kind: 'frame', name: 'Home · PB', link: `[Home · PB](kettu://artifact/${id}/frame/pb)` },
     ])
     expect(value.places_more).toBe(0)
     expect((await call('read_artifact', { id })).value.places).toHaveLength(2)
@@ -234,7 +235,7 @@ describe('the links in the artifact tools results', () => {
       files: [{ path: 'b.html', content: '<p>b2</p>' }],
     })
     expect(updated.value.places).toEqual([
-      { kind: 'frame', name: 'Home · PB', link: `kettu://artifact/${id}/frame/pb` },
+      { kind: 'frame', name: 'Home · PB', link: `[Home · PB](kettu://artifact/${id}/frame/pb)` },
     ])
   })
 
@@ -246,8 +247,48 @@ describe('the links in the artifact tools results', () => {
     })
     const id = value.id as string
     expect(value.places).toEqual([
-      { kind: 'section', name: 'Plan', link: `kettu://artifact/${id}/section/plan` },
-      { kind: 'section', name: 'Risks', link: `kettu://artifact/${id}/section/risks` },
+      { kind: 'section', name: 'Plan', link: `[Plan](kettu://artifact/${id}/section/plan)` },
+      { kind: 'section', name: 'Risks', link: `[Risks](kettu://artifact/${id}/section/risks)` },
+    ])
+  })
+
+  it('are whole Markdown links to copy, with brackets in a title escaped', async () => {
+    const made = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Plan [v2]',
+      files: [{ path: 'document.md', content: '# Risks [open]\n\nNone.\n' }],
+    })
+    const address = `kettu://artifact/${made.value.id as string}`
+    const link = `[Plan \\[v2\\]](${address})`
+    const place = `[Risks \\[open\\]](${address}/section/risks-open)`
+    expect(made.value.link).toBe(link)
+    expect(made.value.places).toEqual([{ kind: 'section', name: 'Risks [open]', link: place }])
+    const read = await call('read_artifact', { id: made.value.id })
+    for (const text of [made.text, read.text]) {
+      expect(text).toContain(` ${link}`)
+      expect(text).toContain(` ${place}`)
+      // Nothing gives the address alone, which a reply would show as it is.
+      expect(text.replaceAll(link, '').replaceAll(place, '')).not.toContain('://artifact/')
+    }
+  })
+
+  it("keep a workbook's link whole when a sheet's name has a bracket", async () => {
+    const { value } = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Budget',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q3 (draft', cells: { A1: 1 } }] }),
+        },
+      ],
+    })
+    expect(value.places).toEqual([
+      {
+        kind: 'sheet',
+        name: 'Q3 (draft',
+        link: `[Q3 (draft](kettu://artifact/${value.id as string}/range/Q3%20%28draft/A1)`,
+      },
     ])
   })
 })

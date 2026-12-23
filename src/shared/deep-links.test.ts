@@ -62,7 +62,30 @@ describe('parseNavigationDeepLink', () => {
     })
   })
 
+  it('parses links to an artifact and to a place in it', () => {
+    const id = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+    expect(parseNavigationDeepLink(`yuyu://artifact/${id}`)).toEqual({
+      ok: true,
+      target: { kind: 'artifact', artifactId: id, place: null },
+    })
+    expect(parseNavigationDeepLink(`YUYU://Artifact/${id}/frame/p_ab12`)).toEqual({
+      ok: true,
+      target: { kind: 'artifact', artifactId: id, place: { kind: 'frame', id: 'p_ab12' } },
+    })
+    expect(
+      parseNavigationDeepLink(`yuyu://artifact/${id}/section/%E8%AE%A1%E5%88%92/2-next`),
+    ).toEqual({
+      ok: true,
+      target: {
+        kind: 'artifact',
+        artifactId: id,
+        place: { kind: 'section', slug: '\u8ba1\u5212', paragraph: { number: 2, slug: 'next' } },
+      },
+    })
+  })
+
   it('rejects mutating parameters, prompt injection, traversal paths, credentials, and malformed URLs', () => {
+    const artifact = 'yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW'
     const rejected: Array<[string, string]> = [
       ['yuyu://session/sess-1?prompt=rm+-rf', 'invalid_params'],
       ['yuyu://session/sess-1?text=evil', 'invalid_params'],
@@ -93,6 +116,16 @@ describe('parseNavigationDeepLink', () => {
       ['yuyu://project/..', 'invalid_target'],
       ['yuyu://project?path=%2Frepo%00evil', 'invalid_target'],
       [`yuyu://session/${'a'.repeat(NAVIGATION_DEEP_LINK_MAX_CHARS)}`, 'too_long'],
+      ['yuyu://artifact', 'missing_target'],
+      ['yuyu://artifact/', 'missing_target'],
+      ['yuyu://artifact/art_123', 'invalid_target'],
+      [`${artifact}/frame/a/b`, 'invalid_target'],
+      [`${artifact}/file/../secret.html`, 'invalid_target'],
+      [`${artifact}/file/%2E%2E/secret.html`, 'invalid_target'],
+      [`${artifact}/run`, 'invalid_target'],
+      [`${artifact}?prompt=run`, 'invalid_params'],
+      [`${artifact}#run`, 'invalid_params'],
+      [artifact.replace('://', '://user:pass@'), 'invalid_url'],
     ]
     for (const [url, reason] of rejected) {
       expect(parseNavigationDeepLink(url), url).toEqual({ ok: false, reason })
@@ -104,7 +137,7 @@ describe('parseNavigationDeepLink', () => {
       ok: false,
       reason: 'not_navigation_link',
     })
-    expect(parseNavigationDeepLink('yuyu://artifact/art_123')).toEqual({
+    expect(parseNavigationDeepLink('yuyu://unknown/art_123')).toEqual({
       ok: false,
       reason: 'not_navigation_link',
     })

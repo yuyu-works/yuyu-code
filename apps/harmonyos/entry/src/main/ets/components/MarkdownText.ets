@@ -2,8 +2,16 @@ import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
-import { basenameOfPath, splitFileLineSuffix, splitMathErrorSource, tokenizeCodeLine } from '@yuyu/kit';
+import {
+  basenameOfPath,
+  hasUnnamedArtifact,
+  splitFileLineSuffix,
+  splitMathErrorSource,
+  tokenizeCodeLine,
+  unnamedArtifactId,
+} from '@yuyu/kit';
 import type { MarkdownAlertKind, MarkdownBlock, MarkdownSpan, SyntaxToken, TableAlign } from '@yuyu/kit';
+import { ARTIFACT_TITLES_REVISION_KEY, artifactTitles } from '../state/ArtifactTitles';
 import {
   argbHexToCssColor,
   buildInlineMathKey,
@@ -203,7 +211,7 @@ struct MarkdownCode {
 
 @Component
 export struct MarkdownText {
-  @Prop @Watch('syncInlineMath') blocks: MarkdownBlock[] = [];
+  @Prop @Watch('onBlocks') blocks: MarkdownBlock[] = [];
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop @Watch('syncInlineMath') textSizeIndex: number = 2;
@@ -213,8 +221,10 @@ export struct MarkdownText {
   @Prop scrollAnchorIndex: number = -1;
   @StorageProp(INLINE_MATH_REVISION_KEY) @Watch('onInlineMathRevision') private inlineMathRev: number = 0;
   @StorageProp(YUYU_READING_FONT_KEY) private readingFont: ReadingFontChoice = 'system';
+  @StorageProp(ARTIFACT_TITLES_REVISION_KEY) private artifactTitlesRev: number = 0;
   @State private mathRenderTick: number = 0;
   private retainedMathKeys: string[] = [];
+  private needsArtifactTitles: boolean = false;
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onAnchorPosition?: (yOffsetVp: number) => void;
@@ -231,14 +241,35 @@ export struct MarkdownText {
   aboutToAppear(): void {
     inlineMathStore.ensureStorageInitialized();
     this.mathRenderTick = this.inlineMathRev;
-    this.syncInlineMath();
+    this.onBlocks();
   }
 
   aboutToDisappear(): void {
+    this.setNeedsArtifactTitles(false);
     if (this.retainedMathKeys.length > 0) {
       inlineMathStore.release(this.retainedMathKeys);
       this.retainedMathKeys = [];
     }
+  }
+
+  private onBlocks(): void {
+    this.syncInlineMath();
+    this.setNeedsArtifactTitles(hasUnnamedArtifact(this.blocks));
+  }
+
+  private setNeedsArtifactTitles(needed: boolean): void {
+    if (needed === this.needsArtifactTitles) return;
+    this.needsArtifactTitles = needed;
+    if (needed) artifactTitles.show();
+    else artifactTitles.hide();
+  }
+
+  /** The words of a link, which for one that is only an artifact's address are its title. */
+  private linkText(span: MarkdownSpan): string {
+    const artifactId = unnamedArtifactId(span);
+    // Read the revision so ArkUI V1 draws the text again when the titles change.
+    if (artifactId.length === 0 || this.artifactTitlesRev < 0) return span.text;
+    return artifactTitles.name(artifactId, this.language);
   }
 
   private inlineMathCssColor(span: MarkdownSpan, bold: boolean, muted: boolean): string {
@@ -410,7 +441,7 @@ export struct MarkdownText {
   private copyTable(rows: MarkdownSpan[][][]): void {
     if (rows.length === 0) return;
     const formatCell = (cell: MarkdownSpan[]): string =>
-      cell.map((span: MarkdownSpan): string => span.inlineMath === true ? `$${span.text}$` : span.text)
+      cell.map((span: MarkdownSpan): string => span.inlineMath === true ? `$${span.text}$` : this.linkText(span))
         .join('').replace(/\|/g, '\\|').replace(/\n/g, ' ');
     const lines: string[] = [];
     const header = rows[0];
@@ -527,7 +558,7 @@ export struct MarkdownText {
           continue;
         }
       }
-      const text = span.text;
+      const text = this.linkText(span);
       if (span.style === 'link') units += 2.2;
       for (let j = 0; j < text.length; j++) {
         units += text.charCodeAt(j) > 0x2E7F ? 1.85 : 1.0;
@@ -635,7 +666,7 @@ export struct MarkdownText {
                 .onClick((): void => this.handleLinkTap(span));
             }
           } else {
-            Span(span.text)
+            Span(this.linkText(span))
               .fontFamily(span.code === true ? themeCodeFontFamily() : this.proseFontFamily())
               .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
               .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)

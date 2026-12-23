@@ -560,6 +560,11 @@ match "code". Kettu's site, contact address and repository in that text become o
 there); links in the code take theirs from `src/shared/yuyu/brand.ts`, the site's pages through
 `siteUrl()`, which puts English under `/en`.
 
+Links to artifacts go by who takes them: what a tool returns to an agent stays
+`kettu://artifact/…`, since apps that are not updated read nothing else, while what people copy is
+`yuyu://artifact/…` (`copiedArtifactLink`). Every client reads both, also where a reply holds only
+the address, which shows as the artifact's title.
+
 Our own text goes in the `yuyu` catalog namespace, which is not changed. Text written in the code
 uses `PRODUCT_NAME`, or `appName()` in the window for the name in the current language.
 
