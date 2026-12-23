@@ -1485,9 +1485,9 @@ class RelayRegionStore {
   }
 
   /**
-   * What this device tells a host that reads it, a `relay.prefer-sponsor` as JSON: its fastest sponsor nodes
-   * and its leg to each; null before any is timed or while they are not used. While the user chose
-   * one of them the legs stay out, as `regions` then decides.
+   * What this device tells a host that reads it, a `relay.prefer-sponsor` as JSON: its fastest
+   * sponsor nodes and its leg to each; null before any is timed or while they are not used. While
+   * the user chose one of them the legs stay out, as `regions` then decides.
    */
   preferSponsorMessage(): string | null {
     const list = this.sponsorList;
