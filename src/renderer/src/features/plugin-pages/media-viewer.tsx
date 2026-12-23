@@ -1,9 +1,18 @@
 // The artwork viewer: switches between items in the gallery or batch with arrows, keyboard or
 // touch swipe, zooms using real dimensions so every edge scrolls into view with a scroll-synced
 // minimap and pointer-drag panning, and moves its info panel to an expandable bottom bar on narrow
-// widths. Escape resets zoom or returns to the originating place.
+// widths. Escape resets zoom or returns to the originating place. The keys work while the focus is
+// in the viewer and no dialog or menu is open.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -19,6 +28,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo } from '@renderer/lib/format'
+import { layerOpen } from '@renderer/lib/overlay-layers'
 import { useNow } from '@renderer/lib/use-now'
 import {
   centeredScroll,
@@ -203,45 +213,22 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
     }
   }
 
+  // Opened, moved on or done with an action, it takes the focus when that is nowhere else, as after
+  // the button that had it went away or was turned off.
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      const target = event.target as HTMLElement | null
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      )
-        return
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault()
-        if (index > 0) {
-          needsCenterRef.current = false
-          setView({ start, index: Math.max(0, index - 1), zoomed: false })
-        } else if (node.navigate && current) {
-          page.run(node.navigate, { item: current.id })
-        }
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault()
-        if (index < count - 1) {
-          needsCenterRef.current = false
-          setView({ start, index: Math.min(count - 1, index + 1), zoomed: false })
-        } else if (node.navigate && current) {
-          page.run(node.navigate, { item: current.id })
-        }
-      } else if (event.key === 'Escape') {
-        if (zoomed) {
-          event.preventDefault()
-          needsCenterRef.current = false
-          setView({ start, index, zoomed: false })
-        } else if (page.back) {
-          event.preventDefault()
-          page.back()
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [start, index, count, zoomed, page, node.navigate, current])
+    if (document.activeElement === document.body) canvasRef.current?.focus({ preventScroll: true })
+  }, [index, page.busy])
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || layerOpen()) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key === 'ArrowLeft') step(-1)
+    else if (event.key === 'ArrowRight') step(1)
+    else if (event.key === 'Escape' && zoomed) resetZoom()
+    else if (event.key === 'Escape' && page.back) page.back()
+    else return
+    event.preventDefault()
+  }
 
   if (!current) return null
 
@@ -302,7 +289,13 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
   )
 
   return (
-    <div className="kpp-viewer" data-narrow={narrow || undefined} data-zoomed={zoomed || undefined}>
+    <div
+      className="kpp-viewer"
+      data-narrow={narrow || undefined}
+      data-zoomed={zoomed || undefined}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
       <div
         ref={stageRef}
         className="kpp-viewer__stage"
