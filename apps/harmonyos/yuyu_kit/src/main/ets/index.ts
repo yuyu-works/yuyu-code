@@ -168,3 +168,4 @@ export * from './remote-desktop/RemoteDesktopBinary';
 export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';
 export * from './remote-desktop/RemoteDesktopClient';
+export * from './team/TeamHttp';

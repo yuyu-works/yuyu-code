@@ -32,13 +32,14 @@ export interface AccountInstanceBinding {
   filesDir?: string;
   config: AccountInstanceConfig;
   isOutboundAllowed: (url: string, context: AccountOutboundContext) => boolean;
-  /** `quiet` as for `AccountTransport`. */
+  /** `quiet` and `maxAnswerBytes` as for `AccountTransport`. */
   pinnedRequest?: (
     path: string,
     method: string,
     headers: Record<string, string>,
     body: string,
     quiet: boolean,
+    maxAnswerBytes?: number,
   ) => Promise<AccountResponse>;
 }
 
@@ -53,7 +54,7 @@ class HarmonyAccountTransport implements AccountTransport {
   }
 
   async request(path: string, method: string, headers: Record<string, string>, body: string,
-    quiet: boolean = false): Promise<AccountResponse> {
+    quiet: boolean = false, maxAnswerBytes?: number): Promise<AccountResponse> {
     // Without a server of its own, a transport speaks to the official service only, if the active server lets it.
     const binding = this.boundBinding;
     const gate = binding !== null ? binding : activeAccountBinding;
@@ -67,7 +68,7 @@ class HarmonyAccountTransport implements AccountTransport {
       if (binding.pinnedRequest === undefined) {
         throw new AccountError('certificate_changed');
       }
-      return await binding.pinnedRequest(path, method, headers, body, quiet);
+      return await binding.pinnedRequest(path, method, headers, body, quiet, maxAnswerBytes);
     }
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
@@ -77,7 +78,7 @@ class HarmonyAccountTransport implements AccountTransport {
       expectDataType: http.HttpDataType.STRING,
       usingCache: false,
       maxRedirects: 0,
-      maxLimit: 64 * 1024,
+      maxLimit: maxAnswerBytes ?? 64 * 1024,
       connectTimeout: 15000,
       readTimeout: 15000,
     };

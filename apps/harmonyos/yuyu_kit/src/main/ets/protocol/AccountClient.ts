@@ -2,7 +2,7 @@
 // relay tokens, and the account's device list. Pure ArkTS: the platform injects
 // the HTTP transport, the credential vault, and the PKCE randomness.
 
-import { encodeBase64 } from '../crypto/BaseEncoding';
+import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
@@ -27,7 +27,7 @@ import {
   parseInstanceDiscovery,
   parseStableVersionParts,
 } from '../yuyu/InstanceModels';
-import type { InstanceMode } from '../yuyu/InstanceModels';
+import type { InstanceDiscoveryDocument, InstanceMode } from '../yuyu/InstanceModels';
 
 // This app's public OAuth client: PKCE S256 and a private-use redirect scheme (RFC 8252).
 export const ACCOUNT_ORIGIN: string = YUYU_SITE;
@@ -251,9 +251,23 @@ export interface AccountResponse {
 }
 
 export interface AccountTransport {
-  /** `quiet` marks a request the app repeats by itself, whose failure no page may show yet. */
+  /**
+   * `quiet` marks a request the app repeats by itself, whose failure no page may show yet. `maxAnswerBytes` is for
+   * what can answer at more length than a sign-in does.
+   */
   request(path: string, method: string, headers: Record<string, string>, body: string,
-    quiet?: boolean): Promise<AccountResponse>;
+    quiet?: boolean, maxAnswerBytes?: number): Promise<AccountResponse>;
+}
+
+/** What one of the app's features asks as the signed-in account. */
+export interface AccountRequest {
+  method: string;
+  path: string;
+  /** JSON, or nothing. */
+  body?: string;
+  headers?: Record<string, string>;
+  quiet?: boolean;
+  maxAnswerBytes?: number;
 }
 
 /** A client signed in to the account: a device as `GET /api/v1/me/clients` lists it. */
@@ -590,6 +604,15 @@ export class AccountService {
    * gives no answer that can be read, which is not a no: a sign-in for 15 minutes would take the place of one for days.
    */
   async renewsSignIns(): Promise<boolean> {
+    return (await this.discover()).renewsSignIns;
+  }
+
+  /** The keys the server signs what it recorded with, the one in use first. None on a server without teams. */
+  async receiptKeys(): Promise<Uint8Array[]> {
+    return (await this.discover()).receiptKeys.map((key: string): Uint8Array => decodeBase64(key) as Uint8Array);
+  }
+
+  private async discover(): Promise<InstanceDiscoveryDocument> {
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
@@ -598,7 +621,23 @@ export class AccountService {
     if (discovery.document.instanceId !== this.instance.instanceId) {
       throw new AccountError('instance_mismatch');
     }
-    return discovery.document.renewsSignIns;
+    return discovery.document;
+  }
+
+  /** Hands back whatever answered. What a refusal means is for the feature that asked to say. */
+  async forward(accessToken: string, asked: AccountRequest): Promise<AccountResponse> {
+    const headers: Record<string, string> = {};
+    if (asked.headers !== undefined) {
+      for (const name of Object.keys(asked.headers)) {
+        headers[name] = asked.headers[name];
+      }
+    }
+    headers['Authorization'] = `Bearer ${accessToken}`;
+    const body = asked.body !== undefined ? asked.body : '';
+    if (body.length > 0) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return this.request(asked.path, asked.method, headers, body, asked.quiet, asked.maxAnswerBytes);
   }
 
   /** `key` is the one a company sign-in started with. */
@@ -941,10 +980,10 @@ export class AccountService {
   }
 
   private async request(path: string, method: string, headers: Record<string, string>, body: string,
-    quiet: boolean = false): Promise<AccountResponse> {
+    quiet: boolean = false, maxAnswerBytes?: number): Promise<AccountResponse> {
     headers['Accept'] = 'application/json';
     try {
-      return await this.transport.request(path, method, headers, body, quiet);
+      return await this.transport.request(path, method, headers, body, quiet, maxAnswerBytes);
     } catch (error) {
       if (error instanceof AccountError) {
         throw error;
@@ -1008,6 +1047,9 @@ interface SavedAccount {
   /** Why the company server ended the last sign-in, for the page until the next one. */
   endedBy?: string;
 }
+
+/** What a request can fail with once its sign-in is over. */
+const SIGN_IN_ENDS: string[] = ['invalid_grant', 'invalid_token', 'account_disabled', 'expired', 'instance_mismatch'];
 
 /** What `SessionRenewal` says when a company server ends a sign-in. */
 const COMPANY_SIGN_IN_ENDS: string[] = ['expired', 'no_access', 'account_disabled', 'signed_out_for_safety',
@@ -1867,6 +1909,56 @@ export class AccountSession {
     }
   }
 
+  /**
+   * Sends what a feature asks as the signed-in account and hands back the answer as it is. Access that the server
+   * knows no more is renewed once. Throws when nothing answered, as `expired` without a sign-in, and as `cancelled`
+   * when it was another one by the time the answer came.
+   */
+  async request(asked: AccountRequest): Promise<AccountResponse> {
+    if (!this.initialize() || this.saved.reading === null) {
+      throw new AccountError('expired');
+    }
+    const generation = this.generation;
+    const service = this.service;
+    const forward = async (refused: string): Promise<AccountResponse> => {
+      const access = await this.accessToken(refused);
+      this.checkStillCurrent(generation, service);
+      const answer = await service.forward(access, asked);
+      this.checkStillCurrent(generation, service);
+      if (answer.status !== 401 || readServiceFailure(answer)?.error !== 'invalid_token') {
+        return answer;
+      }
+      if (refused.length > 0) {
+        throw accountFailure(answer);
+      }
+      return forward(access);
+    };
+    try {
+      return await forward('');
+    } catch (error) {
+      this.checkStillCurrent(generation, service);
+      if (error instanceof AccountError && SIGN_IN_ENDS.includes(error.code)) {
+        this.handleError(error, generation);
+      }
+      throw error as Error;
+    }
+  }
+
+  private checkStillCurrent(generation: number, service: AccountService): void {
+    if (generation !== this.generation) {
+      throw new AccountError(service === this.service && this.saved.reading === null ? 'expired' : 'cancelled');
+    }
+  }
+
+  /** The keys the server of this sign-in signs what it recorded with. */
+  async receiptKeys(): Promise<Uint8Array[]> {
+    const generation = this.generation;
+    const service = this.service;
+    const keys = await service.receiptKeys();
+    this.checkStillCurrent(generation, service);
+    return keys;
+  }
+
   /** Runs an access-token request, refreshing and retrying once when the token is refused. */
   private async authorized<T>(run: (token: string) => Promise<T>): Promise<T | null> {
     if (!this.initialize() || this.saved.reading === null) {
@@ -1998,8 +2090,7 @@ export class AccountSession {
     if (generation !== this.generation) {
       return;
     }
-    if (error instanceof AccountError &&
-      ['invalid_grant', 'invalid_token', 'account_disabled', 'expired', 'instance_mismatch'].includes(error.code)) {
+    if (error instanceof AccountError && SIGN_IN_ENDS.includes(error.code)) {
       const kept = this.endRenewal();
       // Another server in the place of this one must not get to see it.
       if (kept.length > 0 && error.code !== 'instance_mismatch') {

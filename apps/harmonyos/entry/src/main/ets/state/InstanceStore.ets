@@ -1004,6 +1004,7 @@ export class InstanceStore {
         headers: Record<string, string>,
         body: string,
         quiet: boolean,
+        maxAnswerBytes?: number,
       ): Promise<AccountResponse> => {
         const latest = this.registry.findById(boundRecord.id);
         const cert = latest !== null ? latest.certificate : boundCert;
@@ -1033,6 +1034,7 @@ export class InstanceStore {
             body,
             15000,
             lockedFp,
+            maxAnswerBytes,
           );
           if (this.registry.activeInstance().id === targetRecord.id) {
             if (response.status < 500 || response.status >= 600) {
