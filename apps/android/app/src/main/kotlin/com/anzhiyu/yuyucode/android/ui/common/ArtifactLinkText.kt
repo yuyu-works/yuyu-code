@@ -65,7 +65,7 @@ internal fun artifactTitlesFor(nodes: List<InlineMdNode>): Map<String, String> {
 internal fun linkText(link: InlineMdNode.Link, artifactTitles: Map<String, String>): String {
     if (!link.isUnnamedArtifact) return link.label
     return artifactTitles[link.artifactId]?.takeIf { it.isNotBlank() }
-        ?: if (YuyuStrings.isChinese()) "制品" else "Artifact"
+        ?: if (YuyuStrings.isChinese()) "产物" else "Artifact"
 }
 
 /** Appends a link's text underlined, after an icon when it leads to an artifact; see [artifactIconContent]. */

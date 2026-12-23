@@ -193,9 +193,9 @@ test('a link that is only an address says the title, which is read while the lin
   assert.equal(reads(), 0);
 
   const page = reply(`看 kettu://artifact/${ART_ID}/frame/rewards 和 yuyu://artifact/gone。`);
-  assert.match(textOn(page), /看\s+制品\s+和\s+制品\s+。/);
+  assert.match(textOn(page), /看\s+产物\s+和\s+产物\s+。/);
   await settled();
-  assert.match(textOn(page), /看\s+设计稿\s+和\s+制品\s+。/);
+  assert.match(textOn(page), /看\s+设计稿\s+和\s+产物\s+。/);
   // The live artifacts and the deleted ones, which are read again only after a change.
   assert.equal(reads(), 2);
   page.aboutToDisappear();

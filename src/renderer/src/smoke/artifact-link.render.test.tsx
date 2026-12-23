@@ -132,7 +132,7 @@ describe.each(['kettu', 'yuyu'])('a %s:// link to an artifact in a reply', (sche
     const names = () => links(root).map((link) => link.textContent)
     expect(names()).toEqual(['Artifact', 'Artifact'])
     act(() => applyLanguage('zh-CN'))
-    expect(names()).toEqual(['\u5236\u54c1', '\u5236\u54c1'])
+    expect(names()).toEqual(['\u4ea7\u7269', '\u4ea7\u7269'])
   })
 })
 

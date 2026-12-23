@@ -2671,7 +2671,7 @@
     "pageNote": "Codex 接它不认识的模型时，每次请求会带上更多，具体多少看会话的上下文用量。"
   },
   "artifactLink": {
-    "unknown": "制品",
+    "unknown": "产物",
     "elsewhere": "没有找到。它可能在现在连不上的电脑上：{{names}}。"
   }
 }

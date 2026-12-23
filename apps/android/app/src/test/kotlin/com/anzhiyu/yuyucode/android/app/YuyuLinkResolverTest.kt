@@ -156,7 +156,7 @@ class YuyuLinkResolverTest {
                     assertEquals(listOf("见 ", "。"), nodes.filterIsInstance<InlineMdNode.Text>().map { it.text })
                     val link = nodes.filterIsInstance<InlineMdNode.Link>().single()
                     assertEquals("Points", linkText(link, mapOf(id to "Points")))
-                    assertTrue(linkText(link, emptyMap()) in listOf("Artifact", "制品"))
+                    assertTrue(linkText(link, emptyMap()) in listOf("Artifact", "产物"))
                     val tap = routeLinkTap(link.url, projectPath = null) as LinkTapDecision.OpenYuyuUri
                     assertEquals(
                         YuyuLinkResolution.OpenRoute(AppRoute.Artifact("source", id, initialPlace = "frame/rewards")),
