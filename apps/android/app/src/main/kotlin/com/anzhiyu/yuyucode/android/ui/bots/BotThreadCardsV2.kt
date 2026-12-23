@@ -265,7 +265,7 @@ fun BotDeliveryCard(
     val liveDelivery = remember(hostState.botRequests, entry.requestId, entry.delivery) {
         hostState.botRequests.firstOrNull { it.id == entry.requestId }?.delivery ?: entry.delivery
     }
-    val needsAction = liveDelivery.awaitsChoice || liveDelivery.isUnfinished
+    val needsAction = liveDelivery.waitsForUser
     val shape = RoundedCornerShape(14.dp)
 
     Surface(
@@ -364,6 +364,7 @@ fun BotDeliveryDetailBlock(
     val haptic = LocalHapticFeedback.current
     var busyAction by remember(requestId) { mutableStateOf<BotDeliveryAction?>(null) }
     var actionError by remember(requestId) { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember(requestId) { mutableStateOf(false) }
 
     fun trigger(action: BotDeliveryAction) {
         if (busyAction != null || requestId.isBlank()) return
@@ -379,6 +380,13 @@ fun BotDeliveryDetailBlock(
                 }
             busyAction = null
         }
+    }
+
+    if (confirmDiscard) {
+        BotDiscardDialog(
+            onDismiss = { confirmDiscard = false },
+            onDiscard = { trigger(BotDeliveryAction.DISCARD) },
+        )
     }
 
     Column(
@@ -532,7 +540,7 @@ fun BotDeliveryDetailBlock(
                         style = YuyuButtonStyle.Ghost,
                         compact = true,
                         enabled = online && busyAction == null,
-                        onClick = { trigger(BotDeliveryAction.DISCARD) },
+                        onClick = { confirmDiscard = true },
                     )
                 }
             }
@@ -556,12 +564,12 @@ fun BotDeliveryDetailBlock(
                         compact = true,
                         enabled = online && busyAction == null,
                         modifier = Modifier.weight(1f),
-                        onClick = { trigger(BotDeliveryAction.DISCARD) },
+                        onClick = { confirmDiscard = true },
                     )
                 }
             }
 
-            delivery.held == true -> {
+            delivery.held == true && delivery.passedAt == null -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -580,7 +588,7 @@ fun BotDeliveryDetailBlock(
                         compact = true,
                         enabled = online && busyAction == null,
                         modifier = Modifier.weight(1f),
-                        onClick = { trigger(BotDeliveryAction.DISCARD) },
+                        onClick = { confirmDiscard = true },
                     )
                 }
             }

@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.bots.BotDiscardDialog
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
@@ -1837,9 +1838,17 @@ private fun BotWorktreeDeliveryStickyDock(
     val colors = Palette.colors
     val delivery = item.request.delivery
     val isHeld = delivery?.held == true
+    var confirmDiscard by remember(item.key) { mutableStateOf(false) }
     val mergeLabel = delivery?.base?.takeIf { it.isNotBlank() }?.let {
         YuyuStrings.tf("Merge into %@", it)
     } ?: YuyuStrings.t("Direct merge")
+
+    if (confirmDiscard) {
+        BotDiscardDialog(
+            onDismiss = { confirmDiscard = false },
+            onDiscard = { onAction(BotDeliveryAction.DISCARD, YuyuStrings.t("Discard worktree")) },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1860,7 +1869,7 @@ private fun BotWorktreeDeliveryStickyDock(
                 style = YuyuButtonStyle.Danger,
                 compact = true,
                 enabled = connected && !busy,
-                onClick = { onAction(BotDeliveryAction.DISCARD, YuyuStrings.t("Discard worktree")) },
+                onClick = { confirmDiscard = true },
             )
             YuyuButton(
                 text = YuyuStrings.t("Push & open PR"),

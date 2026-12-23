@@ -4706,7 +4706,7 @@ private fun RequestEntryCard(
             val e = entry.entry
             val d = liveBotRequests.firstOrNull { it.id == e.requestId }?.delivery ?: e.delivery
             val (label, tone) = when {
-                d.awaitsChoice || d.isUnfinished -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+                d.waitsForUser -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.steps.any { it.state == com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState.FAILED } ->
                     YuyuStrings.t("Failed") to HistoryTone.Negative
                 else -> YuyuStrings.t("Done") to HistoryTone.Positive

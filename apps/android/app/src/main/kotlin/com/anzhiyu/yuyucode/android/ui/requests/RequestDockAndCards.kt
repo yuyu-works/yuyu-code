@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.bots.BotDiscardDialog
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalSubRequest
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -3987,6 +3988,13 @@ private fun BotDeliveryRequestBody(
 ) {
     val entry = request.entry
     val delivery = entry.delivery
+    var confirmDiscard by remember(entry.id) { mutableStateOf(false) }
+    if (confirmDiscard) {
+        BotDiscardDialog(
+            onDismiss = { confirmDiscard = false },
+            onDiscard = { onAnswer("discard", emptyMap()) },
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
             icon = YuyuIcon.Bot,
@@ -3997,7 +4005,7 @@ private fun BotDeliveryRequestBody(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             YuyuButton(
                 text = YuyuStrings.t("Discard"),
-                onClick = { onAnswer("discard", emptyMap()) },
+                onClick = { confirmDiscard = true },
                 style = YuyuButtonStyle.Subtle,
                 modifier = Modifier.weight(1f),
                 compact = compact,
