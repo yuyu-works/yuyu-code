@@ -987,6 +987,10 @@ function stateKey(value: unknown): string | null {
       return idKey('routine', fields.routineId)
     case 'routine.run':
       return idKey('routine.run', of('run').id)
+    case 'bot.changed':
+      return idKey('bot', of('bot').id)
+    case 'bot.removed':
+      return idKey('bot', fields.botId)
     case 'task.changed':
       return idKey('task', of('task').id)
     case 'task.removed':

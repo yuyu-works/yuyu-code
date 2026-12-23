@@ -998,3 +998,122 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 })
+
+describe('Bot states waiting for a slow device', () => {
+  const json = (value: unknown) => ({ kind: 'json' as const, value })
+  /** A Bot's whole state, about as long as a host sends it. */
+  const changed = (id: string, activeCount: number) =>
+    json({
+      type: 'event',
+      event: { type: 'bot.changed', bot: { id, activeCount, roleMarkdown: 'r'.repeat(5_400) } },
+    })
+  const removed = (botId: string) => json({ type: 'event', event: { type: 'bot.removed', botId } })
+
+  /** An outbox whose device has yet to acknowledge a first message, so all others wait. */
+  async function heldUp() {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection)
+    await outbox.push(json({ type: 'response', id: 1, result: null }))
+    return {
+      outbox,
+      /** All that waited, as the device gets it once the line is clear. */
+      release: () => {
+        for (let received = 1; received <= conn.sent.length; received++) outbox.ack(received)
+        return conn.sent.slice(1).map((item) => item.message)
+      },
+    }
+  }
+
+  it('sends only the newest of a hundred states of a Bot', async () => {
+    const { outbox, release } = await heldUp()
+    for (let count = 1; count <= 100; count++) await outbox.push(changed('bot-a', count))
+    expect(release()).toEqual([changed('bot-a', 100)])
+  })
+
+  it('keeps the newest state of each of two Bots that change in turn', async () => {
+    const { outbox, release } = await heldUp()
+    for (let count = 1; count <= 10; count++) {
+      await outbox.push(changed('bot-a', count))
+      await outbox.push(changed('bot-b', -count))
+    }
+    expect(release()).toEqual([changed('bot-a', 10), changed('bot-b', -10)])
+  })
+
+  it('leaves nothing older to bring back a Bot removed right after it changed', async () => {
+    const { outbox, release } = await heldUp()
+    await outbox.push(changed('bot-a', 1))
+    await outbox.push(changed('bot-b', 1))
+    await outbox.push(changed('bot-a', 2))
+    await outbox.push(removed('bot-a'))
+    expect(release()).toEqual([changed('bot-b', 1), removed('bot-a')])
+  })
+
+  it('keeps session content from waiting behind old states at 20 KB/s', async () => {
+    const conn = fakeConnection()
+    const written: OutboxWriteTiming[] = []
+    let clock = 0
+    const outbox = new Outbox({
+      acks: true,
+      now: () => clock,
+      dropped: () => {},
+      overflowed: () => {},
+      onWritten: (timing) => written.push(timing),
+    })
+    outbox.attach(conn.connection)
+
+    let arrived = 0
+    let carried = 0
+    /** The line carries one message after another, each acknowledged as its last byte arrives. */
+    async function pass(ms: number) {
+      clock += ms
+      carried += ms * 20
+      for (let item = conn.sent[arrived]; item; item = conn.sent[arrived]) {
+        if (item.message.kind !== 'json') throw new Error('Expected JSON')
+        const size = Buffer.byteLength(JSON.stringify(item.message.value))
+        if (carried < size) return
+        carried -= size
+        item.resolve()
+        await Promise.resolve()
+        outbox.ack(++arrived)
+      }
+      carried = 0
+    }
+
+    // The Bot says its state ten times a second, almost three times what the line carries.
+    let count = 0
+    const work = async () => {
+      await outbox.push(changed('bot-a', ++count))
+      await pass(100)
+    }
+    for (let i = 0; i < 200; i++) await work()
+    // Long output, past the size of the small messages that may go ahead of others.
+    const output = json({
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 's-1',
+          seq: 1,
+          patches: [{ op: 'entry.appendText', id: 'a', text: 'x'.repeat(24 * 1024) }],
+        },
+      },
+    })
+    await outbox.push(output, {
+      kind: 'live',
+      eventType: 'session.patches',
+      sessionId: 's-1',
+      startedAt: clock,
+    })
+    while (written.length === 0) await work()
+
+    expect(written[0]!.sendStartedAt - written[0]!.enqueuedAt).toBeLessThan(2_000)
+    await pass(10_000)
+    expect(conn.sent.at(-1)!.message).toEqual(changed('bot-a', count))
+  })
+})
