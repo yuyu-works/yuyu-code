@@ -460,7 +460,7 @@ struct MarketItemHero<Action: View>: View {
       if let description, !description.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           if englishOriginal {
-            BotMiniTag(verbatim: String(localized: "EN", table: "Yuyu"))
+            BotMiniTag(verbatim: String(localized: "EN", table: "Yuyu"), fill: Palette.selected)
           }
           Text(verbatim: description)
             .font(Typography.scaled(15, relativeTo: .subheadline))
