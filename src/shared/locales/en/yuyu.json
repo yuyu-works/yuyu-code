@@ -431,7 +431,9 @@
   "connection": {
     "slow": "Slow connection. Waiting for {{computer}}…",
     "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
-    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
+    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself.",
+    "stale": "This may be out of date",
+    "refreshing": "Refreshing…"
   },
   "avatar": {
     "set": "Set",

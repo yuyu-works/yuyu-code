@@ -240,7 +240,13 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll, useThreadsStore } from '@renderer/stores/threads'
+import {
+  keepWatched,
+  receiveBatch,
+  rewatchAll,
+  rewatchHost,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -1118,6 +1124,7 @@ export function bootstrap(): Promise<unknown> {
     void loadHosts()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
+      connected: (hostId) => rewatchHost(hostId),
       opened: (hostId) => {
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
@@ -1137,7 +1144,7 @@ export function bootstrap(): Promise<unknown> {
         hostShortageOpened(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)
-        rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        rewatchHost(hostId, { failed: true })
         showFront(true)
         rewatchGit(hostId)
         void loadGitTools(hostId)
