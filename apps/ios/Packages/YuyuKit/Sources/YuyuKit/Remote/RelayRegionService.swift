@@ -1556,7 +1556,6 @@ public actor RelayRegionService {
       let leftTier = healthTier(for: lhs.endpoint)
       let rightTier = healthTier(for: rhs.endpoint)
       if leftTier != rightTier { return leftTier < rightTier }
-      if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
       let a = scores(for: lhs.endpoint)
       let b = scores(for: rhs.endpoint)
       switch (a.full, b.full) {
@@ -1626,7 +1625,6 @@ public actor RelayRegionService {
         if lhs.endpoint.sendsToken, rhs.endpoint.sendsToken, lhs.endpoint.isPicked != rhs.endpoint.isPicked {
           return lhs.endpoint.isPicked
         }
-        if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
         if lhs.endpoint.sendsToken && rhs.endpoint.sendsToken && lhs.isMain != rhs.isMain {
           return !lhs.isMain
         }
