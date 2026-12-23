@@ -75,7 +75,7 @@ internal fun ScanPages(place: ErrandPlace, request: String?) {
     val scope = rememberCoroutineScope()
     var reading by remember { mutableStateOf<Reading?>(null) }
     var usesDigits by rememberSaveable { mutableStateOf(false) }
-    LookAfter(app, view.id, WAITING_PAUSE_MS)
+    LookAfterWaiting(app, view.id)
     val last = reading
     when {
         last is Reading.Elsewhere && last.team != null ->

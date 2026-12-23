@@ -460,6 +460,35 @@ class TeamApprovingTest {
     }
 
     @Test
+    fun `a page that waits for others asks one thing at a time until there is news`() = runTest {
+        settle()
+        suspend fun lookOnce() = phone.app.lookAtWaiting(team.id)
+        suspend fun assertQuiet() {
+            val mark = world.asked.size
+            repeat(3) { lookOnce() }
+            assertEquals(List(3) { "/teams/${team.id}/devices/requests" }, world.asked.drop(mark))
+        }
+        assertQuiet()
+        val new = asking()
+        lookOnce()
+        assertEquals(listOf(new.request.id), view.waiting.map { it.request })
+        assertQuiet()
+        assertNull(new.app.withdraw(team.id, new.request.id))
+        lookOnce()
+        assertTrue(view.waiting.isEmpty())
+        assertQuiet()
+
+        // Also for who is not in, about the other devices of the same person.
+        val outside = asking()
+        val second = team.ask(Gear(lin))
+        outside.app.lookAtWaiting(team.id)
+        assertEquals(listOf(second), outside.view(team).waiting.map { it.request })
+        val mark = world.asked.size
+        repeat(3) { outside.app.lookAtWaiting(team.id) }
+        assertEquals(List(3) { "/teams/${team.id}/devices/requests" }, world.asked.drop(mark))
+    }
+
+    @Test
     fun `a phone that is not in lets nobody in`() = runTest {
         settle()
         val code = asking().code

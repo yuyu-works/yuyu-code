@@ -181,8 +181,14 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** The devices to compare digits with, as the server last had them. */
     var offers: List<OfferedCheck> = emptyList()
 
+    /** The [DeviceRequestAnswer.mark] of what the server last said about it and this phone went by. */
+    var answered: List<String?>? = null
+
     /** What the user looked at and said is right about the team. */
     var confirmed: TeamFacts? = null
+
+    /** The requests of all devices that waited when that was read last, by id. */
+    var waiting: Set<String>? = null
 
     /** What the server has been told while the app runs, so that it hears of each thing once. */
     val reported = HashSet<SavedAlarm>()
@@ -262,6 +268,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         isRequestRead = true
         request = null
         offers = emptyList()
+        answered = null
         confirmed = null
     }
 
@@ -270,6 +277,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         request = former.request
         isRequestRead = former.isRequestRead
         offers = former.offers
+        answered = former.answered
         confirmed = former.confirmed
     }
 
@@ -320,6 +328,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         saved = left.copy(isClearing = true, lost = lost)
         keys = TeamKeys()
         forgetRequest()
+        waiting = null
         ledger = null
         projects.clear()
         written.clear()

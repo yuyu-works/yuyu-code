@@ -293,12 +293,23 @@ internal fun SaysTimeLeft(untilMs: Long, nowMs: Long) {
     )
 }
 
-/** Looks after what is going on in [team] every [pauseMs] while it is on the screen, and at once when it comes back. */
+/** Looks after this phone's request in [team] every [pauseMs] while it is on the screen, and at once when it comes back. */
 @Composable
-internal fun LookAfter(app: AppModel, team: String, pauseMs: Long) {
+internal fun LookAfterRequest(app: AppModel, team: String, pauseMs: Long) {
     WhileShown(team, pauseMs) {
         while (true) {
-            app.teams.look(team)
+            app.teams.lookAtRequest(team)
+            delay(pauseMs)
+        }
+    }
+}
+
+/** Looks after who waits to be let in to [team] in the same way. */
+@Composable
+internal fun LookAfterWaiting(app: AppModel, team: String, pauseMs: Long = WAITING_PAUSE_MS) {
+    WhileShown(team, pauseMs) {
+        while (true) {
+            app.teams.lookAtWaiting(team)
             delay(pauseMs)
         }
     }

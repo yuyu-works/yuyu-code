@@ -234,6 +234,11 @@ internal class DeviceRequestAnswer(
     val declinedBy: String?,
     val declinedByName: String?,
 ) {
+    /** All that changes about it while it waits, to tell whether there is something new. */
+    val mark: List<String?>
+        get() = listOf(status, revealed?.let(TeamBytes::encode)) +
+            checks.flatMap { listOf(it.deviceId, TeamBytes.encode(it.nonce), it.isOver.toString()) }
+
     companion object {
         const val PENDING = "pending"
         const val APPROVED = "approved"

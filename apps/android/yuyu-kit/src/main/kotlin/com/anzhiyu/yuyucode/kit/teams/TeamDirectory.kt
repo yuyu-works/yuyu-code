@@ -79,12 +79,27 @@ class TeamDirectory internal constructor(
         }
     }
 
-    /** Finds out what became of this phone's request in [team], and reads the team once it is in. */
-    suspend fun look(team: String) = reading {
+    /**
+     * Finds out what became of this phone's request in [team], and reads the team once it is in. One that is gone
+     * is left to the next reading of all teams.
+     */
+    suspend fun look(team: String) = looking(team) { readRequest(it) }
+
+    // These two are asked every few seconds, so they read the team only when the server says something new.
+
+    /** Does what [look] does once something became of this phone's request in [team]. */
+    suspend fun lookAtRequest(team: String) = looking(team) { if (asking(it).hasNews()) readRequest(it) }
+
+    /** Reads [team] once others wait to be let in to it than before. */
+    suspend fun lookAtWaiting(team: String) = looking(team) { session ->
+        if (!TeamWaiting(account, session, api).hasNews()) return@looking
+        api.teams().firstOrNull { it.id == team }?.let { readTeam(session, it.isRestoring) }
+    }
+
+    private suspend fun looking(team: String, block: suspend (TeamSession) -> Unit) = reading {
         val session = sessions[team] ?: return@reading
         try {
-            // The next reading of all teams deals with one that is gone.
-            calling("A team was not looked at") { readRequest(session) }
+            calling("A team was not looked at") { block(session) }
         } finally {
             publish()
         }

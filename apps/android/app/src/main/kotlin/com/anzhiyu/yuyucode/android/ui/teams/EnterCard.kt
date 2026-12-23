@@ -86,7 +86,7 @@ private fun RequestCard(
     val errand by app.teams.errand.collectAsState()
     val isOver = request.stage == RequestStage.TIMED_OUT
     // The pages about it look more often.
-    if (errand == null && !isOver && request.stage != RequestStage.CONFIRMING) LookAfter(app, view.id, HOME_PAUSE_MS)
+    if (errand == null && !isOver && request.stage != RequestStage.CONFIRMING) LookAfterRequest(app, view.id, HOME_PAUSE_MS)
     val (title, text) = request.nextStep(view, now)
     TeamBanner(icon = YuyuIcon.Phone, title = title, text = text, modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

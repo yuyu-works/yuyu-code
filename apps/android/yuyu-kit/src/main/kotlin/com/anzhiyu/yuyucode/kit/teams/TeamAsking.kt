@@ -128,6 +128,16 @@ internal class TeamAsking(
 
     // What came of it.
 
+    /** Whether there is something to read, or for this phone to do. That takes one question to the server at most. */
+    suspend fun hasNews(): Boolean {
+        val request = session.request ?: return true
+        // By the records it is in, and otherwise waits for its user to say that the digits are the same.
+        if (isApproved(request)) return request.stage != RequestStage.COMPARING
+        if (request.stage == RequestStage.SENDING || request.stage == RequestStage.CHOSEN) return true
+        val answer = answerTo(request) ?: return true
+        return answer.mark != session.answered
+    }
+
     /** Goes by the checked records where they have this phone, and else by what the server says. */
     suspend fun look(): Look {
         val request = session.request ?: return Look.OVER
@@ -228,7 +238,7 @@ internal class TeamAsking(
     private suspend fun readAnswer(request: OwnRequest): Look {
         val answer = answerTo(request) ?: return end(request, RequestEnd.EXPIRED)
         return when (answer.status) {
-            DeviceRequestAnswer.PENDING -> readChecks(request, answer)
+            DeviceRequestAnswer.PENDING -> readChecks(request, answer).also { session.answered = answer.mark }
             DeviceRequestAnswer.APPROVED -> Look.READ_ON
             DeviceRequestAnswer.DECLINED -> {
                 val isByMe = answer.declinedBy == account

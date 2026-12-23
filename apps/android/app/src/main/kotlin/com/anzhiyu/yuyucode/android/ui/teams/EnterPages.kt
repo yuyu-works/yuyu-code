@@ -107,7 +107,9 @@ private fun RequestPages(place: ErrandPlace, request: RequestView) {
         RequestStage.CHOSEN, RequestStage.COMPARING, RequestStage.MATCHED -> COMPARING_PAUSE_MS
         RequestStage.CONFIRMING, RequestStage.TIMED_OUT -> null
     }
-    if (pauseMs != null) LookAfter(place.app, place.view.id, pauseMs)
+    if (pauseMs != null) {
+        LookAfterRequest(place.app, place.view.id, if (place.view.isRestoring) RESTORING_PAUSE_MS else pauseMs)
+    }
     when (request.stage) {
         RequestStage.SENDING, RequestStage.WAITING -> WaitingPages(place, request)
         RequestStage.READY, RequestStage.CHOSEN -> CheckPages(place, request)
@@ -697,13 +699,7 @@ internal fun OwnRequestsPage(place: ErrandPlace) {
     val view = place.view
     val now = rememberNow()
     val own = view.waiting.filter { it.isMine }
-    // Looking after this phone's own request says nothing about the others.
-    WhileShown(view.id) {
-        while (true) {
-            app.teams.read()
-            delay(LISTING_PAUSE_MS)
-        }
-    }
+    LookAfterWaiting(app, view.id, LISTING_PAUSE_MS)
     val withdrawing = own.associate { it.request to place.progressOf(TeamTask.Kind.WITHDRAW, it.request) }
     val stuck = withdrawing.values.firstNotNullOfOrNull { (it as? TeamProgress.Stuck)?.trouble }
     StepPage(

@@ -251,7 +251,7 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
     val areAllRight = rights.all { it }
     val hasLittleTime = minutesLeft(check.expiresAtMs, now) in 1 until FEW_MINUTES
     // The request may be taken back or let in by somebody else meanwhile.
-    LookAfter(app, view.id, WAITING_PAUSE_MS)
+    LookAfterWaiting(app, view.id)
     SaysTimeLeft(check.expiresAtMs, now)
 
     fun approve() = owner.before(t("Confirm it’s you before approving this device")) {

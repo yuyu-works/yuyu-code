@@ -385,6 +385,46 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `a page that waits asks one thing at a time until there is news`() = runTest {
+        settle()
+        val id = ask()
+        suspend fun lookOnce() = phone.app.lookAtRequest(team.id)
+        suspend fun assertQuiet(asks: Int = 3) {
+            val mark = world.asked.size
+            repeat(3) { lookOnce() }
+            assertEquals(List(asks) { "/teams/${team.id}/devices/requests/$id" }, world.asked.drop(mark))
+        }
+        lookOnce()
+        assertQuiet()
+        team.check(id, laptop)
+        lookOnce()
+        assertEquals(RequestStage.READY, stage)
+        assertQuiet()
+        assertNull(phone.app.showDigits(team.id, TeamIds.text(laptop.id)))
+        lookOnce()
+        assertEquals(RequestStage.COMPARING, stage)
+        // What it gave away itself is news once more.
+        lookOnce()
+        assertQuiet()
+        team.approve(id, by = laptop, method = 2)
+        lookOnce()
+        // The records have it by now, and the rest is up to the user.
+        assertEquals(RequestStage.COMPARING, stage)
+        assertQuiet(asks = 0)
+        assertNull(phone.app.answer(team.id, isSame = true))
+        lookOnce()
+        assertIn(id)
+
+        world.asked.clear()
+        settle()
+        val next = ask()
+        lookOnce()
+        team.decline(next, by = tang)
+        lookOnce()
+        assertOut(RequestEnd.DECLINED)
+    }
+
+    @Test
     fun `an older service is asked without saying what the phone is called`() = runTest {
         settle()
         team.isOld = true

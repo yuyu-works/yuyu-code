@@ -262,9 +262,8 @@ internal class AppTeams(
         directory.refresh()
     }
 
-    /** Looks after this phone's request, or at how things are in a team that it is in. */
-    suspend fun look(team: String) {
-        directory?.look(team)
+    suspend fun lookAtRequest(team: String) {
+        directory?.lookAtRequest(team)
     }
 
     /** Whether this phone, or the one it was moved from, was in [team] and heard of no end to that. */
@@ -279,6 +278,10 @@ internal class AppTeams(
         begin(if (device.isMine) TeamErrand.Scan(team, device.request) else TeamErrand.LetIn(team, device.request))
 
     fun letIn(request: String): LettingIn = lettingIn.getOrPut(request, ::LettingIn)
+
+    suspend fun lookAtWaiting(team: String) {
+        directory?.lookAtWaiting(team)
+    }
 
     /** Null without teams to look it up in. */
     suspend fun recognise(device: ScannedDevice): ScanResult? = directory?.recognise(device)

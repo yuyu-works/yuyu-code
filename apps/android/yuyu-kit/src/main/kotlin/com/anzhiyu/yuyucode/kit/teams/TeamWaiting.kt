@@ -30,6 +30,14 @@ internal class TeamWaiting(
             session.saved = session.saved.copy(view = value)
         }
 
+    /** Whether others wait than the last time, or the server does not tell this account any more. */
+    suspend fun hasNews(): Boolean = try {
+        api.deviceRequests(team).mapTo(HashSet()) { it.requestId } != session.waiting
+    } catch (e: TeamCallException.Refused) {
+        if (!e.isNotThere) throw e
+        true
+    }
+
     /**
      * Reads who waits now, and what became of those that do not any more. [members] is who the server has
      * in the team now. Gives how many did not pass.
@@ -50,6 +58,7 @@ internal class TeamWaiting(
         view = view.copy(waiting = now)
         for (device in left) letInBy(device.request)?.let { close(device, isApproved = true, by = it) }
         val requests = rows.mapTo(HashSet()) { it.requestId }
+        session.waiting = requests
         session.saved = session.saved.copy(
             checks = session.saved.checks.filterKeys { it in requests },
             dismissed = session.saved.dismissed.filterTo(HashSet()) { it in requests },
