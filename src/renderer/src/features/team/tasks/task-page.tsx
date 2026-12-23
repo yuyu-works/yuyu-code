@@ -130,7 +130,9 @@ export function TaskPage({
             backLabel={t('board.title')}
             onBack={back}
             glyph={Task01Icon}
-            title={listed ? taskTitle(t, listed) : t('task.facts')}
+            title={
+              <span className="truncate">{listed ? taskTitle(t, listed) : t('task.facts')}</span>
+            }
             notice={<ScopeNotices team={team} project={project} />}
             aside={!error && <TeamCardSkeleton rows={3} />}
           >

@@ -247,6 +247,16 @@
   max-width: 40%;
 }
 
+/* A page's own name stays whole, and what stands beside it is cut. */
+.yy-task-page .k-routine__title:not(:has(.truncate)) {
+  flex: none;
+}
+
+.yy-task-page .k-routine__title:not(:has(.truncate)) + .k-routine__state {
+  flex: 0 1 auto;
+  max-width: none;
+}
+
 /* In a narrow page the head's buttons go on a line below, on the card, rather than cut the title
    short. */
 @container yy-task-page (max-width: 720px) {
@@ -271,6 +281,7 @@
   /* A head without buttons keeps its one line, or how the task stands would go there alone. */
   .yy-task-page .k-routine__bar:not(:has(> .k-routine__acts > *)) {
     flex-wrap: nowrap;
+    padding-block: 0;
   }
 
   .yy-task-page .k-routine__title {
