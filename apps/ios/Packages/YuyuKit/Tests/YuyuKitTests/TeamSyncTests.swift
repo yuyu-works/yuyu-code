@@ -1018,9 +1018,7 @@ struct TeamSyncTests {
     let (world, tang) = (setting.world, setting.tang)
     let phone = try TestPhone(world, tang)
     _ = try await phone.look(phone.start())
-    let api = world.server(as: world.owner)
-    let account = TeamAccount(server: "s1", id: world.owner.id, api: api, isOn: true) { world.identify() }
-    let owners = TeamSync(try #require(account), vault: phone.vault, files: phone.files, time: world.time)
+    let owners = phone.start(as: world.owner)
     #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == tang.id)
     // Its own list may still be on its way, or not come at all.
     #expect(await owners.load().isEmpty)
@@ -1028,10 +1026,23 @@ struct TeamSyncTests {
     await owners.refresh()
     #expect(await owners.load().map(\.phone) == [.unapproved])
     #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == world.owner.id)
-    // Back in the first one, all is there once the server names the team.
+    // Back in the first one, all is there at once.
     let sync = phone.start()
-    #expect(await sync.load().isEmpty)
+    #expect(await sync.load().map(\.phone) == [.approved])
     #expect(try await phone.look(sync).phone == .approved)
+  }
+
+  @Test func whoeverComesBackLearnsWhatTheyAreOutOf() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    _ = try await phone.look(phone.start())
+    let he = world.join("何佳")
+    await phone.start(as: he).refresh()
+    #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == he.id)
+    world.remove(tang)
+    #expect(try await phone.look(phone.start()).ending?.why == .removed)
+    #expect(try phone.keys == nil && phone.vault.read(.device, of: phone.place, as: TeamVault.Device.self) == nil)
   }
 
   @Test func nothingIsKeptAfterItEnded() async throws {

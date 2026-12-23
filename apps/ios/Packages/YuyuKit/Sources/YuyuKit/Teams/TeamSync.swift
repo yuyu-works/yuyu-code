@@ -187,7 +187,7 @@ public actor TeamSync {
       if order == nil {
         indexed = try files.index(account.server)
         // Whoever was signed in before is not the last one from here on, also when the list does not come.
-        try keep(order: indexed?.account == account.id ? indexed?.teams ?? [] : [])
+        try keep(order: indexed?.teams[account.id] ?? [])
       }
     } catch { Logger.teams.error("Could not look up which teams are saved: \(error.localizedDescription)") }
     for id in order ?? [] { _ = try? hold(id) }
@@ -284,7 +284,7 @@ public actor TeamSync {
 
   static func lastAccount(on server: String, files: TeamFiles) -> String? {
     do {
-      guard let index = try files.index(server), !index.teams.isEmpty else { return nil }
+      guard let index = try files.index(server), index.teams[index.account] != nil else { return nil }
       return index.account
     } catch {
       Logger.teams.error("Could not look up whose teams are saved: \(error.localizedDescription)")
@@ -647,7 +647,10 @@ public actor TeamSync {
   private func keep(order: [String]) throws {
     guard !isOver else { return }
     self.order = order
-    let index = TeamFiles.Index(account: account.id, teams: order)
+    var index = indexed ?? TeamFiles.Index(account: account.id)
+    index.account = account.id
+    // Those of another account stay, for it to learn what it is out of when it comes back.
+    index.teams[account.id] = order.isEmpty ? nil : order
     guard index != indexed, indexed != nil || !order.isEmpty else { return }
     try files.write(index, server: account.server)
     indexed = index

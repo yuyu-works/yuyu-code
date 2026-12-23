@@ -749,9 +749,9 @@ final class TestPhone: Sendable {
     try vault.write(TeamVault.Device(device), as: .device, of: place)
   }
 
-  /// The app as it starts, with what the phone has kept.
-  func start(_ api: TeamServer? = nil) -> TeamSync {
-    let (world, person) = (world, person)
+  /// The app as it starts, with what the phone has kept, and with another one signed in if one is given.
+  func start(_ api: TeamServer? = nil, as another: TeamWorld.Person? = nil) -> TeamSync {
+    let (world, person) = (world, another ?? person)
     let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person), isOn: true) {
       world.identify()
     }
