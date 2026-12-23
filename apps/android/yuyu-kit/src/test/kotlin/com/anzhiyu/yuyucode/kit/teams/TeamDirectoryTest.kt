@@ -1243,13 +1243,14 @@ class TeamDirectoryTest {
         val seen = owner.view(team).waiting.single()
         assertEquals(fromWeb, seen.request)
         assertEquals("Zhou Yuan", seen.name)
-        assertTrue(seen.isFromWeb)
+        assertEquals(JoinedBy.WEB_LINK, seen.joinedBy)
 
         team.revoke(phone.gear)
         owner.app.refresh()
         val waitingNow = owner.view(team).waiting.associateBy { it.request }
         assertEquals(setOf(request, fromWeb), waitingNow.keys)
-        assertFalse(waitingNow.getValue(request).isMine || waitingNow.getValue(request).isFromWeb)
+        assertFalse(waitingNow.getValue(request).isMine)
+        assertNull(waitingNow.getValue(request).joinedBy)
     }
 
     @Test
@@ -1301,7 +1302,7 @@ class TeamDirectoryTest {
     @Test
     fun `the most pressing thing comes first`() {
         val stop = TeamStop("chain_conflict", atMs = 0)
-        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, askedAtMs = 0, expiresAtMs = 0)
+        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, fingerprint = "", askedAtMs = 0, expiresAtMs = 0)
         val everything = TeamView(
             "t", "Payments", standing = TeamStanding.NOT_APPROVED, waiting = listOf(waiting), stop = stop, ending = TeamEnding.REMOVED,
         )
@@ -1320,7 +1321,7 @@ class TeamDirectoryTest {
 
     @Test
     fun `a device is offered for approval only while nothing is in the way`() {
-        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, askedAtMs = 0, expiresAtMs = 10)
+        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, fingerprint = "", askedAtMs = 0, expiresAtMs = 10)
         val well = TeamView("t", "Payments", standing = TeamStanding.APPROVED, waiting = listOf(waiting))
         assertEquals(listOf(waiting), well.devicesToApprove(nowMs = 9))
         assertTrue(well.devicesToApprove(nowMs = 10).isEmpty())

@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCryptoException
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -42,6 +45,9 @@ class TeamDirectory internal constructor(
     private val begun = AtomicLong()
     private var completed = 0L
     private val sessions = LinkedHashMap<String, TeamSession>()
+
+    /** What the digits of the devices that wait have to be, by request. It is in no state and on no disk. */
+    private val digits: MutableMap<String, String> = ConcurrentHashMap()
     private val current = MutableStateFlow(TeamsState())
 
     val state: StateFlow<TeamsState> = current.asStateFlow()
@@ -75,7 +81,7 @@ class TeamDirectory internal constructor(
             calling("A team was not looked at") {
                 // The next reading of all teams deals with one that is gone.
                 val row = api.teams().firstOrNull { it.id == team }
-                if (row != null) readTeam(session, row, isShort = true)
+                if (row != null) readTeam(session, row, TeamSync.Depth.REQUEST)
             }
         } finally {
             publish()
@@ -113,11 +119,11 @@ class TeamDirectory internal constructor(
         val before = session.request
         if (before != null) {
             val row = api.teams().firstOrNull { it.id == team } ?: return@act TeamTrouble.GONE
-            readTeam(session, row, isShort = true)
+            readTeam(session, row, TeamSync.Depth.REQUEST)
             if (session.trouble != null) return@act TeamTrouble.STORAGE
             if (!isApproved() && session.request?.id == before.id && !asking.takeBack(before)) {
                 // The records that have it are only a moment behind, unless they do not pass.
-                readTeam(session, row, isShort = true)
+                readTeam(session, row, TeamSync.Depth.REQUEST)
                 if (!isApproved()) return@act if (session.saved.stops.isEmpty()) TeamTrouble.FAILED else TeamTrouble.STOPPED
             }
         }
@@ -156,6 +162,100 @@ class TeamDirectory internal constructor(
     suspend fun giveUp(team: String): TeamTrouble? = act(team) { asking(it).giveUp() }
 
     private fun asking(session: TeamSession) = TeamAsking(account, session, api, store, model)
+
+    // Letting others in. [tend] hands them what they lack after that, and [look] shows how things are then.
+
+    /** Finds out whose device showed a code, and compares that with the request that the server has. */
+    suspend fun recognise(device: ScannedDevice): ScanResult {
+        var found: ScanResult? = null
+        val trouble = act(device.team) { session ->
+            found = approving(session).recognise(device.code)
+            null
+        }
+        return trouble?.let(ScanResult::Stuck) ?: found!!
+    }
+
+    /** Lets in another device of this account by the code that it showed to this phone. */
+    suspend fun approve(device: ScannedDevice): TeamTrouble? = act(device.team) { session ->
+        approving(session).approve(device.code)
+        null
+    }
+
+    /** Begins to compare digits with a device that waits, which can be done once and takes ten minutes at most. */
+    suspend fun startCheck(team: String, request: String): TeamTrouble? = act(team) { session ->
+        approving(session).startCheck(request)
+        null
+    }
+
+    /**
+     * Finds out whether the other device shows its digits by now. This is asked every few seconds, so it
+     * leaves everything else alone while there is nothing new.
+     */
+    suspend fun lookAtCheck(team: String, request: String): TeamTrouble? {
+        val view = current.value.teams.firstOrNull { it.id == team } ?: return null
+        val check = view.waiting.firstOrNull { it.request == request }?.check
+        if (check == null || check.isReady || check.isOver) return null
+        val phone = view.devices.firstOrNull { it.isThisPhone }?.id
+        val answer = try {
+            withContext(dispatcher) { api.request(team, request) }
+        } catch (e: TeamCallException) {
+            log("A request was not read: ${e.message}")
+            if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachOf(e)) }
+            return troubleOf(e)
+        }
+        current.update { it.copy(reach = TeamReach.ANSWERED) }
+        val own = answer.checks.firstOrNull { it.deviceId == phone }
+        if (answer.status == DeviceRequestAnswer.PENDING && answer.revealed == null && own?.isOver == false) return null
+        return act(team) { session ->
+            approving(session).takeCheck(request, answer)
+            null
+        }
+    }
+
+    /** Whether [typed] is what group [group] of three has to be, from 0 on. What it has to be is told to nobody. */
+    fun isRight(request: String, group: Int, typed: String): Boolean {
+        val expected = digits[request]?.split(' ')?.getOrNull(group) ?: return false
+        return TeamSuite.equalConstantTime(expected.toByteArray(), typed.toByteArray())
+    }
+
+    /**
+     * Lets in a device after its digits were typed in here as [groups], with [project] as far as the user
+     * was told that the invitation brings one.
+     */
+    suspend fun approve(team: String, request: String, groups: List<String>, project: String? = null): TeamTrouble? =
+        act(team) { session ->
+            approving(session).approve(request, groups, project)
+            null
+        }
+
+    /** Takes a request off the list that this phone can do nothing about any more, once the user has seen that. */
+    suspend fun dismiss(team: String, request: String): TeamTrouble? = act(team) { session ->
+        approving(session).dismiss(request)
+        null
+    }
+
+    /** Turns down a device that asks to be let in. */
+    suspend fun decline(team: String, request: String): TeamTrouble? = act(team) { session ->
+        approving(session).decline(request)
+        null
+    }
+
+    /** Gives the devices that this phone let in the keys they still lack. Reading the team does so as well. */
+    suspend fun tend(team: String) = reading {
+        val session = sessions[team] ?: return@reading
+        try {
+            calling("Keys were not handed over") {
+                val row = api.teams().firstOrNull { it.id == team } ?: return@calling
+                readTeam(session, row, TeamSync.Depth.RECORDS)
+                if (session.trouble == null) guarded(session) { tend(session, syncOf(session, row.isRestoring)) }
+            }
+        } finally {
+            publish()
+        }
+    }
+
+    private fun approving(session: TeamSession) =
+        TeamApproving(account, session, api, store, nowMs, digits, readOn = { project -> readOn(session, project) })
 
     /** Takes a team that is over off the list. */
     suspend fun forget(team: String) = urgently {
@@ -239,6 +339,15 @@ class TeamDirectory internal constructor(
             } catch (e: TeamStoreException) {
                 log("Something about a team was not kept: ${e.message}")
                 trouble = TeamTrouble.STORAGE
+            } catch (e: TeamTroubleException) {
+                trouble = e.trouble
+            } catch (e: TeamStopException) {
+                stop(session, e)
+                trouble = TeamTrouble.DIFFERENT
+            } catch (e: TeamCryptoException) {
+                // The records do not allow what was about to be signed.
+                log("Something about a team was not signed: ${e.message}")
+                trouble = TeamTrouble.FAILED
             } finally {
                 if (session.isOpen) guardedSave(session)
                 publish()
@@ -268,18 +377,22 @@ class TeamDirectory internal constructor(
         is TeamCallException.Refused -> when {
             e.code == TeamCallException.RESTORING -> TeamTrouble.RESTORING
             e.code == TeamCallException.QUOTA_EXCEEDED -> TeamTrouble.TOO_MANY_DEVICES
+            e.code == TeamCallException.REKEY_PENDING -> TeamTrouble.REKEYING
             e.status == TOO_MANY_REQUESTS -> TeamTrouble.TOO_OFTEN
             e.isNotThere -> TeamTrouble.GONE
             else -> TeamTrouble.FAILED
         }
     }
 
-    private fun publish() = current.update { state ->
+    private fun publish() {
         val shown = sessions.values.sortedBy { it.saved.position }
-        state.copy(
-            teams = shown.map { it.shown() },
-            codes = shown.mapNotNull { session -> session.codes()?.let { session.id to it } }.toMap(),
-        )
+        digits.keys.retainAll(shown.flatMapTo(HashSet()) { session -> session.saved.view.waiting.map { it.request } })
+        current.update { state ->
+            state.copy(
+                teams = shown.map { it.shown() },
+                codes = shown.mapNotNull { session -> session.codes()?.let { session.id to it } }.toMap(),
+            )
+        }
     }
 
     private fun TeamSession.shown(): TeamView {
@@ -289,6 +402,11 @@ class TeamDirectory internal constructor(
         return view.copy(
             stop = stops[null] ?: trouble,
             projects = view.projects.map { it.copy(stop = stops[it.id]) },
+            waiting = view.waiting.map { device ->
+                // The digits are gone with the app, and are there again after the next look.
+                if (device.check?.isReady != true || device.request in digits) return@map device
+                device.copy(check = device.check.copy(isReady = false))
+            },
         )
     }
 
@@ -378,11 +496,11 @@ class TeamDirectory internal constructor(
         }
     }
 
-    private suspend fun readTeam(session: TeamSession, row: TeamRow, isShort: Boolean = false) {
+    private suspend fun readTeam(session: TeamSession, row: TeamRow, depth: TeamSync.Depth = TeamSync.Depth.ALL) {
         if (!finishClearing(session) || session.isStateLost) return
         if (!guarded(session) { session.open(store, account) }) return
         try {
-            guarded(session) { take(session, row, isShort) }
+            guarded(session) { take(session, row, depth) }
         } catch (e: TeamCallException.Refused) {
             // Taken out of it since the list was made. The next one will not have it.
             if (!e.isNotThere) throw e
@@ -398,8 +516,8 @@ class TeamDirectory internal constructor(
         if (trouble != null) session.trouble = trouble
     }
 
-    private suspend fun take(session: TeamSession, row: TeamRow, isShort: Boolean) {
-        val sync = TeamSync(account, session, api, store, server, nowMs, row.isRestoring, asking = asking(session))
+    private suspend fun take(session: TeamSession, row: TeamRow, depth: TeamSync.Depth) {
+        val sync = syncOf(session, row.isRestoring)
         if (session.saved.stops.any { it.project == null }) {
             // All that counts in a stopped team is whether this phone is still in it.
             sync.findEnding()?.let { clear(session, it) }
@@ -407,12 +525,48 @@ class TeamDirectory internal constructor(
         }
         val skipped = session.saved.stops.mapNotNullTo(HashSet()) { it.project }
         try {
-            val outcome = sync.run(skipped, isShort, onProgress = ::publish)
+            val outcome = sync.run(skipped, depth, onProgress = ::publish)
             if (outcome is TeamSync.Outcome.Out) return clear(session, outcome.ending)
         } catch (e: TeamStopException) {
             stop(session, e)
         } finally {
             for (e in sync.stopped) stop(session, e)
+        }
+        if (depth != TeamSync.Depth.RECORDS) tend(session, sync)
+    }
+
+    private fun syncOf(session: TeamSession, isRestoring: Boolean) =
+        TeamSync(account, session, api, store, server, nowMs, isRestoring, asking = asking(session))
+
+    private suspend fun tend(session: TeamSession, sync: TeamSync) {
+        if (session.device == null || session.saved.view.isRestoring || session.saved.stops.any { it.project == null }) return
+        TeamUpkeep(account, session, api, store, sync).run()
+    }
+
+    /**
+     * Reads the records of a team on, or those of [project] in it, so that what is signed follows the last
+     * of them. Whatever keeps this phone from signing anything there is thrown.
+     */
+    private suspend fun readOn(session: TeamSession, project: String?) {
+        fun stuck(trouble: TeamTrouble): Nothing = throw TeamTroubleException(trouble)
+        if (project != null) {
+            if (session.saved.stops.any { it.project == project }) stuck(TeamTrouble.STOPPED)
+            val isCurrent = try {
+                syncOf(session, isRestoring = false).readRecords(project)
+            } catch (e: TeamStopException) {
+                stop(session, e)
+                stuck(TeamTrouble.STOPPED)
+            }
+            if (!isCurrent) stuck(TeamTrouble.RESTORING)
+            return
+        }
+        val row = api.teams().firstOrNull { it.id == session.id } ?: stuck(TeamTrouble.NOT_ALLOWED)
+        if (row.isRestoring) stuck(TeamTrouble.RESTORING)
+        readTeam(session, row, TeamSync.Depth.RECORDS)
+        when {
+            session.trouble != null -> stuck(TeamTrouble.STORAGE)
+            session.saved.stops.any { it.project == null } -> stuck(TeamTrouble.STOPPED)
+            session.saved.view.ending != null || session.device == null -> stuck(TeamTrouble.NOT_ALLOWED)
         }
     }
 

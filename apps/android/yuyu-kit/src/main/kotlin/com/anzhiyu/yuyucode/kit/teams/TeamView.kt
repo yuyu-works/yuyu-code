@@ -192,6 +192,29 @@ data class EndedRequest(
     val now: TeamFacts? = null,
 )
 
+/** How somebody who asks to be let in came to the team. */
+@Serializable
+enum class JoinedBy {
+    /** A link for one person that was opened in a browser. */
+    WEB_LINK,
+
+    /** A link that anybody could take up. */
+    OPEN_INVITE,
+
+    /** A link for one person that was opened in the app. */
+    APP_LINK,
+}
+
+/** A check of digits that this phone began. */
+@Serializable
+data class ApprovalCheck(
+    val expiresAtMs: Long,
+    /** The other device shows its digits, and this phone has what they have to be. */
+    val isReady: Boolean = false,
+    /** It ran out. This phone cannot do it a second time for the same request. */
+    val isOver: Boolean = false,
+)
+
 /** A device that waits to be let in. */
 @Serializable
 data class WaitingDevice(
@@ -199,11 +222,35 @@ data class WaitingDevice(
     val account: String,
     val name: String? = null,
     val kind: TeamDeviceKind,
+    val fingerprint: String,
     val isMine: Boolean = false,
-    /** Whether its person came through a link that was opened in a browser. */
-    val isFromWeb: Boolean = false,
+    /** Null for whoever was in the team before. */
+    val joinedBy: JoinedBy? = null,
+    /** The project the invitation brings as well, by the server's word. It is not named for who is not in it. */
+    val project: String? = null,
+    /** Who sent an invitation that anybody could take up. */
+    val invitedBy: String? = null,
+    /** Whether only somebody who leads [project] can let the device in. */
+    val needsLead: Boolean = false,
+    /** Whether all devices this person had before were taken out. */
+    val isReplacement: Boolean = false,
     val askedAtMs: Long,
     val expiresAtMs: Long,
+    val check: ApprovalCheck? = null,
+)
+
+/** A device that does not wait any more, and what became of it. */
+@Serializable
+data class HandledDevice(
+    val request: String,
+    val name: String? = null,
+    val kind: TeamDeviceKind,
+    val isMine: Boolean = false,
+    val isApproved: Boolean,
+    /** Whether it was this account, with whichever device. Otherwise [byName] is who it was. */
+    val isByMe: Boolean = false,
+    val byName: String? = null,
+    val atMs: Long,
 )
 
 @Serializable
@@ -298,6 +345,8 @@ data class TeamView(
     val lastRequest: EndedRequest? = null,
     /** The other devices that wait. */
     val waiting: List<WaitingDevice> = emptyList(),
+    /** Those that did until lately, the last one first. */
+    val handled: List<HandledDevice> = emptyList(),
     val notices: List<TeamNotice> = emptyList(),
     /** Why nothing new is taken from the whole team. A project that is stopped says so itself. */
     val stop: TeamStop? = null,
@@ -354,6 +403,30 @@ enum class TeamTrouble {
 
     /** The time for comparing digits was over. */
     TIMED_OUT,
+
+    /** Somebody else did it first. */
+    ALREADY,
+
+    /** Something about it is not what this phone knows, so it was not done and the team is stopped. */
+    DIFFERENT,
+
+    /** The digits are not the ones that this phone has. */
+    WRONG_DIGITS,
+
+    /** This phone, or this account, may not do that, or not any more. */
+    NOT_ALLOWED,
+
+    /** The invitation brings a project, and only somebody who leads it can let the device in. */
+    NEEDS_LEAD,
+
+    /** The digits are being compared already, so the code does not count for this phone any more. */
+    CHECK_STARTED,
+
+    /** Somebody else changed the team at the same time, twice in a row. */
+    CHANGED,
+
+    /** The keys of the team have to be changed first. */
+    REKEYING,
 
     /** As many devices of this person are waiting as may. */
     TOO_MANY_WAITING,

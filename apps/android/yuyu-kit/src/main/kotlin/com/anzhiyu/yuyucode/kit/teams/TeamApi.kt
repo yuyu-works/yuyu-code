@@ -47,6 +47,12 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         const val CONFLICT: String = "team_conflict"
         const val RESTORING: String = "restore_replay_mode"
         const val QUOTA_EXCEEDED: String = "quota_exceeded"
+
+        /** A record was filed since the one that the new one follows. */
+        const val CHAIN_CONFLICT: String = "chain_conflict"
+
+        /** Somebody or some device is on the way out, and the keys have to change before anything else. */
+        const val REKEY_PENDING: String = "rekey_pending"
     }
 }
 
@@ -99,6 +105,21 @@ internal class DeviceRequestRow(
     val name: String?,
     val expiresAtMs: Long,
 )
+
+/** An invitation that nobody was let in with so far. */
+internal data class InviteRow(
+    val id: String,
+    val inviterName: String?,
+    /** Whom it is for, or null when anybody can take it up. */
+    val accountId: String?,
+    /** Who took it up. */
+    val claimedBy: String?,
+    val project: String?,
+    val expiresAtMs: Long,
+)
+
+/** A key sealed for one device, with the generation when it is not the one that a record brings. */
+internal class SealedKey(val deviceId: String, val sealed: ByteArray, val epoch: Long? = null)
 
 /** What an approved device put in to compare digits, or to show that it read a code. */
 internal class CheckRow(
@@ -240,6 +261,105 @@ internal class TeamApi(
         require(TeamIds.isCanonical(id)) { "Not an id of the team service" }
         return "${TeamPlace(team).path}/devices/requests/$id"
     }
+
+    // For who lets others in.
+
+    /** The invitations that are still open. Only for who manages the team. */
+    suspend fun invites(team: String): List<InviteRow> = get("${TeamPlace(team).path}/invites") { answer ->
+        answer.rows("invites").map { row ->
+            InviteRow(
+                id = row.id("id"),
+                inviterName = row.name("inviterDisplayName"),
+                accountId = row.textOrNull("accountId"),
+                claimedBy = row.textOrNull("claimedBy"),
+                project = row.textOrNull("projectId")?.takeIf(TeamIds::isCanonical),
+                expiresAtMs = row.time("expiresAt"),
+            )
+        }
+    }
+
+    /**
+     * Puts in what the digits depend on from the side of [device], or its answer to a code, and gives
+     * the time until which it counts. The service takes one from each device, and that one again.
+     */
+    suspend fun check(team: String, id: String, device: String, nonce: ByteArray): Long {
+        val body = buildJsonObject {
+            put("approverDeviceId", JsonPrimitive(device))
+            put("nonce", JsonPrimitive(TeamBytes.encode(nonce)))
+        }
+        return call("${requestPath(team, id)}/sas", "POST", body) { it.time("expiresAt") }
+    }
+
+    /** Turns down the request of a device that this account could let in. */
+    suspend fun decline(team: String, id: String) = call("${requestPath(team, id)}/decline", "POST", null) { }
+
+    /** Files the record that lets in a device, with the keys it brings or the ones that are there already. */
+    suspend fun approve(team: String, id: String, record: SignedRecord, keys: List<SealedKey>, earlier: List<SealedKey>) {
+        val body = buildJsonObject {
+            put("teamCommit", record.asJson())
+            if (keys.isNotEmpty()) put("teamEnvelopes", keys.asJson())
+            if (earlier.isNotEmpty()) put("backfillEnvelopes", earlier.asJson())
+        }
+        call("${requestPath(team, id)}/approve", "POST", body) { }
+    }
+
+    /** The same for [account], who took up an invitation for anybody. A project of it takes a record of its own. */
+    suspend fun confirm(
+        team: String,
+        invite: String,
+        account: String,
+        record: SignedRecord,
+        keys: List<SealedKey>,
+        projectRecord: SignedRecord?,
+        projectKeys: List<SealedKey>,
+    ) {
+        require(TeamIds.isCanonical(invite)) { "Not an id of the team service" }
+        val body = buildJsonObject {
+            put("accountId", JsonPrimitive(account))
+            put("teamCommit", record.asJson())
+            put("teamEnvelopes", keys.asJson())
+            projectRecord?.let {
+                put("projectCommit", it.asJson())
+                put("projectEnvelopes", projectKeys.asJson())
+            }
+        }
+        call("${TeamPlace(team).path}/invites/$invite/confirm", "POST", body) { }
+    }
+
+    /** Hands over keys that [sender] has. The service leaves out what is there already. */
+    suspend fun handOver(place: TeamPlace, sender: String, keys: List<SealedKey>) {
+        val body = buildJsonObject {
+            put("senderDeviceId", JsonPrimitive(sender))
+            put("envelopes", keys.asJson())
+        }
+        call("${place.path}/envelopes", "POST", body) { }
+    }
+
+    /** Files keys to what is there already, wrapped again with the newest key of the place. */
+    suspend fun wrap(place: TeamPlace, wraps: List<SignedRecord>) {
+        val rows = wraps.map { wrap ->
+            buildJsonObject {
+                put("record", JsonPrimitive(TeamBytes.encode(wrap.body)))
+                put("signature", JsonPrimitive(TeamBytes.encode(wrap.signature)))
+            }
+        }
+        call("${place.path}/objects/wraps", "POST", buildJsonObject { put("wraps", JsonArray(rows)) }) { }
+    }
+
+    private fun SignedRecord.asJson() = buildJsonObject {
+        put("body", JsonPrimitive(TeamBytes.encode(body)))
+        put("signature", JsonPrimitive(TeamBytes.encode(signature)))
+    }
+
+    private fun List<SealedKey>.asJson() = JsonArray(
+        map { key ->
+            buildJsonObject {
+                key.epoch?.let { put("epoch", JsonPrimitive(it)) }
+                put("deviceId", JsonPrimitive(key.deviceId))
+                put("envelope", JsonPrimitive(TeamBytes.encode(key.sealed)))
+            }
+        },
+    )
 
     /** Signed records from number [from] on, at most a few hundred at a time. */
     suspend fun chain(place: TeamPlace, from: Long): ChainPage = get("${place.path}/chain/from/$from") { answer ->

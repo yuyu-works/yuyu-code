@@ -1,0 +1,968 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.util.UUID
+
+/** How a phone lets other devices in to a team, by the code they show or by digits. */
+class TeamApprovingTest {
+    @TempDir
+    lateinit var folder: File
+
+    private val world = TeamWorld()
+    private val lin = Person("Lin Xiao")
+    private val tang = Person("Tang Tang")
+    private val he = Person("Su He")
+    private val desk = Gear(lin, model = "MacBook Pro")
+    private var team = world.team("Payments", desk)
+
+    /** Who lets others in, with this phone unless a test is about somebody else. It is Lin Xiao's. */
+    private lateinit var phone: WorldPhone
+    private var phones = 0
+
+    private val view get() = phone.view(team)
+
+    private fun newPhone(person: Person) = WorldPhone(world, person, File(folder, "phone-${phones++}"))
+
+    /** A phone of [person] that is in already. */
+    private suspend fun approved(person: Person, by: Gear): WorldPhone {
+        val phone = newPhone(person)
+        phone.identify(team)
+        if (records.state.devices.values.any { it.account == person.hex && !it.revoked }) team.add(phone.gear, by) else team.admit(phone.gear, by)
+        phone.app.refresh()
+        assertEquals(TeamStanding.APPROVED, phone.view(team).standing)
+        return phone
+    }
+
+    private val records get() = team.records
+
+    /** Starts anew, with a team that nothing has happened in. */
+    private suspend fun settle() {
+        team = world.team("Payments", desk)
+        phone = approved(lin, by = desk)
+        world.alarms.clear()
+        world.sent.clear()
+    }
+
+    /** A phone of [person] that asks to be let in. */
+    private suspend fun asking(person: Person = lin): WorldPhone {
+        team.people[person.account] = person
+        val new = newPhone(person)
+        new.app.refresh()
+        assertNull(new.app.ask(team.id))
+        return new
+    }
+
+    private val WorldPhone.request get() = view(team).request!!
+    private val WorldPhone.codes get() = app.state.value.codes.getValue(team.id)
+    private val WorldPhone.code get() = ScannedDevice.of(codes.scan!!)!!
+    private val WorldPhone.digits get() = codes.digits!!.split(' ')
+    private val WorldPhone.isIn get() = view(team).standing == TeamStanding.APPROVED
+
+    private suspend fun WorldPhone.look() = app.look(team.id)
+
+    /** What an app does after letting somebody in. */
+    private suspend fun follow() {
+        phone.app.tend(team.id)
+        phone.look()
+    }
+
+    private suspend fun start(request: String): TeamTrouble? = phone.app.startCheck(team.id, request)
+
+    /** Compares digits with a phone that asks, up to where both have them. Gives what the other one shows. */
+    private suspend fun compare(new: WorldPhone): List<String> {
+        val id = new.request.id
+        phone.look()
+        assertNull(start(id))
+        new.look()
+        assertNull(new.app.showDigits(team.id, TeamIds.text(phone.gear.id)))
+        new.look()
+        assertNull(phone.app.lookAtCheck(team.id, id))
+        assertTrue(checkOf(id).isReady)
+        return new.digits
+    }
+
+    /** The same with a device that has no app here. */
+    private suspend fun compare(request: String): List<String> {
+        phone.look()
+        assertNull(start(request))
+        val shown = team.show(request, phone.gear)
+        assertNull(phone.app.lookAtCheck(team.id, request))
+        assertTrue(checkOf(request).isReady)
+        return shown
+    }
+
+    private suspend fun approve(request: String, digits: List<String>, project: String? = null): TeamTrouble? =
+        phone.app.approve(team.id, request, digits, project)
+
+    private fun waiting(request: String) = view.waiting.single { it.request == request }
+
+    private fun checkOf(request: String) = waiting(request).check!!
+
+    private fun askedSince(mark: Int, part: String): Int = world.asked.drop(mark).count { part in it }
+
+    private fun alarms() = world.alarms.map { it.getValue("reasonCode").jsonPrimitive.content }
+
+    /** Nothing was signed, and the team goes on. */
+    private fun assertUntouched(rows: Int) {
+        assertEquals(rows, records.rows.size)
+        assertNull(view.stop)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    /** The server does not give what it gave before, so the team is stopped here and nothing was signed. */
+    private suspend fun assertStopped(rows: Int, trouble: TeamTrouble?) {
+        assertEquals(TeamTrouble.DIFFERENT, trouble)
+        assertEquals("invalid_signature", view.stop?.reason)
+        assertEquals(rows, records.rows.size)
+        phone.look()
+        assertEquals(listOf("invalid_signature"), alarms())
+    }
+
+    /** Puts other keys in the place of those that a device asked with, properly signed. */
+    private fun replaceKeys(asking: Asking) {
+        val other = TeamSuite.generateDevice()
+        asking.record = TeamIdentity.signEnrollment(asking.enrollment.copy(sign = other.sign, kem = other.kem), other.seed)
+    }
+
+    // By a code.
+
+    @Test
+    fun `a phone lets in another one that shows its code`() = runTest {
+        settle()
+        val project = team.project("Settlement")
+        val laptop = Gear(tang)
+        team.admit(laptop)
+        project.place(tang)
+        records.resource(desk, UUID.randomUUID().toString(), "Release checklist", "Check twice.")
+        phone.app.refresh()
+        val new = asking()
+        val device = new.code
+        assertEquals(team.id to TeamIds.text(world.instance), device.team to device.instance)
+
+        world.sent.clear()
+        val found = phone.app.recognise(device) as ScanResult.Mine
+        assertEquals(new.request.fingerprint, found.device.fingerprint)
+        assertEquals(new.request.id, found.device.request)
+        assertTrue(found.device.isMine)
+        // Nothing is said before the user agrees.
+        assertTrue(world.sent.isEmpty())
+
+        val (rows, epoch, mark) = Triple(records.rows.size, records.state.epoch, world.asked.size)
+        assertNull(phone.app.approve(device))
+        // The other phone takes no approval without the answer, so that comes first.
+        val written = world.asked.drop(mark).map { it.substringAfterLast('/') }.filter { it == "sas" || it == "approve" }
+        assertEquals(listOf("sas", "approve"), written)
+        assertEquals(rows + 1, records.rows.size)
+        assertEquals(epoch, records.state.epoch)
+        assertTrue(view.waiting.isEmpty())
+        val done = view.handled.single()
+        assertTrue(done.isApproved && done.isByMe && done.isMine)
+        assertEquals(world.now, done.atMs)
+
+        new.look()
+        assertTrue(new.isIn)
+        assertNull(new.view(team).lastRequest)
+        follow()
+        new.app.refresh()
+        val seen = new.view(team)
+        assertEquals(listOf(TeamAccess.READY, TeamAccess.READY), listOf(seen.access) + seen.projects.map { it.access })
+        assertEquals("Settlement", seen.projects.single().name)
+        assertEquals("Release checklist", seen.resources.single().name)
+        assertFalse(seen.isFilling)
+        assertEquals(done, view.handled.single())
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `the code of somebody else's device lets nothing in`() = runTest {
+        settle()
+        team.admit(Gear(tang))
+        // Tang Tang lets in what is theirs with the device they have.
+        val theirs = asking(tang).code
+        assertEquals(ScanResult.NotMine(null), phone.app.recognise(theirs))
+        // Somebody who is new is let in with digits.
+        team.invite(he)
+        val newcomer = asking(he)
+        val found = phone.app.recognise(newcomer.code) as ScanResult.NotMine
+        assertEquals("Su He" to newcomer.request.fingerprint, found.device?.let { it.name to it.fingerprint })
+
+        val rows = records.rows.size
+        val mark = world.asked.size
+        for (code in listOf(theirs, newcomer.code)) assertEquals(TeamTrouble.NOT_ALLOWED, phone.app.approve(code))
+        assertEquals(0, askedSince(mark, "/sas") + askedSince(mark, "/approve"))
+        assertUntouched(rows)
+    }
+
+    @Test
+    fun `what is no code of a device is not taken for one`() = runTest {
+        settle()
+        val code = asking().codes.scan!!
+        assertEquals(team.id, ScannedDevice.of(" $code\n")?.team)
+        for (text in listOf("", "https://yuyu.example/i/abc", code.dropLast(1), code + "A", code.replace("team", "teem"))) {
+            assertNull(ScannedDevice.of(text), text)
+        }
+        // One of a team that is not on this phone.
+        val other = world.team("Support", Gear(tang))
+        val stray = ScannedDevice.of(other.requests.getValue(other.ask(Gear(lin))).code)!!
+        assertEquals(ScanResult.Stuck(TeamTrouble.GONE), phone.app.recognise(stray))
+        assertEquals(TeamTrouble.GONE, phone.app.approve(stray))
+    }
+
+    @Test
+    fun `printing what a code says shows nothing of the code`() = runTest {
+        settle()
+        val new = asking()
+        val printed = "${new.code} ${phone.app.recognise(new.code)}"
+        val secret = new.store.request(lin.account, team.id)!!.secret!!
+        for (text in listOf(new.codes.scan!!.takeLast(20), TeamBytes.encode(secret), TeamSuite.hexEncode(secret), secret.contentToString())) {
+            assertFalse(text in printed)
+        }
+    }
+
+    @Test
+    fun `a code whose request is over is nothing out of the ordinary`() = runTest {
+        suspend fun assertOver(trouble: TeamTrouble, end: suspend (WorldPhone) -> Unit) {
+            settle()
+            val new = asking()
+            val code = new.code
+            end(new)
+            val rows = records.rows.size
+            assertEquals(ScanResult.Stuck(trouble), phone.app.recognise(code))
+            assertEquals(trouble.takeIf { it != TeamTrouble.ALREADY }, phone.app.approve(code))
+            assertTrue(view.waiting.isEmpty())
+            assertUntouched(rows)
+        }
+        assertOver(TeamTrouble.GONE) { new -> new.app.withdraw(team.id, new.request.id) }
+        assertOver(TeamTrouble.GONE) { world.now += 49 * Asking.HOUR_MS }
+        assertOver(TeamTrouble.ALREADY) { new -> team.approve(new.request.id, by = desk, method = 1) }
+        assertTrue(view.handled.single().isByMe)
+    }
+
+    @Test
+    fun `a code and a request that do not match stop the team`() = runTest {
+        suspend fun assertHeld(change: (Asking) -> Unit) {
+            for (isSeenFirst in listOf(true, false)) {
+                settle()
+                val new = asking()
+                val code = new.code
+                if (isSeenFirst) assertTrue(phone.app.recognise(code) is ScanResult.Mine)
+                change(team.requests.getValue(new.request.id))
+                val (rows, mark) = records.rows.size to world.asked.size
+                val trouble = if (isSeenFirst) phone.app.approve(code) else (phone.app.recognise(code) as ScanResult.Stuck).trouble
+                assertStopped(rows, trouble)
+                assertEquals(TeamTrouble.STOPPED, phone.app.approve(code))
+                assertEquals(0, askedSince(mark, "/sas") + askedSince(mark, "/approve"))
+            }
+        }
+        assertHeld(::replaceKeys)
+        assertHeld { it.record = SignedRecord(it.record.body, ByteArray(64)) }
+    }
+
+    @Test
+    fun `the answer to a code is given once and counts for good`() = runTest {
+        settle()
+        val new = asking()
+        world.losesAnswer = { _, path -> path.endsWith("/sas") }
+        assertEquals(TeamTrouble.UNREACHABLE, phone.app.approve(new.code))
+        assertEquals(1, team.requests.getValue(new.request.id).checks.size)
+
+        // It got there, and is not sent again, however long that was ago.
+        world.losesAnswer = { _, _ -> false }
+        world.now += 25 * 60_000L
+        val mark = world.asked.size
+        assertNull(phone.app.approve(new.code))
+        assertEquals(0, askedSince(mark, "/sas"))
+        new.look()
+        assertTrue(new.isIn)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a code does not count any more once digits are compared`() = runTest {
+        settle()
+        val new = asking()
+        val rows = records.rows.size
+        phone.look()
+        assertNull(start(new.request.id))
+        assertEquals(TeamTrouble.CHECK_STARTED, phone.app.approve(new.code))
+
+        // The same when the other phone compares its digits with another device.
+        val second = asking()
+        val code = second.code
+        team.check(second.request.id, desk)
+        second.look()
+        second.app.showDigits(team.id, TeamIds.text(desk.id))
+        second.look()
+        assertEquals(TeamTrouble.CHECK_STARTED, phone.app.approve(code))
+        assertUntouched(rows)
+    }
+
+    @Test
+    fun `digits are not compared any more once a code was answered`() = runTest {
+        settle()
+        val new = asking()
+        val rows = records.rows.size
+        world.instead = { path -> TeamWorld.foreign(502).takeIf { path.endsWith("/approve") } }
+        assertEquals(TeamTrouble.UNREACHABLE, phone.app.approve(new.code))
+        world.instead = { null }
+        phone.look()
+        assertEquals(TeamTrouble.TIMED_OUT, start(new.request.id))
+        assertTrue(checkOf(new.request.id).isOver)
+        assertUntouched(rows)
+        // The code itself still counts.
+        assertNull(phone.app.approve(new.code))
+        new.look()
+        assertTrue(new.isIn)
+    }
+
+    @Test
+    fun `an approval whose answer got lost is not made twice`() = runTest {
+        settle()
+        val rows = records.rows.size
+        val byCode = asking()
+        world.losesAnswer = { _, path -> path.endsWith("/approve") }
+        assertEquals(TeamTrouble.UNREACHABLE, phone.app.approve(byCode.code))
+        assertEquals(rows + 1, records.rows.size)
+        assertNull(phone.app.approve(byCode.code))
+        assertEquals(rows + 1, records.rows.size)
+        assertTrue(view.handled.first().isByMe)
+
+        world.losesAnswer = { _, _ -> false }
+        val byDigits = asking()
+        val digits = compare(byDigits)
+        world.losesAnswer = { _, path -> path.endsWith("/approve") }
+        assertEquals(TeamTrouble.UNREACHABLE, approve(byDigits.request.id, digits))
+        // Looking is enough to find out that it is done.
+        world.losesAnswer = { _, _ -> false }
+        phone.look()
+        assertEquals(rows + 2, records.rows.size)
+        assertTrue(view.waiting.isEmpty())
+        assertEquals(listOf(byDigits.request.id, byCode.request.id), view.handled.map { it.request })
+        assertTrue(view.handled.all { it.isApproved && it.isByMe })
+    }
+
+    @Test
+    fun `it is said who was faster`() = runTest {
+        settle()
+        val admin = Gear(he)
+        team.admit(admin)
+        team.promote(he)
+        team.invite(tang)
+        val theirs = asking(tang)
+        val digits = compare(theirs)
+        team.check(theirs.request.id, admin)
+        team.approve(theirs.request.id, by = admin, method = 4)
+        val rows = records.rows.size
+        assertEquals(TeamTrouble.ALREADY, approve(theirs.request.id, digits))
+        val done = view.handled.single()
+        assertEquals("Su He" to "Tang Tang", done.byName to done.name)
+        assertFalse(done.isByMe || done.isMine)
+
+        // Another device of the same person is as good as this phone.
+        val mine = asking()
+        team.answerScan(mine.codes.scan!!, desk)
+        team.approve(mine.request.id, by = desk, method = 1)
+        assertNull(phone.app.approve(mine.code))
+        assertTrue(view.handled.first().isByMe)
+        assertUntouched(rows + 1)
+    }
+
+    @Test
+    fun `an approval follows a record that came in between`() = runTest {
+        settle()
+        team.admit(Gear(tang))
+        val new = asking()
+        var changes = 1
+        world.waits = { _, path ->
+            if (path.endsWith("/approve") && changes-- > 0) {
+                if (records.state.members.getValue(tang.hex).role == 1) team.demote(tang) else team.promote(tang)
+            }
+        }
+        assertNull(phone.app.approve(new.code))
+        new.look()
+        assertTrue(new.isIn)
+
+        // Not for ever, as somebody has to look what is going on.
+        val another = asking()
+        changes = 2
+        val rows = records.rows.size
+        assertEquals(TeamTrouble.CHANGED, phone.app.approve(another.code))
+        assertUntouched(rows + 2)
+        changes = 0
+        assertNull(phone.app.approve(another.code))
+        another.look()
+        assertTrue(another.isIn)
+    }
+
+    @Test
+    fun `nothing is signed while something is in the way`() = runTest {
+        settle()
+        val new = asking()
+        val code = new.code
+        val id = new.request.id
+        phone.look()
+        suspend fun assertHeld(trouble: TeamTrouble) {
+            val (rows, sent) = records.rows.size to world.sent.size
+            assertEquals(trouble, phone.app.approve(code))
+            assertEquals(ScanResult.Stuck(trouble), phone.app.recognise(code))
+            assertEquals(trouble, start(id))
+            assertEquals(rows to sent, records.rows.size to world.sent.size)
+            assertEquals(listOf(id), view.waiting.map { it.request })
+            assertNull(waiting(id).check)
+        }
+
+        world.isOffline = true
+        assertHeld(TeamTrouble.UNREACHABLE)
+        world.isOffline = false
+        phone.signIn.isSignedIn = false
+        assertHeld(TeamTrouble.SIGN_IN)
+        phone.signIn.isSignedIn = true
+        team.isRestoring = true
+        assertHeld(TeamTrouble.RESTORING)
+        team.isRestoring = false
+
+        // The keys have to change first, which others do.
+        team.isRekeying = true
+        val rows = records.rows.size
+        assertEquals(TeamTrouble.REKEYING, phone.app.approve(code))
+        assertUntouched(rows)
+        team.isRekeying = false
+        assertNull(phone.app.approve(code))
+        assertUntouched(rows + 1)
+    }
+
+    @Test
+    fun `a phone that is not in lets nobody in`() = runTest {
+        settle()
+        val code = asking().code
+        val outside = asking()
+        assertEquals(TeamTrouble.NOT_ALLOWED, outside.app.approve(code))
+        assertEquals(TeamTrouble.NOT_ALLOWED, outside.app.startCheck(team.id, code.request))
+        team.revoke(phone.gear)
+        assertEquals(TeamTrouble.NOT_ALLOWED, phone.app.approve(code))
+        assertEquals(TeamEnding.REVOKED, view.ending)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    // The keys to what was there before.
+
+    @Test
+    fun `whoever was let in gets every earlier key, once`() = runTest {
+        settle()
+        val project = team.project("Settlement")
+        repeat(3) { team.admit(Gear(Person("Somebody"))) }
+        project.place(tang.also { team.admit(Gear(tang)) })
+        phone.app.refresh()
+        // One that another device let in is looked after by that one.
+        val other = Gear(lin)
+        team.add(other, by = desk, withKeys = false)
+        val new = asking()
+        assertNull(phone.app.approve(new.code))
+        val device = TeamSuite.hexEncode(new.store.request(lin.account, team.id)!!.deviceId)
+
+        // The keys of projects go after that, and wait while the service does not take them.
+        team.isRekeying = true
+        follow()
+        assertTrue(team.handedOver.all { it.first == null })
+        team.isRekeying = false
+        phone.restart()
+        phone.app.refresh()
+        val wanted = (1..records.state.epoch).map { Triple(null, it, device) } +
+            (1..project.records.state.epoch).map { Triple(project.id, it, device) }
+        assertEquals(wanted.toSet(), team.handedOver.toSet())
+        assertEquals(wanted.size, team.handedOver.size)
+        // The newest first, as that is what everything now needs.
+        assertEquals((1..project.records.state.epoch).reversed().toList(), team.handedOver.filter { it.first == project.id }.map { it.second })
+
+        val mark = world.asked.size
+        follow()
+        phone.restart()
+        phone.app.refresh()
+        assertEquals(0, world.asked.drop(mark).count { it.endsWith("/envelopes") })
+        new.app.refresh()
+        assertFalse(new.view(team).isFilling)
+        assertEquals(new.keys(team)!!.team.keys, (1..records.state.epoch).toSet())
+    }
+
+    // By digits.
+
+    @Test
+    fun `both phones come to the same digits`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        val rows = records.rows.size
+        val digits = compare(new)
+        for ((group, typed) in digits.withIndex()) {
+            assertTrue(phone.app.isRight(id, group, typed))
+            assertFalse(phone.app.isRight(id, group, typed.dropLast(1) + (9 - typed.last().digitToInt())))
+            assertFalse(phone.app.isRight(id, group, ""))
+        }
+        assertFalse(phone.app.isRight(id, 3, digits[0]))
+        // This phone only compares. It has nothing to show, and keeps nothing.
+        for (text in listOf(new.codes.digits!!, digits.joinToString(""))) {
+            assertFalse(text in phone.app.state.value.toString())
+            assertFalse(text in String(store(phone).encoded()))
+        }
+
+        assertNull(approve(id, digits))
+        assertUntouched(rows + 1)
+        assertTrue(view.handled.single().isByMe)
+        assertFalse(phone.app.isRight(id, 0, digits[0]))
+        // The other phone waits for its user to agree as well.
+        new.look()
+        assertFalse(new.isIn)
+        new.app.answer(team.id, isSame = true)
+        new.look()
+        assertTrue(new.isIn)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `only all three groups in their order let a device in`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        val rows = records.rows.size
+        phone.look()
+        assertNull(start(id))
+        // Nothing came from the other phone yet.
+        assertEquals(TeamTrouble.WRONG_DIGITS, approve(id, listOf("00000", "00000", "00000")))
+        val digits = compare(new)
+        val wrong = listOf(digits.reversed(), digits.take(2), digits + digits[0], listOf(digits.joinToString("")), emptyList())
+        for (typed in wrong.filter { it != digits }) assertEquals(TeamTrouble.WRONG_DIGITS, approve(id, typed))
+        assertUntouched(rows)
+        // It can be typed again.
+        assertNull(approve(id, digits))
+        assertUntouched(rows + 1)
+    }
+
+    @Test
+    fun `a check that was begun goes on as it was`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        phone.look()
+        var kept: Int? = null
+        world.instead = { path ->
+            if (path.endsWith("/sas")) kept = store(phone).checks.size
+            null
+        }
+        // It got there, and the answer did not come.
+        world.losesAnswer = { _, path -> path.endsWith("/sas") }
+        assertEquals(TeamTrouble.UNREACHABLE, start(id))
+        assertEquals(1, kept)
+        phone.restart()
+        phone.app.load()
+        world.losesAnswer = { _, _ -> false }
+        assertNull(start(id))
+        val check = team.requests.getValue(id).checks.single()
+        assertEquals(check.untilMs, checkOf(id).expiresAtMs)
+
+        // The digits are gone with the app, and there again after a look.
+        val digits = compare(new)
+        phone.restart()
+        phone.app.load()
+        assertFalse(checkOf(id).isReady)
+        assertFalse(phone.app.isRight(id, 0, digits[0]))
+        assertNull(phone.app.lookAtCheck(team.id, id))
+        assertTrue(checkOf(id).isReady)
+        assertNull(approve(id, digits))
+        assertEquals(1, team.requests.getValue(id).checks.size)
+    }
+
+    @Test
+    fun `a check that ran out takes a new request`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        val digits = compare(new)
+        val rows = records.rows.size
+        world.now += Asking.CHECK_MS
+        assertEquals(TeamTrouble.TIMED_OUT, approve(id, digits))
+        assertTrue(checkOf(id).isOver)
+        assertEquals(TeamTrouble.TIMED_OUT, start(id))
+        phone.restart()
+        phone.app.refresh()
+        assertTrue(checkOf(id).isOver)
+        assertUntouched(rows)
+
+        // Once the user has seen that, it is off the list for good.
+        assertNull(phone.app.dismiss(team.id, id))
+        assertTrue(view.waiting.isEmpty())
+        phone.restart()
+        phone.app.refresh()
+        assertTrue(view.waiting.isEmpty())
+        assertNull(new.app.ask(team.id))
+        phone.look()
+        assertEquals(new.request.id, view.waiting.single().request)
+        assertNull(view.waiting.single().check)
+        assertNull(approve(new.request.id, compare(new)))
+    }
+
+    @Test
+    fun `a check that nobody took up in time is over`() = runTest {
+        settle()
+        val new = asking()
+        phone.look()
+        assertNull(start(new.request.id))
+        val mark = world.asked.size
+        assertNull(phone.app.lookAtCheck(team.id, new.request.id))
+        assertEquals(1, world.asked.size - mark)
+        world.now += Asking.CHECK_MS
+        assertEquals(TeamTrouble.TIMED_OUT, phone.app.lookAtCheck(team.id, new.request.id))
+        assertTrue(checkOf(new.request.id).isOver)
+        assertNull(phone.app.lookAtCheck(team.id, new.request.id))
+    }
+
+    @Test
+    fun `a request that settled on another device has no digits here`() = runTest {
+        settle()
+        for (isBegun in listOf(true, false)) {
+            val new = asking()
+            val id = new.request.id
+            phone.look()
+            if (isBegun) assertNull(start(id))
+            team.check(id, desk)
+            new.look()
+            new.app.showDigits(team.id, TeamIds.text(desk.id))
+            new.look()
+            if (isBegun) {
+                // The digits of the other device are not the ones that this phone comes to.
+                assertNull(phone.app.lookAtCheck(team.id, id))
+                assertEquals(TeamTrouble.WRONG_DIGITS, approve(id, new.digits))
+            } else {
+                assertEquals(TeamTrouble.TIMED_OUT, start(id))
+                assertEquals(1, team.requests.getValue(id).checks.size)
+            }
+        }
+    }
+
+    @Test
+    fun `everything a check began with stays as it was, or the team is stopped`() = runTest {
+        suspend fun assertHeld(change: (Asking) -> Unit) {
+            for (isReady in listOf(false, true)) {
+                settle()
+                val new = asking()
+                val id = new.request.id
+                phone.look()
+                assertNull(start(id))
+                val digits = if (isReady) compare(new) else listOf("00000", "00000", "00000")
+                val asked = team.requests.getValue(id)
+                if (!isReady) asked.revealed = new.store.request(lin.account, team.id)!!.nonce
+                change(asked)
+                val rows = records.rows.size
+                val trouble = if (isReady) approve(id, digits) else phone.app.lookAtCheck(team.id, id)
+                assertStopped(rows, trouble)
+                assertEquals(TeamTrouble.STOPPED, approve(id, digits))
+                assertEquals(TeamTrouble.STOPPED, start(id))
+                assertEquals(rows, records.rows.size)
+            }
+        }
+        // What the other phone gave away has to be what it promised when it asked.
+        assertHeld { it.revealed = TeamSuite.randomBytes(16) }
+        // Other keys can keep that promise as well.
+        assertHeld(::replaceKeys)
+        assertHeld { it.checks[0] = Asking.Check(phone.gear, TeamSuite.randomBytes(16), it.checks[0].untilMs) }
+    }
+
+    // Somebody else's first device.
+
+    @Test
+    fun `somebody new is let in with digits, with what they may read`() = runTest {
+        settle()
+        val shared = UUID.randomUUID().toString()
+        records.resource(desk, shared, "Release checklist", "Check twice.")
+        records.resource(desk, shared, "Release checklist", "Check three times.")
+        records.withdraw(desk, Triple(UUID.randomUUID().toString(), true, 1))
+        val project = team.project("Settlement")
+        phone.app.refresh()
+        val epoch = records.state.epoch
+        team.invite(tang)
+        val new = asking(tang)
+        phone.look()
+        val seen = waiting(new.request.id)
+        assertEquals("Tang Tang", seen.name)
+        assertFalse(seen.isMine || seen.isReplacement || seen.needsLead)
+
+        assertNull(approve(new.request.id, compare(new)))
+        assertEquals(epoch + 1, records.state.epoch)
+        assertTrue(tang.hex in records.state.members)
+        assertFalse(tang.hex in project.records.state.members)
+        val done = view.handled.single()
+        assertTrue(done.isApproved && done.isByMe && !done.isMine)
+        assertEquals("Tang Tang", done.name)
+
+        // Earlier keys are not for them, so what is there now is wrapped with the new one.
+        follow()
+        assertTrue(team.handedOver.isEmpty())
+        val wrapped = records.items.values.filter { it.wraps.isNotEmpty() }.map { it.context.type to it.context.version }
+        assertEquals(setOf(3 to 2L, 5 to 1L), wrapped.toSet())
+        new.app.answer(team.id, isSame = true)
+        new.look()
+        new.app.confirm(team.id, new.request.facts!!)
+        new.app.refresh()
+        val theirs = new.view(team)
+        assertEquals(TeamStanding.APPROVED to TeamAccess.READY, theirs.standing to theirs.access)
+        assertEquals(listOf("Release checklist"), theirs.resources.map { it.name })
+        assertTrue(theirs.areResourcesRead)
+        assertEquals("Check three times.", new.text(team, theirs.resources.single()))
+        assertEquals(setOf(epoch + 1), new.keys(team)!!.team.keys)
+
+        // Once is enough.
+        val mark = world.asked.size
+        follow()
+        assertEquals(0, askedSince(mark, "/wraps") + askedSince(mark, "/versions/"))
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `what somebody new may read is wrapped later when it does not work at once`() = runTest {
+        settle()
+        records.resource(desk, UUID.randomUUID().toString(), "Release checklist", "Check twice.")
+        phone.app.refresh()
+        team.invite(tang)
+        val new = asking(tang)
+        val digits = compare(new)
+        // The answer gets lost, so this phone does not know yet that they are in.
+        world.losesAnswer = { _, path -> path.endsWith("/approve") }
+        assertEquals(TeamTrouble.UNREACHABLE, approve(new.request.id, digits))
+        world.losesAnswer = { _, _ -> false }
+        world.instead = { path -> TeamWorld.foreign(502).takeIf { path.endsWith("/wraps") } }
+        phone.restart()
+        phone.app.refresh()
+        assertTrue(records.items.values.all { it.wraps.isEmpty() })
+        world.instead = { null }
+        phone.restart()
+        phone.app.refresh()
+        assertEquals(1, records.items.values.single().wraps.size)
+        assertTrue(store(phone).unwrapped.isEmpty())
+    }
+
+    @Test
+    fun `an open invitation is confirmed together with its project`() = runTest {
+        settle()
+        val project = team.project("Settlement")
+        project.repository("https://git.example.com/pay/settlement")
+        phone.app.refresh()
+        val invite = team.invite(tang, isOpen = true, project = project, hours = 20)
+        val id = team.ask(Gear(tang), invite.id)
+        phone.look()
+        val seen = waiting(id)
+        assertEquals(JoinedBy.OPEN_INVITE to "Lin Xiao", seen.joinedBy to seen.invitedBy)
+        assertEquals(project.id, seen.project)
+        // It is over as soon as the invitation is.
+        assertEquals(invite.untilMs, seen.expiresAtMs)
+        assertEquals(world.now, seen.askedAtMs)
+
+        val digits = compare(id)
+        val rows = records.rows.size
+        // The user has to be told about the project before.
+        assertEquals(TeamTrouble.CHANGED, approve(id, digits))
+        assertUntouched(rows)
+        assertNull(approve(id, digits, project.id))
+        assertTrue(invite.isConfirmed)
+        assertEquals(2, project.records.state.members.getValue(tang.hex).role)
+        assertUntouched(rows + 1)
+
+        follow()
+        assertTrue(team.handedOver.isEmpty())
+        // The name, and the repository.
+        assertEquals(setOf(1, 2), project.records.items.values.filter { it.wraps.size == 1 }.map { it.context.type }.toSet())
+        assertTrue(view.waiting.isEmpty())
+        assertTrue(view.handled.single().isApproved)
+    }
+
+    @Test
+    fun `an open invitation without a project is confirmed as well`() = runTest {
+        settle()
+        val id = team.ask(Gear(tang), team.invite(tang, isOpen = true).id)
+        val digits = compare(id)
+        assertNull(waiting(id).project)
+        // The service asks to try again in a moment.
+        var isBusy = true
+        world.instead = { path -> TeamWorld.tooMany(0).takeIf { path.endsWith("/confirm") && isBusy }?.also { isBusy = false } }
+        assertNull(approve(id, digits))
+        assertTrue(tang.hex in records.state.members)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a project of an open invitation takes who leads it`() = runTest {
+        settle()
+        val lead = Gear(he)
+        team.admit(lead)
+        team.promote(he)
+        val hidden = team.project("Migration", lead)
+        val visible = team.project("Settlement", lead).also { it.place(lin) }
+        phone.app.refresh()
+        for (project in listOf(hidden, visible)) {
+            val newcomer = Person("Zhou Yuan")
+            val invite = team.invite(newcomer, isOpen = true, project = project, by = he)
+            val id = team.ask(Gear(newcomer), invite.id)
+            val digits = compare(id)
+            assertEquals(project == visible, waiting(id).needsLead)
+            // Who is not in it does not hear which one it is.
+            assertEquals(project.id.takeIf { project == visible }, waiting(id).project)
+            val rows = records.rows.size
+            assertEquals(TeamTrouble.NEEDS_LEAD, approve(id, digits, waiting(id).project))
+            assertEquals(TeamTrouble.NEEDS_LEAD, phone.app.decline(team.id, id))
+            assertUntouched(rows)
+            assertEquals("pending", team.requests.getValue(id).status(world.now))
+        }
+    }
+
+    @Test
+    fun `whoever lost all devices gets back what they had`() = runTest {
+        settle()
+        val lost = Gear(tang)
+        team.admit(Gear(he))
+        team.admit(lost)
+        val project = team.project("Settlement")
+        project.place(tang)
+        project.place(he)
+        val others = team.project("Migration")
+        team.revoke(lost)
+        phone.app.refresh()
+        val since = records.state.members.getValue(tang.hex).epoch
+        val new = asking(tang)
+        phone.look()
+        assertTrue(waiting(new.request.id).isReplacement)
+        assertNull(waiting(new.request.id).joinedBy)
+
+        assertNull(approve(new.request.id, compare(new)))
+        val epoch = records.state.epoch
+        follow()
+        val device = TeamSuite.hexEncode(new.store.request(tang.account, team.id)!!.deviceId)
+        val inProject = project.records.state.members.getValue(tang.hex).epoch..project.records.state.epoch
+        assertEquals(
+            (since until epoch).map { Triple(null, it, device) }.toSet() + inProject.map { Triple(project.id, it, device) },
+            team.handedOver.toSet(),
+        )
+        assertTrue(others.records.envelopes.keys.none { it.second == device })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `only who manages the team lets in others`() = runTest {
+        settle()
+        val member = Gear(tang)
+        team.admit(member)
+        team.promote(tang)
+        phone = approved(tang, by = member)
+        team.invite(he)
+        val request = team.ask(Gear(he))
+        phone.look()
+        assertEquals(listOf(request), view.waiting.map { it.request })
+
+        // The server knows it before the records say so.
+        world.waits = { _, path -> if (path.endsWith("/sas")) team.demoted.add(tang) }
+        assertEquals(TeamTrouble.NOT_ALLOWED, start(request))
+        world.waits = { _, _ -> }
+        team.demoted.clear()
+        assertNull(start(request))
+        val digits = team.show(request, phone.gear)
+        assertNull(phone.app.lookAtCheck(team.id, request))
+        team.demote(tang)
+        val rows = records.rows.size
+        assertEquals(TeamTrouble.NOT_ALLOWED, approve(request, digits))
+        assertEquals(TeamTrouble.NOT_ALLOWED, start(request))
+        assertUntouched(rows)
+        phone.look()
+        assertTrue(view.waiting.isEmpty())
+    }
+
+    @Test
+    fun `a request that nobody may let in any more is gone`() = runTest {
+        settle()
+        val rows = records.rows.size
+        // The invitation was taken back.
+        val invite = team.invite(tang, isOpen = true)
+        val first = team.ask(Gear(tang), invite.id)
+        phone.look()
+        assertEquals(listOf(first), view.waiting.map { it.request })
+        invite.isRevoked = true
+        assertEquals(TeamTrouble.GONE, start(first))
+        assertTrue(view.waiting.isEmpty())
+        phone.look()
+        assertTrue(view.waiting.isEmpty())
+
+        // They are in with another device by now, and let this one in themselves.
+        team.invite(he)
+        val second = team.ask(Gear(he))
+        phone.look()
+        team.admit(Gear(he))
+        assertEquals(TeamTrouble.GONE, start(second))
+        assertTrue(view.waiting.isEmpty())
+        assertUntouched(rows + 1)
+    }
+
+    @Test
+    fun `a full list of devices is told apart from a full team`() = runTest {
+        settle()
+        val mine = asking()
+        repeat(18) { team.add(Gear(lin), by = desk, withKeys = false) }
+        assertEquals(ScanResult.Stuck(TeamTrouble.TOO_MANY_DEVICES), phone.app.recognise(mine.code))
+        assertEquals(TeamTrouble.TOO_MANY_DEVICES, phone.app.approve(mine.code))
+
+        team.invite(tang)
+        val theirs = asking(tang)
+        val digits = compare(theirs)
+        world.instead = { path -> TeamWorld.refusal(409, "quota_exceeded").takeIf { path.endsWith("/approve") } }
+        assertEquals(TeamTrouble.FAILED, approve(theirs.request.id, digits))
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    // Saying no.
+
+    @Test
+    fun `a request can be turned down`() = runTest {
+        settle()
+        team.invite(tang)
+        val theirs = asking(tang)
+        phone.look()
+        world.losesAnswer = { _, path -> path.endsWith("/decline") }
+        assertEquals(TeamTrouble.UNREACHABLE, phone.app.decline(team.id, theirs.request.id))
+        world.losesAnswer = { _, _ -> false }
+        assertNull(phone.app.decline(team.id, theirs.request.id))
+        assertTrue(view.waiting.isEmpty())
+        val done = view.handled.single()
+        assertTrue(!done.isApproved && done.isByMe && !done.isMine)
+        assertEquals("Tang Tang", done.name)
+        theirs.look()
+        assertEquals(RequestEnd.DECLINED to "Lin Xiao", theirs.view(team).lastRequest?.let { it.reason to it.byName })
+
+        val mine = asking()
+        phone.look()
+        assertNull(phone.app.decline(team.id, mine.request.id))
+        mine.look()
+        assertEquals(RequestEnd.DECLINED to true, mine.view(team).lastRequest?.let { it.reason to it.isByMe })
+
+        // Too late for that.
+        val late = asking()
+        phone.look()
+        team.answerScan(late.codes.scan!!, desk)
+        team.approve(late.request.id, by = desk, method = 1)
+        assertEquals(TeamTrouble.ALREADY, phone.app.decline(team.id, late.request.id))
+        val gone = asking()
+        phone.look()
+        val id = gone.request.id
+        gone.app.withdraw(team.id, id)
+        assertEquals(TeamTrouble.GONE, phone.app.decline(team.id, id))
+        assertTrue(view.waiting.isEmpty())
+    }
+
+    /** What a phone keeps of the team next to its records. */
+    private fun store(phone: WorldPhone): SavedTeam = SavedTeam.decode(phone.store.read(phone.person.account, team.id, TeamSession.STATE)!!)
+}

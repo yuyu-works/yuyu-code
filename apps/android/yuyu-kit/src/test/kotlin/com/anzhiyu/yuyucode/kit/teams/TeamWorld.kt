@@ -143,9 +143,14 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 answer { }
             }
             rest.take(2) == listOf("devices", "requests") -> team.write(person, method, rest.drop(2), body)
+            rest.firstOrNull() == "invites" && rest.last() == "confirm" -> team.confirm(person, rest[1], body!!)
+            rest.last() == "envelopes" -> team.takeKeys(person, rest.projectId(), body!!)
+            rest.takeLast(2) == listOf("objects", "wraps") -> team.takeWraps(person, rest.projectId(), body!!)
             else -> error("Nothing else is written: $method $path")
         }
     }
+
+    private fun List<String>.projectId(): String? = getOrNull(1)?.takeIf { first() == "projects" }
 
     private fun read(person: Person, path: String): AccountHttpResponse {
         if (path == "/teams") {
@@ -202,6 +207,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                     }
                 }
             }
+            "invites" -> return team.readInvites(person)
             else -> {
                 if (rest.startsWith("devices/requests/")) return team.readRequest(person, parts[3])
                 val project = if (parts.getOrNull(1) == "projects") {
@@ -264,7 +270,7 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
     val state: ChainState get() = states.last()
     val seq: Long get() = rows.size.toLong()
 
-    /** Signs a record, applies it and answers with a receipt, as the server would. */
+    /** Signs a record and adds it, with the keys it brings. */
     fun record(by: Gear, ops: List<CborValue>) {
         val before = states.lastOrNull() ?: TeamChain.initial(scope, mode)
         val (instance, group, project) = TeamSuite.scopeValues(scope)
@@ -286,7 +292,14 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
             ),
             by.keys.seed,
         )
-        val after = TeamChain.apply(before, record, team?.state)
+        val after = add(record)
+        if (after.epoch != before.epoch) after.recipients.forEach { handOver(after.epoch, it) }
+    }
+
+    /** Applies a record and answers with a receipt, as the server would. */
+    fun add(record: SignedRecord): ChainState {
+        val after = TeamChain.apply(states.lastOrNull() ?: TeamChain.initial(scope, mode), record, team?.state)
+        val (instance, group, project) = TeamSuite.scopeValues(scope)
         val head = after.head!!
         val receipt = TeamSuite.message(
             "receipt",
@@ -294,7 +307,7 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
         )
         rows.add(Row(record, world.receipt(receipt)))
         states.add(after)
-        if (after.epoch != before.epoch) after.recipients.forEach { handOver(after.epoch, it) }
+        return after
     }
 
     /** The change of keys that [next], what the other steps of the record lead to, asks for. */
@@ -486,6 +499,16 @@ internal class WorldTeam(
     /** Whether it goes on naming what revoked devices put in, which it should not. */
     var namesRevoked = false
 
+    /** Whether the keys have to change before anybody is let in. */
+    var isRekeying = false
+
+    /** Who does not manage the team any more by the server, which the records do not say yet. */
+    val demoted = HashSet<Person>()
+    val invites = LinkedHashMap<String, WorldInvite>()
+
+    /** Every key that was handed over apart from a record: where, which generation and to whom. */
+    val handedOver = ArrayList<Triple<String?, Long, String>>()
+
     /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
     private val paper = List(recovery) { TeamSuite.generateDevice() }
 
@@ -565,6 +588,11 @@ internal class WorldTeam(
     fun promote(person: Person) =
         records.record(owner, listOf(TeamCbor.fields(CborUint(4), CborBytes(person.id), CborUint(1))))
 
+    fun demote(person: Person) {
+        val step = TeamCbor.fields(CborUint(4), CborBytes(person.id), CborUint(2))
+        records.record(owner, listOf(step, records.rotation(records.state)))
+    }
+
     /** The company makes [accepting]'s person the owner with the code it keeps on paper. */
     fun recoverTo(accepting: Gear) {
         val state = records.state
@@ -608,6 +636,7 @@ internal class WorldTeam(
     /** Files the request of a device to be let in, and gives its id. */
     fun ask(gear: Gear, invite: String? = null): String {
         val id = UUID.randomUUID().toString()
+        val nonce = TeamSuite.randomBytes(16)
         val enrollment = Enrollment(
             instance = world.instance,
             team = records.scope.team,
@@ -615,11 +644,11 @@ internal class WorldTeam(
             sign = gear.keys.sign,
             kem = gear.keys.kem,
             kind = gear.kind,
-            commitment = TeamIdentity.nonceCommit(TeamSuite.randomBytes(16)),
+            commitment = TeamIdentity.nonceCommit(nonce),
             request = TeamIds.bytes(id),
             invite = invite?.let(TeamIds::bytes),
         )
-        requests[id] = Asking(gear, TeamIdentity.signEnrollment(enrollment, gear.keys.seed), world.now)
+        requests[id] = Asking(gear, TeamIdentity.signEnrollment(enrollment, gear.keys.seed), world.now, nonce)
         return id
     }
 }

@@ -19,8 +19,18 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /** A device's request to be let in to a team, and what came of it. */
-internal class Asking(val gear: Gear, val record: SignedRecord, val atMs: Long) {
+internal class Asking(
+    val gear: Gear,
+    var record: SignedRecord,
+    val atMs: Long,
+    /** What the digits depend on, for a device that has no app of its own here. */
+    val nonce: ByteArray? = null,
+) {
     class Check(val by: Gear, val nonce: ByteArray, val untilMs: Long)
+
+    /** What such a device shows as a code. */
+    val code: String by lazy { TeamIdentity.scanCode(record.body, secret) }
+    private val secret = TeamSuite.randomBytes(16)
 
     val enrollment: Enrollment by lazy { TeamIdentity.verifyEnrollment(record) }
     val id: String get() = TeamIds.text(enrollment.request)
@@ -43,21 +53,27 @@ internal class Asking(val gear: Gear, val record: SignedRecord, val atMs: Long) 
     }
 }
 
-private fun bytes(body: JsonObject, key: String) = TeamBytes.decode(body.getValue(key).jsonPrimitive.content)!!
+internal fun bytes(body: JsonObject, key: String) = TeamBytes.decode(body.getValue(key).jsonPrimitive.content)!!
 
-private fun WorldTeam.isRevoked(gear: Gear) = records.state.devices[gear.hex]?.revoked == true
+internal fun WorldTeam.isRevoked(gear: Gear) = records.state.devices[gear.hex]?.revoked == true
 
 /** What [person] writes about requests, with the part of the address after the list of them. */
 internal fun WorldTeam.write(person: Person, method: String, parts: List<String>, body: JsonObject?): AccountHttpResponse {
     if (isRestoring) return TeamWorld.refusal(409, "restore_replay_mode")
     if (parts.isEmpty()) return file(person, body!!)
-    val asking = requests[parts[0]]?.takeIf { it.gear.person === person } ?: return TeamWorld.refusal(404, "not_found")
+    val asking = requests[parts[0]]?.takeIf { it.gear.person === person || manages(person) } ?: return TeamWorld.refusal(404, "not_found")
     return when {
+        method == "POST" && parts[1] == "sas" -> putIn(person, asking, body!!)
+        method == "POST" && parts[1] == "approve" -> letIn(person, asking, body!!)
+        method == "POST" && parts[1] == "decline" -> turnDown(person, asking)
+        asking.gear.person !== person -> TeamWorld.refusal(404, "not_found")
         method == "DELETE" -> withdraw(asking)
         parts[1] == "reveal" -> reveal(asking, bytes(body!!, "nonce"))
         else -> error("Nothing else is written: $method $parts")
     }
 }
+
+internal fun WorldTeam.manages(person: Person) = person !in demoted && TeamChain.manager(records.state, person.hex)
 
 private fun WorldTeam.file(person: Person, body: JsonObject): AccountHttpResponse {
     val record = SignedRecord(bytes(body, "body"), bytes(body, "signature"))
@@ -108,8 +124,7 @@ private fun WorldTeam.reveal(asking: Asking, nonce: ByteArray): AccountHttpRespo
 
 /** All there is about one request, for its own account and for managers. */
 internal fun WorldTeam.readRequest(person: Person, id: String): AccountHttpResponse {
-    val asking = requests[id]?.takeIf { it.gear.person === person || TeamChain.manager(records.state, person.hex) }
-        ?: return TeamWorld.refusal(404, "not_found")
+    val asking = requests[id]?.takeIf { it.gear.person === person || manages(person) } ?: return TeamWorld.refusal(404, "not_found")
     return TeamWorld.answer {
         put("requestId", id)
         put("accountId", asking.gear.person.account)

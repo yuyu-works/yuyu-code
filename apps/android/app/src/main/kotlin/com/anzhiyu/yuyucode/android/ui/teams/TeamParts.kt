@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
+import com.anzhiyu.yuyucode.kit.teams.JoinedBy
 import com.anzhiyu.yuyucode.kit.teams.TeamAccess
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamNotice
@@ -119,10 +120,10 @@ internal val WaitingDevice.title: String
 /** How it came to wait, and since when. */
 internal fun WaitingDevice.detail(nowMs: Long): String {
     val ago = agoText(askedAtMs, nowMs)
-    return when {
-        isMine -> YuyuTeamStrings.tf("Requested %@", ago)
-        isFromWeb -> YuyuTeamStrings.tf("Joined with a web link · %@", ago)
-        else -> YuyuTeamStrings.tf("Joined with an in-app invite link · %@", ago)
+    return when (joinedBy) {
+        null -> YuyuTeamStrings.tf("Requested %@", ago)
+        JoinedBy.WEB_LINK, JoinedBy.OPEN_INVITE -> YuyuTeamStrings.tf("Joined with a web link · %@", ago)
+        JoinedBy.APP_LINK -> YuyuTeamStrings.tf("Joined with an in-app invite link · %@", ago)
     }
 }
 

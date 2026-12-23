@@ -54,6 +54,15 @@ internal data class SavedResource(
     val summary: String? = null,
 )
 
+/** What this phone put in to compare digits with a device that waits. It is kept before it is sent. */
+@Serializable
+internal data class SavedCheck(
+    /** In base64. The service takes it once. */
+    val nonce: String,
+    /** The digest of all that the device asked with when this began. No other request takes its place later. */
+    val request: String,
+)
+
 /** Something that did not pass, still to be told to whoever runs the server. */
 @Serializable
 internal data class SavedAlarm(val reason: String, val project: String? = null, val head: SavedHead? = null)
@@ -74,6 +83,17 @@ internal data class SavedTeam(
     val readNotices: Set<String> = emptySet(),
     /** Requests that are over here, which the server has yet to hear. */
     val withdrawals: Set<String> = emptySet(),
+    /** Where this phone compares digits with a device that waits, by request. */
+    val checks: Map<String, SavedCheck> = emptyMap(),
+    /** Requests that this phone can do nothing about any more, which the user has seen. */
+    val dismissed: Set<String> = emptySet(),
+    /**
+     * Where the keys to what is there already have to be wrapped again, for somebody this phone let in:
+     * the ids of projects, and [WHOLE_TEAM].
+     */
+    val unwrapped: Set<String> = emptySet(),
+    /** The generations of keys that each device has which this phone let in, by [handedName]. */
+    val handed: Map<String, Set<Long>> = emptyMap(),
     /** This phone has nothing left to tell a scanned code by, so its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
     /** The keys and the content are being cleared, and [view] says what is left once they are gone. */
@@ -83,6 +103,11 @@ internal data class SavedTeam(
 
     companion object {
         const val FORMAT = 1
+
+        /** Stands for the team itself in [unwrapped]. */
+        const val WHOLE_TEAM = "team"
+
+        fun handedName(project: String?, device: String) = "${project ?: WHOLE_TEAM}/$device"
 
         private val json = Json { ignoreUnknownKeys = true }
 
