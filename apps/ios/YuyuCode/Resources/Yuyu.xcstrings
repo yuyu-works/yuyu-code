@@ -672,6 +672,17 @@
         }
       }
     },
+    "EN": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EN 原文"
+          }
+        }
+      }
+    },
     "Enter this one-time code on the verification page in any browser. Never share the code.": {
       "extractionState": "manual",
       "localizations": {
