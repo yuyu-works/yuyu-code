@@ -447,7 +447,10 @@ fun ArtifactViewerScreen(
                             val jsonStr = runCatching {
                                 String(fetchArtifactFile(content.version, ArtifactTypeName.SHEET.entry), Charsets.UTF_8)
                             }.getOrNull()
-                            val workbook = jsonStr?.let { runCatching { Workbook.parse(it) }.getOrNull() }
+                            val workbook = jsonStr?.let {
+                                // Off the main thread: a sheet's formulas are worked out as it is read.
+                                withContext(Dispatchers.Default) { runCatching { Workbook.parse(it) }.getOrNull() }
+                            }
                             if (workbook != null) {
                                 ViewerPayload.Sheet(content, workbook)
                             } else {
@@ -1193,7 +1196,12 @@ private fun ArtifactViewerTopBar(
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+                YuyuIconView(
+                    icon = YuyuIcon.Back,
+                    size = 18.dp,
+                    tint = colors.ink,
+                    contentDescription = YuyuStrings.t("Back"),
+                )
             }
 
             Column(
