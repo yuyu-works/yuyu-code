@@ -193,11 +193,11 @@ export class Keepalive {
   }
 
   /**
-   * Pings now unless a ping is out, as after the network changed under the connection; silence
+   * Pings now unless a ping is unanswered, as after the network changed under the connection; silence
    * then ends it as after any ping.
    */
   pingNow(): void {
-    if (this.stopped || this.pingedAt !== null) return
+    if (this.stopped || this.pingPending) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.sendPing(this.now())

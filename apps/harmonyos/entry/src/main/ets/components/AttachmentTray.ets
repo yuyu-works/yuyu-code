@@ -229,7 +229,7 @@ struct AttachmentTile {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
           .bindMenu(this.PasteMenu)
-          .bindSheet($$this.previewing, this.Preview, { height: SheetSize.LARGE });
+          .bindSheet($$this.previewing, this.Preview, { height: SheetSize.LARGE, showClose: false });
       } else if (isPreviewableDraftImage(this.item)) {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
@@ -238,9 +238,9 @@ struct AttachmentTile {
         Row() { this.Content(); }.margin({ top: 8, right: 8 });
       }
       Button() { YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink }); }
-        .width(24).height(24).borderRadius(12)
+        .width(24).height(24)
         .backgroundColor(this.palette.card)
-        .border({ width: 1, color: this.palette.line })
+        .border({ width: 1, color: this.palette.line }).borderRadius(12)
         .responseRegion({ x: -10, y: -10, width: 44, height: 44 })
         .accessibilityText(sessionStrings(this.strings.language).removeAttachment.replace('{name}', this.item.name))
         .onClick((): void => this.onRemove(this.item.key));

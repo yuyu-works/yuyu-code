@@ -337,6 +337,7 @@ struct BotSettingsView: View {
         }
         .buttonStyle(.plain)
         .disabled(!online)
+        .accessibilityLabel(Text("Bot avatar"))
 
         Button {
           identitySheetOpen = true

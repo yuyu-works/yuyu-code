@@ -989,6 +989,7 @@ export struct BotChatPage {
             }
             YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center);
 
           Text(`${bot.name} · ${this.hostName()}`)
@@ -1814,6 +1815,7 @@ export struct BotChatPage {
     .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
       detents: [SheetSize.LARGE],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.app,
     });
   }

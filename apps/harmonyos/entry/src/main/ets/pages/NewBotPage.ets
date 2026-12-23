@@ -495,8 +495,8 @@ export struct NewBotPage {
               .width('100%')
               .height(46)
               .backgroundColor(this.palette.card)
-              .borderRadius(14)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(14)
               .margin({ top: 4 })
               .onClick((): void => this.startBlank());
             }

@@ -26,6 +26,18 @@ public enum HostReach: Hashable, Sendable {
   case missed(relay: RelayProblem?)
 }
 
+extension ConnectionState {
+  /// The computer itself is known to be away: its relay said so, or it is reached only directly
+  /// and did not answer. One whose relay could not be reached may well be on.
+  public func isComputerOffline(reach: HostReach?) -> Bool {
+    switch self {
+    case .hostOffline: true
+    case .unreachable: reach == .missed(relay: nil)
+    case .connecting, .connected, .reconnecting: false
+    }
+  }
+}
+
 /// A message from the host on a channel: a change of connection state, a host event, what the
 /// host calls this device and offers it, or why the host ended the connection.
 public enum ChannelMessage: Sendable {

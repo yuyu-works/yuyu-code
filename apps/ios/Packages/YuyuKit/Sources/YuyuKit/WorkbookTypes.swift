@@ -434,8 +434,9 @@ public struct Workbook: Codable, Hashable, Sendable {
     self.sheets = sheets
   }
 
+  /// Reads `workbook.json`, and works out the formulas that come without a result.
   public static func parse(_ data: Data) throws -> Workbook {
-    try JSONDecoder().decode(Workbook.self, from: data)
+    try JSONDecoder().decode(Workbook.self, from: data).workedOut()
   }
 
   /// Column letters for a 0-based column index (`0 -> "A"`, `25 -> "Z"`, `26 -> "AA"`).

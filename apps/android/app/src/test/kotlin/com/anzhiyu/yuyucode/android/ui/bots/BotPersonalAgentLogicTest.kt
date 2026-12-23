@@ -600,6 +600,21 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun botsPage_saysInterruptedOnlyWhenNothingAsks() {
+        val finance = bot("b-finance", "Finance")
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser)
+        val asking = interrupted.copy(id = "req-2", waitingTitle = "Run pnpm test")
+        val handoff = BotHandoffView(id = "ho-1", toBotId = "b-finance")
+        val label = YuyuStrings.t("Interrupted")
+        val waiting = YuyuStrings.t("Waiting for you")
+        assertEquals(label, botWaitingLabel(finance, listOf(interrupted), emptyList(), emptyList()))
+        assertEquals(label, botWaitingLabel(finance, emptyList(), listOf(handoff), listOf(interrupted)))
+        assertEquals(waiting, botWaitingLabel(finance, listOf(interrupted, asking), emptyList(), emptyList()))
+        assertEquals(waiting, botWaitingLabel(finance, listOf(interrupted), listOf(handoff), listOf(asking)))
+        assertEquals(waiting, botWaitingLabel(finance, emptyList(), listOf(handoff), emptyList()))
+    }
+
+    @Test
     fun todayOnTheTasksPage_countsTheJobsHandedOnToo() {
         val now = System.currentTimeMillis().toDouble()
         val assistant = bot(

@@ -250,7 +250,7 @@ struct OfflineBotSharesBanner: View {
           }
         }
 
-        if retryEnabled || shares.count == 1 {
+        if retryEnabled || (shares.count == 1 && !allSending) {
           HStack(spacing: 8) {
             if retryEnabled {
               Button {
@@ -264,7 +264,7 @@ struct OfflineBotSharesBanner: View {
               }
               .buttonStyle(.primary(.small))
             }
-            if shares.count == 1, let only = shares.first, !only.isSending {
+            if shares.count == 1, let only = shares.first {
               if only.isFailed { copyButton(only) }
               cancelButton(only)
             }

@@ -1748,6 +1748,7 @@ export struct HostsView {
         .bindSheet($$this.fleetSheetOpen, this.FleetUpdateSheetModal, {
           height: SheetSize.LARGE,
           dragBar: true,
+          showClose: false,
           backgroundColor: this.palette.desk,
           onDisappear: (): void => { this.fleetSheetOpen = false; },
         });

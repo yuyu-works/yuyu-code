@@ -65,6 +65,7 @@ export struct OverviewAlertStrip {
       for (let j = 0; j < agents.length; j++) {
         const ag = agents[j];
         if (!ag.available || !ag.enabled || ag.signIn !== 'required') continue;
+        if (ag.officialDisabled === true || ag.hasUsableProvider === true) continue;
         const k = `${h.id}:${ag.id}`;
         if (seenSignIn.has(k)) continue;
         seenSignIn.add(k);

@@ -1,9 +1,8 @@
 package com.anzhiyu.yuyucode.android.system
 
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import okhttp3.Call
 import okhttp3.Callback
@@ -31,9 +30,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -237,6 +233,7 @@ class AppUpdateForegroundDownloadTest {
             streamingResponse(req, chunkStream, apkBytes.size.toLong())
         }
 
+        val ioDispatcher = StandardTestDispatcher()
         val controller = buildController(
             updatesDir = tempDir,
             callFactory = callFactory,
@@ -249,10 +246,12 @@ class AppUpdateForegroundDownloadTest {
                 Result.success(Unit)
             },
             clockMs = { clock.get() },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
 
         assertEquals(1, host.starts.size)
         assertEquals("0.0.36", host.starts.first().second.version)
@@ -275,16 +274,19 @@ class AppUpdateForegroundDownloadTest {
         val prefs = InMemoryUpdatePrefs()
         val host = FakeUpdateForegroundHost()
         val inForeground = AtomicBoolean(true)
-        val firstChunkStarted = CountDownLatch(1)
-        val allowFinish = CountDownLatch(1)
+        val splitReached = AtomicBoolean(false)
         val launchedCount = AtomicInteger(0)
+        val ioDispatcher = StandardTestDispatcher()
 
         val callFactory = FakeCallFactory { req ->
-            val stream = GatedInputStream(
+            val stream = SplitHookInputStream(
                 data = apkBytes,
                 splitAt = 16 * 1024,
-                onFirstPartRead = { firstChunkStarted.countDown() },
-                releaseGate = allowFinish,
+                onSplit = {
+                    splitReached.set(true)
+                    // App moves to background mid-download.
+                    inForeground.set(false)
+                },
             )
             streamingResponse(req, stream, apkBytes.size.toLong())
         }
@@ -300,16 +302,14 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        assertTrue(firstChunkStarted.await(5, TimeUnit.SECONDS))
+        ioDispatcher.scheduler.advanceUntilIdle()
 
-        // App moves to background mid-download.
-        inForeground.set(false)
-        allowFinish.countDown()
-
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        assertTrue(splitReached.get())
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
 
         // Must NOT launch Activity from background (Android 10+ BAL); must post ReadyToInstall notification.
         assertEquals(0, launchedCount.get())
@@ -339,6 +339,7 @@ class AppUpdateForegroundDownloadTest {
         val canInstall = AtomicBoolean(false)
         val launchedCount = AtomicInteger(0)
 
+        val ioDispatcher = StandardTestDispatcher()
         val controller = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { req ->
@@ -352,10 +353,12 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        awaitCondition { controller.state.value is AppUpdateState.NeedsInstallPermission }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.NeedsInstallPermission::class.java, controller.state.value)
 
         assertEquals(0, launchedCount.get())
         assertEquals(
@@ -376,41 +379,44 @@ class AppUpdateForegroundDownloadTest {
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
         val prefs = InMemoryUpdatePrefs()
         val host = FakeUpdateForegroundHost()
-        val firstChunkStarted = CountDownLatch(1)
-        val releaseGate = CountDownLatch(1)
+        val splitReached = AtomicBoolean(false)
+        val ioDispatcher = StandardTestDispatcher()
         lateinit var activeCall: FakeCall
+        lateinit var controller: AppUpdateController
 
         val callFactory = FakeCallFactory { req ->
-            val stream = GatedInputStream(
+            val stream = SplitHookInputStream(
                 data = apkBytes,
                 splitAt = 8 * 1024,
-                onFirstPartRead = { firstChunkStarted.countDown() },
-                releaseGate = releaseGate,
+                onSplit = {
+                    splitReached.set(true)
+                    assertInstanceOf(AppUpdateState.Downloading::class.java, controller.state.value)
+                    controller.cancelDownload()
+                },
             )
             streamingResponse(req, stream, apkBytes.size.toLong())
         }.also { factory ->
             factory.onCallCreated = { activeCall = it }
         }
 
-        val controller = buildController(
+        controller = buildController(
             updatesDir = tempDir,
             callFactory = callFactory,
             prefs = prefs,
             foregroundHost = host,
             isAppInForeground = { false },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        assertTrue(firstChunkStarted.await(5, TimeUnit.SECONDS))
+        ioDispatcher.scheduler.advanceUntilIdle()
 
-        controller.cancelDownload()
-        releaseGate.countDown()
-
+        assertTrue(splitReached.get())
         assertEquals(AppUpdateState.Available(release), controller.state.value)
         assertTrue(activeCall.isCanceled())
         assertTrue(host.stopCount.get() >= 1)
         assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
-        awaitCondition { tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") } }
+        assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") })
     }
 
     @Test
@@ -428,6 +434,7 @@ class AppUpdateForegroundDownloadTest {
             streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
         }
 
+        val ioDispatcher = StandardTestDispatcher()
         val controller = buildController(
             updatesDir = tempDir,
             callFactory = callFactory,
@@ -435,12 +442,13 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = host,
             isAppInForeground = { false },
             canInstallPackages = { true },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        awaitCondition { controller.state.value is AppUpdateState.Failed }
+        ioDispatcher.scheduler.advanceUntilIdle()
 
-        val failed = controller.state.value as AppUpdateState.Failed
+        val failed = assertInstanceOf(AppUpdateState.Failed::class.java, controller.state.value)
         assertEquals("Network dropped", failed.message)
         assertEquals(
             listOf<UpdateResultNotification>(UpdateResultNotification.Failed("0.0.36", "Network dropped")),
@@ -451,7 +459,8 @@ class AppUpdateForegroundDownloadTest {
         // Tapping Retry on the failure notification clears the failure notice and restarts via FGS.
         host.resultNotifications.clear()
         controller.retryDownloadFromNotification()
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
 
         assertEquals(2, host.starts.size)
         assertEquals(
@@ -466,46 +475,47 @@ class AppUpdateForegroundDownloadTest {
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
         val prefs = InMemoryUpdatePrefs()
         val host = FakeUpdateForegroundHost()
-        val firstChunkStarted = CountDownLatch(1)
-        val releaseGate = CountDownLatch(1)
+        val splitReached = AtomicBoolean(false)
+        val ioDispatcher = StandardTestDispatcher()
         lateinit var activeCall: FakeCall
+        lateinit var controller: AppUpdateController
 
         val callFactory = FakeCallFactory { req ->
-            val stream = GatedInputStream(
+            val stream = SplitHookInputStream(
                 data = apkBytes,
                 splitAt = 8 * 1024,
-                onFirstPartRead = { firstChunkStarted.countDown() },
-                releaseGate = releaseGate,
+                onSplit = {
+                    splitReached.set(true)
+                    val activeGen = host.starts.last().first
+                    // Stale generation timeout must be ignored.
+                    host.triggerTimeout(activeGen + 99L)
+                    assertInstanceOf(AppUpdateState.Downloading::class.java, controller.state.value)
+                    // Matching generation timeout aborts download to Failed and posts failure notification.
+                    host.triggerTimeout(activeGen)
+                },
             )
             streamingResponse(req, stream, apkBytes.size.toLong())
         }.also { it.onCallCreated = { call -> activeCall = call } }
 
-        val controller = buildController(
+        controller = buildController(
             updatesDir = tempDir,
             callFactory = callFactory,
             prefs = prefs,
             foregroundHost = host,
             isAppInForeground = { false },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        assertTrue(firstChunkStarted.await(5, TimeUnit.SECONDS))
+        ioDispatcher.scheduler.advanceUntilIdle()
 
-        val activeGen = host.starts.last().first
-        // Stale generation timeout must be ignored.
-        host.triggerTimeout(activeGen + 99L)
-        assertInstanceOf(AppUpdateState.Downloading::class.java, controller.state.value)
-
-        // Matching generation timeout aborts download to Failed and posts failure notification.
-        host.triggerTimeout(activeGen)
-        releaseGate.countDown()
-
+        assertTrue(splitReached.get())
         val failed = assertInstanceOf(AppUpdateState.Failed::class.java, controller.state.value)
         assertEquals(release, failed.release)
         assertTrue(activeCall.isCanceled())
         assertEquals(1, host.resultNotifications.size)
         assertInstanceOf(UpdateResultNotification.Failed::class.java, host.resultNotifications.single())
-        awaitCondition { tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") } }
+        assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") })
     }
 
     @Test
@@ -524,6 +534,7 @@ class AppUpdateForegroundDownloadTest {
         val launched = CopyOnWriteArrayList<File>()
         val host = FakeUpdateForegroundHost()
 
+        val ioDispatcher = StandardTestDispatcher()
         val controller = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { error("Network must not be called during verified recovery") },
@@ -535,9 +546,11 @@ class AppUpdateForegroundDownloadTest {
                 launched.add(file)
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
         assertEquals(release, controller.availableRelease.value)
         assertEquals(0, launched.size, "Normal launch should not ambush user with installer popup")
 
@@ -561,6 +574,7 @@ class AppUpdateForegroundDownloadTest {
             )
         }
         val launchedCount = AtomicInteger(0)
+        val ioDispatcher = StandardTestDispatcher()
 
         val controller = buildController(
             updatesDir = tempDir,
@@ -573,9 +587,11 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
-        awaitCondition { launchedCount.get() == 1 }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, launchedCount.get())
         assertTrue(controller.dialogVisible.value)
         assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
         assertEquals(
@@ -598,6 +614,7 @@ class AppUpdateForegroundDownloadTest {
             )
         }
 
+        val recoveredIo = StandardTestDispatcher()
         val recovered = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { error("No network") },
@@ -605,12 +622,14 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = FakeUpdateForegroundHost(),
             currentVersion = "0.0.35",
             autoCleanupOnInit = true,
+            ioDispatcher = recoveredIo,
         )
 
+        recoveredIo.scheduler.advanceUntilIdle()
         assertEquals(release, recovered.availableRelease.value)
         assertEquals(AppUpdateState.Available(release), recovered.state.value)
         assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
-        awaitCondition { !partFile.exists() }
+        assertFalse(partFile.exists())
 
         // When current version is already >= persisted version, persisted record, old APK, and legacy Kettu APK are cleaned up.
         val oldApk = File(tempDir, "YuyuCode-0.0.36.apk").apply { writeBytes(apkBytes) }
@@ -623,6 +642,7 @@ class AppUpdateForegroundDownloadTest {
                 PersistedUpdateRecord(release = release, phase = PersistedUpdatePhase.READY_TO_INSTALL),
             ),
         )
+        val upgradedIo = StandardTestDispatcher()
         val upgraded = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { error("No network") },
@@ -630,11 +650,15 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = FakeUpdateForegroundHost(),
             currentVersion = "0.0.36",
             autoCleanupOnInit = true,
+            ioDispatcher = upgradedIo,
         )
+        upgradedIo.scheduler.advanceUntilIdle()
         assertNull(upgraded.availableRelease.value)
         assertEquals(AppUpdateState.Idle, upgraded.state.value)
         assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
-        awaitCondition { !oldApk.exists() && !legacyOldApk.exists() && !legacyNewerApk.exists() }
+        assertFalse(oldApk.exists())
+        assertFalse(legacyOldApk.exists())
+        assertFalse(legacyNewerApk.exists())
         assertTrue(keptNewerApk.exists())
     }
 
@@ -655,6 +679,7 @@ class AppUpdateForegroundDownloadTest {
             )
         }
         val host = FakeUpdateForegroundHost()
+        val ioDispatcher = StandardTestDispatcher()
 
         val recovered = buildController(
             updatesDir = tempDir,
@@ -665,6 +690,7 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = host,
             isAppInForeground = { false },
             canInstallPackages = { true },
+            ioDispatcher = ioDispatcher,
         )
 
         val initialFailed = assertInstanceOf(AppUpdateState.Failed::class.java, recovered.state.value)
@@ -672,7 +698,8 @@ class AppUpdateForegroundDownloadTest {
         assertEquals(release, recovered.availableRelease.value)
 
         recovered.retryDownloadFromNotification()
-        awaitCondition { recovered.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, recovered.state.value)
 
         assertEquals(1, host.starts.size)
         assertEquals(
@@ -710,6 +737,7 @@ class AppUpdateForegroundDownloadTest {
 
         // 3. Untrusted redirect
         val redirectHost = FakeUpdateForegroundHost()
+        val redirectIo = StandardTestDispatcher()
         val redirectController = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory {
@@ -722,13 +750,16 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = redirectIo,
         )
         redirectController.downloadAndInstall(validRelease)
-        awaitCondition { redirectController.state.value is AppUpdateState.Failed }
+        redirectIo.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.Failed::class.java, redirectController.state.value)
         assertTrue(redirectHost.stopCount.get() >= 1)
 
         // 4. SHA-256 mismatch
         val mismatchHost = FakeUpdateForegroundHost()
+        val mismatchIo = StandardTestDispatcher()
         val mismatchController = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { req ->
@@ -741,9 +772,11 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = mismatchIo,
         )
         mismatchController.downloadAndInstall(validRelease)
-        awaitCondition { mismatchController.state.value is AppUpdateState.Failed }
+        mismatchIo.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.Failed::class.java, mismatchController.state.value)
         assertTrue(mismatchHost.stopCount.get() >= 1)
         assertEquals(0, launchedCount.get())
         assertFalse(File(tempDir, "YuyuCode-0.0.36.apk").exists())
@@ -808,6 +841,7 @@ class AppUpdateForegroundDownloadTest {
         val processStarted = AtomicBoolean(false)
         val foregroundState = AppForegroundState(processLifecycleInForeground = { processStarted.get() })
         val launchedCount = AtomicInteger(0)
+        val ioDispatcher = StandardTestDispatcher()
 
         val controller = buildController(
             updatesDir = tempDir,
@@ -822,11 +856,13 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
         // Trigger Retry from notification broadcast with no Activity ever started.
         controller.retryDownloadFromNotification()
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
 
         assertFalse(controller.dialogVisible.value, "Headless notification retry must not mark dialog visible")
         assertEquals(0, launchedCount.get(), "Headless retry must not attempt BAL-blocked installer launch")
@@ -864,6 +900,7 @@ class AppUpdateForegroundDownloadTest {
         }
         val permHost = FakeUpdateForegroundHost()
         val permForeground = AppForegroundState(processLifecycleInForeground = { false })
+        val permIo = StandardTestDispatcher()
         val permController = buildController(
             updatesDir = File(tempDir, "perm").apply { mkdirs() },
             callFactory = FakeCallFactory { req ->
@@ -873,10 +910,12 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = permHost,
             isAppInForeground = { permForeground.isInForeground() },
             canInstallPackages = { false },
+            ioDispatcher = permIo,
         )
 
         permController.retryDownloadFromNotification()
-        awaitCondition { permController.state.value is AppUpdateState.NeedsInstallPermission }
+        permIo.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.NeedsInstallPermission::class.java, permController.state.value)
 
         assertFalse(permController.dialogVisible.value)
         assertEquals(
@@ -899,6 +938,7 @@ class AppUpdateForegroundDownloadTest {
         }
         val failHost = FakeUpdateForegroundHost()
         val failForeground = AppForegroundState(processLifecycleInForeground = { false })
+        val failIo = StandardTestDispatcher()
         val failController = buildController(
             updatesDir = File(tempDir, "fail").apply { mkdirs() },
             callFactory = FakeCallFactory { throw IOException("Still offline") },
@@ -906,13 +946,13 @@ class AppUpdateForegroundDownloadTest {
             foregroundHost = failHost,
             isAppInForeground = { failForeground.isInForeground() },
             canInstallPackages = { true },
+            ioDispatcher = failIo,
         )
 
         failController.retryDownloadFromNotification()
-        awaitCondition {
-            val st = failController.state.value
-            st is AppUpdateState.Failed && st.message == "Still offline"
-        }
+        failIo.scheduler.advanceUntilIdle()
+        val retryFailed = assertInstanceOf(AppUpdateState.Failed::class.java, failController.state.value)
+        assertEquals("Still offline", retryFailed.message)
 
         assertFalse(failController.dialogVisible.value)
         assertEquals(
@@ -940,6 +980,7 @@ class AppUpdateForegroundDownloadTest {
         val processStarted = AtomicBoolean(false)
         val foregroundState = AppForegroundState(processLifecycleInForeground = { processStarted.get() })
         val launchedCount = AtomicInteger(0)
+        val ioDispatcher = StandardTestDispatcher()
 
         val controller = buildController(
             updatesDir = tempDir,
@@ -952,9 +993,11 @@ class AppUpdateForegroundDownloadTest {
                 launchedCount.incrementAndGet()
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
         assertEquals(0, launchedCount.get(), "Headless restore must not launch installer in background")
         assertFalse(controller.dialogVisible.value)
 
@@ -1189,6 +1232,7 @@ class AppUpdateForegroundDownloadTest {
         val apkBytes = ByteArray(16 * 1024) { 0x2A }
         val release = sampleRelease(version = "0.2.5", bytes = apkBytes)
         val launched = CopyOnWriteArrayList<File>()
+        val ioDispatcher = StandardTestDispatcher()
         val controller = buildController(
             updatesDir = tempDir,
             callFactory = FakeCallFactory { req ->
@@ -1202,10 +1246,12 @@ class AppUpdateForegroundDownloadTest {
                 launched.add(file)
                 Result.success(Unit)
             },
+            ioDispatcher = ioDispatcher,
         )
 
         controller.downloadAndInstall(release)
-        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
         val expectedApk = File(tempDir, "YuyuCode-0.2.5.apk")
         assertTrue(expectedApk.isFile)
         assertFalse(File(tempDir, "Kettu-0.2.5.apk").exists())
@@ -1234,14 +1280,14 @@ class AppUpdateForegroundDownloadTest {
         canInstallPackages: () -> Boolean = { true },
         launchInstaller: (AndroidReleaseInfo, File) -> Result<Unit> = { _, _ -> Result.success(Unit) },
         currentVersion: String = "0.0.35",
-        clockMs: () -> Long = { System.currentTimeMillis() },
+        clockMs: () -> Long = { 100_000_000L },
         autoCleanupOnInit: Boolean = false,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        ioDispatcher: TestDispatcher = StandardTestDispatcher(),
     ): AppUpdateController = AppUpdateController(
         updatesDir = updatesDir,
         latestUrl = AppUpdateHelper.DEFAULT_LATEST_URL,
         callFactoryProvider = { callFactory },
-        mainDispatcher = UnconfinedTestDispatcher(),
+        mainDispatcher = UnconfinedTestDispatcher(ioDispatcher.scheduler),
         ioDispatcher = ioDispatcher,
         prefs = prefs,
         canInstallPackages = canInstallPackages,
@@ -1291,14 +1337,6 @@ class AppUpdateForegroundDownloadTest {
             .message("OK")
             .body(body)
             .build()
-    }
-
-    private fun awaitCondition(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (!predicate()) {
-            assertTrue(System.nanoTime() < deadline, "Timed out waiting for condition")
-            Thread.sleep(10L)
-        }
     }
 
     private class InMemoryUpdatePrefs : AppUpdatePrefs {
@@ -1391,12 +1429,10 @@ class AppUpdateForegroundDownloadTest {
         }
 
         override fun enqueue(responseCallback: Callback) {
-            Executors.newSingleThreadExecutor().execute {
-                try {
-                    responseCallback.onResponse(this, execute())
-                } catch (e: IOException) {
-                    responseCallback.onFailure(this, e)
-                }
+            try {
+                responseCallback.onResponse(this, execute())
+            } catch (e: IOException) {
+                responseCallback.onFailure(this, e)
             }
         }
 
@@ -1432,14 +1468,13 @@ class AppUpdateForegroundDownloadTest {
         }
     }
 
-    private class GatedInputStream(
+    private class SplitHookInputStream(
         private val data: ByteArray,
         private val splitAt: Int,
-        private val onFirstPartRead: () -> Unit,
-        private val releaseGate: CountDownLatch,
+        private val onSplit: () -> Unit,
     ) : InputStream() {
         private var pos = 0
-        private var firstPartDone = false
+        private var splitFired = false
 
         override fun read(): Int {
             val single = ByteArray(1)
@@ -1449,10 +1484,9 @@ class AppUpdateForegroundDownloadTest {
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (pos >= data.size) return -1
-            if (pos >= splitAt && !firstPartDone) {
-                firstPartDone = true
-                onFirstPartRead()
-                releaseGate.await(5, TimeUnit.SECONDS)
+            if (pos >= splitAt && !splitFired) {
+                splitFired = true
+                onSplit()
             }
             val limit = if (pos < splitAt) splitAt else data.size
             val count = minOf(len, limit - pos)
