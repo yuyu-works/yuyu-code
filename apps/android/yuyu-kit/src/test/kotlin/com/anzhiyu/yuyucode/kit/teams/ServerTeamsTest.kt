@@ -1,0 +1,253 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountService
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.net.URI
+import java.net.URLEncoder
+import java.util.UUID
+
+/** Whose teams a phone shows while people sign in and out, and servers are left and come back to. */
+class ServerTeamsTest {
+    @TempDir
+    lateinit var folder: File
+
+    private val world = TeamWorld()
+    private val lin = Person("Lin Xiao")
+    private val tang = Person("Tang Tang")
+
+    /** In no team. */
+    private val zhou = Person("Zhou Yuan")
+    private val desk = Gear(lin)
+    private val team = world.team("Payments", desk)
+    private val other = world.team("Studio", desk)
+    private val phone = Gear(tang, kind = 2, model = "Pixel 9")
+    private val secrets = MemorySecretStore()
+    private val instanceId = TeamIds.text(world.instance)
+    private val server = ServerInstance(
+        key = ServerInstance.deriveCompanyKey(TeamWorld.ORIGIN, instanceId),
+        instanceId = instanceId,
+        origin = TeamWorld.ORIGIN,
+        mode = InstanceMode.SELF_HOSTED,
+        name = "Shanque",
+    )
+
+    /** The whole server: its teams, what it says it is, and a sign-in for whoever its code names. */
+    private inner class Server : AccountHttpFetcher {
+        var asked = 0
+
+        override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
+            fun answer(body: String) = AccountHttpResponse(200, body.toByteArray())
+            return when (URI(request.url).path) {
+                "/api/oauth/token" -> {
+                    val person = listOf(lin, tang, zhou).single { "code=${it.account}" in request.body!!.decodeToString() }
+                    val token = "token-${UUID.randomUUID()}"
+                    world.tokens[token] = person
+                    answer("""{"access_token":"$token","expires_in":900}""")
+                }
+                "/api/v1/me" -> {
+                    val person = world.tokens.getValue(request.headers.getValue("Authorization").removePrefix("Bearer "))
+                    answer("""{"instanceId":"$instanceId","account":{"id":"${person.account}"}}""")
+                }
+                "/api/oauth/revoke" -> answer("{}")
+                "/api/v1/instance" -> answer(document())
+                else -> {
+                    asked++
+                    world.fetch(request)
+                }
+            }
+        }
+    }
+
+    private fun document() = """
+        {
+          "schemaVersion": 1,
+          "instanceId": "$instanceId",
+          "mode": "self-hosted",
+          "name": "Shanque",
+          "identityProviders": [{"type":"oidc","issuer":"https://sso.example","start":"/api/auth/oidc/start"}],
+          "endpoints": {"account":"${TeamWorld.ORIGIN}","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+          "minimumClientVersion": "0.1.0",
+          "modules": ["account"],
+          "egress": "internal",
+          "recovery": "members-only",
+          "receiptPk": "${TeamBytes.encode(world.server.receiptKeys.last())}"
+        }
+    """.trimIndent()
+
+    private fun line(reached: Server = Server()) = ServerTeams.Line(
+        account = YuyuAccount(
+            service = AccountService(
+                baseUrl = TeamWorld.ORIGIN,
+                fetcher = reached,
+                instanceMode = InstanceMode.SELF_HOSTED,
+                expectedInstanceId = instanceId,
+                oidcStartPath = "/api/auth/oidc/start",
+            ),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo(name = "Pixel 9", os = "Android 16", arch = "arm64-v8a", version = "1.0.0"),
+            instanceKey = server.key,
+            dispatcher = Dispatchers.Unconfined,
+        ),
+        fetcher = reached,
+    )
+
+    private suspend fun YuyuAccount.signInAs(person: Person) {
+        val outcome = signIn { url ->
+            val state = YuyuAccount.parseQueryParams(url)["state"]
+            "${AccountService.DEFAULT_REDIRECT_URI}?code=${person.account}&state=$state&iss=" +
+                URLEncoder.encode(TeamWorld.ORIGIN, "UTF-8")
+        }
+        check(outcome is AccountStatus.SignedIn) { "Not signed in: $outcome" }
+    }
+
+    private val teams by lazy { start() }
+
+    private fun start() = ServerTeams(
+        server = server,
+        directory = File(folder, "teams"),
+        secrets = secrets,
+        nowMs = { world.now },
+        dispatcher = Dispatchers.Unconfined,
+    )
+
+    private fun CoroutineScope.follow(line: ServerTeams.Line): Job =
+        launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) { teams.follow(line) }
+
+    private val store get() = TeamStore(File(folder, "teams"), secrets)
+
+    /** Has the phone let in to both teams. */
+    private fun settle() {
+        for (team in listOf(team, other)) {
+            store.saveKeys(tang.account, team.id, TeamKeys(device = phone.keys))
+            team.admit(phone)
+        }
+    }
+
+    private fun ServerTeams.names() = directory.value?.state?.value?.teams?.map { it.name }
+    private fun ServerTeams.reach() = directory.value?.state?.value?.reach
+
+    @Test
+    fun `teams go with whoever is signed in`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        // Nobody was ever signed in.
+        assertNull(teams.directory.value)
+
+        line.account.signInAs(tang)
+        assertEquals(listOf("Payments", "Studio"), teams.names())
+        assertEquals(TeamReach.ANSWERED, teams.reach())
+
+        // What was read stays readable.
+        line.account.signOut()
+        assertEquals(listOf("Payments", "Studio"), teams.names())
+        assertEquals(TeamReach.SIGN_IN, teams.reach())
+
+        world.team("Lin Xiao's own", desk)
+        line.account.signInAs(lin)
+        assertEquals(listOf("Payments", "Studio", "Lin Xiao's own"), teams.names())
+        assertTrue(teams.directory.value!!.state.value.teams.all { it.isManagedByMe })
+        following.cancelAndJoin()
+
+        // It is the last one's that is shown without a sign-in, also in an app that started anew.
+        val restarted = start()
+        restarted.load()
+        assertEquals(lin.account, restarted.directory.value?.account)
+        assertEquals(3, restarted.names()?.size)
+        assertNotNull(store.keys(tang.account, team.id))
+    }
+
+    @Test
+    fun `nobody else's sign-in is used to ask about teams`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        line.account.signInAs(tang)
+        val before = teams.directory.value!!
+        val session = line.account.sessionGeneration
+        line.account.signOut()
+        line.account.signInAs(zhou)
+        assertEquals(emptyList<String>(), teams.names())
+        assertNotNull(line.account.accessToken())
+        assertNull(line.account.accessToken(session = session))
+
+        // A page that still shows the teams of before asks for news of them, and this person has none.
+        before.refresh()
+        assertEquals(TeamReach.SIGN_IN, before.state.value.reach)
+        assertEquals(listOf(null, null), before.state.value.teams.map { it.ending })
+        assertNotNull(store.keys(tang.account, team.id))
+        following.cancelAndJoin()
+    }
+
+    @Test
+    fun `a server is only asked while it is in use`() = runTest {
+        settle()
+        val first = Server()
+        val left = line(first)
+        val following = follow(left)
+        left.account.signInAs(tang)
+        val shown = teams.directory.value!!
+        following.cancelAndJoin()
+        val mark = first.asked
+        shown.refresh()
+        assertEquals(mark, first.asked)
+        assertEquals(TeamReach.SIGN_IN, shown.state.value.reach)
+
+        // Its certificate changed, or it is come back to: the same teams over a new connection.
+        val second = Server()
+        val again = line(second)
+        val back = follow(again)
+        again.account.signInAs(tang)
+        assertSame(shown, teams.directory.value)
+        assertEquals(TeamReach.ANSWERED, shown.state.value.reach)
+        assertTrue(second.asked > 0)
+        assertEquals(mark, first.asked)
+        back.cancelAndJoin()
+    }
+
+    @Test
+    fun `nothing is asked or kept after the server was removed`() = runTest {
+        settle()
+        val reached = Server()
+        val line = line(reached)
+        val following = follow(line)
+        line.account.signInAs(tang)
+        val shown = teams.directory.value!!
+
+        teams.close()
+        File(folder, "teams").deleteRecursively()
+        val mark = reached.asked
+        shown.refresh()
+        shown.resync(team.id)
+        shown.markRead(team.id, "1")
+        line.account.signInAs(lin)
+        assertEquals(mark, reached.asked)
+        assertFalse(File(folder, "teams").exists())
+        following.cancelAndJoin()
+    }
+}
