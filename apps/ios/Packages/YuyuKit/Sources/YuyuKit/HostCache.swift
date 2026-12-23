@@ -216,6 +216,13 @@ public struct HostCache: Sendable {
     return true
   }
 
+  /// The sessions of `before`, the summaries held until the host sent its lists again, that it
+  /// deleted meanwhile. It lists no Routine's sessions, nor maybe those of a kind newer than this
+  /// app, so that one of these is missing says nothing.
+  public func deletedSessions(since before: [String: SessionSummary]) -> Set<String> {
+    Set(before.values.filter { summaries[$0.id] == nil && $0.origin != .routine && $0.origin != .unknown }.map(\.id))
+  }
+
   private mutating func replaceSessions(_ sessions: [SessionSummary], clearPrepared: Bool) {
     // The host lists no step session, so a reload keeps the ones known, which their task's page
     // and its row read; they go with their task.
