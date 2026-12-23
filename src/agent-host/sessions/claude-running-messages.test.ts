@@ -211,6 +211,74 @@ describe('messages that reach a running Claude Code turn', () => {
     ])
   })
 
+  it.each([
+    [
+      'an approval',
+      'Bash',
+      { command: 'run deploy' },
+      { optionId: 'allow-once' },
+      { command: 'run deploy' },
+    ],
+    [
+      'a question',
+      'AskUserQuestion',
+      {
+        questions: [
+          {
+            question: 'Tea or coffee?',
+            header: 'Drinks',
+            options: [
+              { label: 'Tea', description: '' },
+              { label: 'Coffee', description: '' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+      { answers: [{ question: 0, choices: [1] }] },
+      { answers: { 'Tea or coffee?': 'Coffee' } },
+    ],
+  ])(
+    'takes the answer to %s before it reads a report that waited for it',
+    async (_name, tool, input, answer, taken) => {
+      const { sessions, claude, id, ask, report, status, thread, pending } = await setup()
+      await ask('Ship it')
+      claude.call('deploy')
+      const answered = claude.query.options.canUseTool!(tool, input, {
+        signal: new AbortController().signal,
+        toolUseID: 'deploy',
+      })
+      await vi.waitFor(async () => expect(await status()).toBe('awaiting_permission'))
+      await report('Child is done')
+      await pause()
+      expect(pending()).toEqual(['Child is done'])
+
+      // The answer frees the report, which must not cut off the call that takes the answer.
+      const card = (await sessions.open(id)).entries.find(
+        (entry) => entry.kind === 'tool' && entry.permission,
+      )
+      if (card?.kind !== 'tool') throw new Error('nothing asks')
+      await sessions.respond(id, card.permission!.requestId, answer)
+      expect(await answered).toMatchObject({ behavior: 'allow', updatedInput: taken })
+      await pause()
+      expect(claude.read).toEqual(['Ship it'])
+      expect(pending()).toEqual(['Child is done'])
+
+      claude.finish('deploy', 'done')
+      await vi.waitFor(() => expect(pending()).toEqual([]))
+      claude.say('All read')
+      await vi.waitFor(async () => expect(await status()).toBe('ready'))
+      expect(claude.read).toEqual(['Ship it', 'deploy: done', 'Child is done'])
+      expect(await thread()).toEqual([
+        'user: Ship it',
+        'call: completed',
+        'steered: Child is done',
+        'agent: All read',
+        'end: end_turn',
+      ])
+    },
+  )
+
   it('lets an answer finish before it reads a message that came while it was written', async () => {
     const { claude, ask, send, status, thread, pending } = await setup()
     await ask('Tell a story')
