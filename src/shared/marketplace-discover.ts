@@ -28,13 +28,16 @@ export type CatalogSort = 'popular' | 'az'
 
 export type SkillSort = CatalogSort
 
-export type McpCategory = 'development' | 'design' | 'data' | 'productivity' | 'bots'
+export type McpCategory =
+  'development' | 'cloud' | 'data' | 'search' | 'productivity' | 'design' | 'bots'
 
 export const MCP_CATEGORY_ORDER: readonly McpCategory[] = [
   'development',
-  'design',
+  'cloud',
   'data',
+  'search',
   'productivity',
+  'design',
   'bots',
 ]
 
@@ -93,6 +96,36 @@ const CATALOG_PUBLISHERS: Readonly<Record<string, string>> = {
   anthropics: 'Anthropic',
   openai: 'OpenAI',
   expo: 'Expo',
+  sveltejs: 'Svelte',
+  microsoftdocs: 'Microsoft',
+  postmanlabs: 'Postman',
+  'circleci.com': 'CircleCI',
+  buildkite: 'Buildkite',
+  sonarsource: 'SonarSource',
+  snyk: 'Snyk',
+  'huggingface.co': 'Hugging Face',
+  'clerk.com': 'Clerk',
+  resend: 'Resend',
+  'paypal.com': 'PayPal',
+  hashicorp: 'HashiCorp',
+  grafana: 'Grafana Labs',
+  tencentcloudbase: 'Tencent CloudBase',
+  'mongodb-js': 'MongoDB',
+  'planetscale.com': 'PlanetScale',
+  motherduckdb: 'MotherDuck',
+  'amplitude.com': 'Amplitude',
+  firebase: 'Firebase',
+  'exa-labs': 'Exa',
+  firecrawl: 'Firecrawl',
+  apify: 'Apify',
+  brave: 'Brave',
+  'tavily-ai': 'Tavily',
+  'perplexity.ai': 'Perplexity',
+  mondaycom: 'monday.com',
+  yuque: 'Yuque',
+  'sanity-io': 'Sanity',
+  wix: 'Wix',
+  mapbox: 'Mapbox',
 }
 
 /**
@@ -126,9 +159,8 @@ export function formatCatalogPublisher(
 }
 
 /**
- * Classifies an MCP server into one of the five kind-page use categories
- * (`development`, `design`, `data`, `productivity`, `bots`) using its catalog section,
- * explicit category, name, description, and optional tags.
+ * Classifies an MCP server into one of the kind page's use categories: a listed server by the
+ * catalog section it is in, any other by its category, name, description, and optional tags.
  */
 export function inferMcpCategory(input: {
   id?: string | null
@@ -138,7 +170,8 @@ export function inferMcpCategory(input: {
   category?: string | null
   tags?: readonly string[] | null
 }): McpCategory {
-  const sec = (input.sectionId ?? '').toLowerCase()
+  const section = MCP_CATEGORY_ORDER.find((id) => id === input.sectionId)
+  if (section) return section
   const cat = (input.category ?? '').toLowerCase()
   const text =
     `${input.id ?? ''} ${input.title ?? ''} ${input.description ?? ''} ${(input.tags ?? []).join(' ')}`.toLowerCase()
@@ -155,8 +188,9 @@ export function inferMcpCategory(input: {
   ) {
     return 'bots'
   }
+  if (cat === 'cloud' || cat === 'monitoring') return 'cloud'
+  if (cat === 'search') return 'search'
   if (
-    sec === 'design' ||
     cat === 'design' ||
     cat === 'frontend' ||
     cat === 'ui' ||
@@ -165,7 +199,6 @@ export function inferMcpCategory(input: {
     return 'design'
   }
   if (
-    sec === 'data' ||
     cat === 'data' ||
     cat === 'documents' ||
     cat === 'docs' ||
@@ -177,7 +210,6 @@ export function inferMcpCategory(input: {
     return 'data'
   }
   if (
-    sec === 'productivity' ||
     cat === 'productivity' ||
     /\b(notion|linear|atlassian|jira|confluence|airtable|todoist|zapier|calendar|mail|notes)\b/.test(
       text,
@@ -486,6 +518,8 @@ export interface CommunityPagesLike {
   loading: boolean
   moreError: string | null
   at?: number
+  /** True when auto-buffering hit the page safety cap or a stalled cursor so pagination settles cleanly. */
+  capped?: boolean
 }
 
 export interface CommunityPaginationMeta {
@@ -493,6 +527,7 @@ export interface CommunityPaginationMeta {
   isOpen: boolean
   loaded: number
   hasMorePages: boolean
+  nextCursor: string | null
   loadingMore: boolean
   moreError: string | null
 }
@@ -507,12 +542,13 @@ export function communityPaginationMeta(
       isOpen: false,
       loaded: 0,
       hasMorePages: false,
+      nextCursor: null,
       loadingMore: false,
       moreError: null,
     }
   }
   const loaded = pages.items.length
-  const hasMorePages = pages.next !== null
+  const hasMorePages = pages.next !== null && !pages.capped
   const reported =
     typeof pages.total === 'number' && Number.isInteger(pages.total) && pages.total >= 0
       ? pages.total
@@ -523,8 +559,92 @@ export function communityPaginationMeta(
     isOpen: reported === null && hasMorePages,
     loaded,
     hasMorePages,
+    nextCursor: hasMorePages ? pages.next : null,
     loadingMore: pages.loading && hadFirstPage,
     moreError: pages.moreError,
+  }
+}
+
+export interface MarketPaginationCalcInput<T> {
+  rawPage: number
+  entries: readonly T[]
+  totalCount: number
+  totalIsOpen: boolean
+  hasMorePages: boolean
+  needsFullBuffer?: boolean
+  loadingMore: boolean
+  moreError: string | null
+  pageSize: number
+  localCount: number
+  loadedCommunityCount: number
+}
+
+export interface MarketPaginationCalcResult<T> {
+  page: number
+  totalPages: number
+  totalCount: number
+  maxNavigablePage: number
+  shown: readonly T[]
+  needsMore: boolean
+  neededCommunity: number
+  pageLoading: boolean
+  pendingSlots: number
+  rangeStart: number
+  rangeEnd: number
+  isLastPage: boolean
+}
+
+/** Pure pagination slice and cursor-buffer target calculation for Discover kind pages. */
+export function computeMarketPagination<T>({
+  rawPage,
+  entries,
+  totalCount,
+  totalIsOpen,
+  hasMorePages,
+  needsFullBuffer = false,
+  loadingMore,
+  moreError,
+  pageSize,
+  localCount,
+  loadedCommunityCount,
+}: MarketPaginationCalcInput<T>): MarketPaginationCalcResult<T> {
+  const knownTotal = Math.max(totalCount, entries.length)
+  const totalPages = Math.max(1, Math.ceil(knownTotal / pageSize))
+  const maxNavigablePage = totalIsOpen && hasMorePages ? totalPages + 1 : totalPages
+  const page = Math.min(Math.max(1, rawPage), maxNavigablePage)
+
+  const start = (page - 1) * pageSize
+  const end = start + pageSize
+  const drainingFull = Boolean(needsFullBuffer && hasMorePages)
+  const needsMore = drainingFull || (entries.length < end && hasMorePages)
+  const pageLoading = loadingMore || (needsMore && !moreError)
+  // While draining all pages for client-filtered or A-Z views, hold partial slices behind skeletons
+  // so viewed pages never reshuffle as remaining cursor pages arrive (unless an error requires Retry).
+  const shown = drainingFull && !moreError ? [] : entries.slice(start, end)
+  const neededCommunity = needsFullBuffer
+    ? Number.POSITIVE_INFINITY
+    : Math.max(loadedCommunityCount + 1, end - localCount)
+
+  const expectedOnPage =
+    totalIsOpen || drainingFull ? pageSize : Math.min(pageSize, Math.max(0, knownTotal - start))
+  const pendingSlots = pageLoading ? Math.max(0, expectedOnPage - shown.length) : 0
+  const rangeStart = shown.length > 0 ? start + 1 : 0
+  const rangeEnd = shown.length > 0 ? start + shown.length : 0
+  const isLastPage = !hasMorePages && page >= totalPages
+
+  return {
+    page,
+    totalPages,
+    totalCount: knownTotal,
+    maxNavigablePage,
+    shown,
+    needsMore,
+    neededCommunity,
+    pageLoading,
+    pendingSlots,
+    rangeStart,
+    rangeEnd,
+    isLastPage,
   }
 }
 

@@ -47,6 +47,7 @@ import {
   normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
+  upgradeBotGrantLevel,
   isBotHandle,
   isBotId,
   isBotLimits,
@@ -58,6 +59,8 @@ import {
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
+  settleBotGrantHolds,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotDeliverables,
@@ -83,6 +86,7 @@ import {
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
+  type BotGrantHold,
   type BotGrantLevel,
   type BotHandoffView,
   type BotMemoryProposal,
@@ -137,6 +141,17 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'applica
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
 const BOT_LIMITS_VERSION = 2
+
+/**
+ * Marks a bot.json that may say which authorizations wait for the user (`grantHolds`). Kettu marks
+ * its own so, and one brought from there keeps its holds; ours never raise a level, so they add none.
+ */
+const BOT_GRANTS_VERSION = 1
+
+function hasGrantsVersion(raw: unknown): boolean {
+  const version = (raw as { grantsVersion?: unknown }).grantsVersion
+  return typeof version === 'number' && version >= BOT_GRANTS_VERSION
+}
 
 /** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
 export function hashRoleMarkdown(text: string): string {
@@ -194,6 +209,8 @@ export interface StoredBot {
   legacyTopics?: true
   /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
   legacyLimits?: true
+  /** Saved before levels were marked as confirmed: written back with what waits for the user. */
+  legacyGrants?: true
 }
 
 /** Settled outcome of a nested child hand-off, kept until its parent finishes. */
@@ -291,6 +308,8 @@ export interface BotStoredChannelReply {
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -427,7 +446,11 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -1246,6 +1269,14 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/**
+ * What waits for the user in a stored Bot: only what its file says. Every level is read as it was
+ * stored, never raised, so a file without the mark holds nothing the user did not choose.
+ */
+function grantHoldsOf(o: Record<string, unknown>): BotGrantHold[] {
+  return hasGrantsVersion(o) ? normalizeBotGrantHolds(o.grantHolds) : []
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1268,7 +1299,7 @@ function parseBotJson(raw: unknown): Bot | null {
     palette: 'fox' as const,
   }
   const grants = safeGrants(
-    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+    normalizeBotGrants(Array.isArray(o.grants) ? o.grants : legacyGrants(o)),
   )
   // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
   const limits =
@@ -1283,6 +1314,7 @@ function parseBotJson(raw: unknown): Bot | null {
       : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
+  const grantHolds = grantHoldsOf(o)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1304,7 +1336,7 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
-  return {
+  return settleBotGrantHolds({
     id: o.id,
     name: o.name,
     handle: o.handle,
@@ -1314,6 +1346,7 @@ function parseBotJson(raw: unknown): Bot | null {
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,
+    ...(grantHolds.length > 0 ? { grantHolds } : {}),
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
@@ -1321,7 +1354,7 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
-    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: upgradeBotGrantLevel(o.chatLevel) } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
@@ -1341,7 +1374,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(idleDismissedAt !== undefined ? { idleDismissedAt } : {}),
     createdAt,
     updatedAt,
-  }
+  })
 }
 
 const LEGACY_BOT_KEYS = [
@@ -1355,9 +1388,10 @@ const LEGACY_BOT_KEYS = [
 ] as const
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot & { limitsVersion: number } {
-  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  const copy = movedBot(bot) as Bot & {
     limitsVersion: number
+    grantsVersion: number
   } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
@@ -1466,6 +1500,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
       ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
+    ...(isTime(o.remoteResumedAt) ? { remoteResumedAt: o.remoteResumedAt } : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),
@@ -1523,12 +1558,18 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
     ...(delivery ? { delivery } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }
+}
+
+/** A Bot as it goes to another computer, marked so that its limits and only its real holds stay. */
+export function movedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  return { ...bot, limitsVersion: BOT_LIMITS_VERSION, grantsVersion: BOT_GRANTS_VERSION }
 }
 
 /** A stored Bot definition read from untrusted input, or null when it is not one. */
@@ -2550,6 +2591,7 @@ export class BotStorage {
           ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
             ? {}
             : { legacyLimits: true as const }),
+          ...(hasGrantsVersion(raw) ? {} : { legacyGrants: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)

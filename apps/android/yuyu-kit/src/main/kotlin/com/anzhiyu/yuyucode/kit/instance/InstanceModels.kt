@@ -127,6 +127,8 @@ data class InstanceDiscovery(
     val egress: InstanceEgress,
     val recovery: InstanceRecoveryPolicy,
     val policy: InstancePolicyDocument? = null,
+    /** Whether a company server renews sign-ins, for which the app brings a key to each. */
+    val renewsSignIns: Boolean = false,
 ) {
     val oidcProvider: InstanceIdentityProvider?
         get() = identityProviders.firstOrNull { it.type == "oidc" }
@@ -260,6 +262,7 @@ data class InstanceDiscovery(
                     egress = egress,
                     recovery = recovery,
                     policy = parsedPolicy,
+                    renewsSignIns = mode == InstanceMode.SELF_HOSTED && root.obj("session")?.str("renewal") == "idp",
                 ),
             )
         }

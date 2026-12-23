@@ -17,6 +17,7 @@ const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -28,22 +29,23 @@ function tempDir(prefix: string): string {
 
 describe('HostClient kept-session expiry during stalled reconnect', () => {
   it('closes the kept host port and aborts the stale-resume dial when resumeMs elapses while trying', async () => {
-    await checkExpiry()
+    // A timer may fire a moment before `Date.now()` gets there, which a wall clock that stands
+    // still makes certain.
+    await checkExpiry(() => vi.spyOn(Date, 'now').mockReturnValue(Date.now()))
   })
 
   it('expires the kept session when the clock moves back during the stalled dial', async () => {
     await checkExpiry(() => {
       const now = Date.now
       const until = now() + 180
-      const clock = vi.spyOn(Date, 'now').mockImplementation(() => {
+      vi.spyOn(Date, 'now').mockImplementation(() => {
         const time = now()
         return time < until ? time - 60 : time
       })
-      cleanups.push(() => clock.mockRestore())
     })
   })
 
-  async function checkExpiry(onStall?: () => void): Promise<void> {
+  async function checkExpiry(onStall: () => void): Promise<void> {
     const hostDir = tempDir('kettu-resume-host-')
     const clientDir = tempDir('kettu-resume-client-')
     const hostKey = await generateKeyPair()
@@ -117,7 +119,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
         attempt++
         if (attempt === 2) {
           // Simulate a stalled dial carrying the soon-to-expire resume token.
-          onStall?.()
+          onStall()
           return await new Promise<Transport>((_resolve, reject) => {
             signal.addEventListener(
               'abort',
@@ -160,7 +162,6 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
     const closedBeforeDrop = closedPorts.length
 
     // 2. Drop the transport; attempt #2 starts and stalls in connect().
-    const droppedAt = Date.now()
     activeClientTransport!.close()
     await vi.waitFor(() => expect(attempt).toBe(2), { timeout: 2_000 })
 
@@ -174,7 +175,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
       },
       { timeout: 3_000 },
     )
-    expect(Date.now() - droppedAt).toBeLessThan(3_000)
+    vi.restoreAllMocks()
 
     // 4. Releasing attempt #3 brings the host cleanly back online on a brand-new host port.
     releaseAttempt3()

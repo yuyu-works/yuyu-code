@@ -57,7 +57,7 @@ import {
 } from './team-parts'
 import { companySignInProblem } from './server-sign-in'
 import { openServer } from './team-landing'
-import { formatShortDate, friendlyIssuerName } from './team-status-format'
+import { formatShortDate, friendlyIssuerName, isKeptSignIn } from './team-status-format'
 
 export interface AddServerPageProps {
   initialUrl?: string
@@ -288,8 +288,10 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         return
       }
       applyInstancesSnapshot(result.snapshot)
+      // Trusting a new certificate is all that a sign-in the app keeps going was waiting for.
+      const needsSignIn = !isKeptSignIn(result.snapshot.accounts[result.instance.id])
       if (returnToInvite) {
-        if (result.instance.mode === 'self-hosted' && !isWeb) {
+        if (result.instance.mode === 'self-hosted' && !isWeb && needsSignIn) {
           setSigningInId(result.instance.id)
           setStep('signing-in')
           void signInInstance(result.instance.id)
@@ -298,7 +300,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         openTeamInvite(returnToInvite)
         return
       }
-      if (result.instance.mode === 'self-hosted' && !isWeb) {
+      if (result.instance.mode === 'self-hosted' && !isWeb && needsSignIn) {
         setSigningInId(result.instance.id)
         setStep('signing-in')
         void signInInstance(result.instance.id)

@@ -38,12 +38,12 @@ import {
   learnBotHost,
   learnBotRequestHost,
   learnBotWorkspaceHost,
-  learnRoutineHost,
   learnSessionHosts,
   rawBotId,
   retargetSessionSummary,
   routeOf,
   routineHost,
+  routineKey,
   sessionHost,
   toHost,
 } from './host'
@@ -59,6 +59,7 @@ import {
   useAgentsStore,
 } from '@renderer/stores/agents'
 import { withOfficialDisabledAgents } from '@renderer/stores/agent-providers'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   accountAgents,
   focusUnidentifiedAccounts,
@@ -233,28 +234,26 @@ describe('the host a routine request goes to', () => {
   })
 
   it('is the host that keeps the routine, for every request that names it', () => {
-    learnRoutineHost(routine(1), HOST_A)
-    expect(routeOf('routines.runNow', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.delete', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.update', { routineId: routine(1), changes: {} })).toBe(HOST_A)
+    const routineId = routineKey(HOST_A, routine(1))
+    expect(routeOf('routines.runNow', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.delete', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.update', { routineId, changes: {} })).toBe(HOST_A)
+    expect(toHost('routines.runNow', { routineId }, 0)).toEqual({ routineId: routine(1) })
   })
 
   it('creates a routine on the host of its project', () => {
     expect(routeOf('routines.create', { projectPath: onHost(HOST_A, '/work/app') })).toBe(HOST_A)
   })
 
-  it('never leaves this computer for a routine it keeps, whatever another host claims', () => {
-    learnRoutineHost(routine(2), null)
-    expect(learnRoutineHost(routine(2), HOST_A)).toBe(false)
+  it('never leaves this computer for a routine it keeps, whatever another host lists', () => {
+    const [listed] = (
+      fromHost(HOST_A, 'routines.list', {
+        routines: [{ id: routine(2), prompt: 'Check', projectPath: null }],
+        problem: null,
+      }) as { routines: { id: string }[] }
+    ).routines
+    expect(routineHost(listed!.id)).toBe(HOST_A)
     expect(routeOf('routines.runNow', { routineId: routine(2) })).toBeNull()
-  })
-
-  it('forgets the routines of a host this computer no longer connects to, and no others', () => {
-    learnRoutineHost(routine(3), HOST_A)
-    learnRoutineHost(routine(4), HOST_B)
-    forgetHostSessions(HOST_A)
-    expect(routineHost(routine(3))).toBeNull()
-    expect(routineHost(routine(4))).toBe(HOST_B)
   })
 })
 
@@ -1967,6 +1966,69 @@ describe('synced Bots sharing botId across hosts', () => {
     }
   })
 
+  it('points local work at the Bot of the host behind the sending device (#8634)', () => {
+    const DEVICE_B = 'd'.repeat(32)
+    const DEVICE_X = 'e'.repeat(32)
+    const botId = 'bot-device-home'
+    const work = (id: string, requestId: string, device = DEVICE_B): SessionSummary =>
+      ({
+        id,
+        agentId: 'codex',
+        projectPath: '/local/repo',
+        origin: 'bot_work',
+        archivedAt: null,
+        bot: { botId, role: 'work', requestId, homeHostId: device },
+      }) as unknown as SessionSummary
+    const arrive = (summary: SessionSummary): SessionSummary =>
+      (fromLocalHost('sessions.list', [summary]) as SessionSummary[])[0]!
+    const botOf = (id: string) => useSessionsStore.getState().byId[id]?.bot
+    const connects = (id: string): boolean => id === HOST_A || id === HOST_B
+    followRemoteHosts(connects)
+    followBotHosts(connects)
+    try {
+      // The sessions arrive first: only the device that sent them is known.
+      useSessionsStore
+        .getState()
+        .upsertMany([
+          arrive(work('sent-1', 'req-sent-1')),
+          arrive(work('sent-old', 'req-pruned')),
+          arrive(work('sent-other', 'req-unknown', DEVICE_X)),
+        ])
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      // Another host with the same synced Bot, but not the request, proves nothing.
+      const bots = [makeBotView({ id: botId, name: 'Dev', handle: 'dev' })]
+      useBotsStore.getState().receiveBotList({ bots, requests: [], channels: [] }, HOST_A)
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      useBotsStore
+        .getState()
+        .receiveBotList(
+          { bots, requests: [makeBotRequest({ id: 'req-sent-1', botId })], channels: [] },
+          HOST_B,
+        )
+      const key = botKey(HOST_B, botId)
+      expect(useBotsStore.getState().byId[key]).toBeDefined()
+      // Delivery is authorized by the device ID, which stays as the session's host stored it.
+      expect(botOf('sent-1')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-old')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-other')?.botId).toBe(botKey(DEVICE_X, botId))
+
+      // A session that arrives after the list resolves at once.
+      expect(arrive(work('sent-2', 'req-sent-2')).bot?.botId).toBe(key)
+    } finally {
+      for (const id of ['sent-1', 'sent-old', 'sent-other']) {
+        useSessionsStore.getState().remove(id)
+        forgetSessionHost(id)
+      }
+      forgetSessionHost('sent-2')
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
   it('keeps duplicate synced Bot entries, requests, proposals, and channels isolated in useBotsStore', () => {
     const sharedId = 'bot-synced-store-01'
     const remoteKeyB = botKey(HOST_B, sharedId)
@@ -2967,6 +3029,22 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(accountAgents([{ hostId: null, agents: [disabledCodex] }], readings)).toEqual([])
     expect(limitWays([{ hostId: null, agents: [disabledCodex] }], () => true).size).toBe(0)
 
+    // Only a refresh the user asked for reads an account its administrator manages (#8829).
+    const managed = baseAgent({
+      officialDisabled: undefined,
+      limits: [],
+      limitsReason: 'administrator-managed',
+      capabilities: { ...disabledCodex.capabilities, reports: false },
+    })
+    const unsupported = { ...managed, limitsReason: 'not-yet-supported' as const }
+    const waysOf = (agent: AgentStatus, options?: { force?: boolean }) =>
+      limitWays([{ hostId: null, agents: [agent] }], () => true, options)
+    expect(waysOf(managed).size).toBe(0)
+    expect([...waysOf(managed, { force: true }).values()]).toEqual([
+      [{ hostId: null, agentId: 'codex' }],
+    ])
+    expect(waysOf(unsupported, { force: true }).size).toBe(0)
+
     const { cards, unreported, limitsOff } = usageCards(
       [{ hostId: null, agents: [disabledCodex] }],
       readings,
@@ -3787,7 +3865,6 @@ describe('remote routine Bot resolution with host qualification and store sync (
         },
         null,
       )
-      learnRoutineHost(localRoutineId, null)
 
       // Remote host sends its routines list before its bots.list finishes.
       const qualifiedList = fromHost(HOST_B, 'routines.list', {
@@ -3796,7 +3873,6 @@ describe('remote routine Bot resolution with host qualification and store sync (
           { id: missingRemoteRoutineId, botId: localOnlyRawBotId, projectPath: '/srv/app' },
         ],
       }) as { routines: Array<{ id: string; botId: string }> }
-      for (const r of qualifiedList.routines) learnRoutineHost(r.id, HOST_B)
 
       const wslRoutine = qualifiedList.routines[0]!
       const missingRoutine = qualifiedList.routines[1]!

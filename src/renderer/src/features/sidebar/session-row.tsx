@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,7 +16,6 @@ import {
   ArrowRight01Icon,
   MoreHorizontalIcon,
   PinIcon,
-  PinOffIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -23,10 +23,9 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
-import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { sessionPinScope } from '@shared/session-pin'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
-import { resolvePinnedProjectChip } from '@shared/sidebar-pins'
 import {
   INDENT_PAD,
   NESTED_STEP,
@@ -39,7 +38,7 @@ import {
   usesInlineChildToggle,
   type SidebarTreeBranch,
 } from '@shared/sidebar-tree'
-import { pinSession } from '@renderer/app/actions'
+import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -88,13 +87,19 @@ import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { useArchivePending } from './archive-confirm-model'
 import { quickArchiveSession } from './archive-with-undo'
+import { CompletedPickMark } from './completed-pick'
+import {
+  ActivityOrderContext,
+  useCompletedPick,
+  type CompletedPickKey,
+} from './completed-pick-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
-import { ProjectChip } from './project-chip'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
+import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, rowStatus, type RowStatus } from './row-status'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
@@ -116,6 +121,7 @@ import { useIsSessionTabStop } from './tab-stop-store'
 import { TreeLine } from './tree-line'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 export { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine }
 
@@ -156,7 +162,6 @@ export const SessionRow = memo(function SessionRow({
   node,
   tabStopDisabled = false,
   showHost = false,
-  showProject = false,
   context,
   contextIcon,
   statusOverride,
@@ -168,15 +173,13 @@ export const SessionRow = memo(function SessionRow({
   asBot = false,
   sortGroupKey,
   pastLimit = false,
-  settled = false,
+  pickKey,
 }: {
   node: SessionNode
-  /** Prevents this duplicate row (e.g. Needs you or project duplicate of a global pin) from claiming the list's single Tab stop. */
+  /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
   tabStopDisabled?: boolean
   /** The row ends with its host's name, as in a list across the hosts. */
   showHost?: boolean
-  /** The row shows its owning project's chip before the host pill, as in Pinned. */
-  showProject?: boolean
   /** 标题下方的次要上下文行（如活动视图中的项目、Bot 来源与主机信息）。 */
   context?: string
   /** 次要上下文行前置的小图标或 12px 迷你 Bot 头像。 */
@@ -199,8 +202,8 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
-  /** True when rendered inside a project's expanded settled sessions section. */
-  settled?: boolean
+  /** The row's key in Completed's selection, where a click picks it while selecting. */
+  pickKey?: CompletedPickKey
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -238,12 +241,21 @@ export const SessionRow = memo(function SessionRow({
   const hasChildren = children.length > 0 || hasSwarmRows
   const swarmActive = swarmMembers.some((member) => member.working || member.needsYou)
   const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const { expanded, shouldLatch } = resolveParentRowExpansion({
+  const {
+    selecting,
+    pickable,
+    picked: completedPicked,
+    pick: pickCompleted,
+  } = useCompletedPick(pickKey)
+  const activityOrder = useContext(ActivityOrderContext)
+  const { expanded: unfolded, shouldLatch } = resolveParentRowExpansion({
     hasChildren,
     userExpanded,
     childActive,
     swarmActive,
   })
+  // Sub-sessions archive with their parent, so one row stands for them all.
+  const expanded = unfolded && !selecting
   const nestedCount = children.length + swarmMembers.length
   // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
   // rows highlight themselves instead of their coordinator.
@@ -283,7 +295,7 @@ export const SessionRow = memo(function SessionRow({
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
-  const marked = useSessionSelection((s) => s.ids.includes(summary.id))
+  const marked = useSessionSelection((s) => s.ids.includes(summary.id)) || completedPicked
 
   // A parent expands by itself the first time a sub-session or Swarm member becomes active,
   // then stays as left instead of flickering as members alternate between working and idle.
@@ -570,12 +582,6 @@ export const SessionRow = memo(function SessionRow({
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
-  const projectChip = resolvePinnedProjectChip({
-    showProject,
-    scratch: summary.scratch,
-    projectName: ownerProject?.name,
-    away,
-  })
   const dirTag = useMemo(
     () => (context ? null : sessionDirectoryTag(summary, ownerProject)),
     [context, summary, ownerProject],
@@ -594,17 +600,8 @@ export const SessionRow = memo(function SessionRow({
     (hasSubagentBadge ? BADGE_SUBAGENT : 0)
   const badgeOpen = (badgeMask & activeBadgeBits) !== 0
   const pinScope = sessionPinScope(summary)
-  const pinned = pinScope !== null
   const projectPinned = pinScope === 'project'
-  const globallyPinned = pinScope === 'global'
-  const projectPinnable = supportsProjectPin(summary)
-  const showProjectPinMark =
-    Boolean(indent) && !context && !branch && (projectPinned || globallyPinned)
-  const pinMarkLabel = projectPinned
-    ? t('row.pinnedInProject')
-    : projectPinnable
-      ? t('row.pinnedGlobally')
-      : t('pinned.label')
+  const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
   const subDraftKey = newSessionDraftId({ parentId: summary.id })
   const hasSubDraft = useDraftedSelector(
     (ids) => summary.archivedAt == null && ids.has(subDraftKey),
@@ -641,7 +638,6 @@ export const SessionRow = memo(function SessionRow({
   const hasEndContent =
     hasDraft ||
     Boolean(dirTag) ||
-    Boolean(projectChip) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
     archivePending ||
@@ -651,6 +647,7 @@ export const SessionRow = memo(function SessionRow({
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
   const pick = (event: React.MouseEvent): boolean => {
+    if (pickCompleted(event)) return true
     const currentId = useViewStore.getState().main
     const current = currentId.kind === 'session' ? currentId.sessionId : null
     if (isMod(event) && !event.shiftKey && !event.altKey) {
@@ -658,6 +655,10 @@ export const SessionRow = memo(function SessionRow({
       return true
     }
     if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (activityOrder) {
+        selectRange(summary.id, current, activityOrder())
+        return true
+      }
       const view = useViewStore.getState()
       const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
@@ -665,7 +666,7 @@ export const SessionRow = memo(function SessionRow({
           ...view,
           hosts: sidebarHosts(),
           away: awayHosts(),
-          globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
+          flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
           shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
         },
         useSessionsStore.getState().byId,
@@ -701,12 +702,12 @@ export const SessionRow = memo(function SessionRow({
     </span>
   )
   const mark = owner ? (
-    <span className="ui-as-chat-row__logo relative">
+    <span className="ui-as-chat-row__logo ui-as-chat-row__logo--bot relative">
       <BotAvatar
         avatar={owner.avatar}
         name={owner.name}
         botId={owner.id}
-        size={14}
+        size={18}
         surface="sidebar"
       />
     </span>
@@ -748,6 +749,7 @@ export const SessionRow = memo(function SessionRow({
           {title}
         </span>
       )}
+      <RowHostName hostId={hostId} />
       {summary.worktree && (
         <WorktreeRowMark
           worktree={summary.worktree}
@@ -775,6 +777,8 @@ export const SessionRow = memo(function SessionRow({
           aria-label={expanded ? t('row.collapse') : t('row.expand')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
+            // While selecting, a click anywhere on the row picks it.
+            if (selecting) return
             event.stopPropagation()
             setExpanded(!expanded)
           }}
@@ -810,6 +814,7 @@ export const SessionRow = memo(function SessionRow({
       <RowEnd empty={!hasEndContent}>
         {dirTag && (
           <span
+            data-kettu-slot="row-badge"
             data-session-dir-tag=""
             title={dirTag.fullPath}
             className={cn(
@@ -825,6 +830,7 @@ export const SessionRow = memo(function SessionRow({
             <span
               role="button"
               tabIndex={-1}
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-sub-session-draft-cue=""
               data-surface={current ? '' : undefined}
@@ -845,6 +851,7 @@ export const SessionRow = memo(function SessionRow({
             </span>
           ) : (
             <span
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-sub-session-draft-cue={hasSubDraft ? '' : undefined}
               data-surface={current ? '' : undefined}
@@ -854,16 +861,13 @@ export const SessionRow = memo(function SessionRow({
               {t('row.draft')}
             </span>
           ))}
-        {projectChip && (
-          <ProjectChip name={projectChip.name} icon={ownerProject?.icon} away={projectChip.away} />
-        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {showProjectPinMark && (
           <span
             data-project-pin-mark=""
             role="img"
-            aria-label={pinMarkLabel}
-            title={pinMarkLabel}
+            aria-label={t('row.pinnedInProject')}
+            title={t('row.pinnedInProject')}
             className="kettu-project-pin-mark grid size-3.5 shrink-0 place-items-center"
           >
             <Glyph icon={PinIcon} size={11.5} />
@@ -885,7 +889,11 @@ export const SessionRow = memo(function SessionRow({
               status.running && node.summary.phase === 'waiting_model'
                 ? node.summary.modelWait?.attempt !== undefined
                   ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
-                  : t('indicator.waitingModel')
+                  : t(
+                      modelWaitKind(node.summary.modelWait) === 'preparing'
+                        ? 'indicator.preparingNext'
+                        : 'indicator.waitingModel',
+                    )
                 : undefined
             }
             collapseEmpty
@@ -896,6 +904,41 @@ export const SessionRow = memo(function SessionRow({
       </RowEnd>
     </RowBody>
   )
+
+  // The second line of an activity row.
+  const contextLine = context ? (
+    <span
+      className={cn(
+        'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
+        contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
+      )}
+      title={context}
+    >
+      {contextIcon ? (
+        <>
+          <span className="kettu-activity-row__context-icon" aria-hidden>
+            {contextIcon}
+          </span>
+          <span className="truncate">{context}</span>
+        </>
+      ) : (
+        context
+      )}
+    </span>
+  ) : null
+
+  const renameLine = rename.renaming ? (
+    <>
+      {caret}
+      {mark}
+      <SessionTitleField
+        summary={summary}
+        caretAt={rename.caretAt}
+        onDone={rename.finish}
+        className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
+      />
+    </>
+  ) : null
 
   const button = (
     <button
@@ -912,11 +955,14 @@ export const SessionRow = memo(function SessionRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
-      data-settled={settled || summary.settledAt != null ? '' : undefined}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
+      role={selecting ? 'treeitem' : undefined}
+      aria-selected={pickable ? completedPicked : undefined}
+      aria-disabled={selecting && !pickable ? true : undefined}
+      data-completed-picked={completedPicked ? '' : undefined}
       aria-current={current ? 'page' : undefined}
-      aria-expanded={hasChildren ? expanded : undefined}
+      aria-expanded={hasChildren && !selecting ? expanded : undefined}
       data-multi-selected={marked ? '' : undefined}
       onPointerEnter={(event) => {
         outputsPrefetch.onPointerEnter(event)
@@ -1008,7 +1054,9 @@ export const SessionRow = memo(function SessionRow({
         onOpen?.(summary)
       }}
       onDoubleClick={
-        summary.origin === 'bot_work' || summary.origin === 'bot_main' ? undefined : rename.start
+        selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main'
+          ? undefined
+          : rename.start
       }
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -1026,12 +1074,12 @@ export const SessionRow = memo(function SessionRow({
           return
         }
         if (event.key === 'F2') {
-          if (summary.origin === 'bot_work' || summary.origin === 'bot_main') return
+          if (selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main') return
           event.preventDefault()
           rename.start()
           return
         }
-        if (!hasChildren) return
+        if (!hasChildren || selecting) return
         if (event.key === 'ArrowRight' && !expanded) {
           event.preventDefault()
           setExpanded(true)
@@ -1048,24 +1096,7 @@ export const SessionRow = memo(function SessionRow({
             {caret}
             {rowBody}
           </span>
-          <span
-            className={cn(
-              'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
-              contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
-            )}
-            title={context}
-          >
-            {contextIcon ? (
-              <>
-                <span className="kettu-activity-row__context-icon" aria-hidden>
-                  {contextIcon}
-                </span>
-                <span className="truncate">{context}</span>
-              </>
-            ) : (
-              context
-            )}
-          </span>
+          {contextLine}
         </span>
       ) : (
         <>
@@ -1073,6 +1104,7 @@ export const SessionRow = memo(function SessionRow({
           {rowBody}
         </>
       )}
+      {completedPicked && <CompletedPickMark />}
     </button>
   )
 
@@ -1083,6 +1115,11 @@ export const SessionRow = memo(function SessionRow({
       ) : (
         <SessionMenuItems
           summary={summary}
+          what
+          onClose={() => {
+            setMenuOpen(false)
+            setMoreOpen(false)
+          }}
           onRename={rename.menu.onRename}
           onNewSubSession={rename.menu.onLeave}
           onDelete={() => setDeleting(true)}
@@ -1091,17 +1128,8 @@ export const SessionRow = memo(function SessionRow({
       )
     ) : null
 
-  const canPin =
-    summary.parentId === null &&
-    summary.origin !== 'subagent' &&
-    summary.origin !== 'bot_work' &&
-    summary.origin !== 'bot_main' &&
-    summary.origin !== 'task'
-  const quickPinLabel = pinned
-    ? t('row.unpin')
-    : projectPinnable
-      ? t('row.pinGlobal')
-      : t('row.pin')
+  // A row on a computer that is away keeps only More.
+  const archiveTool = canQuickArchive && !away && !selecting
   const isPresent = useIsPresent()
   const returning = isReturning(summary.id)
   const layoutActive =
@@ -1135,6 +1163,7 @@ export const SessionRow = memo(function SessionRow({
 
   return (
     <motion.li
+      role={selecting ? 'presentation' : undefined}
       className={cn(
         'relative flex shrink-0 flex-col',
         reorderGroup && 'kettu-sort-row',
@@ -1171,13 +1200,14 @@ export const SessionRow = memo(function SessionRow({
     >
       <div
         ref={row}
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
+        data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={sidebarRowToolCount({
-          renaming: rename.renaming,
-          canArchive: canQuickArchive,
-          canPin,
+          renaming: rename.renaming || selecting,
+          canArchive: archiveTool,
         })}
         data-has-badges={
           sidebarRowHasBadges({
@@ -1195,7 +1225,10 @@ export const SessionRow = memo(function SessionRow({
           <>
             {/* A field cannot sit inside the row's button, so the row is a plain box while renaming. */}
             <div
-              className="ui-as-chat-row__rename flex items-center gap-2"
+              className={cn(
+                'ui-as-chat-row__rename flex',
+                context ? 'kettu-activity-row__rename' : 'items-center gap-2',
+              )}
               style={
                 treeBase !== null
                   ? {
@@ -1203,18 +1236,19 @@ export const SessionRow = memo(function SessionRow({
                       // line and the parent's indent stay uncovered; the title does not move.
                       marginLeft: treeBase + TREE_TICK_END,
                       width: `calc(100% - ${treeBase + TREE_TICK_END}px)`,
-                      paddingLeft: NESTED_STEP - TREE_TICK_END - 1,
+                      paddingLeft: NESTED_STEP - TREE_TICK_END,
                     }
-                  : { paddingLeft: pad - 1 }
+                  : { paddingLeft: pad }
               }
             >
-              {caret}
-              {mark}
-              <SessionTitleField
-                summary={summary}
-                onDone={rename.finish}
-                className="h-full min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
-              />
+              {context ? (
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-h-[1lh] min-w-0 items-center gap-2">{renameLine}</span>
+                  {contextLine}
+                </span>
+              ) : (
+                renameLine
+              )}
             </div>
             {ownHints && <RenameHints />}
           </>
@@ -1281,38 +1315,39 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {/* App Shell's row tools: the More menu, Archive and the pin, shown on hover. */}
+            {/* The row's hover tools: More, which is the right-click menu, then Archive. */}
             <span className="ui-as-chat-row__tools">
-              <button
-                ref={moreButtonRef}
-                type="button"
-                tabIndex={-1}
-                aria-label={t('row.moreFor', { title })}
-                aria-haspopup="menu"
-                aria-expanded={moreOpen}
-                data-popup-open={moreOpen ? '' : undefined}
-                title={t('row.more')}
-                className="ui-as-chat-row__tool"
-                onPointerDown={() => {
-                  moreOpenOnDownRef.current = moreOpen
-                }}
-                onClick={() => {
-                  if (moreOpenOnDownRef.current) {
-                    moreOpenOnDownRef.current = false
-                    return
-                  }
-                  outputsPrefetch.cancel()
-                  cancelCardTimers()
-                  setCardOpen(false)
-                  setMoreOpen(true)
-                }}
-              >
-                {archivePending && !canQuickArchive ? (
-                  <RingSpinner aria-hidden />
-                ) : (
-                  <Glyph icon={MoreHorizontalIcon} size={15} />
-                )}
-              </button>
+              <RowToolTooltip label={t('row.more')}>
+                <button
+                  ref={moreButtonRef}
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('row.moreFor', { title })}
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  data-popup-open={moreOpen ? '' : undefined}
+                  className="ui-as-chat-row__tool"
+                  onPointerDown={() => {
+                    moreOpenOnDownRef.current = moreOpen
+                  }}
+                  onClick={() => {
+                    if (moreOpenOnDownRef.current) {
+                      moreOpenOnDownRef.current = false
+                      return
+                    }
+                    outputsPrefetch.cancel()
+                    cancelCardTimers()
+                    setCardOpen(false)
+                    setMoreOpen(true)
+                  }}
+                >
+                  {archivePending && !archiveTool ? (
+                    <RingSpinner aria-hidden />
+                  ) : (
+                    <Glyph icon={MoreHorizontalIcon} size={15} />
+                  )}
+                </button>
+              </RowToolTooltip>
               {moreMounted && (
                 <DropdownMenu
                   open={moreOpen}
@@ -1335,47 +1370,28 @@ export const SessionRow = memo(function SessionRow({
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
-              {canQuickArchive && (
-                <button
-                  type="button"
-                  // One stop per row for the keyboard: archiving is also in the More menu.
-                  tabIndex={-1}
-                  aria-label={t('row.archive')}
-                  title={t('row.archive')}
-                  onClick={() => {
-                    outputsPrefetch.cancel()
-                    cancelCardTimers()
-                    setCardOpen(false)
-                    quickArchiveSession(summary)
-                  }}
-                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
-                >
-                  {archivePending ? (
-                    <RingSpinner aria-hidden />
-                  ) : (
-                    <Glyph icon={Archive01Icon} size={14} />
-                  )}
-                </button>
-              )}
-              {canPin && (
-                <button
-                  type="button"
-                  // One stop per row for the keyboard: pinning is also in the More menu.
-                  tabIndex={-1}
-                  aria-label={quickPinLabel}
-                  aria-pressed={pinned}
-                  title={quickPinLabel}
-                  onClick={() =>
-                    void pinSession(
-                      summary.id,
-                      !pinned,
-                      !pinned && projectPinnable ? 'global' : undefined,
-                    ).catch(() => {})
-                  }
-                  className="ui-as-chat-row__tool ui-as-chat-row__pin"
-                >
-                  <Glyph icon={pinned ? PinOffIcon : PinIcon} size={14} />
-                </button>
+              {archiveTool && (
+                <RowToolTooltip label={t('row.archive')}>
+                  <button
+                    type="button"
+                    // One stop per row for the keyboard: archiving is also in the More menu.
+                    tabIndex={-1}
+                    aria-label={t('row.archive')}
+                    onClick={() => {
+                      outputsPrefetch.cancel()
+                      cancelCardTimers()
+                      setCardOpen(false)
+                      quickArchiveSession(summary)
+                    }}
+                    className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                  >
+                    {archivePending ? (
+                      <RingSpinner aria-hidden />
+                    ) : (
+                      <Glyph icon={Archive01Icon} size={14} />
+                    )}
+                  </button>
+                </RowToolTooltip>
               )}
             </span>
           </>

@@ -28,11 +28,14 @@ import {
   hostScope,
   HostScopeContext,
   LOCAL_SCOPE,
+  retryHostScope,
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
+import { usableAgents } from '@renderer/stores/agents'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import { queryWords } from '@shared/word-match'
 import {
@@ -45,7 +48,7 @@ import {
   type SettingsPart,
 } from '@renderer/stores/view'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
-import { Skel } from './controls'
+import { SetButton, Skel } from './controls'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
 import {
@@ -57,9 +60,9 @@ import {
   type RowDef,
   type SectionDef,
 } from './model'
-import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
+import { GroupLabel, Notice, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
-import { useSettingsNavGlide } from './settings-glide'
+import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
@@ -206,6 +209,8 @@ function SettingsLayout({
   const hostPage = HOST_SECTIONS.has(page.id)
   // Another host's values show once it sent them, never the defaults in their place.
   const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
+  const readError = scope.useSettingsStore((s) => s.error ?? null)
+  const unread = hostPage && scope.hostId !== null ? readError : null
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
@@ -265,13 +270,111 @@ function SettingsLayout({
       openSettingsRow('updates', null, FLEET_UPDATE_ROW)
       return
     }
+    // Redirect legacy `workflow-auto` jumps that previously targeted Settings › Agents.
+    if (active === 'agents' && (asked === 'workflow-auto' || asked.startsWith('workflow-auto:'))) {
+      openSettingsRow('workflows', null, asked)
+      return
+    }
     // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
     if (asked === 'user-roles' && active === 'agents') {
       openSettingsRow('roles', null, 'roles-custom')
       return
     }
+    // Redirect legacy Appearance sidebar/toolbar/window rows to Layout and General.
+    if (active === 'appearance' && (asked.startsWith('sidebar-') || asked.startsWith('toolbar-'))) {
+      openSettingsRow('layout', null, asked)
+      return
+    }
+    if (active === 'appearance' && asked === 'always-on-top') {
+      openSettingsRow('general', null, asked)
+      return
+    }
+    // Redirect legacy Conversation prompt-cache rows to Notifications.
+    if (
+      active === 'conversation' &&
+      (asked === 'prompt-cache-drop-notice' || asked === 'prompt-cache-expiry-notice')
+    ) {
+      openSettingsRow('notifications', null, asked)
+      return
+    }
+    // Redirect legacy Agents session-title and conversation-helper rows to Conversation.
+    if (
+      active === 'agents' &&
+      (asked === 'session-titles' ||
+        asked === 'session-title-constraints' ||
+        asked === 'localize-upstream-titles' ||
+        asked === 'prompt-suggestions' ||
+        asked === 'thinking-translation-model')
+    ) {
+      openSettingsRow('conversation', null, asked)
+      return
+    }
+    // Redirect legacy Usage indicators row to Conversation.
+    if (active === 'storage' && asked === 'indicators') {
+      openSettingsRow('conversation', null, asked)
+      return
+    }
+    // Redirect legacy Terminal font rows to Appearance › Text.
+    if (active === 'devtools' && (asked === 'font-family' || asked === 'font-size')) {
+      openSettingsRow('appearance', null, asked)
+      return
+    }
+    // Redirect legacy Computers relay-nodes row to Remote control › Relay.
+    if (active === 'hosts' && asked === 'relay-nodes') {
+      openSettingsRow('remote', null, asked)
+      return
+    }
+    // Redirect legacy General tray-icon row to Appearance › Menu bar icon.
+    if (active === 'general' && asked === 'tray-icon') {
+      openSettingsRow('appearance', null, asked)
+      return
+    }
+    // Redirect legacy Browser / Permissions site & always-allow rows into Always allow sub-pages.
+    if (
+      (active === 'browser' || (active === 'permissions' && item === null)) &&
+      (asked === 'allowed-sites' || asked === 'remembered-sites')
+    ) {
+      openSettingsRow('permissions', 'always-allow-sites', asked)
+      return
+    }
+    if (active === 'permissions' && item === null && asked === 'allowed-devices') {
+      openSettingsRow('permissions', 'always-allow-devices', asked)
+      return
+    }
+    if (active === 'permissions' && item === null && asked === 'project-config-permissions') {
+      openSettingsRow('permissions', 'always-allow-project-config', asked)
+      return
+    }
+    // Redirect legacy lists that are now behind an Always allow row.
+    if (active === 'permissions' && item === null && asked === 'no-allowed-apps') {
+      openSettingsRow('permissions', null, 'always-allow-apps')
+      return
+    }
+    if (active === 'permissions' && item === null && asked === 'page-permissions') {
+      openSettingsRow('permissions', null, 'always-allow-artifacts')
+      return
+    }
+    // Redirect legacy Browser proxy row to Advanced > Network.
+    if (active === 'browser' && asked === 'proxy') {
+      openSettingsRow('advanced', null, 'browser-proxy')
+      return
+    }
+    // Custom model IDs are set on each agent's page, so a link that names no agent opens the first.
+    if (
+      asked === 'workflow-custom-models' &&
+      (active === 'workflows' || (active === 'agents' && item === null))
+    ) {
+      const { order, byId } = scope.useAgentsStore.getState()
+      const first = sortAgentsForSettingsList(usableAgents(order, byId)).find(
+        (agent) => agent.id !== 'fake-agent',
+      )
+      if (first) {
+        openSettingsRow('agents', first.id, asked)
+        return
+      }
+    }
     useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))
-  }, [asked, active])
+  }, [asked, active, item, scope])
 
   // Every page, and the results, start at the top; a search result starts at its row, and the
   // list, back from an item's page, at that item, which takes the focus.
@@ -432,6 +535,8 @@ function SettingsLayout({
                   {item && page.itemPage ? (
                     waiting ? (
                       <SettingsSkeleton />
+                    ) : unread !== null ? (
+                      <SettingsUnread hostId={scope.hostId!} error={unread} />
                     ) : (
                       page.itemPage(item)
                     )
@@ -442,8 +547,14 @@ function SettingsLayout({
                           {page.description}
                         </PageHeader>
                       )}
-                      {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
-                      {!waiting && page.footer}
+                      {waiting ? (
+                        <SettingsSkeleton />
+                      ) : unread !== null ? (
+                        <SettingsUnread hostId={scope.hostId!} error={unread} />
+                      ) : (
+                        <SectionBody section={page} />
+                      )}
+                      {!waiting && unread === null && page.footer}
                     </section>
                   )}
                 </div>
@@ -478,6 +589,30 @@ function SettingsSkeleton() {
         </RowGroup>
       </section>
     </div>
+  )
+}
+
+/** In place of another host's settings when it did not send them: why, and trying again. */
+function SettingsUnread({ hostId, error }: { hostId: string; error: string }) {
+  const { t } = useTranslation(['settings', 'common'])
+  const [busy, setBusy] = useState(false)
+  const name = useOtherHost(hostId)?.name ?? ''
+  const retry = () => {
+    setBusy(true)
+    void retryHostScope(hostId).finally(() => setBusy(false))
+  }
+  return (
+    <Notice
+      variant="error"
+      title={t('page.hostUnread', { name })}
+      action={
+        <SetButton size="sm" loading={busy} onClick={retry}>
+          {t('common:actions.retry')}
+        </SetButton>
+      }
+    >
+      {error}
+    </Notice>
   )
 }
 
@@ -545,6 +680,7 @@ function NavRow({
     <button
       type="button"
       aria-current={selected ? 'page' : undefined}
+      data-settings-section={section.id}
       data-dim={dim || undefined}
       onClick={onChoose}
       className="ui-as-side__item"
@@ -615,7 +751,7 @@ function SearchResults({
                   <GroupLabel
                     group={{ id: section.id, label: section.title, count: section.rows.length }}
                   />
-                  <div className="ui-sg-card">
+                  <div ref={attachCardGlide} className="ui-sg-card">
                     {section.rows.map((row) => (
                       <div key={row.id} className="k-row">
                         <button
@@ -623,6 +759,7 @@ function SearchResults({
                           onClick={() => onGo(section, row)}
                           className="ui-sg-row k-item k-result"
                         >
+                          <span className="k-hit" aria-hidden />
                           <ResultText row={row} query={query} />
                           <span className="k-chevron">
                             <Icon icon={ArrowRight01Icon} size={14} />
