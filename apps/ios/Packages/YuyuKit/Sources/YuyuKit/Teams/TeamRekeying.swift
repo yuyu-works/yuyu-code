@@ -82,9 +82,7 @@ extension TeamSync {
     guard look.gaps.isEmpty, let own = held.device, let record = held.record else {
       throw look.isSignedOut ? .signInNeeded : .unreached
     }
-    guard pause.reason == TeamErrorReason.invalidEnvelope.rawValue,
-      let theirs = project.map({ held.projects[$0] }) ?? record
-    else { throw .paused }
+    guard pause.isDamagedKey, let theirs = project.map({ held.projects[$0] }) ?? record else { throw .paused }
     let draft: TeamDraft
     do {
       draft = try theirs.renewal(

@@ -9,6 +9,10 @@ public struct TeamJoining: Equatable, Sendable {
   /// The account that sent the invite which this one came by.
   public var inviter: String?
 
+  public init(step: Step, request: Request? = nil, inviter: String? = nil) {
+    (self.step, self.request, self.inviter) = (step, request, inviter)
+  }
+
   public struct Request: Equatable, Identifiable, Sendable {
     public var id: String
     /// This phone's.
@@ -20,6 +24,11 @@ public struct TeamJoining: Equatable, Sendable {
     /// Whether one tap is enough for whoever sent the invite, on the computer they sent it from. Where neither of
     /// these holds, digits have to be compared.
     public var isByInvite: Bool
+
+    public init(id: String, fingerprint: String, expiresAt: Date?, isScannable: Bool, isByInvite: Bool) {
+      (self.id, self.fingerprint, self.expiresAt) = (id, fingerprint, expiresAt)
+      (self.isScannable, self.isByInvite) = (isScannable, isByInvite)
+    }
   }
 
   public enum Step: Equatable, Sendable {
@@ -64,13 +73,21 @@ public struct TeamChecker: Hashable, Identifiable, Sendable {
   public var fingerprint: String
   /// Until when it can approve this phone.
   public var expiresAt: Date
+
+  public init(
+    id: String, account: String, isMine: Bool, kind: TeamDeviceKind, fingerprint: String, expiresAt: Date
+  ) {
+    (self.id, self.account, self.isMine) = (id, account, isMine)
+    (self.kind, self.fingerprint, self.expiresAt) = (kind, fingerprint, expiresAt)
+  }
 }
 
 /// Three groups of five digits for two devices to compare. Printing them shows none.
 public struct TeamDigits: Hashable, Sendable {
   public let groups: [String]
 
-  init(_ code: String) { groups = code.split(separator: " ").map(String.init) }
+  /// - Parameter code: the groups with a space between them.
+  public init(_ code: String) { groups = code.split(separator: " ").map(String.init) }
 }
 
 extension TeamDigits: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -93,6 +110,8 @@ public enum TeamCheck: Hashable, Sendable {
 /// them off the wrong screen.
 public struct TeamExpectedDigits: Hashable, Sendable {
   let code: String
+
+  public init(code: String) { self.code = code }
 
   /// Whether the group at a place, of three, is the right one.
   public func matches(_ group: String, at place: Int) -> Bool {

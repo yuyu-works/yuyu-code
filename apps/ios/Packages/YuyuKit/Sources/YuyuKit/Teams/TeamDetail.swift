@@ -245,6 +245,8 @@ public struct TeamPause: Codable, Hashable, Sendable {
   public var since: Date
   /// The server's record is another one than this phone has checked before.
   public var isConflict: Bool
+  /// A key came that does not open. Another one settles it.
+  public var isDamagedKey: Bool { reason == TeamErrorReason.invalidEnvelope.rawValue }
 
   init(_ reason: Reason, since: Date) {
     self.reason = reason.text

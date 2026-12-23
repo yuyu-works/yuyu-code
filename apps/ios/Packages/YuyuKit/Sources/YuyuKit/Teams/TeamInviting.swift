@@ -105,6 +105,12 @@ public struct TeamPreview: Hashable, Sendable {
 
 /// Coming to a team by an invite.
 extension TeamSync {
+  /// Whether an invite is for this server, which gets to see nothing of it by that.
+  public func isFor(_ invitation: TeamInvitation) async throws(TeamObstacle) -> Bool {
+    guard !isOver, let identity = await identity() else { throw .unreached }
+    return invitation.isFor(identity.instance, at: account.api.base)
+  }
+
   /// Reads what an invite is for. It is not taken by that, and nothing of it is kept.
   public func preview(_ invitation: TeamInvitation) async throws(TeamObstacle) -> TeamPreview {
     let identity = try await server(for: invitation)

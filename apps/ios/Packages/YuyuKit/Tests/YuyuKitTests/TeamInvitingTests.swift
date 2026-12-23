@@ -125,9 +125,14 @@ struct TeamInvitingTests {
     ]
     for text in foreign {
       let invitation = try #require(TeamInvitation(text))
+      #expect(try await !sync.isFor(invitation), "\(text)")
       await #expect(throws: TeamObstacle.refused) { _ = try await sync.preview(invitation) }
       await #expect(throws: TeamObstacle.refused) { try await sync.join(invitation, as: preview) }
       await #expect(throws: TeamObstacle.refused) { try await sync.decline(invitation) }
+    }
+    // A code does not say whose it is, so that is for the user to know.
+    for text in [sent.app, sent.web, sent.code] {
+      #expect(try await sync.isFor(try #require(TeamInvitation(text))), "\(text)")
     }
     #expect(world.now.asked.isEmpty && world.now.sent.isEmpty)
   }
