@@ -37,7 +37,7 @@ import { DiscoveryRequests } from './discovery'
 import { DeviceNotifications } from './notifications'
 import { PairingCodes } from './pairing'
 import { dial } from './dial'
-import { RemoteServer, type RemoteServerOptions } from './server'
+import { RemoteServer, type AcceptVia, type RemoteServerOptions } from './server'
 import type { Transport } from '@shared/remote/transport'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -104,7 +104,12 @@ async function setup(
   }
   if (options.withAgent) await ensureAgent()
   const logs: string[] = []
-  const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
+  // How the devices' connections come and go, which is news but no problem.
+  const paths: string[] = []
+  const log = (level: string, message: string) => {
+    const path = /^Device \S+ (connected|moved|stayed|disconnected) /.test(message)
+    ;(path ? paths : logs).push(`${level}: ${message}`)
+  }
   const devices = await DeviceStore.load(dir, log, options.now)
   const activity = await ActivityLog.load(dir, log, options.now)
   const hostKey = await generateKeyPair()
@@ -330,6 +335,7 @@ async function setup(
     phone,
     phoneKey,
     logs,
+    paths,
     forwarded,
     agentPorts,
     devicePorts,
@@ -1239,6 +1245,68 @@ describe('a device session moving to another path', () => {
     expect(await back.first).toMatchObject({ type: 'welcome', resumed: { request: 0 } })
   })
 
+  it('logs each connection, move and loss with its kind of path, and no address or token', async () => {
+    const t = await setup()
+    const secrets = ['relay.example.test', '192.168.1.9']
+    const welcomes = (device: TestDevice) =>
+      device.messages.filter((message) => typeOf(message) === 'welcome') as { resume: string }[]
+    /** Connects over `path`, going on with the session from the first `received` messages. */
+    const over = async (path: AcceptVia, received?: number, standby?: 'keep' | 'join') => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      t.server.accept(hostEnd, path, { relay: `https://${secrets[0]}`, address: secrets[1]! })
+      const resume = received === undefined ? {} : { resume: { token: secrets.at(-1), received } }
+      const device = await connectDevice({
+        transport: deviceEnd,
+        hostKey: t.hostKey.publicKey,
+        key: t.phoneKey,
+        hello: { protocol, ...resume, ...(standby ? { standby } : {}) },
+        received,
+      })
+      const { resume: token } = (await device.first) as { resume?: string }
+      if (token) secrets.push(token)
+      return device
+    }
+    const drop = async (device: TestDevice) => {
+      device.close()
+      await expect.poll(() => t.server.online()).toEqual([])
+    }
+
+    const relay = await over('official-relay')
+    const direct = await over('direct', relay.received(), 'keep')
+    await drop(direct)
+    const received = direct.received()
+    await relay.send({ type: 'standby.promote', received })
+    await expect.poll(() => welcomes(relay)).toHaveLength(1)
+    // The phone gives up a move and goes on where it was.
+    await relay.send({ type: 'standby.promote', received })
+    await expect.poll(() => welcomes(relay)).toHaveLength(2)
+    secrets.push(...welcomes(relay).map(({ resume }) => resume))
+    await drop(relay)
+    const back = await over('p2p', received)
+    const spare = await over('own-relay', 0, 'join')
+    spare.close()
+    await expect.poll(() => t.paths.at(-1)).toContain('standby closed')
+    await over('direct', back.received())
+    await t.server.stop('remote_off')
+
+    const device = `info: Device ${t.phone.id} `
+    expect(t.paths.map((line) => line.replace(device, ''))).toEqual([
+      'connected over official-relay: new session',
+      'moved from official-relay to direct: new connection, old one kept as standby',
+      'disconnected from direct: closed without a close code',
+      'connected over official-relay: standby took over',
+      'stayed on official-relay: move given up',
+      'disconnected from official-relay: closed without a close code',
+      'connected over p2p: session resumed',
+      'connected over own-relay: standby',
+      'disconnected from own-relay: standby closed without a close code',
+      'moved from p2p to direct: new connection',
+      'disconnected from direct: closed by this computer (remote_off)',
+    ])
+    const all = [...t.paths, ...t.logs].join('\n')
+    for (const secret of secrets) expect(all).not.toContain(secret)
+  })
+
   it('ends a joining connection whose session is gone', async () => {
     const t = await setup()
     const relay = await open(t, { resume: { token: 'gone', received: 0 }, standby: 'join' })
@@ -1367,7 +1435,7 @@ describe('the handshake', () => {
     const t = await setup()
     const [deviceEnd, hostEnd] = memoryTransports()
     t.server.accept(hostEnd)
-    const closed = new Promise<void>((resolve) => deviceEnd.onClose(resolve))
+    const closed = new Promise<void>((resolve) => deviceEnd.onClose(() => resolve()))
     deviceEnd.send(new Uint8Array(96))
     await closed
     expect(t.server.refused).toBe(1)
