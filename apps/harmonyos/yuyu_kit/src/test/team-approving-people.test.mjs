@@ -166,6 +166,23 @@ test('only somebody who leads the project of a link can let its people in', asyn
   }
 });
 
+test('whoever leads a project that is new here is named too', async () => {
+  const { world, phone, own, lin, tang } = await ownersPhone();
+  const he = person('何佳');
+  const project = await world.addProject('风控', { lead: await world.join(he, { role: ADMIN }) });
+  await world.grant(project, lin);
+  const row = await askToJoin(world, tang, { inviteId: world.openInvite(tang, { project, by: he }).id });
+  // This look is only for the devices that wait.
+  await phone.readCode((await newcomer(world, lin)).code);
+  const seen = phone.waits(row.requestId);
+  assert.deepEqual([seen.projectId, phone.content.projects.length], [project.project, 2]);
+  await phone.startCheck(seen);
+  row.revealedNonce = base64Of(new Uint8Array(16));
+  const groups = (await world.digits(row.requestId, own)).split(' ');
+  assert.deepEqual([await obstacleBy(phone.approve(seen, groups)), world.count('/confirm')], [['needs-lead', he.id], 0]);
+  assert.deepEqual([await obstacleBy(phone.decline(seen)), row.status], [['needs-lead', he.id], undefined]);
+});
+
 test('a project that nobody has set up yet needs no commit of its own', async () => {
   const team = await cameByLink({ inviteOf: ({ world, lin }) => ({ project: world.planProject(lin) }) });
   const { world, phone, tang, row, invite } = team;

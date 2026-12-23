@@ -4,9 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
-import { parseTeamCommit, readTeamScanCode } from '../main/ets/index.ts';
+import { parseTeamCommit, parseTeamEnrollment, readTeamScanCode, signTeamEnrollment } from '../main/ets/index.ts';
 import { ADMIN, askToJoin, fields, LEAD, MEMBER, person, PHONE } from './team-world.mjs';
-import { base64Of, bytesOf, hexOf, idText } from './team-ids.mjs';
+import { base64Of, bytesOf, hexOf, idBytes, idText } from './team-ids.mjs';
 import { HOUR, MINUTE, reply } from './company-server.mjs';
 import { cut, newcomer, obstacleBy, obstacleOf, ownersPhone, Phone } from './team-phone.mjs';
 
@@ -40,8 +40,11 @@ test('digits let a device in once all of them were typed the way it shows them',
   const { epoch, head } = world.team.state;
   assert.equal(phone.team.checks.size, 0);
   await phone.startCheck(seen);
-  assert.deepEqual(phone.team.checks.get(requestId),
-    { step: 'started', expiresAt: world.time + 10 * MINUTE, digits: null });
+  for (const isAnew of [false, true]) {
+    if (isAnew) await phone.restart();
+    assert.deepEqual(phone.team.checks.get(requestId),
+      { step: 'started', expiresAt: world.time + 10 * MINUTE, digits: null });
+  }
   await phone.readCheck(seen);
   assert.equal(phone.step(requestId), 'started');
   await next.check();
@@ -85,6 +88,79 @@ test('nothing goes to the server that this phone could not take down before', as
     ['cannot-keep', [], '']);
   phone.files.fails = () => false;
   assert.equal(await obstacleOf(phone.startCheck(seen)), '');
+});
+
+test('a phone that is not in the team begins nothing', async () => {
+  const { world, tang, lin } = await ownersPhone();
+  const row = await askToJoin(world, tang);
+  const phone = new Phone(world, lin);
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  assert.deepEqual([await obstacleOf(phone.startCheck(phone.waits(row.requestId))), phone.team.checks.size, writes(world)],
+    ['not-allowed', 0, []]);
+});
+
+for (const [what, change] of [
+  ['of somebody else', async (world, row, other) => ({ account: idBytes(other.id) })],
+  ['of another kind of device', async () => ({ kind: 1 })],
+  ['of another device', null],
+]) {
+  test(`the team is paused when the server has a request ${what} under the one that the user saw`, async () => {
+    const { world, phone, tang } = await ownersPhone();
+    const row = await askToJoin(world, tang);
+    await phone.sync.refresh();
+    const seen = phone.waits(row.requestId);
+    if (change === null) {
+      world.requests.length = 0;
+      await askToJoin(world, tang, { id: row.requestId });
+    } else {
+      const other = person('何佳');
+      world.invite(other);
+      const asked = { ...parseTeamEnrollment(bytesOf(row.body)), ...await change(world, row, other) };
+      const { body, signature } = await signTeamEnrollment(asked, world.askers.get(row.requestId).seed);
+      Object.assign(row, {
+        body: base64Of(body), signature: base64Of(signature), accountId: idText(asked.account), kind: asked.kind,
+      });
+    }
+    world.seen.length = 0;
+    assert.equal(await obstacleOf(phone.startCheck(seen)), 'differs');
+    assert.deepEqual([writes(world), phone.pauses, phone.team.checks.size],
+      [['security-alarms'], { team: 'invalid_signature' }, 0]);
+  });
+}
+
+test('a request that is put aside while the server is asked about it stays aside', async () => {
+  const { world, phone, requestId, seen } = await asked();
+  await phone.startCheck(seen);
+  let hasAsked = false;
+  world.answer = async ({ method, path }) => {
+    if (method === 'GET' && path.endsWith(requestId) && !hasAsked) {
+      hasAsked = true;
+      await phone.sync.putAside(world.teamId, requestId);
+    }
+    return null;
+  };
+  assert.deepEqual([await obstacleOf(phone.readCheck(seen)), phone.team.checks.size, phone.content.waiting], ['gone', 0, []]);
+});
+
+test('a server that takes no digits, and does not say why, is believed that much', async () => {
+  const { world, phone, requestId, seen } = await asked();
+  world.answer = async (request) => (isPost('sas')(request) ? reply(409, { error: 'team_conflict' }) : null);
+  assert.deepEqual([await obstacleBy(phone.startCheck(seen)), phone.step(requestId), phone.pauses], [['refused', ''], '', {}]);
+});
+
+test('a device that was let in is off the list when nobody answers after that', async () => {
+  const { world, phone, requestId, seen, groups } = await comparing();
+  world.answer = async (request, who) => {
+    if (!isPost('approve')(request)) return null;
+    const answer = await world.route(request, who);
+    cut(world);
+    return answer;
+  };
+  assert.deepEqual([await obstacleOf(phone.approve(seen, groups)), world.request(requestId).status], ['', 'approved']);
+  assert.deepEqual([phone.content.waiting, phone.team.checks.size], [[], 0]);
+  await phone.restart();
+  assert.deepEqual([phone.content.waiting, phone.team.checks.size], [[], 0]);
 });
 
 test('this phone gives its part of the digits until the server has it, and always the same one', async () => {
@@ -198,6 +274,7 @@ for (const [why, isLook, end] of [
       if (isAnew) await phone.restart();
       assert.deepEqual([await obstacleOf(phone.approve(seen, groups)), await obstacleOf(phone.startCheck(seen)),
         await obstacleOf(phone.readCheck(seen)), phone.step(requestId)], ['check-over', 'check-over', '', 'over']);
+      assert.equal(phone.team.checks.get(requestId).digits, null);
     }
     assert.deepEqual([world.count('/approve'), phone.pauses], [0, {}]);
     // Another device can still let it in, so it only goes off the list here.

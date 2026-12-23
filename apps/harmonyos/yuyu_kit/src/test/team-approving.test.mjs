@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import {
-  decodeTeamCbor, parseTeamCommit, readTeamScanCode, signTeamBody, TeamCborValue,
+  decodeTeamCbor, parseTeamCommit, readTeamScanCode, signTeamBody, TeamCborValue, TeamSecret,
 } from '../main/ets/index.ts';
 import { ADMIN, askToJoin, person, PHONE, TeamWorld } from './team-world.mjs';
 import { base64Of, bytesOf, idText } from './team-ids.mjs';
@@ -225,6 +225,8 @@ test('a code lets the device in with everything it may read', async () => {
   // The keys of the team came along, the newest first.
   const keysIn = (scope) => scope.envelopes.filter(({ deviceId }) => deviceId === row.deviceId).map((key) => key.epoch);
   assert.deepEqual([keysIn(world.team), world.count('/envelopes')], [[2, 1], 0]);
+  // Nobody else came in, so nothing has to be sealed again for them.
+  assert.deepEqual(JSON.parse((await phone.saved()).content).content.toWrap, []);
   await next.check();
   assert.deepEqual([next.team.approval, next.team.deviceId, next.content.keyState], ['approved', row.deviceId, 'open']);
   assert.deepEqual(next.content.projects.map(({ keyState }) => keyState), ['waiting', 'waiting']);
@@ -240,6 +242,40 @@ test('a code lets the device in with everything it may read', async () => {
   const posts = world.count('/envelopes');
   await phone.sync.refresh();
   assert.deepEqual([posts, world.seen.filter(isPost('envelopes')).length], [world.count('/envelopes'), 2]);
+});
+
+test('keys from before their owner came in do not go along', async () => {
+  const { world, chen, chenComputer } = await ownersPhone();
+  const phone = new Phone(world, chen);
+  await phone.holds(await world.addDevice(chen, chenComputer));
+  const { keys } = await phone.saved();
+  keys.scopes.get('').keys.set(1, new TeamSecret(world.team.keys.get(1).slice()));
+  await phone.store.writeKeys(world.teamId, keys);
+  await phone.sync.refresh();
+  const next = await newcomer(world, chen);
+  const { device, code } = await phone.readCode(next.code);
+  await phone.approve(device, code);
+  const { deviceId } = world.request(next.asking.requestId);
+  assert.deepEqual(world.team.envelopes.filter((key) => key.deviceId === deviceId).map(({ epoch }) => epoch), [2]);
+});
+
+test('a code is good for the device that shows it alone', async () => {
+  const { world, phone, lin, scan } = await codeRead();
+  const other = await newcomer(world, lin);
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  assert.equal(await obstacleOf(phone.approve(phone.waits(other.asking.requestId), scan.code)), 'refused');
+  assert.deepEqual([writes(world), phone.pauses], [[], {}]);
+});
+
+test('a device whose request ends right before its code is answered does not get in', async () => {
+  const { world, phone, requestId, scan } = await codeRead();
+  world.answer = async (request) => {
+    if (isPost('sas')(request)) await world.act(world.computer, requestId, 'decline');
+    return null;
+  };
+  assert.deepEqual([await obstacleOf(phone.approve(scan.device, scan.code)), world.count('/approve'), phone.pauses],
+    ['gone', 0, {}]);
 });
 
 test('keys that did not get there go along later, and only once', async () => {

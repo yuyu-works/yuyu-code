@@ -171,7 +171,7 @@ export async function prepareTeamChecks(work: TeamWork): Promise<void> {
 export function teamChecksOf(work: TeamWork): Map<string, TeamCheck> {
   const checks = new Map<string, TeamCheck>();
   work.saved.keys.checks.forEach(({ expiresAt, isOver }: TeamGivenCheck, requestId: string): void => {
-    const digits = isOver ? null : work.expected.get(requestId) ?? null;
+    const digits = work.expected.get(requestId) ?? null;
     checks.set(requestId, { step: isOver ? 'over' : digits !== null ? 'entering' : 'started', expiresAt, digits });
   });
   return checks;

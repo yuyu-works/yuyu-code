@@ -58,7 +58,7 @@ export class Gate {
     row.checks ??= [];
     switch (`${method} ${action}`) {
       case 'GET ':
-        return this.show(row);
+        return this.show(row, who);
       case 'DELETE ':
         return row.accountId === who.id ? this.close(row, 'withdrawn', who) : refuse(404, 'not_found');
       case 'POST decline':
@@ -83,6 +83,8 @@ export class Gate {
       idText(enrollment.team) !== world.teamId || idText(enrollment.account) !== who.id) {
       return refuse(400, 'invalid_request');
     }
+    const inviteId = world.invitations.behind(enrollment, who);
+    if (inviteId === null) return refuse(400, 'invalid_request');
     const requestId = idText(enrollment.request);
     const deviceId = idText(await teamDeviceId(enrollment.sign, enrollment.kem));
     if (world.team.state.devices.has(hexOf(deviceId)) || world.requests.some((row) => row.requestId === requestId)) {
@@ -97,7 +99,7 @@ export class Gate {
     const expiresAt = iso(world.time + REQUEST_TIME);
     world.requests.push({
       requestId, accountId: who.id, displayName: who.name, deviceId, deviceName, deviceModel, kind: enrollment.kind,
-      body, signature, expiresAt, at: world.time, checks: [],
+      body, signature, inviteId: inviteId === '' ? undefined : inviteId, expiresAt, at: world.time, checks: [],
     });
     return reply(201, { requestId, deviceId, expiresAt });
   }
@@ -108,7 +110,7 @@ export class Gate {
     return reply(200, { requests: rows.map(view) });
   }
 
-  show(row) {
+  show(row, who) {
     const status = this.statusOf(row);
     const { closedBy, checks } = row;
     const shown = checks.filter(({ deviceId }) =>
@@ -122,8 +124,15 @@ export class Gate {
           kemPk: base64Of(kem), nonce, expiresAt: iso(expiresAt), expired: expiresAt <= this.world.time,
         };
       }),
-      ...(status === 'declined' ? { declinedBy: closedBy.id, declinedByDisplayName: closedBy.name } : {}),
+      ...(status === 'declined' && this.hasMet(who, closedBy, checks)
+        ? { declinedBy: closedBy.id, declinedByDisplayName: closedBy.name } : {}),
     });
+  }
+
+  /** Whoever is not in the team yet only gets to know who invited them and who wanted to compare digits. */
+  hasMet(who, other, checks) {
+    const pending = this.world.invitations.pendingOf(who.id);
+    return pending === undefined || pending.inviterId === other.id || checks.some(({ by }) => by.id === other.id);
   }
 
   close(row, status, who) {
@@ -140,7 +149,11 @@ export class Gate {
   }
 
   mayDecline(row, who) {
-    return this.mayApprove(row, who) && (row.accountId !== who.id || this.devicesOf(who.id).length > 0);
+    const { invites, projects } = this.world;
+    const project = projects.get(invites.find(({ accountId, id }) =>
+      id === row.inviteId && accountId === undefined)?.projectId);
+    return this.mayApprove(row, who) && (row.accountId !== who.id || this.devicesOf(who.id).length > 0) &&
+      (project === undefined || this.world.isLead(project, who.id));
   }
 
   offer(row, { approverDeviceId, nonce }, who) {

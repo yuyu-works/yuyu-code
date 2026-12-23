@@ -11,9 +11,10 @@ import {
   teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, teamSafetyCode, teamScanAnswer, unwrapTeamDek,
   teamWrapAad,
 } from '../main/ets/index.ts';
-import { DAY, reply } from './company-server.mjs';
+import { reply } from './company-server.mjs';
 import { Gate } from './team-gate.mjs';
 import { base64Of, bytesOf, hexOf, idBytes, idText } from './team-ids.mjs';
+import { Invites } from './team-invites.mjs';
 import { Writes } from './team-writes.mjs';
 
 export const LEAD = 1;
@@ -80,6 +81,8 @@ export class TeamWorld {
   teamId = randomUUID();
   name = '支付组';
   mode = 'self-hosted';
+  /** Where the server's pages are. */
+  origin = 'https://yuyu.shanque.example';
   isRestoring = false;
   /** Unix seconds, for commits. */
   now = Date.UTC(2026, 11, 3, 2) / 1000;
@@ -92,13 +95,15 @@ export class TeamWorld {
   answer = null;
   projects = new Map();
   requests = [];
-  /** The invitations for whoever has the link, once somebody has used it. */
+  /** The invitations by link, the way the server keeps them. */
   invites = [];
   rekeys = [];
   people = new Map();
   suspended = new Set();
   /** Accounts that came in by an invitation and have no device in the record yet. */
   invited = new Set();
+  /** Accounts that the server took out for good, or did once. */
+  former = new Set();
   /** What the server knows of devices beyond their keys. */
   deviceNames = new Map();
   codes = new Map();
@@ -109,6 +114,7 @@ export class TeamWorld {
   /** What clients told the server that they refused. */
   alarms = [];
   gate = new Gate(this);
+  invitations = new Invites(this);
   writes = new Writes(this);
 
   /** A team with an owner, who has a computer. */
@@ -273,20 +279,16 @@ export class TeamWorld {
     this.invited.add(who.id);
   }
 
-  /** `who` has used a link that `by` had made for anybody, with a project or without. */
-  openInvite(who, { project, by = this.owner, expiresAt = this.time + 7 * DAY } = {}) {
+  /** `who` has used a link that was made for anybody. */
+  openInvite(who, link) {
     this.people.set(who.id, who);
-    const invite = {
-      id: randomUUID(), inviterId: by.id, inviterDisplayName: by.name, projectId: project?.project, claimedBy: who.id,
-      claimantDisplayName: who.name, expiresAt: new Date(expiresAt).toISOString(),
-    };
-    this.invites.push(invite);
-    return invite;
+    const { row } = this.invitations.make(link);
+    return Object.assign(row, { claimedBy: who.id, claimantDisplayName: who.name });
   }
 
   /** The invitations that somebody can still see to. */
   openInvites() {
-    return this.invites.filter(({ expiresAt, isConfirmed }) => !isConfirmed && Date.parse(expiresAt) > this.time);
+    return this.invites.filter((row) => !row.isConfirmed && !this.invitations.isOver(row));
   }
 
   request(id) {
@@ -420,7 +422,7 @@ export class TeamWorld {
       anchors: this.anchors(),
     });
     for (const { id } of devices) this.dropEnvelopes(idText(id));
-    if (reason === 2 || reason === 3) this.suspended.add(who.id);
+    (reason === 2 || reason === 3 ? this.suspended : this.former).add(who.id);
     this.invited.delete(who.id);
   }
 
@@ -597,8 +599,12 @@ export class TeamWorld {
       }] : [];
       return reply(200, { teams });
     }
+    const [, link] = path.match(/^\/api\/v1\/team-invites\/([a-z]+)$/) ?? [];
+    if (link !== undefined) return this.invitations.route(method, link, JSON.parse(body), who);
     const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
-    if (team !== this.teamId || !this.isMember(who.id)) return reply(404, { error: 'not_found' });
+    const mayAsk = this.isMember(who.id) ||
+      (this.invitations.isGuest(who.id) && this.invitations.isForGuests(method, rest));
+    if (team !== this.teamId || !mayAsk) return reply(404, { error: 'not_found' });
     if (method === 'POST' && rest === 'security-alarms') return this.takeAlarm(JSON.parse(body));
     if (method !== 'GET' && restoreReplayMode) return reply(409, { error: 'restore_replay_mode' });
     if (rest.startsWith('devices/requests')) return this.gate.route(method, rest.slice(16), body, who);
@@ -646,13 +652,7 @@ export class TeamWorld {
             .map(({ project }) => ({ id: project, code: this.codes.get(project), role: 'member' })),
         });
       case 'invites':
-        if (!isManager) return reply(403, { error: 'forbidden' });
-        return reply(200, {
-          invites: this.openInvites().map(({ isConfirmed, projectId, ...row }) => {
-            const project = this.projects.get(projectId);
-            return project !== undefined && this.isIn(project, who.id) ? { ...row, projectId } : row;
-          }),
-        });
+        return isManager ? this.invitations.list(who) : reply(403, { error: 'forbidden' });
       case 'devices':
         return reply(200, {
           devices: [...this.team.state.devices.values()].map((device) => {
