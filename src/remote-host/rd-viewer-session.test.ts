@@ -13,6 +13,7 @@ import {
   type RemoteDesktopFrameKind,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopMode,
+  type RemoteDesktopViewerError,
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -259,7 +260,16 @@ class Host {
 
 /** When a way is through or fails, in milliseconds after it is tried; `null` never tells. */
 type Plan = Partial<
-  Record<ViewerWay, { at: number; but?: 'silent' | 'dark' } | { failsAt: number } | null>
+  Record<
+    ViewerWay,
+    | { at: number; but?: 'silent' | 'dark' }
+    | {
+        failsAt: number
+        relayReason?: RemoteDesktopViewerError['relayReason']
+        lineBroke?: boolean
+      }
+    | null
+  >
 >
 
 const ROUTES: Record<ViewerWay, DataLaneRouteKind> = {
@@ -314,7 +324,12 @@ function open(
         throw new PortRequestError({
           code: 'restricted',
           message: 'to 192.0.2.7 port 4711',
-          data: { officialRelayRestricted: true, p2pReason: way === 'p2p' ? 'timeout' : undefined },
+          data: {
+            officialRelayRestricted: true,
+            p2pReason: way === 'p2p' ? 'timeout' : undefined,
+            relayReason: step.relayReason,
+            lineBroke: step.lineBroke,
+          },
         })
       }
       if (way === 'node') {
@@ -469,6 +484,60 @@ describe('which way a picture takes', () => {
     await passed(600)
     expect(t.lives()).toEqual([`rd-relay at ${850 + OPENING}`])
     expect(t.of('closed')).toEqual([])
+  })
+
+  it('takes the control along when the host has not noticed that the first broke', async () => {
+    const t = open({ direct: { failsAt: 50 }, p2p: { at: 500 }, node: { at: 800 } })
+    await passed(700)
+    const first = t.host.controller
+    expect(first).toBe(t.viewers()[0]!.id)
+    t.line('p2p')!.drop()
+    t.host.controller = first
+    await passed(700)
+    expect(t.lives()).toEqual([`rd-relay at ${850 + OPENING}`])
+    expect(t.host.controller).toBe(t.viewers()[1]!.id)
+  })
+
+  describe('when the line to a relay breaks', () => {
+    const plan = (node: Plan['node']): Plan => ({
+      direct: { failsAt: 50 },
+      p2p: { failsAt: 900 },
+      node,
+    })
+
+    it('goes there again', async () => {
+      const ways = plan({ failsAt: 1_500, relayReason: 'failed', lineBroke: true })
+      const t = open(ways)
+      await passed(2_000)
+      ways.node = { at: 500 }
+      await passed(3_000)
+      expect(t.lives()).toEqual([`rd-relay at ${50 + 1_500 + 1_000 + 500 + OPENING}`])
+      expect(t.log.join()).toContain('node through after 500 ms (try 2, host there 250)')
+    })
+
+    it('goes there again when it breaks while the picture opens', async () => {
+      const t = open(plan({ at: 1_000 }))
+      await passed(1_100)
+      t.line('node')!.drop()
+      await passed(4_000)
+      expect(t.lives()).toEqual([`rd-relay at ${1_150 + 1_000 + 1_000 + OPENING}`])
+    })
+
+    it('says so when it still breaks after 20 seconds', async () => {
+      const t = open(plan({ failsAt: 6_000, relayReason: 'failed', lineBroke: true }))
+      await passed(21_000)
+      expect(t.of('error')).toEqual([])
+      await passed(10_000)
+      expect(t.of('error').map(({ message }) => message.error.relayReason)).toEqual(['failed'])
+      expect(t.ways().filter((way) => way === 'node')).toHaveLength(3)
+    })
+
+    it.each(['busy', 'failed'] as const)('takes a refusal at its word: %s', async (relayReason) => {
+      const t = open(plan({ failsAt: 100, relayReason }))
+      await passed(1_000)
+      expect(t.of('error').map(({ message }) => message.error.relayReason)).toEqual([relayReason])
+      expect(t.ways().filter((way) => way === 'node')).toHaveLength(1)
+    })
   })
 
   it('says why no way was through, with the reason of the punch', async () => {

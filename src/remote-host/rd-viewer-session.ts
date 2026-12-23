@@ -303,7 +303,7 @@ export class ViewerSession {
         const lineBroke = carrier.viewer.closed || wordFor(error) === 'timeout'
         carrier.viewer.close()
         if (!lineBroke || wordFor(error) === 'forbidden') return this.fail(error)
-        attempt.fail(error)
+        attempt.fail(error, true)
         this.shown = this.hands = null
         continue
       }
@@ -430,8 +430,9 @@ export class ViewerSession {
     const holder = message.activeController?.viewerId
     // One that only brings the picture so far says nothing about the window's control.
     let mode = (carrier === this.hands && message.mode) || this.mode
-    // The host has not noticed yet that this window's last viewer lost its line.
-    if (this.mode === 'control' && mode === 'view' && holder && holder === replaces) {
+    // The host has not noticed yet that an earlier viewer of this window lost its line.
+    const own = !!holder && (holder === replaces || this.ids.includes(holder))
+    if (this.mode === 'control' && mode === 'view' && own) {
       carrier.viewer.write({ type: 'session.takeOver' })
       mode = 'control'
     }
@@ -654,8 +655,9 @@ export class ViewerSession {
   /** How each way went by now, for the log. */
   private ways(): string {
     return [...this.race.attempts.values()]
-      .map(({ way, path, error, startedAt, settledAt, steps }) => {
-        const by = steps.length > 0 ? ` (${steps.join(', ')})` : ''
+      .map(({ way, path, error, startedAt, settledAt, steps, tries }) => {
+        const notes = [...(tries > 1 ? [`try ${tries}`] : []), ...steps]
+        const by = notes.length > 0 ? ` (${notes.join(', ')})` : ''
         if (settledAt === null) return `${way} under way${by}`
         const took = `after ${Math.round(settledAt - startedAt)} ms${by}`
         return path ? `${way} through ${took}` : `${way} ${wordFor(error)} ${took}`

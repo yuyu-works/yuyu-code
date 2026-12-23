@@ -308,8 +308,13 @@ const MAX_QUEUED = 1000
 const MAX_UNSENT = 64
 /** How long a way to the host waits for the session it has to be asked over. */
 const SESSION_WAIT_MS = 10_000
-/** How long the host has to come to a relay, and the connection there to open. */
+/** How long the host has to come to a relay, and this computer to meet it there. */
 const RD_RELAY_JOIN_MS = 30_000
+/**
+ * How long the host then has to answer there. TCP waits twice as long after each loss, so on a bad
+ * line a new connection is through sooner than an answer this late.
+ */
+const RD_RELAY_ANSWER_MS = 8_000
 /** By then a relay has found out that a connection's line broke, and freed its place. */
 const RELAY_NOTICES_MS = 60_000
 /** How long to wait before asking a relay again that still counts such a connection. */
@@ -570,6 +575,8 @@ export interface HostClientOptions {
   networkCheckMs?: number | null
   /** Optional network interface reader override, for deterministic tests. */
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
+  /** How long a host met at a relay for Remote Desktop has to answer, unless a test shortens it. */
+  rdAnswerMs?: number
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
   /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
@@ -7339,10 +7346,11 @@ export class HostClient {
     })
     const failure = (
       reason: NonNullable<RemoteDesktopViewerError['relayReason']>,
+      lineBroke = false,
     ): PortRequestError =>
       new PortRequestError({
         ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
-        data: diagnostic(reason),
+        data: { ...diagnostic(reason), lineBroke },
       })
     if (!session.welcome.features.includes(RD_RELAY_FEATURE)) throw failure('unsupported')
     const lifetime = new AbortController()
@@ -7384,7 +7392,7 @@ export class HostClient {
       if (signal.aborted || reason === 'unavailable') throw new RdRelayFailure('unavailable')
       if (reason === 'signed-out') throw failure('host-signed-out')
       if (reason === 'policy') throw failure('host-disabled')
-      throw failure(reason)
+      throw failure(reason, !(error instanceof RdRelayFailure) || error.lineBroke)
     }
   }
 
@@ -7411,7 +7419,7 @@ export class HostClient {
     session.rd.signal.addEventListener('abort', end, { once: true })
     link.useDesktop(ended.signal)
     const left: { why: RdRelayReason | null } = { why: null }
-    const timeout = setTimeout(end, RD_RELAY_JOIN_MS)
+    let timeout = setTimeout(end, RD_RELAY_JOIN_MS)
     try {
       active.throwIfAborted()
       const there = session.rd
@@ -7428,13 +7436,16 @@ export class HostClient {
       }
       const transport = await relay.connect(relayId, grant, ended.signal, lost, there)
       reached('met')
+      ended.signal.addEventListener('abort', () => link.desktopLeft(), { once: true })
+      clearTimeout(timeout)
+      timeout = setTimeout(end, this.options.rdAnswerMs ?? RD_RELAY_ANSWER_MS)
       const { opened } = await startDeviceChannel({
         transport,
         hostKey,
         key: this.options.key,
         hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
       })
-      const channel = await opened
+      const channel = await Promise.race([opened, aborted(ended.signal)])
       const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, ended.signal)
       if (
         !welcome.features.includes(DATA_LANE_FEATURE) ||
@@ -7457,10 +7468,7 @@ export class HostClient {
       })
       // From here on the host keeps it beside the session, whatever becomes of that connection.
       session.rd.signal.removeEventListener('abort', end)
-      ended.signal.addEventListener('abort', () => {
-        link.desktopLeft()
-        lane.close()
-      })
+      ended.signal.addEventListener('abort', () => lane.close(), { once: true })
       return { lane, left }
     } catch (error) {
       end()
@@ -8343,6 +8351,15 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return waitHeadStart(ms, new Promise<void>(() => {}), signal)
+}
+
+/** Rejects once `signal` is aborted, beside something that does not end with it by itself. */
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    const end = (): void => reject(new Error('Aborted'))
+    if (signal.aborted) end()
+    else signal.addEventListener('abort', end, { once: true })
+  })
 }
 
 /** 等待直连优先窗口：直连全部失败或窗口超时后立即放行中继拨号；取消信号中止时立即拒绝。 */

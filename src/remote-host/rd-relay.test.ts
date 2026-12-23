@@ -12,6 +12,7 @@ import {
 } from '@shared/remote-desktop'
 import type { PortChannel } from '@shared/port-channel'
 import vector from '@shared/remote/rd-relay-vectors.json'
+import type { HostClientOptions } from './client'
 import { RdRelay } from './rd-relay'
 import { registrationLost } from './rd-relay-preparations'
 import * as relayNet from './relay-net'
@@ -42,14 +43,18 @@ const frame = frameNumbered(1)
 type Peer = 'legacy-old' | 'legacy-marked' | 'current-old' | 'current-marked'
 const peers: Peer[] = ['legacy-old', 'legacy-marked', 'current-old', 'current-marked']
 
-async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'current-marked') {
+async function setup(
+  hostMode: Peer = 'current-marked',
+  viewerMode: Peer = 'current-marked',
+  options: Partial<HostClientOptions> = {},
+) {
   const key = await importRelayKey(new Uint8Array(32).fill(1))
   const id = await relayHostId(key.publicKey)
   const path = '/v1/rd/hosts/' + id
   const credentials = selfSigned()
   const paths: string[] = []
   const messages: { type: string; token: string; signature?: string }[] = []
-  const policy = { supported: true, redirect: false, code: 0, retry: false }
+  const policy = { supported: true, redirect: false, code: 0, retry: false, unanswered: 0 }
   const held: { info?: Promise<void> } = {}
   const lines: { path: string; line: Socket }[] = []
   const server = https.createServer(credentials, async (req, res) => {
@@ -83,11 +88,14 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     } else if (req.url === path + '/connect') viewer = ws
     else if (req.url === path + '/accept/' + ticket && viewer) {
       const paired = viewer
+      const unanswered = policy.unanswered-- > 0
+      // Nor does the node hear the device any more, not even that it leaves.
+      if (unanswered) paired.pause()
       accepted = ws
       ws.on('close', () => paired.close())
       paired.on('close', () => ws.close())
       ws.on('message', (data, binary) => {
-        if (binary) {
+        if (binary && !unanswered) {
           bytes += Buffer.byteLength(data.toString())
           paired.send(data)
         }
@@ -193,7 +201,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
   if (viewerMode.endsWith('-old')) Object.assign(rdRelay.catalog, unmarked)
   const { client, hostId, move } = await setupRdRelayClient(
     env,
-    viewerMode.startsWith('legacy-') ? {} : { rdRelay },
+    viewerMode.startsWith('legacy-') ? options : { ...options, rdRelay },
   )
   await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
   const view = (params: RemoteDesktopBinaryViewerOpenParams = {}) => {
@@ -680,6 +688,24 @@ describe('the paired desktop relay path', () => {
     await vi.waitFor(() => expect(again.events.at(-1)?.type).toBe('video'), { timeout: 5_000 })
     expect(env.messages.filter((m) => m.type === 'connect')).toHaveLength(3)
   })
+
+  it.each([false, true])(
+    'goes to the node again when no answer comes there: its place still taken %s',
+    async (taken) => {
+      const env = await setup(undefined, undefined, { rdAnswerMs: 500 })
+      onTestFinished(env.close)
+      const connects = (): number => env.messages.filter((m) => m.type === 'connect').length
+      env.policy.unanswered = 1
+      const { ui, events } = env.view()
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+      ui.send({ type: 'rd-consent', allow: true })
+      await vi.waitFor(() => expect(connects()).toBe(1))
+      if (taken) Object.assign(env.policy, { code: 4431, retry: true })
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('video'), { timeout: 8_000 })
+      expect(connects()).toBeGreaterThanOrEqual(taken ? 3 : 2)
+    },
+    15_000,
+  )
 
   it('does not disclose grants on a redirect, pin mismatch, missing capability or wrong scope', async () => {
     const env = await setup()

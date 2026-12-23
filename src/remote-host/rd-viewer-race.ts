@@ -3,6 +3,7 @@
 // had its time.
 
 import { randomUUID } from 'node:crypto'
+import { PortRequestError } from '@shared/port-rpc'
 import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
 import type { ViewerLane } from './rd-viewer-lane'
 
@@ -36,6 +37,17 @@ export const DIRECT_FIRST_MS = 1_500
 export const PUNCH_FIRST_MS = 3_000
 /** How soon a failed punch is tried again while the user is asked about a relay. */
 const PUNCH_AGAIN_MS = 10_000
+/**
+ * How soon a node is tried again when the line to it broke, twice as long each time, and until how
+ * long after the start.
+ */
+const NODE_AGAIN_MS = 1_000
+const NODE_AGAIN_UNTIL_MS = 20_000
+
+function lineBroke(error: unknown): boolean {
+  const data = error instanceof PortRequestError ? error.data : null
+  return (data as { lineBroke?: boolean } | null)?.lineBroke === true
+}
 
 /** One way being tried, or reached. */
 export class Attempt {
@@ -43,6 +55,8 @@ export class Attempt {
   readonly startedAt = performance.now()
   path: ViewerPath | null = null
   error: unknown = null
+  /** Its line broke, before it was through or since. */
+  broke = false
   /** When it got through or failed. */
   settledAt: number | null = null
   readonly steps: string[] = []
@@ -54,6 +68,7 @@ export class Attempt {
     connect: ConnectWay,
     signal: AbortSignal,
     fresh: boolean,
+    readonly tries = 1,
   ) {
     const given = AbortSignal.any([signal, this.giving.signal])
     const reached = (step: string): void => {
@@ -65,7 +80,7 @@ export class Attempt {
         this.path = path
         this.settledAt = performance.now()
       },
-      (error: unknown) => this.fail(error),
+      (error: unknown) => this.fail(error, lineBroke(error)),
     )
   }
 
@@ -73,10 +88,15 @@ export class Attempt {
     return this.settledAt === null
   }
 
-  fail(error: unknown): void {
+  get over(): boolean {
+    return !this.trying && !this.path
+  }
+
+  fail(error: unknown, broke = false): void {
     this.path = null
     this.error = error ?? new Error('Given up')
-    this.settledAt ??= performance.now()
+    this.broke = broke
+    this.settledAt = performance.now()
     this.giving.abort()
   }
 
@@ -124,7 +144,7 @@ export class WayRace {
       const best = this.best()
       if (best) return best
       const all = [...this.attempts.values()]
-      if (all.length === 4 && all.every((one) => !one.trying && !one.path)) break
+      if (all.length === 4 && all.every((one) => one.over && this.dueAgain(one) === null)) break
       await this.change(wait)
     }
     return null
@@ -143,8 +163,8 @@ export class WayRace {
 
   private start(way: ViewerWay): void {
     const { connect, signal, fresh } = this.options
-    const again = this.attempts.has(way)
-    const attempt = new Attempt(way, connect, signal, fresh || again)
+    const tried = this.attempts.get(way)?.tries ?? 0
+    const attempt = new Attempt(way, connect, signal, fresh || tried > 0, tried + 1)
     this.attempts.set(way, attempt)
     void attempt.settled.then(() => this.wake())
   }
@@ -160,17 +180,30 @@ export class WayRace {
       this.start('relay')
       this.start('node')
     }
-    const punch = this.attempts.get('p2p')!
-    if (this.asking && !punch.trying && !punch.path) {
-      const rested = performance.now() - punch.settledAt!
-      if (rested >= PUNCH_AGAIN_MS) this.start('p2p')
-      else return PUNCH_AGAIN_MS - rested
+    const rests: number[] = []
+    for (const one of [...this.attempts.values()]) {
+      const rest = this.dueAgain(one)
+      if (rest !== null && rest <= 0) this.start(one.way)
+      else if (rest !== null) rests.push(rest)
     }
+    const punch = this.attempts.get('p2p')!
     const waits = [
       ...(direct.trying && this.directFirst ? [DIRECT_FIRST_MS - since] : []),
       ...(punch.trying ? [PUNCH_FIRST_MS - (performance.now() - punch.startedAt)] : []),
     ].filter((wait) => wait > 0)
-    return Math.min(...waits)
+    return Math.min(...waits, ...rests)
+  }
+
+  /** In how many milliseconds a way that failed is tried again, or null when it is not. */
+  private dueAgain(one: Attempt): number | null {
+    if (!one.over) return null
+    const rested = performance.now() - one.settledAt!
+    if (one.way === 'p2p' && this.asking) return PUNCH_AGAIN_MS - rested
+    const passed = one.settledAt! - this.attempts.get('direct')!.startedAt
+    if (one.way === 'node' && one.broke && passed < NODE_AGAIN_UNTIL_MS) {
+      return NODE_AGAIN_MS * 2 ** (one.tries - 1) - rested
+    }
+    return null
   }
 
   private best(): Attempt | null {

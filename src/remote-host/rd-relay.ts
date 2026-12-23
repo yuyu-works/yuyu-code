@@ -28,10 +28,22 @@ export interface RdCatalog {
 }
 
 export class RdRelayFailure extends Error {
-  constructor(readonly reason: RdRelayReason) {
+  /** `code` is the node's when it closed the connection. */
+  constructor(
+    readonly reason: RdRelayReason,
+    readonly code?: number,
+  ) {
     super('Remote Desktop relay: ' + reason)
   }
+
+  /** Whether a line broke, which another try may mend, rather than somebody refusing. */
+  get lineBroke(): boolean {
+    return this.reason === 'failed' && this.code !== TOO_MANY
+  }
 }
+
+/** The node's limit for a minute, towards which another try would count too. */
+const TOO_MANY = 4429
 
 function refusal(code: number): RdRelayReason {
   switch (code) {
@@ -301,7 +313,7 @@ export class RdRelay {
         this.watchers.delete(check)
         socket.close()
         for (const device of accepted) device.close()
-        if (!settled) reject(new RdRelayFailure(reason))
+        if (!settled) reject(new RdRelayFailure(reason, code))
         else if (!signal.aborted) lost(reason, code)
       }
       const cancel = (): void => stop()
