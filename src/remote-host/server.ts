@@ -18,7 +18,7 @@ import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import { parseShownSessions } from '@shared/front-sessions'
-import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
 import { isHtmlPath } from '@shared/artifact-files'
 import { ARTIFACT_ID } from '@shared/artifacts'
@@ -218,6 +218,7 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
+import { StatePacer } from './state-pacer'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
@@ -1918,6 +1919,16 @@ class DeviceSession {
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
   private regionsSent: { shape: string; rtts: string; at: number } | null = null
   private regionsTimer: ReturnType<typeof setTimeout> | null = null
+  /** Keeps the states of the host's sessions and Bots from filling the device's link. */
+  private readonly states = new StatePacer({
+    send: (message) => this.send(message),
+    open: (kind, id) =>
+      kind === 'bot'
+        ? this.foreground && this.shownBot?.botId === id
+        : this.showing(id) || (this.foreground && this.shownBot?.chatSessionId === id),
+    listing: () =>
+      [...this.pendingRequests.values()].some(({ method }) => method === 'sessions.list'),
+  })
   /** What the device last heard of the host's own relays and routing policy, plus deferred RTT timer. */
   private ownRelaySent: { key: string; rtts: string; at: number } | null = null
   private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
@@ -2379,6 +2390,7 @@ class DeviceSession {
     this.regionsTimer = null
     if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
     this.ownRelayTimer = null
+    this.states.close()
     this.server.forgetToken(this.token)
     this.token = null
     this.outbox.close()
@@ -2955,6 +2967,7 @@ class DeviceSession {
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
+      this.states.flush()
       if (force || (!this.hostShown && this.shown.size > 0)) {
         this.hostShown = this.shown.size > 0
         void this.ask('sessions.show', {
@@ -3462,6 +3475,10 @@ class DeviceSession {
   /** A message from the agent host on its way to the device, a result's binary values as streams. */
   private toDevice(data: unknown): void {
     const response = data as { type?: unknown; id?: unknown; result?: unknown }
+    if (response?.type === 'event') {
+      if (this.live) this.states.take(data as { event: HostEvent })
+      return
+    }
     const binary =
       typeof data === 'object' && data !== null && response.type === 'response'
         ? findPlaces(response as Record<string, unknown>, 'result', isBinary)
@@ -3525,7 +3542,9 @@ class DeviceSession {
     const { type, id, result } = data as Record<string, unknown>
     this.titles.received(data as Record<string, unknown>)
     if (type === 'response' && typeof id === 'number') {
-      const show = this.pendingRequests.get(id)?.show
+      const request = this.pendingRequests.get(id)
+      if (request) this.states.answering(request.method, result)
+      const show = request?.show
       if (show && show.order > this.confirmedShow) {
         this.confirmedShow = show.order
         const ids = [...new Set(show.sessionIds)]
