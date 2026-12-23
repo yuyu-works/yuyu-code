@@ -362,12 +362,12 @@ extension TeamSync {
     }
   }
 
-  /// Whether a device that is not in the record yet wants to compare digits.
+  /// Whether a device wants to compare digits that may not let this phone in by the record as it was last read: it
+  /// may have come to the team since, or taken over once the user's own devices were gone.
   private func hasNews(_ asked: TeamWire.Asked, _ held: Held, _ record: TeamRecord) -> Bool {
-    asked.challenges.contains {
-      record.state.devices[TeamIDs.bytes($0.approverDeviceId) ?? Data()] == nil
-        && held.strangers.insert($0.approverDeviceId).inserted
-    }
+    let strangers = asked.challenges.filter { $0.expired != true && offer($0, record.state) == nil }.map(\.nonce)
+    defer { held.strangers.formUnion(strangers) }
+    return !held.strangers.isSuperset(of: strangers)
   }
 
   private func take(_ asked: TeamWire.Asked, _ held: Held, _ record: TeamRecord, _ look: Look) async {

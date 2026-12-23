@@ -63,7 +63,7 @@ public actor TeamSync {
     var offers: [Offer] = []
     /// Whether this phone was let in and only the user's word is missing.
     var awaitsWord = false
-    /// Devices that the record was read again for, whether it has them now or not.
+    /// The checks that the record was read again for, by their nonces, whether it lets their devices do them or not.
     var strangers: Set<String> = []
     /// The requests that this account may answer, as they were checked in the last look, and the invites they came by.
     var applications: [String: TeamApplication] = [:]

@@ -613,6 +613,24 @@ struct TeamAskingTests {
     await sync.checkRequest(in: world.id)
     guard case .offered(let checkers)? = await sync.step else { throw Unexpected() }
     #expect(checkers.map(\.id) == [Setting.id(of: late)])
+    // For one that the record has, it is not read again.
+    let after = reads()
+    world.check(request, by: tang)
+    await sync.checkRequest(in: world.id)
+    guard case .offered(let both)? = await sync.step else { throw Unexpected() }
+    #expect(Set(both.map(\.id)) == [Setting.id(of: late), Setting.id(of: tang.device)] && reads() == after)
+  }
+
+  /// Nobody else could let this phone in while the user had a device in the team.
+  @Test func whoMayLetItInByNowIsOfferedAtOnce() async throws {
+    let setting = try Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let (sync, request) = try await setting.asked()
+    world.revoke(tang.device)
+    world.check(request, by: world.owner)
+    await sync.checkRequest(in: world.id)
+    guard case .offered(let checkers)? = await sync.step else { throw Unexpected() }
+    #expect(checkers.map(\.id) == [Setting.id(of: world.owner.device)])
   }
 
   /// The server shows the phone a team that it made up, and the user compares with a computer that has the real one.
