@@ -1,0 +1,445 @@
+// The teams of one account on one server, as this device has them. What was saved shows at once, and stays when nobody
+// can be asked. Whatever changes a team waits its turn, so two passes never write the same files.
+
+import { AccountError } from '../protocol/AccountClient';
+import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
+import type { TeamContent, TeamContentNotice, TeamSavedContent } from './TeamContent';
+import { asTeamRequestError, TeamApi } from './TeamHttp';
+import type { TeamListing, TeamSender } from './TeamHttp';
+import { TeamPass, TeamReceiptKeys } from './TeamPass';
+import type { TeamConnection, TeamPassEnd, TeamPlace, TeamWork } from './TeamPass';
+import type { TeamRecord } from './TeamRecord';
+import { TeamStoreError } from './TeamStore';
+import type { TeamFarewell, TeamKeys, TeamScopeKeys, TeamSecret, TeamStore } from './TeamStore';
+
+/** Why nothing new is opened in a team or project, and since when, in milliseconds. */
+export interface TeamPause {
+  reason: string;
+  at: number;
+}
+
+/** A team the way pages show it. */
+export interface TeamSnapshot {
+  teamId: string;
+  name: string;
+  connection: TeamConnection;
+  /** Why nothing of the team is left on this device, or null. */
+  farewell: TeamFarewell | null;
+  /**
+   * `lost` when this device was approved once and its keys did not come along, as after a move to another phone.
+   * `unknown` while its files cannot be read.
+   */
+  approval: 'approved' | 'none' | 'lost' | 'unknown';
+  /** The company brings its server back from a backup. */
+  isRestoring: boolean;
+  /** Everything is being checked again from the start. */
+  isChecking: boolean;
+  /** By project, and as '' for the team itself. */
+  pauses: Map<string, TeamPause>;
+  content: TeamContent | null;
+}
+
+export interface TeamSyncOptions {
+  place: TeamPlace;
+  store: TeamStore;
+  /** Sends a request as the account, or null when nobody is signed in to it here. */
+  sender: TeamSender | null;
+  receiptKeys: () => Promise<Uint8Array[]>;
+  /** In milliseconds. */
+  now: () => number;
+  /** Something that `teams` tells may be different now. */
+  changed: () => void;
+}
+
+interface Entry {
+  work: TeamWork;
+  listing: TeamListing | null;
+  connection: TeamConnection;
+  isChecking: boolean;
+  /** What is not saved yet. */
+  hasNewRows: boolean;
+  hasNewKeys: boolean;
+  /** The content as it was saved last, without its time, and that time. */
+  savedText: string;
+  savedAt: number;
+}
+
+const CONTENT_FORMAT = 1;
+const MOST_REQUESTS = 6;
+/** How far the saved time of a content that stays the same may fall behind. */
+const SAVE_AGAIN_MS = 10 * 60 * 1000;
+
+/** Lets only so many requests out at once: a first pass over a big team has hundreds. */
+function inTurn(sender: TeamSender, most: number): TeamSender {
+  const waiting: (() => void)[] = [];
+  let running = 0;
+  return async (request: AccountRequest): Promise<AccountResponse> => {
+    if (running < most) {
+      running++;
+    } else {
+      await new Promise<void>((resolve: () => void): void => {
+        waiting.push(resolve);
+      });
+    }
+    try {
+      return await sender(request);
+    } finally {
+      const next = waiting.shift();
+      if (next !== undefined) {
+        next();
+      } else {
+        running--;
+      }
+    }
+  };
+}
+
+function readContent(text: string | null): TeamSavedContent | null {
+  if (text === null) {
+    return null;
+  }
+  const file = JSON.parse(text) as { format: number; content: TeamSavedContent };
+  return file.format === CONTENT_FORMAT ? file.content : null;
+}
+
+function timeless(content: TeamSavedContent): string {
+  return JSON.stringify({ ...content, view: { ...content.view, savedAt: 0 } });
+}
+
+function wipe(keys: TeamKeys): void {
+  keys.content.bytes().fill(0);
+  keys.device?.signSeed.bytes().fill(0);
+  keys.device?.kemSecret.bytes().fill(0);
+  keys.scopes.forEach((scope: TeamScopeKeys): void => {
+    scope.keys.forEach((key: TeamSecret): void => {
+      key.bytes().fill(0);
+    });
+  });
+}
+
+export class TeamSync {
+  private readonly place: TeamPlace;
+  private readonly store: TeamStore;
+  private readonly sender: TeamSender | null;
+  private readonly receiptKeys: TeamReceiptKeys;
+  private readonly now: () => number;
+  private readonly changed: () => void;
+  private readonly entries = new Map<string, Entry>();
+  /** Teams whose files cannot be read now, with their names if the server told. Nothing is written over them. */
+  private readonly unreadable = new Map<string, string>();
+  private tail: Promise<void> = Promise.resolve();
+  /** A refresh that has not begun yet. */
+  private next: Promise<void> | null = null;
+  private isNextQuiet = true;
+  private isClosed = false;
+
+  constructor(options: TeamSyncOptions) {
+    this.place = options.place;
+    this.store = options.store;
+    const { sender } = options;
+    this.sender = sender === null ? null : inTurn((request: AccountRequest): Promise<AccountResponse> =>
+      this.isClosed ? Promise.reject(new AccountError('cancelled')) : sender(request), MOST_REQUESTS);
+    this.receiptKeys = new TeamReceiptKeys(options.receiptKeys);
+    this.now = options.now;
+    this.changed = options.changed;
+  }
+
+  /** Every team there is something to say about, by name. */
+  teams(): TeamSnapshot[] {
+    const unread = [...this.unreadable].map(([teamId, name]): TeamSnapshot => ({
+      teamId, name, connection: 'waiting', farewell: null, approval: 'unknown', isRestoring: false, isChecking: false,
+      pauses: new Map<string, TeamPause>(), content: null,
+    }));
+    return [...this.entries.values()].map((entry: Entry): TeamSnapshot => this.snapshot(entry)).concat(unread)
+      .sort((a: TeamSnapshot, b: TeamSnapshot): number =>
+        a.name.localeCompare(b.name) || a.teamId.localeCompare(b.teamId));
+  }
+
+  /** Shows what was saved, before anybody is asked. */
+  open(): Promise<void> {
+    return this.inOrder(async (): Promise<void> => {
+      for (const teamId of await this.store.teams()) {
+        await this.entry(teamId, '');
+      }
+      this.show();
+    });
+  }
+
+  /** Brings every team up to date. Calls that come before it begins share one. `isQuiet` when nobody waits for it. */
+  refresh(isQuiet: boolean = false): Promise<void> {
+    this.isNextQuiet = this.isNextQuiet && isQuiet;
+    this.next = this.next ?? this.inOrder((): Promise<void> => {
+      const quiet = this.isNextQuiet;
+      this.next = null;
+      this.isNextQuiet = true;
+      return this.refreshAll(quiet);
+    });
+    return this.next;
+  }
+
+  /** Checks a team again from its first commit on. A pause ends when all of it passes. */
+  resync(teamId: string): Promise<void> {
+    const entry = this.entries.get(teamId);
+    if (entry === undefined) {
+      return Promise.resolve();
+    }
+    entry.isChecking = true;
+    this.changed();
+    return this.inOrder(async (): Promise<void> => {
+      try {
+        const api = this.api(false);
+        const listings = await this.list(api);
+        if (api !== null && listings !== null) {
+          await this.bring(teamId, api, listings, true);
+        }
+      } finally {
+        entry.isChecking = false;
+        this.changed();
+      }
+    });
+  }
+
+  /** Somebody has read a notice, which does not come up again. */
+  dismiss(teamId: string, noticeId: string): Promise<void> {
+    const entry = this.entries.get(teamId);
+    const content = entry?.work.content ?? null;
+    if (entry === undefined || content === null || content.dismissed.includes(noticeId)) {
+      return Promise.resolve();
+    }
+    const notices = content.view.notices.map((notice: TeamContentNotice): TeamContentNotice =>
+      ({ ...notice, isNew: notice.isNew && notice.id !== noticeId }));
+    entry.work.content = {
+      ...content, view: { ...content.view, notices }, dismissed: [...content.dismissed, noticeId],
+    };
+    this.changed();
+    return this.inOrder((): Promise<void> => this.save(entry));
+  }
+
+  /** Takes a team off this device: one the account is no longer in, or one that its server no longer has. */
+  remove(teamId: string): Promise<void> {
+    return this.inOrder(async (): Promise<void> => {
+      const entry = this.entries.get(teamId);
+      const isGone = entry !== undefined && (entry.work.saved.farewell !== null ||
+        entry.work.saved.keys.scopes.get('')?.fault === 'team_missing');
+      if (isGone) {
+        await this.store.forget(teamId);
+        this.entries.delete(teamId);
+        this.changed();
+      }
+    });
+  }
+
+  /** Ends all of it when another account or server takes over. From now on nothing is saved or shown any more. */
+  close(): Promise<void> {
+    this.isClosed = true;
+    return this.inOrder(async (): Promise<void> => {
+      this.entries.forEach(({ work }: Entry): void => wipe(work.saved.keys));
+      this.entries.clear();
+      this.unreadable.clear();
+    });
+  }
+
+  private inOrder(run: () => Promise<void>): Promise<void> {
+    const turn = this.tail.then(run);
+    this.tail = turn.catch((): void => {
+      // Whoever asked for it hears about it.
+    });
+    return turn;
+  }
+
+  private api(isQuiet: boolean): TeamApi | null {
+    return this.sender === null || this.isClosed ? null : new TeamApi(this.sender, true, isQuiet);
+  }
+
+  /** The account's teams on the server, or null after taking down why they cannot be told. */
+  private async list(api: TeamApi | null): Promise<TeamListing[] | null> {
+    let trouble = 'signed-out';
+    try {
+      if (api !== null) {
+        return await api.teams();
+      }
+    } catch (error) {
+      trouble = asTeamRequestError(error).trouble;
+    }
+    this.entries.forEach((entry: Entry): void => {
+      entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
+    });
+    this.show();
+    return null;
+  }
+
+  private async refreshAll(isQuiet: boolean): Promise<void> {
+    const api = this.api(isQuiet);
+    const listings = await this.list(api);
+    if (api === null || listings === null) {
+      return;
+    }
+    const ids = new Set([
+      ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
+    ]);
+    const failures: Error[] = [];
+    await Promise.all([...ids].map(async (teamId: string): Promise<void> => {
+      try {
+        await this.bring(teamId, api, listings, false);
+      } catch (error) {
+        // The other teams are not to wait for this one.
+        failures.push(error as Error);
+      }
+    }));
+    if (failures.length > 0) {
+      throw failures[0];
+    }
+  }
+
+  /** Brings one team up to date. */
+  private async bring(teamId: string, api: TeamApi, listings: TeamListing[], isChecking: boolean): Promise<void> {
+    const listing = listings.find(({ id }: TeamListing): boolean => id === teamId) ?? null;
+    const entry = await this.entry(teamId, listing?.name ?? '');
+    if (entry === null) {
+      this.show();
+      return;
+    }
+    const { farewell, keys, rows } = entry.work.saved;
+    if (farewell !== null && (listing === null || farewell.reason === 'revoked')) {
+      entry.connection = 'online';
+      this.show();
+      return;
+    }
+    if (farewell !== null) {
+      // The account is in the team again, and this device starts anew.
+      await this.store.forget(teamId);
+      await this.renew(entry);
+    } else if (listing === null && rows.scopes.size === 0 && keys.device === null) {
+      // There never was anything but a name.
+      await this.store.forget(teamId);
+      this.entries.delete(teamId);
+      this.show();
+      return;
+    }
+    entry.listing = listing;
+    this.show();
+    let awaited = new Map<string, number>();
+    for (let round = 0; round < 2; round++) {
+      const pass = new TeamPass(this.place, api, this.receiptKeys, entry.work,
+        { listing, isChecking, awaited, now: this.now() });
+      const end = await pass.run();
+      await this.take(entry, end);
+      if (end.ahead.size === 0 || end.leaves !== null || this.isClosed) {
+        return;
+      }
+      // Something was written while this pass went on, and the next one finds it.
+      awaited = end.ahead;
+    }
+  }
+
+  private async take(entry: Entry, end: TeamPassEnd): Promise<void> {
+    if (this.isClosed) {
+      return;
+    }
+    const { work } = entry;
+    if (end.leaves !== null) {
+      await this.store.sayFarewell(work.teamId, { reason: end.leaves, name: this.nameOf(entry), at: this.now() });
+      wipe(work.saved.keys);
+      await this.renew(entry);
+    } else {
+      entry.hasNewRows = entry.hasNewRows || end.haveRowsChanged;
+      entry.hasNewKeys = entry.hasNewKeys || end.haveKeysChanged;
+      work.content = end.content ?? work.content;
+    }
+    entry.connection = end.connection;
+    this.show();
+    await this.save(entry);
+  }
+
+  /** The commits go first, then the keys, and last what they open. What fails is tried again after the next pass. */
+  private async save(entry: Entry): Promise<void> {
+    const { content, saved, teamId } = entry.work;
+    if (this.isClosed) {
+      return;
+    }
+    if (entry.hasNewRows) {
+      await this.store.writeRows(teamId, saved.rows);
+      entry.hasNewRows = false;
+    }
+    if (entry.hasNewKeys) {
+      await this.store.writeKeys(teamId, saved.keys);
+      entry.hasNewKeys = false;
+    }
+    if (content === null) {
+      return;
+    }
+    const text = timeless(content);
+    if (text !== entry.savedText || content.view.savedAt - entry.savedAt > SAVE_AGAIN_MS) {
+      await this.store.writeContent(teamId, saved.keys, JSON.stringify({ format: CONTENT_FORMAT, content }));
+      entry.savedText = text;
+      entry.savedAt = content.view.savedAt;
+    }
+  }
+
+  /** What this device has of a team, or null when that cannot be told now. */
+  private async entry(teamId: string, name: string): Promise<Entry | null> {
+    const known = this.entries.get(teamId);
+    if (known !== undefined) {
+      return known;
+    }
+    try {
+      const work = await this.load(teamId);
+      const entry: Entry = {
+        work, listing: null, connection: this.sender === null ? 'signed-out' : 'waiting', isChecking: false,
+        hasNewRows: false, hasNewKeys: false, savedText: work.content === null ? '' : timeless(work.content),
+        savedAt: work.content?.view.savedAt ?? 0,
+      };
+      this.unreadable.delete(teamId);
+      this.entries.set(teamId, entry);
+      return entry;
+    } catch (error) {
+      if (!(error instanceof TeamStoreError)) {
+        throw error;
+      }
+      this.unreadable.set(teamId, name.length > 0 ? name : this.unreadable.get(teamId) ?? '');
+      return null;
+    }
+  }
+
+  /** Reads a team again after its files were replaced. */
+  private async renew(entry: Entry): Promise<void> {
+    entry.work = await this.load(entry.work.teamId);
+    entry.hasNewRows = false;
+    entry.hasNewKeys = false;
+    entry.savedText = '';
+    entry.savedAt = 0;
+  }
+
+  private async load(teamId: string): Promise<TeamWork> {
+    const saved = await this.store.read(teamId);
+    const content = readContent(saved.content);
+    saved.content = null;
+    return { teamId, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>() };
+  }
+
+  private show(): void {
+    if (!this.isClosed) {
+      this.changed();
+    }
+  }
+
+  private nameOf({ listing, work }: Entry): string {
+    return listing?.name ?? work.content?.view.name ?? work.saved.farewell?.name ?? '';
+  }
+
+  private snapshot(entry: Entry): TeamSnapshot {
+    const { content, saved, teamId } = entry.work;
+    const pauses = new Map<string, TeamPause>();
+    saved.keys.scopes.forEach(({ fault, faultAt }: TeamScopeKeys, scope: string): void => {
+      if (fault.length > 0) {
+        pauses.set(scope, { reason: fault, at: faultAt });
+      }
+    });
+    return {
+      teamId, name: this.nameOf(entry), connection: entry.connection, farewell: saved.farewell,
+      approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
+      isRestoring: entry.listing?.isRestoring === true, isChecking: entry.isChecking, pauses,
+      content: content?.view ?? null,
+    };
+  }
+}

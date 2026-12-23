@@ -10,6 +10,7 @@
 import { concatBytes, decodeHex, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { decodeTeamCbor, encodeTeamCbor, TeamCborValue, teamCryptoCheck } from '../crypto/TeamCbor';
+import type { TeamVersionRef } from '../crypto/TeamLocal';
 import { encodeTeamHead, parseTeamHead } from '../crypto/TeamSuite';
 import type { TeamChainHead } from '../crypto/TeamSuite';
 import { isTeamUuid } from './TeamHttp';
@@ -32,7 +33,7 @@ export interface TeamFiles {
 /** The system's key store. `name` is a key that it makes on first use and never hands out. */
 export interface TeamSafe {
   seal(name: string, plain: Uint8Array, bound: Uint8Array): Promise<Uint8Array>;
-  /** Null when it can never be opened again: the key is gone, or this was sealed otherwise. Throws when it may be later. */
+  /** Null when it can never be opened again: the key is gone, or it was sealed otherwise. Throws when it may be later. */
   open(name: string, sealed: Uint8Array, bound: Uint8Array): Promise<Uint8Array | null>;
   forget(name: string): Promise<void>;
 }
@@ -73,7 +74,7 @@ export interface TeamScopeKeys {
   /** The keys of the scope, by epoch. */
   keys: Map<number, TeamSecret>;
   /** The newest version this device was shown of every skill and prompt. */
-  seen: Map<string, number>;
+  seen: Map<string, TeamVersionRef>;
   /** Why this scope is paused, '' when it is not. */
   fault: string;
   faultAt: number;
@@ -128,7 +129,9 @@ const FAREWELL = 'farewell.json';
 const NONCE_BYTES = 12;
 
 export function emptyTeamScopeKeys(): TeamScopeKeys {
-  return { head: null, keys: new Map<number, TeamSecret>(), seen: new Map<string, number>(), fault: '', faultAt: 0 };
+  return {
+    head: null, keys: new Map<number, TeamSecret>(), seen: new Map<string, TeamVersionRef>(), fault: '', faultAt: 0,
+  };
 }
 
 /** The keys of one scope, which are there from now on. */
@@ -169,8 +172,11 @@ function writeKeys(keys: TeamKeys): Uint8Array {
       epochs.push(TeamCborValue.array([TeamCborValue.uint(epoch), TeamCborValue.bytes(key.bytes())]));
     });
     const seen: TeamCborValue[] = [];
-    scope.seen.forEach((version: number, resource: string): void => {
-      seen.push(TeamCborValue.array([TeamCborValue.bytes(teamIdBytes(resource)), TeamCborValue.uint(version)]));
+    scope.seen.forEach((at: TeamVersionRef, resource: string): void => {
+      seen.push(TeamCborValue.fields([
+        TeamCborValue.bytes(teamIdBytes(resource)), TeamCborValue.uint(at.version), encodeTeamHead(at.team),
+        at.project !== undefined ? encodeTeamHead(at.project) : undefined,
+      ]));
     });
     scopes.push(TeamCborValue.fields([
       id.length > 0 ? TeamCborValue.bytes(teamIdBytes(id)) : undefined,
@@ -218,10 +224,14 @@ function readKeys(plain: Uint8Array): TeamKeys {
       const [epoch, key] = pair.asArray(2, 2);
       keys.set(epoch.asUint(1), new TeamSecret(key.asBytes(32)));
     }
-    const seen = new Map<string, number>();
-    for (const pair of field(scope, 3).asArray()) {
-      const [resource, version] = pair.asArray(2, 2);
-      seen.set(teamIdText(resource.asBytes(16)), version.asUint(1));
+    const seen = new Map<string, TeamVersionRef>();
+    for (const line of field(scope, 3).asArray()) {
+      const at = line.asMap();
+      const project = at.get(3);
+      seen.set(teamIdText(field(at, 0).asBytes(16)), {
+        version: field(at, 1).asUint(1), team: parseTeamHead(at.get(2)),
+        project: project === undefined ? undefined : parseTeamHead(project),
+      });
     }
     scopes.set(id === undefined ? '' : teamIdText(id.asBytes(16)), {
       head: head === undefined ? null : parseTeamHead(head),

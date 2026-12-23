@@ -97,6 +97,8 @@ export class TeamWorld {
   codes = new Map();
   /** The devices that were approved, with their private keys. */
   devices = [];
+  /** What clients told the server that they refused. */
+  alarms = [];
 
   /** A team with an owner, who has a computer. */
   static async start(owner, { company = false, mode = 'self-hosted' } = {}) {
@@ -237,6 +239,7 @@ export class TeamWorld {
         this.putDevice(draft, device);
       },
     });
+    await this.rewrapAll(this.team, signer);
   }
 
   /** One more device of somebody who is in the team, approved with `signer`. It gets every key `signer` has. */
@@ -248,11 +251,14 @@ export class TeamWorld {
     return added;
   }
 
+  /** Gives a device the keys since its owner came in. */
   async handOver(device, signer) {
-    for (const epoch of this.team.keys.keys()) await this.seal(this.team, epoch, device.id, signer);
-    for (const project of this.projects.values()) {
-      if (!isActiveTeamMember(project.state, this.team.state, hexOf(device.owner.id))) continue;
-      for (const epoch of project.keys.keys()) await this.seal(project, epoch, device.id, signer);
+    const hex = hexOf(device.owner.id);
+    for (const scope of [this.team, ...this.projects.values()]) {
+      if (!isActiveTeamMember(scope.state, this.team.state, hex)) continue;
+      for (const epoch of scope.keys.keys()) {
+        if (epoch >= scope.state.members.get(hex).epoch) await this.seal(scope, epoch, device.id, signer);
+      }
     }
   }
 
@@ -352,6 +358,7 @@ export class TeamWorld {
           draft.members.set(hex, { role, since, epoch });
         },
       } : {});
+    await this.rewrapAll(project);
   }
 
   async takeOut(project, who) {
@@ -421,11 +428,20 @@ export class TeamWorld {
       [idBytes(resource), from.project === undefined ? 1 : 2, version, 2, mode])));
   }
 
+  /** Lets whoever just came in read what was there before. Their devices do not get the older keys. */
+  async rewrapAll(scope, signer = scope.lead ?? this.computer) {
+    for (const [key, versions] of scope.objects) {
+      const newest = versions.length - 1;
+      await this.rewrap(scope, Number(key[0]), key.slice(2), newest, signer);
+    }
+  }
+
   /** Wraps the key of a stored object again with the scope's newest one. */
   async rewrap(scope, type, id, version, signer = scope.lead ?? this.computer) {
     const row = scope.objects.get(`${type}-${id}`)[version];
     const header = decodeTeamCbor(new Uint8Array(Buffer.from(row.header, 'base64'))).asMap();
     const epoch = header.get(7).asUint();
+    if (epoch === scope.state.epoch) return;
     const context = { ...scope.ids, type, id: idBytes(id), version, epoch };
     const dek = await unwrapTeamDek(scope.keys.get(epoch), header.get(12).asBytes(), header.get(13).asBytes(),
       teamWrapAad(context));
@@ -457,7 +473,7 @@ export class TeamWorld {
     return this.seen.filter(({ path }) => path.includes(part)).length;
   }
 
-  route({ method, path }, who) {
+  route({ method, path, body }, who) {
     const { isRestoring: restoreReplayMode } = this;
     if (path === '/api/v1/teams' && method === 'GET') {
       const teams = this.isMember(who.id) ? [{
@@ -468,6 +484,8 @@ export class TeamWorld {
     }
     const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
     if (team !== this.teamId || !this.isMember(who.id)) return reply(404, { error: 'not_found' });
+    if (method === 'POST' && rest === 'security-alarms') return this.takeAlarm(JSON.parse(body));
+    if (method !== 'GET') return reply(405, { error: 'method_not_allowed' });
     const [, project, inner = ''] = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/) ?? [];
     if (project === undefined) return this.teamRoute(rest, who);
     const scope = this.projects.get(project);
@@ -475,6 +493,17 @@ export class TeamWorld {
     if (inner === '') return this.objectRoute(scope, 1, project, '');
     if (inner.startsWith('versions/')) return this.objectRoute(scope, 1, project, inner);
     return this.scopeRoute(scope, inner);
+  }
+
+  takeAlarm({ reasonCode, projectId, seq, hash, ...rest }) {
+    const isKnown = ['invalid_format', 'invalid_signature', 'chain_conflict', 'stale_epoch', 'invalid_recipients',
+      'commit_forbidden', 'invalid_commit', 'invalid_object', 'invalid_receipt', 'invalid_envelope'].includes(reasonCode);
+    const isWhole = (seq === undefined) === (hash === undefined) && Object.keys(rest).length === 0;
+    if (!isKnown || !isWhole || (projectId !== undefined && !this.projects.has(projectId))) {
+      return reply(400, { error: 'invalid_request' });
+    }
+    this.alarms.push([reasonCode, projectId ?? '', seq]);
+    return reply(200, { recorded: true });
   }
 
   teamRoute(rest, who) {

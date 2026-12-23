@@ -29,7 +29,7 @@ async function savedPhone({ files = new MemoryFiles(), safe = new MemorySafe(), 
   own.keys.set(1, new TeamSecret(world.team.keys.get(1)));
   const project = teamScopeKeys(saved.keys, settlement.project);
   project.keys.set(1, new TeamSecret(settlement.keys.get(1)));
-  project.seen.set(randomUUID(), 4);
+  project.seen.set(randomUUID(), { version: 4, team: own.head, project: settlement.state.head });
   project.fault = 'chain_conflict';
   project.faultAt = 1_764_727_200;
   saved.rows.deviceId = device.id;

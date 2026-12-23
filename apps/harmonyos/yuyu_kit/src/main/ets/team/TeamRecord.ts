@@ -45,6 +45,8 @@ export interface TeamRecord {
 export interface TeamRecordCheck {
   record: TeamRecord;
   fault: string;
+  /** The team commit that `sync_required` is about: one that this device has yet to read. */
+  awaited: number;
 }
 
 export interface TeamPull {
@@ -172,17 +174,18 @@ export async function extendTeamRecord(
   team: TeamRecord | null = null
 ): Promise<TeamRecordCheck> {
   const record = copyOf(before);
-  try {
-    for (let i = 0; i < rows.length; i++) {
-      await append(record, rows[i], receiptKeys, team);
+  for (const row of rows) {
+    try {
+      await append(record, row, receiptKeys, team);
+    } catch (error) {
+      if (!(error instanceof TeamCryptoError)) {
+        throw error;
+      }
+      const awaited = error.code === 'sync_required' ? parseTeamCommit(bytesOf(row.body)).teamHead?.seq ?? 0 : 0;
+      return { record, fault: error.code, awaited };
     }
-  } catch (error) {
-    if (error instanceof TeamCryptoError) {
-      return { record, fault: error.code };
-    }
-    throw error;
   }
-  return { record, fault: '' };
+  return { record, fault: '', awaited: 0 };
 }
 
 /**

@@ -1,6 +1,7 @@
 // What the app asks a server about teams, and what it takes for the server's answer.
 
-import { decodeBase64 } from '../crypto/BaseEncoding';
+import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import type { TeamChainHead } from '../crypto/TeamSuite';
 import { AccountError, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 
@@ -246,8 +247,8 @@ function time(row: TeamJson, name: string): number {
   return parseServiceDate(optionalText(row, name)) ?? 0;
 }
 
-/** Control characters and direction marks could make a name read as something else. */
-export function cleanTeamName(value: string): string {
+/** Control characters and direction marks could make a text read as something else. */
+function visible(value: string): string {
   let out = '';
   for (const char of value) {
     const code = char.codePointAt(0) as number;
@@ -255,7 +256,17 @@ export function cleanTeamName(value: string): string {
       (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f) || code === 0xfeff;
     out += isHidden ? ' ' : char;
   }
-  return out.replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+/** A name as one line that reads as what it is. */
+export function cleanTeamName(value: string): string {
+  return visible(value).replace(/\s+/g, ' ').trim();
+}
+
+/** The same for a text that may have several lines. */
+export function cleanTeamText(value: string): string {
+  return value.split(/\r\n|\r|\n/).map(visible).join('\n').trim();
 }
 
 export function readTeamObject(answer: TeamJson): TeamObjectRow {
@@ -414,6 +425,19 @@ export class TeamApi {
   /** Which skills and prompts were taken back. */
   async withdrawals(teamId: string, projectId: string, version: number): Promise<TeamObjectRow> {
     return this.object(`${teamPath(teamId, projectId)}/withdrawals`, version);
+  }
+
+  /** Leaves a note for whoever runs the team that this device refused something. `head` is the last it had checked. */
+  async alarm(teamId: string, projectId: string, reasonCode: string, head: TeamChainHead | null): Promise<void> {
+    const note: TeamJson = { reasonCode };
+    if (projectId.length > 0) {
+      note['projectId'] = projectId;
+    }
+    if (head !== null) {
+      note['seq'] = head.seq;
+      note['hash'] = encodeBase64(head.hash);
+    }
+    await this.ask({ method: 'POST', path: `${teamPath(teamId)}/security-alarms`, body: JSON.stringify(note) });
   }
 
   private async object(path: string, version: number): Promise<TeamObjectRow> {
