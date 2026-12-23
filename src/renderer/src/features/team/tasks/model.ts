@@ -19,16 +19,8 @@ import type { StepState, TaskSummary } from '@shared/workflow'
 
 export type TaskFilter = 'all' | 'mine' | 'review'
 
-/** The list's groups, in their order. */
-export const TASK_GROUPS = [
-  'needs',
-  'running',
-  'assigned',
-  'review',
-  'unclaimed',
-  'stuck',
-  'done',
-] as const
+/** The list's groups, in their order. What is over is below them, read when it is unfolded. */
+export const TASK_GROUPS = ['needs', 'running', 'assigned', 'review', 'unclaimed', 'stuck'] as const
 export type TaskGroup = (typeof TASK_GROUPS)[number]
 
 /** What a task waits for this member to do. */
@@ -88,6 +80,7 @@ export function turnOf(
   }
 }
 
+/** The group of a task that is not over. */
 export function groupOf(task: TeamTaskSummary, turn: TaskTurn | null): TaskGroup {
   if (turn) return 'needs'
   switch (task.status) {
@@ -100,9 +93,6 @@ export function groupOf(task: TeamTaskSummary, turn: TaskTurn | null): TaskGroup
     case 'lost':
     case 'failed':
       return 'stuck'
-    case 'completed':
-    case 'canceled':
-      return 'done'
     default:
       return 'running'
   }

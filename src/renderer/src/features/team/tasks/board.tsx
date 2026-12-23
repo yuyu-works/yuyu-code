@@ -26,6 +26,7 @@ import { AssignDialog } from './dialogs'
 import {
   byUrgency,
   groupOf,
+  isClosed,
   isViewOnly,
   matchesFilter,
   TASK_GROUPS,
@@ -104,7 +105,8 @@ export function TaskBoard({
   const assigning = useAsked<TeamTaskSummary>()
   const { sending, send } = useSending()
 
-  const tasks = list?.tasks ?? []
+  const listed = list?.tasks ?? []
+  const tasks = listed.filter((task) => !isClosed(task))
   const isReadable =
     list !== null &&
     !['unsupported', 'waiting_key', 'no_access', 'locked'].includes(list.access) &&
@@ -123,9 +125,16 @@ export function TaskBoard({
     const group = groupOf(task, turn)
     groups.set(group, [...(groups.get(group) ?? []), { task, turn }])
   }
-  const over = (closed.data?.tasks ?? []).filter((task) => matchesFilter(task, filter, lead))
+  // One that has just come to its end is still among the open ones until those are read again.
+  const closedIds = new Set(closed.data?.tasks.map((task) => task.taskId))
+  const ended = [
+    ...listed.filter((task) => isClosed(task) && !closedIds.has(task.taskId)),
+    ...(closed.data?.tasks ?? []),
+  ]
+  const over = ended.filter((task) => matchesFilter(task, filter, lead))
+  const isEmpty = tasks.length === 0 && closed.data !== null && ended.length === 0
   /** The task as it is now, since somebody else may change it while a dialog asks about it. */
-  const listed = ({ taskId }: TeamTaskSummary) => tasks.find((task) => task.taskId === taskId)
+  const asItIs = ({ taskId }: TeamTaskSummary) => listed.find((task) => task.taskId === taskId)
   const blocked = !project || !list || isViewOnly(team.summary, project, list)
   const why = blocked && list ? viewOnlyText(t, team, list) : undefined
 
@@ -295,7 +304,7 @@ export function TaskBoard({
                       title={t(filter === 'review' ? 'board.emptyReview' : 'board.emptyMine')}
                     />
                   ) : closed.data ? (
-                    closed.data.tasks.length > 0 || closed.data.connection !== 'online' ? (
+                    ended.length > 0 || closed.data.connection !== 'online' ? (
                       <Nothing title={t('board.emptyOpen')} />
                     ) : (
                       <Nothing
@@ -317,7 +326,7 @@ export function TaskBoard({
               </>
             )}
 
-            {project && isReadable && !(tasks.length === 0 && closed.data?.tasks.length === 0) && (
+            {project && isReadable && !isEmpty && (
               <section className="k-ov-section" aria-label={t('board.done')}>
                 <div className="k-ov-sec-head">
                   <h2 className="k-ov-sec-title">
@@ -383,7 +392,7 @@ export function TaskBoard({
         <AssignDialog
           key={assigning.asked.key}
           scope={scope}
-          task={(assigning.asked.open && listed(assigning.asked.about)) || assigning.asked.about}
+          task={(assigning.asked.open && asItIs(assigning.asked.about)) || assigning.asked.about}
           open={assigning.asked.open}
           onClose={assigning.close}
         />
