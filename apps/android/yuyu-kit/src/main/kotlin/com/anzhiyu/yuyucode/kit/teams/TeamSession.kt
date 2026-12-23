@@ -190,6 +190,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** The requests of all devices that waited when that was read last, by id. */
     var waiting: Set<String>? = null
 
+    /** Until when this phone leaves it to others to change a key, by project or null for the team's. */
+    val leftToOthers = HashMap<String?, Long>()
+
     /** What the server has been told while the app runs, so that it hears of each thing once. */
     val reported = HashSet<SavedAlarm>()
 

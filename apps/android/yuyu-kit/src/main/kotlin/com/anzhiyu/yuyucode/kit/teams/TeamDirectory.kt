@@ -404,7 +404,7 @@ class TeamDirectory internal constructor(
         if (waiting().isEmpty()) return
         delay(Random.nextLong(SHORTEST_WAIT_MS, LONGEST_WAIT_MS))
         for (team in waiting()) reading {
-            val session = sessions[team] ?: return@reading
+            val session = sessions[team]?.takeIf { changes(it).hasTurn } ?: return@reading
             val trouble = settled {
                 about(session) {
                     changes(it).run()

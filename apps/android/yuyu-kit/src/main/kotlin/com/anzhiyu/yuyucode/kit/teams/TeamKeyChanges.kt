@@ -28,13 +28,21 @@ internal class TeamKeyChanges(
 
     private fun stuck(trouble: TeamTrouble): Nothing = throw TeamTroubleException(trouble)
 
+    /** Whether some key has to change that is not left to others for now. The ones of projects come after that of the team. */
+    val hasTurn: Boolean
+        get() = if (session.saved.view.rekeyingSinceMs != null) !isLeftToOthers(null) else projects().isNotEmpty()
+
+    /** The projects whose keys this phone has to change. */
+    private fun projects(): List<String> =
+        session.saved.view.projects.filter { it.rekeyingSinceMs != null && !isLeftToOthers(it.id) }.map { it.id }
+
+    private fun isLeftToOthers(project: String?): Boolean = session.leftToOthers[project]?.let { nowMs() < it } == true
+
     /** Signs all that waits, first for the team and then for its projects, none of which holds up another one. */
     suspend fun run() {
         val done = HashSet<String>()
-        while (changeTeam(done)) Unit
-        for (project in session.saved.view.projects.filter { it.rekeyingSinceMs != null }) {
-            orLater { signing { changeProject(project.id) } }
-        }
+        orLeave(null) { while (changeTeam(done)) Unit }
+        for (project in projects()) orLater { orLeave(project) { signing { changeProject(project) } } }
     }
 
     /** Signs the next of what waits for the team and is not among [done]. False when nothing is left. */
@@ -91,7 +99,9 @@ internal class TeamKeyChanges(
             isWaiting = tasks(project).isNotEmpty()
             if (!isWaiting) file(project, writer(project).changeKey())
         }
-        if (isWaiting) run()
+        if (!isWaiting) return
+        session.leftToOthers.clear()
+        run()
     }
 
     /** Takes out [device] of this account, which can be this phone itself. */
@@ -142,6 +152,19 @@ internal class TeamKeyChanges(
         throw e
     }
 
+    /** Runs [block] about the key of [project], or of the team. What does not go through there is left to others for a while. */
+    private suspend fun orLeave(project: String?, block: suspend () -> Unit) = try {
+        block()
+    } catch (e: Exception) {
+        val isRefused = when (e) {
+            is TeamCallException.Refused -> !e.isTooOften && e.code != TeamCallException.RESTORING
+            is TeamTroubleException -> e.trouble == TeamTrouble.NOT_ALLOWED
+            else -> e is TeamCryptoException
+        }
+        if (isRefused) session.leftToOthers[project] = nowMs() + LEFT_MS
+        throw e
+    }
+
     /** Runs [block] for one project, and leaves that for another time when nothing comes of it. */
     private suspend fun orLater(block: suspend () -> Unit) = try {
         block()
@@ -153,5 +176,6 @@ internal class TeamKeyChanges(
     private companion object {
         /** A record takes 64 steps, and two of them can be the code kept for the project and the new key. */
         const val MAX_TASKS = 62
+        const val LEFT_MS = 10 * 60_000L
     }
 }

@@ -649,6 +649,43 @@ class TeamKeyChangesTest {
     }
 
     @Test
+    fun `where the server takes no record of this phone, others have some time for that`() = runTest {
+        settle()
+        val project = project()
+        suspend fun beRefused() {
+            phone.app.refresh()
+            world.instead = { path -> TeamWorld.refusal(403, "commit_forbidden").takeIf { path.endsWith("/chain") } }
+            phone.app.changeKeys()
+            world.instead = { null }
+        }
+        for (place in listOf(null, project)) {
+            val scope = place?.records ?: records
+            val rows = scope.rows.size
+            team.demand("restore", place)
+            beRefused()
+            val mark = world.asked.size
+            world.now += 9 * 60_000
+            phone.app.changeKeys()
+            assertEquals(mark, world.asked.size)
+            world.now += 2 * 60_000
+            phone.app.changeKeys()
+            assertEquals(rows + 1, scope.rows.size)
+            assertDone()
+        }
+
+        // The user does not have to wait for others.
+        val somebody = Person("Somebody")
+        team.admit(Gear(somebody))
+        project.place(somebody)
+        breakKey(project.records)
+        val asked = team.demand("restore", project)
+        beRefused()
+        assertEquals(TeamAccess.BROKEN, viewOf(project).access)
+        assertNull(phone.app.renewKey(team.id, project.id))
+        assertEquals(listOf(asked.id), last(project.records).asked)
+    }
+
+    @Test
     fun `a last record that this phone knows to be another one is not signed`() = runTest {
         val others = listOf<(WorldProject, ProjectAnchor) -> ChainHead>(
             { _, anchor -> anchor.head.copy(hash = ByteArray(32) { 7 }) },
