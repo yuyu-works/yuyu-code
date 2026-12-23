@@ -19,9 +19,11 @@ import {
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
   MIN_SSH_LOCAL_FORWARD_PORT,
+  findSshServerBySelector,
   normalizeSshForwardRemoteHost,
   resolveSshTargets,
   serverSignInMode,
+  sshServerDisplayName,
   validateSshCommand,
   validateSshForwardLocalPort,
   type ManagedSshServer,
@@ -53,6 +55,7 @@ import {
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
 } from './client-pool'
+import { gateFor, type AccessTier } from '../permission-gates'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
 import {
   parseRemoteListeningPortsOutput,
@@ -91,9 +94,10 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_LIST_SERVERS,
     title: 'List managed SSH servers',
     description:
-      'Lists remote SSH servers managed by Kettu on this host (aliases, groups, environment tier, ' +
-      'purpose notes, fingerprint verification status, and active session leases). Never exposes ' +
-      'credentials or private keys.',
+      'Lists remote SSH servers managed by Kettu on this host (display names, aliases, groups, ' +
+      'environment tier, purpose notes, fingerprint verification status, and active session ' +
+      'leases). Other SSH tools take a server by its name, alias or address (user@host:port). ' +
+      'Never exposes credentials or private keys.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -106,7 +110,7 @@ export const SSH_TOOLS: Tool[] = [
         query: {
           type: 'string',
           maxLength: 120,
-          description: 'Optional substring filter over alias, group, or note.',
+          description: 'Optional substring filter over name, alias, group, or note.',
         },
       },
       additionalProperties: false,
@@ -117,9 +121,9 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_REQUEST_ACCESS,
     title: 'Request managed SSH access lease',
     description:
-      'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
-      'or "group:<name>"). Unattended sessions cannot request access. Full access grants ' +
-      'access directly. A Bot requests one server at a time and direct grants last only for ' +
+      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
+      'alias, address or "group:<name>"). Unattended sessions cannot request access. Full access ' +
+      'grants access directly. A Bot requests one server at a time and direct grants last only for ' +
       'this session. In other modes the user decides in a card. If the call returns status ' +
       '"pending" after ~20s, repeat it with the same arguments to keep waiting on that card ' +
       'or end the turn and wait for Kettu to report the outcome.',
@@ -130,8 +134,9 @@ export const SSH_TOOLS: Tool[] = [
           type: 'array',
           minItems: 1,
           maxItems: 200,
-          items: { type: 'string', minLength: 1, maxLength: 80 },
-          description: 'Server aliases or "group:<groupName>" selectors.',
+          items: { type: 'string', minLength: 1, maxLength: 300 },
+          description:
+            'Servers by name, alias or address (user@host:port), or "group:<groupName>" selectors.',
         },
         level: {
           type: 'string',
@@ -168,8 +173,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
         path: {
           type: 'string',
@@ -199,10 +204,11 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_EXEC,
     title: 'Run a non-interactive command over managed SSH',
     description:
-      'Executes a non-interactive shell command on one or more managed SSH servers (by alias or ' +
-      '"group:<name>"). Unattended sessions cannot run commands. Production targets, high-risk ' +
-      'commands and batches over 3 servers always require approval, even in Full access. Larger ' +
-      'batches default to running on one server first. Full access runs ordinary commands directly. ' +
+      'Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
+      'alias, address or "group:<name>"). Unattended sessions cannot run commands. Production ' +
+      'targets, high-risk commands and batches over 3 servers always require approval, even in ' +
+      'Full access. Larger batches default to running on one server first. Full access runs ' +
+      'ordinary commands directly. ' +
       'Other modes require an active "exec" lease or Bot grant. If confirmation is ' +
       'required and the user has not answered within ~20s, returns status "pending" (the command ' +
       'has NOT executed yet): call again with the exact same arguments to keep waiting without ' +
@@ -220,8 +226,9 @@ export const SSH_TOOLS: Tool[] = [
           type: 'array',
           minItems: 1,
           maxItems: 200,
-          items: { type: 'string', minLength: 1, maxLength: 80 },
-          description: 'Target server aliases or "group:<groupName>" selectors.',
+          items: { type: 'string', minLength: 1, maxLength: 300 },
+          description:
+            'Target servers by name, alias or address (user@host:port), or "group:<groupName>" selectors.',
         },
         command: {
           type: 'string',
@@ -264,8 +271,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
       },
       required: ['server'],
@@ -288,8 +295,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
         remotePort: {
           type: 'integer',
@@ -384,7 +391,15 @@ export interface SshToolsDeps {
   hostName(): string
   vault(): SshVaultSnapshot
   secrets(): SshSecretsPush
-  sessionMode(sessionId: string): { mode: SshSessionMode; unattended: boolean; agentName: string }
+  sessionMode(sessionId: string): {
+    mode: SshSessionMode
+    /** The tier of Kettu's shared gate (`gateFor`) for the session. */
+    tier: AccessTier
+    unattended: boolean
+    /** Someone else's text set off the session's turn. */
+    outside?: boolean
+    agentName: string
+  }
   askAccess(
     sessionId: string,
     draft: SshAccessAskDraft,
@@ -430,10 +445,19 @@ export interface SshToolsDeps {
   /** Applies what the user allowed on a Bot's SSH ask: for this session, or added to its grants. */
   grantBotAccess?(
     sessionId: string,
-    grant: { serverId: string; level: SshAccessLevel; name: string; permanent: boolean },
+    grant: {
+      serverId: string
+      level: SshAccessLevel
+      name: string
+      permanent: boolean
+      /** Someone else's text set off the turn that asked, so later turns like it may use it too. */
+      outside: boolean
+    },
   ): Promise<void>
   /** Reports the outcome of an SSH approval card back to the session after its turn ended. */
-  tell?(sessionId: string, text: string): void
+  tell?(sessionId: string, text: string): void | Promise<void>
+  /** Called when a session may no longer be owed the outcome of an SSH job. */
+  outcomeSettled?(sessionId: string): void
   waitMs?: number
   /** Options forwarded to the system-ssh transport (app data path, test overrides). */
   systemTransport?: SystemSshTransportOptions
@@ -507,13 +531,16 @@ function clipText(value: string, maxChars: number): string {
 
 function formatListedServer(item: {
   alias: string
+  name: string
   groups: readonly string[]
   tier: string
   note: string
   fingerprintVerified: boolean
   activeLease: { leaseId: string; level: string; expiresAt: number | null } | null
 }): string {
-  const parts: string[] = [`tier=${item.tier}`]
+  const parts: string[] = []
+  if (item.name !== item.alias) parts.push(`name=${JSON.stringify(item.name)}`)
+  parts.push(`tier=${item.tier}`)
   if (item.groups.length > 0) parts.push(`groups=${item.groups.join(',')}`)
   parts.push(`fingerprint=${item.fingerprintVerified ? 'verified' : 'unverified'}`)
   if (item.activeLease) {
@@ -646,6 +673,10 @@ function failed(message: string, data?: Record<string, unknown>): CallToolResult
   }
 }
 
+function turnedOff(): CallToolResult {
+  return failed('Managed SSH servers are currently disabled on this host.')
+}
+
 function formatEndpoint(server: ManagedSshServer): string {
   return `${server.username}@${server.host}:${server.port}`
 }
@@ -679,6 +710,12 @@ type BotSshContext = BotSshGrants | null
  */
 type SessionVault = SshVaultSnapshot & { routes: readonly ManagedSshServer[] }
 
+/** Whether Kettu's shared gate grants SSH access to all of `servers` without a card in `tier`. */
+function directAccess(tier: AccessTier, servers: readonly ManagedSshServer[]): boolean {
+  const production = servers.some((server) => server.tier === 'production')
+  return gateFor(tier, production ? 'ssh.access.production' : 'ssh.access') === 'allow'
+}
+
 const BOT_ASK_HINT =
   ' If it is a server the Bot has no grant for, call ssh_request_access to ask the user.'
 
@@ -687,11 +724,15 @@ export class SshTools {
   readonly leases: SshLeaseManager
   readonly portForwards: SshPortForwardManager
   private readonly pendingJobs = new Map<string, PendingJob>()
+  /** Outcomes on their way to a session through `tell`, whose jobs are already gone. */
+  private readonly telling = new Map<string, number>()
   /** Turn-scoped aborts for direct (non-card) ssh_exec calls; aborted on turn end. */
   private readonly turnAborts = new Map<string, Set<AbortController>>()
   /** Session-scoped aborts for user-approved segmented ssh_exec jobs; survive normal turn ends. */
   private readonly approvedAborts = new Map<string, Set<AbortController>>()
   private readonly waitMs: number
+  /** How often everything was disconnected; an ask from before the last time is void. */
+  private disconnects = 0
 
   constructor(private readonly deps: SshToolsDeps) {
     this.pool = new SshClientPool(deps.systemTransport)
@@ -740,6 +781,7 @@ export class SshTools {
 
   /** Called when the master toggle is turned off or the host shuts down. */
   disconnectAll(): void {
+    this.disconnects++
     for (const controllers of this.turnAborts.values()) {
       for (const ac of controllers) ac.abort()
     }
@@ -748,8 +790,10 @@ export class SshTools {
       for (const ac of controllers) ac.abort()
     }
     this.approvedAborts.clear()
-    for (const job of this.pendingJobs.values()) job.silent = true
-    this.pendingJobs.clear()
+    for (const job of [...this.pendingJobs.values()]) {
+      job.silent = true
+      this.dropJob(job)
+    }
     this.portForwards.stopAll()
     this.leases.revokeAll()
     this.pool.disconnectAll()
@@ -771,7 +815,7 @@ export class SshTools {
     for (const job of [...this.pendingJobs.values()]) {
       if (job.sessionId !== sessionId) continue
       if (job.told) {
-        if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+        this.dropJob(job)
         continue
       }
       job.turn++
@@ -795,7 +839,7 @@ export class SshTools {
     for (const job of [...this.pendingJobs.values()]) {
       if (job.sessionId !== sessionId) continue
       job.silent = true
-      if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+      this.dropJob(job)
     }
     this.portForwards.stopBySession(sessionId)
     this.pool.disconnectSession(sessionId)
@@ -806,6 +850,15 @@ export class SshTools {
     if (serverIds.length === 0) return
     this.portForwards.stopByServerIds(serverIds)
     this.pool.disconnectServersAcrossSessions(serverIds)
+  }
+
+  /** The user's answer to a card, or `ended` when managed SSH was turned off while it waited. */
+  private async answerOf<T extends { decision: string }>(
+    answer: Promise<T>,
+  ): Promise<T | { decision: 'ended'; device?: undefined }> {
+    const asked = this.disconnects
+    const given = await answer
+    return asked === this.disconnects ? given : { decision: 'ended' }
   }
 
   /** Revokes one SSH access lease or all active leases for host RPC / settings UI callers. */
@@ -863,6 +916,7 @@ export class SshTools {
       level: options.level,
       durationMinutes: options.durationMinutes,
       approvedByDevice: 'Auto (Full access)',
+      unconfirmed: true,
     })
     this.deps.audit({
       id: randomUUID(),
@@ -878,6 +932,15 @@ export class SshTools {
       ok: true,
     })
     return lease
+  }
+
+  /**
+   * Whether a lease lets the session read `server`. One Kettu gave out by itself in Full access
+   * stands for no answer of the user's, so it opens no production server in a turn below that.
+   */
+  private mayRead(sessionId: string, server: ManagedSshServer, tier: AccessTier): boolean {
+    const confirmed = tier !== 'full' && server.tier === 'production'
+    return this.leases.hasAccess(sessionId, [server.id], 'read', { confirmed })
   }
 
   /** The session's mode and agent; a Bot's session is named after its Bot in the audit log. */
@@ -898,7 +961,7 @@ export class SshTools {
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
     const vault = this.deps.vault()
     if (!vault.enabled) {
-      return failed('Managed SSH servers are currently disabled on this host.')
+      return turnedOff()
     }
     const args =
       typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
@@ -948,7 +1011,7 @@ export class SshTools {
       if (tierFilter && s.tier !== tierFilter) return false
       if (groupFilter && !s.groups.some((g) => g.toLowerCase() === groupFilter)) return false
       if (query) {
-        const hay = `${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
+        const hay = `${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
         if (!hay.includes(query)) return false
       }
       return true
@@ -961,6 +1024,7 @@ export class SshTools {
         : this.leases.leaseFor(caller.sessionId, s.id)
       return {
         alias: s.alias,
+        name: sshServerDisplayName(s),
         groups: s.groups,
         tier: s.tier,
         note: s.note,
@@ -1014,7 +1078,10 @@ export class SshTools {
     if (!server || matched.length > 1) {
       return failed('A Bot asks for one server at a time; name a single server alias.')
     }
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -1041,13 +1108,16 @@ export class SshTools {
         servers: [server.alias],
       })
     }
-    if (sessionInfo.mode === 'full_access' && this.deps.grantBotAccess) {
+    // Kept from here on: the card may be answered in a later turn.
+    const outside = sessionInfo.outside === true
+    if (directAccess(sessionInfo.tier, [server]) && this.deps.grantBotAccess) {
       try {
         await this.deps.grantBotAccess(caller.sessionId, {
           serverId: server.id,
           level,
           name: server.alias,
           permanent: false,
+          outside,
         })
       } catch (error) {
         return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)
@@ -1079,7 +1149,7 @@ export class SshTools {
     }
     return this.runSegmentedJob(
       {
-        key: `bot-access:${caller.sessionId}:${level}:${server.id}`,
+        key: `bot-access:${caller.sessionId}:${level}:${server.id}${outside ? ':outside' : ''}`,
         sessionId: caller.sessionId,
         kindLabel: 'SSH authorization',
         summaryLabel: `Bot SSH access request for "${server.alias}"`,
@@ -1095,7 +1165,7 @@ export class SshTools {
           reason,
         })
         if (!asked) return failed('This session cannot display an SSH authorization card.')
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision === 'allow_once' || answer.decision === 'allow_permanent') {
           const permanent = answer.decision === 'allow_permanent'
           try {
@@ -1104,6 +1174,7 @@ export class SshTools {
               level: answer.level,
               name: server.alias,
               permanent,
+              outside,
             })
           } catch (error) {
             return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)
@@ -1179,9 +1250,11 @@ export class SshTools {
     if (matched.length === 0) return failed('No matching servers found.')
 
     // Pre-trust policy: refuse servers without a verified host key.
+    const generation = this.disconnects
     const trustChecks = await Promise.all(
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
+    if (generation !== this.disconnects) return turnedOff()
     const unverified = trustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const server of unverified.slice(0, 3)) {
@@ -1199,7 +1272,7 @@ export class SshTools {
       )
     }
 
-    if (sessionInfo.mode === 'full_access') {
+    if (directAccess(sessionInfo.tier, matched)) {
       const lease = this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,
@@ -1241,7 +1314,7 @@ export class SshTools {
         })
         if (!asked) return failed('This session cannot display an SSH authorization card.')
 
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision === 'allow' || answer.decision === 'allow_readonly') {
           const grantedLevel: SshAccessLevel =
             answer.decision === 'allow_readonly' ? 'read' : requestedLevel
@@ -1319,16 +1392,19 @@ export class SshTools {
     const remotePath = typeof args.path === 'string' ? args.path.trim() : ''
     if (!alias || !remotePath) return failed('Both "server" and "path" are required.')
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot read files over managed SSH in MVP.')
     }
-    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
-      if (sessionInfo.mode === 'full_access') {
-        if (!(await this.pool.isServerHostTrusted(server))) {
+    if (!bot && !this.mayRead(caller.sessionId, server, sessionInfo.tier)) {
+      if (directAccess(sessionInfo.tier, [server])) {
+        const generation = this.disconnects
+        const trusted = await this.pool.isServerHostTrusted(server)
+        if (generation !== this.disconnects) return turnedOff()
+        if (!trusted) {
           this.deps.recordAlert(caller.sessionId, {
             alertKind: 'unverified_host',
             serverId: server.id,
@@ -1467,16 +1543,20 @@ export class SshTools {
         matched.map((s) => s.id),
         'exec',
       )
-    if (needsExecLease && sessionInfo.mode !== 'full_access') {
+    // Production servers and risky commands get their own card below, so they need no lease first.
+    const direct = gateFor(sessionInfo.tier, 'ssh.access') === 'allow'
+    if (needsExecLease && !direct) {
       return failed(
         `No active "exec" SSH lease covering ${matched.map((s) => s.alias).join(', ')}. ` +
           'Call ssh_request_access with level "exec" first.',
       )
     }
 
+    const generation = this.disconnects
     const execTrustChecks = await Promise.all(
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
+    if (generation !== this.disconnects) return turnedOff()
     const unverified = execTrustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const s of unverified.slice(0, 3)) {
@@ -1509,7 +1589,8 @@ export class SshTools {
     }
 
     if (policy.decision === 'allow') {
-      if (needsExecLease) {
+      // A card approves one command, so only a run without a card takes a session lease.
+      if (needsExecLease && direct) {
         this.grantFullAccessLease({
           sessionId: caller.sessionId,
           agentName: sessionInfo.agentName,
@@ -1528,8 +1609,7 @@ export class SshTools {
         command,
         cwd,
         timeoutSec,
-        approvedByDevice:
-          sessionInfo.mode === 'full_access' ? 'Auto (Full access)' : 'Auto (lease)',
+        approvedByDevice: sessionInfo.tier === 'full' ? 'Auto (Full access)' : 'Auto (lease)',
       })
     }
 
@@ -1550,7 +1630,7 @@ export class SshTools {
         const asked = this.deps.askExec(caller.sessionId, draft)
         if (!asked) return failed('This session cannot display an SSH execution approval card.')
 
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision !== 'run') {
           const kind =
             answer.decision === 'expired'
@@ -1666,7 +1746,7 @@ export class SshTools {
           progress: { completed: 1, total: matched.length },
         })
 
-        const rollout = await this.deps.askRollout(caller.sessionId, asked.entryId)
+        const rollout = await this.answerOf(this.deps.askRollout(caller.sessionId, asked.entryId))
         if (rollout.decision !== 'continue') {
           const skippedNodes: SshExecNodeOutcome[] = remaining.map((s) => ({
             serverId: s.id,
@@ -2306,14 +2386,10 @@ export class SshTools {
           { status: 'pending', executed: false, actionRequired: 'retry_same_args' },
         )
       }
-      if (taken() && this.pendingJobs.get(job.key) === job) {
-        this.pendingJobs.delete(job.key)
-      }
+      if (taken()) this.dropJob(job)
       return race
     } catch (error) {
-      if (taken() && this.pendingJobs.get(job.key) === job) {
-        this.pendingJobs.delete(job.key)
-      }
+      if (taken()) this.dropJob(job)
       throw error
     } finally {
       if (job.turn === turn) job.waiting--
@@ -2324,7 +2400,7 @@ export class SshTools {
   private jobCame(job: PendingJob, text: string): void {
     job.came = text
     if (job.silent) {
-      if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+      this.dropJob(job)
       return
     }
     if (job.waiting === 0 && job.turn > 0) this.tellJob(job)
@@ -2333,14 +2409,37 @@ export class SshTools {
   private tellJob(job: PendingJob): void {
     if (job.told || job.came === null) return
     job.told = true
+    const tell = job.silent ? undefined : this.deps.tell
+    if (tell) this.telling.set(job.sessionId, (this.telling.get(job.sessionId) ?? 0) + 1)
     // Remove the settled job before waking the next turn so retries run fresh instead of hitting
     // the stale cached outcome (taken() stays false once job.told is true).
-    if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
-    if (job.silent || !this.deps.tell) return
-    this.deps.tell(
-      job.sessionId,
-      `What became of the ${job.summaryLabel}, which an earlier turn of yours opened: ${job.came}`,
-    )
+    this.dropJob(job)
+    if (!tell) return
+    const told = () => {
+      const left = (this.telling.get(job.sessionId) ?? 1) - 1
+      if (left > 0) this.telling.set(job.sessionId, left)
+      else this.telling.delete(job.sessionId)
+      this.deps.outcomeSettled?.(job.sessionId)
+    }
+    void Promise.resolve(
+      tell(
+        job.sessionId,
+        `What became of the ${job.summaryLabel}, which an earlier turn of yours opened: ${job.came}`,
+      ),
+    ).then(told, told)
+  }
+
+  /** Whether an SSH card of the session, answered or not, has an outcome it has yet to get. */
+  owesOutcome(sessionId: string): boolean {
+    if (this.telling.has(sessionId)) return true
+    for (const job of this.pendingJobs.values()) if (job.sessionId === sessionId) return true
+    return false
+  }
+
+  private dropJob(job: PendingJob): void {
+    if (this.pendingJobs.get(job.key) !== job) return
+    this.pendingJobs.delete(job.key)
+    this.deps.outcomeSettled?.(job.sessionId)
   }
 
   private trackAbort(sessionId: string, ac: AbortController, scope: 'turn' | 'approved'): void {
@@ -2371,20 +2470,23 @@ export class SshTools {
     const alias = typeof args.server === 'string' ? args.server.trim() : ''
     if (!alias) return failed('"server" alias is required.')
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot probe remote SSH ports in MVP.')
     }
-    const needsReadLease = !bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')
-    if (needsReadLease && sessionInfo.mode !== 'full_access') {
+    const needsReadLease = !bot && !this.mayRead(caller.sessionId, server, sessionInfo.tier)
+    if (needsReadLease && !directAccess(sessionInfo.tier, [server])) {
       return failed(
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
     }
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -2396,7 +2498,7 @@ export class SshTools {
         { status: 'unverified_host', server: server.alias },
       )
     }
-    if (needsReadLease && sessionInfo.mode === 'full_access') {
+    if (needsReadLease && directAccess(sessionInfo.tier, [server])) {
       this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,
@@ -2486,15 +2588,15 @@ export class SshTools {
         ? 'localPort must be a valid integer.'
         : validateSshForwardLocalPort(rawLocalPort)
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot open SSH port forwards in MVP.')
     }
-    const needsForwardLease = !bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')
-    if (needsForwardLease && sessionInfo.mode !== 'full_access') {
+    const needsForwardLease = !bot && !this.mayRead(caller.sessionId, server, sessionInfo.tier)
+    if (needsForwardLease && !directAccess(sessionInfo.tier, [server])) {
       return failed(
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
@@ -2525,7 +2627,10 @@ export class SshTools {
       return failed(localPortError, { code: 'invalid_port' })
     }
 
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -2537,7 +2642,7 @@ export class SshTools {
         { status: 'unverified_host', server: server.alias },
       )
     }
-    if (needsForwardLease && sessionInfo.mode === 'full_access') {
+    if (needsForwardLease && directAccess(sessionInfo.tier, [server])) {
       this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,

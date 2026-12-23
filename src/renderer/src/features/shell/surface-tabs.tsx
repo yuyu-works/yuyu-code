@@ -103,6 +103,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -175,7 +176,7 @@ import {
   type DocTab,
 } from '@renderer/stores/view'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
-import { useCornered } from './corner'
+import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
@@ -193,7 +194,8 @@ import {
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
-import { CornerControlsSpace } from './top-bar'
+import { SHEET_HEAD } from './sheet'
+import { CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
@@ -804,7 +806,7 @@ function endsRun(item: SurfaceItem): boolean {
 /**
  * The side panel's head: the row of every tab the session has open, then **+**, and at its right
  * end the count that lists them all while only icons fit, Maximize and the side panel's button.
- * It is as tall as the session's top bar and continues its line.
+ * It lies in the title row beside the session's top bar.
  */
 export function SurfaceTabs({
   panel,
@@ -823,6 +825,7 @@ export function SurfaceTabs({
   const phone = usePhoneWindow()
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   const corneredArea = useCornered()
+  const captioned = useCaptioned()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
   const isBotMain = useSessionsStore((s) =>
@@ -1129,7 +1132,13 @@ export function SurfaceTabs({
 
   const asked = closing[0] ?? null
   return (
-    <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
+    <div
+      className={cn(
+        'kp-head kp-head--tabs app-region-drag',
+        SHEET_HEAD,
+        cornered && 'kp-head--cornered',
+      )}
+    >
       {cornered && <CornerControlsSpace className="mr-1" />}
       <div className="kp-head__main">
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
@@ -1233,6 +1242,7 @@ export function SurfaceTabs({
           <PaneIcon icon={SidebarRightIcon} size={16} />
         </PanelButton>
       </div>
+      {captioned && <CaptionSpace />}
       <UnsavedPrompt
         panel={panel}
         onClose={(path) => {
@@ -1291,6 +1301,7 @@ function SurfaceTab({
 }) {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
   const [editing, setEditing] = useState(false)
+  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
@@ -1317,6 +1328,10 @@ function SurfaceTab({
     button.current?.focus()
   }, [editing])
 
+  const startRename = (at: CaretPoint | null) => {
+    setCaretAt(at)
+    setEditing(true)
+  }
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null && terminal) void renameTerminal(terminal.id, value)
     refocus.current = restoreFocus
@@ -1344,7 +1359,7 @@ function SurfaceTab({
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        setEditing(true)
+        startRename(null)
       }}
     >
       <ContextMenuTrigger
@@ -1367,9 +1382,10 @@ function SurfaceTab({
           aria-selected={item.selected}
           title={item.title}
           onClick={onSelect}
-          onDoubleClick={() =>
-            terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
-          }
+          onDoubleClick={(event) => {
+            if (!terminal) keepDoc(panel, item.key)
+            else if (!readOnly) startRename(pressPoint(event))
+          }}
           onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
@@ -1403,6 +1419,7 @@ function SurfaceTab({
         </button>
         {editing ? (
           <TabNameInput
+            caretAt={caretAt}
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
@@ -1537,16 +1554,20 @@ function SurfaceTab({
 
 /** A terminal tab's label as a text field over the tab. Enter or a blur accepts; Esc cancels. */
 function TabNameInput({
+  caretAt,
   initial,
   label,
   onFinish,
 }: {
+  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   // Enter unmounts the input, which blurs it in some engines; only the first outcome counts.
   const finished = useRef(false)
+  const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
@@ -1555,12 +1576,12 @@ function TabNameInput({
   return (
     <div className="kp-stab__rename">
       <input
+        ref={field}
         autoFocus
         aria-label={label}
         defaultValue={initial}
         autoComplete="off"
         spellCheck={false}
-        onFocus={(e) => e.currentTarget.select()}
         onBlur={(e) => finish(e.currentTarget.value, false)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return

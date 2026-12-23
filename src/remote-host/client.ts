@@ -612,6 +612,8 @@ class HostSession {
   private keepalive: Keepalive | null = null
   /** Times the path by this connection's pings, once a link has the session. */
   private pings: PathPings | null = null
+  /** Called after each answered ping of `pings`. */
+  private timed: (() => void) | null = null
   private waitingRequests = false
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
@@ -639,9 +641,13 @@ class HostSession {
     return this.over && this.reason === 'removed'
   }
 
-  /** Has `pings` time the path from the welcome on, or from now when that came before. */
-  timePath(pings: PathPings): void {
+  /**
+   * Has `pings` time the path from the welcome on, or from now when that came before; `timed`
+   * hears of each answer.
+   */
+  timePath(pings: PathPings, timed: () => void): void {
     this.pings = pings
+    this.timed = timed
     if (this.keepalive) pings.begin()
   }
 
@@ -790,7 +796,10 @@ class HostSession {
         this.send({ type: 'pong' } satisfies Pong)
         this.pings?.hold()
       }
-      if (own === 'pong') this.pings?.pong()
+      if (own === 'pong') {
+        this.pings?.pong()
+        this.timed?.()
+      }
       if (own) return
     }
     const type = (value as { type?: unknown } | null)?.type
@@ -916,6 +925,9 @@ const OWN: ReadonlySet<unknown> = new Set([
   'direct-session-learned',
 ])
 
+/** How often at most a path's changing round trip sends the hosts' status again. */
+const RTT_REPORT_MS = 5_000
+
 /** The connection to one known host, tried again with backoff until it is forgotten. */
 class HostLink {
   connection: HostConnection = { state: 'connecting' }
@@ -947,6 +959,9 @@ class HostLink {
   private lastRelay: string | null = null
   /** Each path's round trips and failures, which moving to the fastest goes by. */
   private readonly times: PathTimes
+  /** The round trip Settings last heard of, and when. */
+  private reportedRtt: number | null = null
+  private rttReportedAt = 0
   /** Timestamp of the last initial connect or route move, for 60s anti-flap failback. */
   private lastMoveAt = 0
   /** Scheduled anti-flap failback timer when running on a lower-priority relay tier. */
@@ -1556,16 +1571,20 @@ class HostLink {
 
   /** Has the session's pings time its path, whose last sample is the session's handshake. */
   private timePath(session: HostSession): void {
+    const key = pathKey(session.via)
     session.timePath(
       new PathPings(
         this.times,
-        pathKey(session.via),
+        key,
         () => session.ping(),
         (since) => {
           // Far slower than before: another path may do better now.
           if (this.session === session && !this.closed) this.compares.slow(since)
         },
       ),
+      () => {
+        if (this.session === session && !this.closed) this.timedPath(key)
+      },
     )
   }
 
@@ -2979,6 +2998,37 @@ class HostLink {
   private set(connection: HostConnection): void {
     this.connection = connection
     this.client.options.changed()
+  }
+
+  /**
+   * The path's round trip moved enough to tell Settings, at most every few seconds: the status
+   * carries it, and nothing else would send the status again.
+   */
+  private timedPath(key: string): void {
+    const rtt = this.times.rtt(key)
+    if (rtt === null) return
+    const now = Date.now()
+    const before = this.reportedRtt
+    const moved = before === null || Math.abs(rtt - before) >= Math.max(5, before * 0.2)
+    if (!moved || now - this.rttReportedAt < RTT_REPORT_MS) return
+    this.reportedRtt = rtt
+    this.rttReportedAt = now
+    this.client.options.changed()
+  }
+
+  /** The connection with what this side measured of its path: the round trip and the standby. */
+  timedConnection(): HostConnection {
+    const connection = this.connection
+    if (connection.state !== 'online') return connection
+    const rtt = this.times.rtt(pathKey(viaOf(connection)))
+    const standby = this.standby?.via
+    const standbyRelay = standby && 'relay' in standby ? standby.relay : null
+    if (rtt === null && standbyRelay === null) return connection
+    return {
+      ...connection,
+      ...(rtt !== null ? { rtt: Math.round(rtt) } : {}),
+      ...(standbyRelay !== null ? { standbyRelay } : {}),
+    }
   }
 
   /** Online through `via`, naming the relay's region when the signed list names it. */
@@ -8042,7 +8092,7 @@ export class HostClient {
     const fallback: HostConnection = host.removed
       ? { state: 'stopped', reason: 'removed' }
       : { state: 'offline' }
-    return { ...host, connection: this.links.get(host.id)?.connection ?? fallback }
+    return { ...host, connection: this.links.get(host.id)?.timedConnection() ?? fallback }
   }
 }
 

@@ -4,6 +4,7 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
+import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import {
   prefersReducedMotion,
   usePrefersReducedMotion,
@@ -60,7 +61,13 @@ import {
   type SessionProviderTarget,
 } from '@shared/agent-providers'
 import { resolveModelPickerFillList } from '@shared/model-picker-fill'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import {
+  defaultProviderModelId,
+  offeredProviderModels,
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderProtocol,
+} from '@shared/providers'
 import {
   resolveModelDisambiguators,
   type ModelDisambiguationItem,
@@ -99,6 +106,7 @@ import {
   resolveProviderModelName,
 } from '@renderer/features/session/composer/model-list'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
 import { modelRating } from '@renderer/features/session/composer/model-ratings'
@@ -170,6 +178,7 @@ import {
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
 import {
+  clearedBoundProvidersFor,
   recordRecentMenuModel,
   refreshHostProviderModels,
   rememberAgentModelSelection,
@@ -461,6 +470,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
   const { t: tSettings } = useTranslation('settings')
+  const names = useOptionNames()
   const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
 
@@ -853,7 +863,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerEffortLabel = (() => {
     if (!triggerDial) return null
     const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
-    return stop && !stop.isDefault ? stop.name : null
+    return stop && !stop.isDefault ? names.level(stop) : null
   })()
 
   const triggerFlags = useMemo(
@@ -864,11 +874,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             .filter((o) => isFast(o))
             .map((o) => ({
               id: o.id,
-              label: o.name,
+              label: names.option(o),
               on: curSwitchPicks.valueOf(o),
               icon: <Glyph icon={FlashIcon} />,
             })),
-    [isBotMode, currentSwitchOpts, curSwitchPicks],
+    [isBotMode, currentSwitchOpts, curSwitchPicks, names],
   )
 
   const triggerBadges = useMemo(
@@ -1065,7 +1075,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }> = []
     for (const binding of shownProviderConfig.bindings) {
       const provider = providerById.get(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const route = resolveProviderRoute(shownHarnessId, provider, binding)
       const protocol = routeUpstreamProtocol(route)
       if (!protocol) continue
@@ -1073,6 +1083,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     return items
   }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
+  const clearedProviders =
+    providerCapable && shownHarnessId
+      ? clearedBoundProvidersFor(shownHarnessId, shownProviderConfig, shownProviders)
+      : []
 
   const shownActiveProvider: SessionProviderView | null = viewingCurrent
     ? effectiveActiveProvider
@@ -1154,13 +1168,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       (!hasUsableEffortChoices(rawShownEffortOpt) || shownOfficialDisabled)
     ) {
       const first = boundProviders[0]!
-      const available = first.provider.models.filter((m) => !m.missingUpstream)
-      const modelId =
-        first.mainModel ||
-        available.find((m) => m.enabled)?.id ||
-        available[0]?.id ||
-        first.provider.models[0]?.id ||
-        ''
+      const modelId = first.mainModel || defaultProviderModelId(first.provider)
       if (modelId) {
         return {
           view: { providerId: first.provider.id, protocol: first.protocol, model: modelId },
@@ -1367,9 +1375,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 : null,
         warn: isDown,
       }
-      const available = provider.models.filter((m) => !m.missingUpstream)
-      const enabled = available.filter((m) => m.enabled)
-      const candidateModels = enabled.length > 0 ? [...enabled] : [...available]
+      const candidateModels = offeredProviderModels(provider)
       const ensureIds = [
         shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : '',
         candidateModels.length === 0 ? mainModel : '',
@@ -1678,7 +1684,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     !isRolesView && !reading && shownDial
       ? shownDial.stops.map((s) => ({
           id: s.value,
-          label: s.name,
+          label: names.level(s),
           ...(s.isDefault ? { trigger: false as const } : {}),
         }))
       : []
@@ -1725,8 +1731,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
-          label: o.name,
-          hint: o.description ?? o.name,
+          label: names.option(o),
+          hint: o.description ?? names.option(o),
           value,
           disabled,
           choices: o.choices.map((c, index) => {
@@ -1770,11 +1776,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
-          label: o.name,
+          label: names.option(o),
           icon: (
             <Glyph icon={isFast(o) ? FlashIcon : ultra ? WorkflowSquare01Icon : Settings02Icon} />
           ),
-          hint: switchLine(o, viewingCurrent && running) ?? o.name,
+          hint: switchLine(o, viewingCurrent && running) ?? names.option(o),
           on,
           disabled,
           flag: isFast(o),
@@ -1791,6 +1797,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             : {}),
         }
       })
+
+  const chooseModels = (
+    <ChooseModelsRows
+      providers={clearedProviders}
+      hostId={hostId}
+      onLeave={() => changeOpen(false)}
+      className="mx-0.5 my-1 self-stretch"
+    />
+  )
 
   // Non-ready or 0-model state card body.
   const hasCardSettings = Boolean(
@@ -1921,6 +1936,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
           <div className="kettu-agent-picker__state-title">{title}</div>
           <div className="kettu-agent-picker__state-desc">{desc}</div>
+          {chooseModels}
           {hostId === null && (
             <button
               type="button"
@@ -2030,8 +2046,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             {t('agentPicker.noModelSourcesTitle', { agent: shownStatus.name })}
           </div>
           <div className="kettu-agent-picker__state-desc">
-            {t('agentPicker.noModelSourcesDesc')}
+            {t(
+              clearedProviders.length > 0
+                ? 'agentPicker.noModelsTickedDesc'
+                : 'agentPicker.noModelSourcesDesc',
+            )}
           </div>
+          {chooseModels}
           {hostId === null && (
             <button
               type="button"
@@ -2482,6 +2503,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           more={
             isRolesView || reading || cardBody ? [] : useGroupedMenu ? groupedMore : basePicker.more
           }
+          listFooter={isRolesView ? undefined : chooseModels}
           moreFilter={(m, query) => {
             const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
             if (words.length === 0) return true
@@ -2508,11 +2530,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           efforts={shownEfforts}
           effort={shownDial?.shown ?? ''}
           onEffortChange={handleEffortChange}
-          effortLabel={
-            shownPreviewProvider
-              ? t('controls.effort')
-              : shownEffortOpt?.name || t('controls.effort')
-          }
+          effortLabel={names.effort}
           effortHint={
             isBotMode ? undefined : t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })
           }
@@ -2529,11 +2547,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 levels={shownEfforts}
                 value={shownDial?.shown ?? ''}
                 onChange={handleEffortChange}
-                label={
-                  shownPreviewProvider
-                    ? t('controls.effort')
-                    : shownEffortOpt?.name || t('controls.effort')
-                }
+                label={names.effort}
                 style={effortStyle}
                 unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
                 unavailableHint={

@@ -4703,6 +4703,32 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(true)
   })
 
+  it('does NOT mark a Bot unread when handed-off work reports to another session (#8545)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off tests',
+      prompt: 'Run unit tests',
+      source: { kind: 'handoff', sessionId: 'user-session' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+      'delivered',
+    )
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
   it('does NOT mark a Bot unread when work finishes while the user is already viewing it, and resumes tracking after portClosed (#3473)', async () => {
     const bot = await manager.create({
       name: 'Live Bot',
@@ -5836,6 +5862,8 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     expect(folder.level).toBe('read')
     expect(manager.isFolderWorkSession(folder.sessionId!)).toBe(true)
     expect(manager.folderDispatchLevel(folder.sessionId!)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, bot.id)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, 'another-bot')).toBeNull()
 
     const local = await manager.dispatch({
       botId: bot.id,
@@ -15675,7 +15703,7 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
           mgr.botIdOfMainSession(sid) ?? (mgr.isFolderWorkSession(sid) ? bot.id : null),
         sessionAgent: () => 'antigravity',
         agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
-        fullAccess: () => true,
+        gate: () => 'allow',
         ask: () => null,
         settle: () => {},
         askTargetAccess: () => null,

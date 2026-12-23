@@ -16,6 +16,7 @@ import {
   normalizeBotWebhooks,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { FromSession } from '@shared/thread'
 import { BotManager, type BotSessionBridge } from './manager'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
@@ -103,7 +104,7 @@ function claudeCode(): AgentStatus {
 function sessionBridge() {
   let seq = 1
   const created: { sessionId: string; prompt: string; level: string; projectPath: string }[] = []
-  const sent: { sessionId: string; text: string }[] = []
+  const sent: { sessionId: string; text: string; from?: FromSession }[] = []
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
     createWorkSession: vi.fn(async ({ prompt, level, projectPath }) => {
@@ -111,11 +112,11 @@ function sessionBridge() {
       created.push({ sessionId, prompt, level, projectPath })
       return { sessionId, branch: null }
     }),
-    sendMessage: vi.fn(async (sessionId, content) => {
+    sendMessage: vi.fn(async (sessionId, content, options) => {
       const text = content
         .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))
         .join('\n')
-      sent.push({ sessionId, text })
+      sent.push({ sessionId, text, ...(options?.from ? { from: options.from } : {}) })
     }),
     readLatestReply: vi.fn(async (sessionId) => `Checked the failed run in ${sessionId}.`),
     archiveSession: vi.fn(async () => {}),
@@ -344,6 +345,26 @@ describe('Bot webhook entries', () => {
     expect(sessions.created).toHaveLength(3)
   })
 
+  it('names the work of calls that arrive together after what each is about (#9281)', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    const bodies = [
+      { issue: { number: 12 } },
+      { pull_request: { number: 13 } },
+      { issue: { number: '../14' } },
+      { run: 1 },
+    ]
+    await Promise.all(
+      bodies.map((body) => manager.handleWebhookCall(signedCall(webhookId, secret, body))),
+    )
+    const titles = vi
+      .mocked(sessions.bridge.createWorkSession)
+      .mock.calls.map(([params]) => params.title)
+    expect(titles).toHaveLength(4)
+    expect(new Set(titles).size).toBe(4)
+    expect(titles).toEqual(expect.arrayContaining(['#12 CI failures', '#13 CI failures']))
+    expect(titles.filter((title) => /^\[[0-9a-f]{6}\] CI failures$/.test(title))).toHaveLength(2)
+  })
+
   it('answers a wrong signature, a paused Bot and one over its limits as the connector expects', async () => {
     const { bot, webhookId, secret } = await botWithEntry({}, { maxDaily: 1 })
     expect(
@@ -409,6 +430,18 @@ describe('Bot webhook entries', () => {
       'This work came from outside (a group chat, a comment, an email or a webhook), so it ' +
         'cannot be handed to any Bot. Do it here, or tell the user.',
     )
+  })
+
+  it("hands a later call to open work as someone else's text, not as the owner's", async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const key = { 'x-kettu-key': 'run-7' }
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { step: 1 }, key))
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { step: 2 }, key))
+    expect(sessions.sent).toHaveLength(1)
+    expect(sessions.sent[0]).toMatchObject({
+      sessionId: sessions.created[0]!.sessionId,
+      from: { bot: { id: bot.id }, outside: true },
+    })
   })
 
   it('takes the same signed call once', async () => {

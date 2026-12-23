@@ -19,6 +19,7 @@ import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { withoutAgentPictures } from '@shared/agent-icon'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
+import { windowContent, type WindowContent } from '@shared/window-content'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -108,6 +109,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
   isReleaseHighlightLang,
@@ -117,6 +119,7 @@ import {
   type ReleaseNotesRequestOptions,
 } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
@@ -170,7 +173,7 @@ import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/sig
 import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
 import { readMacDockIconStatus } from './mac-dock-status'
-import { debugStatus, prepareRelaunch } from './debug-mode'
+import { debugStatus, isDebugRun, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
 import {
@@ -182,6 +185,7 @@ import {
 } from './host-admin'
 import { t } from './i18n'
 import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
@@ -192,7 +196,7 @@ import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile, showLocalItem } from './open-file'
+import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -229,7 +233,12 @@ import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
+import {
+  fullDiskAccessStatus,
+  openFullDiskAccessSettings,
+  recoveryForFailedStart,
+  startYuyuAppDrag,
+} from './file-access'
 import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -336,6 +345,7 @@ export interface IpcDeps {
     retry(): ToggleWindowShortcutStatus
   }
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  onWindowContent?: (contents: WebContents, content: WindowContent) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
 }
@@ -387,7 +397,7 @@ export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boole
   ) {
     return false
   }
-  return window.webContents === event.sender
+  return liveContents(window) === event.sender
 }
 
 /**
@@ -418,6 +428,9 @@ export function whenSettled<T>(
   const settling = framesSettled(event.sender)
   return settling ? settling.then<T>(() => run(isTrusted(event))) : run(isTrusted(event))
 }
+
+/** The most of a failed start's error that is searched for blocked paths. */
+const START_ERROR_LIMIT = 16_384
 
 // What the menu bar panel's page may call: the reads it shares with the window, its host port and
 // its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
@@ -1098,6 +1111,7 @@ export function registerIpcHandlers({
   nativePlugins,
   globalShortcut,
   onPageVisibility,
+  onWindowContent,
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
@@ -1151,7 +1165,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch: withoutAgentPictures(patch) })
+    actionLog.info('settings.update', { patch: settingsPatchForLog(withoutAgentPictures(patch)) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
@@ -1385,6 +1399,53 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-migration-folder', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationFolder'),
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-migration-package', 1, async ({ window }, mode) => {
+    if (mode !== 'auto' && mode !== 'file' && mode !== 'folder') {
+      throw new Error('mode must be auto, file, or folder')
+    }
+    const properties: NonNullable<Electron.OpenDialogOptions['properties']> =
+      mode === 'folder'
+        ? ['openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+        : mode === 'file'
+          ? ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+          : process.platform === 'darwin'
+            ? ['openFile', 'openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+            : ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationPackage'),
+      ...(mode !== 'folder'
+        ? {
+            filters: [
+              {
+                name: `${PRODUCT_NAME} Migration / Bot Export (.zip, .json, .md)`,
+                extensions: ['zip', 'json', 'md'],
+              },
+            ],
+          }
+        : {}),
+      properties,
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)
@@ -1521,6 +1582,7 @@ export function registerIpcHandlers({
     }
     shell.showItemInFolder(absolutePath(target))
   })
+  handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
   handle('shell:open-file', 2, (_, target, withinRoot) =>
     openLocalFile(target, {
@@ -2261,6 +2323,13 @@ export function registerIpcHandlers({
   handle('remote:inbox-status', 0, () => inboxStatus())
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  handle('remote:inbox-asks-pending', 0, () => remoteHost.pendingInboxAsks())
+  handle('remote:inbox-answer', 2, (_, askId, receive) => {
+    if (typeof askId !== 'string' || typeof receive !== 'boolean') {
+      throw new Error('"remote:inbox-answer" takes a request and whether to receive it')
+    }
+    remoteHost.answerInboxAsk(askId, receive)
+  })
   handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
   const remotePathBasename = (remotePath: string): string => {
     const trimmed = remotePath.trim().replace(/[\\/]+$/, '')
@@ -2689,6 +2758,18 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return null
     return browserViews.newTab(page)
   })
+  handle('browser:open-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page, address)
+  })
+  handle('browser:restore-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.restoreTab(page, address)
+  })
   handle('browser:select-tab', 2, (_, id, tab) =>
     browserViews.selectTab(sessionId(id), browserTabId(tab)),
   )
@@ -2705,6 +2786,12 @@ export function registerIpcHandlers({
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
+  handle('browser:resizing', 1, (_, resizing) => {
+    if (typeof resizing !== 'boolean') {
+      throw new Error('"browser:resizing" takes whether the page is being resized')
+    }
+    browserViews.setResizing(resizing)
+  })
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.
   handle('browser:navigate', 2, (_, id, url) => {
@@ -2845,6 +2932,13 @@ export function registerIpcHandlers({
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
+  handle('file-access:start-recovery', 1, (_, error) => {
+    if (typeof error !== 'string') throw new Error('The error must be a string')
+    return recoveryForFailedStart(error.slice(0, START_ERROR_LIMIT))
+  })
+  handle('file-access:restart', 0, () => {
+    quit.restart(() => prepareRelaunch(isDebugRun()))
+  })
   handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
   handle('file-access:start-app-drag', 0, (caller) => startYuyuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
@@ -2996,6 +3090,12 @@ export function registerIpcHandlers({
     }
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) syncWindowColorMode(window, mode)
+  })
+
+  on('window:content', (event, main, side) => {
+    const content = windowContent(main, side)
+    if (content) onWindowContent?.(event.sender, content)
+    else log.warn('Rejected "window:content" with an unknown kind')
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())

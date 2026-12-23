@@ -35,6 +35,7 @@ import {
   type BotSshAskDraft,
   type SshAlertDraft,
   type SshExecAskDraft,
+  type SshToolsDeps,
 } from './tools'
 
 interface MockSshd {
@@ -618,8 +619,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       ).toBe('deny')
     }
     expect(
-      evaluateSshExecPolicy({ mode: 'plan', unattended: false, servers: [std], command: 'uptime' })
-        .decision,
+      evaluateSshExecPolicy({
+        mode: 'plan',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
     ).toBe('deny')
   })
 
@@ -746,7 +751,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'acc-1',
         answer: Promise.resolve({ decision: 'allow', durationMinutes: 30 }),
@@ -1260,7 +1270,7 @@ describe('Managed SSH tools in a Bot session', () => {
     const accessCards: string[] = []
     const alerts: SshAlertDraft[] = []
     const botCards: Omit<BotSshAskDraft, 'botId' | 'botName'>[] = []
-    const granted: { serverId: string; level: string; name: string; permanent: boolean }[] = []
+    const granted: Parameters<NonNullable<SshToolsDeps['grantBotAccess']>>[1][] = []
     const askExec = vi.fn(() => ({
       entryId: 'exec-card',
       answer: Promise.resolve({ decision: 'deny' as const }),
@@ -1271,6 +1281,7 @@ describe('Managed SSH tools in a Bot session', () => {
       secrets: () => ({ byId: {}, plainText: false }),
       sessionMode: () => ({
         mode: options.fullAccess ? 'full_access' : 'auto',
+        tier: options.fullAccess ? 'full' : 'ask',
         unattended: options.unattended ?? false,
         agentName: 'Codex',
       }),
@@ -1307,10 +1318,7 @@ describe('Managed SSH tools in a Bot session', () => {
                 answer: Promise.resolve(options.answer ?? { decision: 'decline' }),
               }
             },
-            grantBotAccess: async (
-              _sid: string,
-              grant: { serverId: string; level: string; name: string; permanent: boolean },
-            ) => {
+            grantBotAccess: async (_sid: string, grant: (typeof granted)[number]) => {
               granted.push(grant)
             },
           }),
@@ -1366,7 +1374,7 @@ describe('Managed SSH tools in a Bot session', () => {
       },
     ])
     expect(granted).toEqual([
-      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false },
+      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false, outside: false },
     ])
     expect(accessCards).toEqual([])
   })
@@ -1383,7 +1391,7 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(result.isError).toBeFalsy()
     expect(botCards.map((c) => [c.current, c.level])).toEqual([['read', 'exec']])
     expect(granted).toEqual([
-      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true },
+      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true, outside: false },
     ])
   })
 
@@ -1868,7 +1876,12 @@ describe('Managed SSH tools in a Bot session', () => {
         hostName: () => 'Test Mac',
         vault: () => vault,
         secrets: () => secrets,
-        sessionMode: () => ({ mode: 'full_access', unattended: false, agentName: 'Claude Code' }),
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: false,
+          agentName: 'Claude Code',
+        }),
         askAccess,
         settleAccess: () => {},
         askExec,
@@ -2579,7 +2592,12 @@ describe('SshClientPool in-flight handshake cancellation', () => {
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'a',
         answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),

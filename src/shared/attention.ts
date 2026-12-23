@@ -191,6 +191,13 @@ export function attentionText(message: HostAttention): { title: string; body: st
   }
 }
 
+/** How many background tasks still run after the turn a message reports; 0 when none or malformed. */
+export function attentionBackgroundTasks(message: HostAttention): number {
+  if (message.kind !== 'turn-ended') return 0
+  const count = message.backgroundTasks
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
+}
+
 /** Resolves which notification sound scenario an attention event belongs to. */
 export function attentionSoundScenario(message: HostAttention): NotificationSoundScenario {
   if ('soundScenario' in message && isNotificationSoundScenario(message.soundScenario)) {

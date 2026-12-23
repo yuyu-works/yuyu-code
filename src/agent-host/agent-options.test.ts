@@ -835,4 +835,82 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(kept?.recent).toBeUndefined()
     expect(kept?.remembered).toEqual({})
   })
+
+  it('keeps the cache of a native model that shares its value with a synthetic one (#8461)', async () => {
+    const native = { value: 'gpt-5', name: 'GPT-5', group: 'openai' }
+    const leaked = { value: 'gpt-5', name: 'gpt-5', group: 'kettu' }
+    const model = (choices: NonNullable<ConfigOption['choices']>): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5',
+      choices,
+    })
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    const cached = {
+      agentId: 'hermes' as const,
+      levels: { 'gpt-5': effort },
+      speeds: { 'gpt-5': effort },
+      remembered: { model: 'gpt-5' },
+      defaults: { '/repo': { model: 'gpt-5' } },
+      pinned: ['gpt-5'],
+      recent: ['gpt-5'],
+      observedAt: 100,
+    }
+    expect(sanitizeAgentOptionsEntry({ ...cached, config: [model([leaked, native])] })).toEqual({
+      entry: { ...cached, config: [model([native])] },
+      changed: true,
+    })
+
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(await tempFolder('kettu-shared-model-value-'), () => {}),
+      changed: () => {},
+    })
+    store.started('hermes', [model([leaked, native]), effort], '/repo')
+    store.chose('hermes', model([leaked, native]), 'gpt-5', [model([leaked, native]), effort])
+    expect(store.get('hermes')).toMatchObject({
+      levels: { 'gpt-5': effort },
+      remembered: { model: 'gpt-5' },
+      recent: ['gpt-5'],
+    })
+  })
+
+  it("keeps Kimi Code's own models when a session runs on a model provider (#8499)", async () => {
+    const models = (...values: string[]): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: values[0]!,
+      choices: values.map((value) => ({ value, name: value })),
+    })
+    const own = models('kimi-code/k3.1-pro', 'kimi-code/k3')
+
+    // A cache an older version overwrote is read again from the agent instead of staying as it is.
+    const healed = sanitizeAgentOptionsEntry({
+      agentId: 'kimi',
+      config: [models('kettu-model')],
+      levels: {},
+      remembered: { model: 'kettu-model' },
+      observedAt: 100,
+    })
+    expect(healed).toEqual({ entry: null, changed: true })
+
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(await tempFolder('kettu-kimi-options-'), () => {}),
+      changed: () => {},
+    })
+    store.started('kimi', [own], '/repo')
+    store.started('kimi', [models('kettu-model')], '/repo')
+    store.opened('kimi', [models('kettu-model')])
+    expect(store.get('kimi')?.config).toEqual([own])
+  })
 })

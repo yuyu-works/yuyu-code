@@ -18,7 +18,9 @@ import {
 } from '@shared/usage'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
+import { foldWal, foldWalToClose } from '../wal'
 import {
+  canonicalModel,
   normalizeModel,
   priceFor,
   PRICES,
@@ -621,7 +623,7 @@ export type DbSummary = Omit<UsageSummary, 'sources' | 'first' | 'agents' | 'pro
 
 /** Optional drill-down filters applied by `UsageDb.summary`. */
 export interface DbSummaryFilter {
-  /** Exact model id, or '' for rows without a model. */
+  /** Model id, matching rows stored under its aliases too, or '' for rows without a model. */
   model?: string
   /** Raw `buckets.project` values to include ('' stands for no project). */
   projects?: readonly string[]
@@ -718,7 +720,7 @@ const SUMS = `
 
 const FILTER_WHERE = `
   WHERE b.quarter >= ? AND b.quarter < ?
-    AND (? IS NULL OR b.model = ?)
+    AND (? IS NULL OR b.model IN (SELECT value FROM json_each(?)))
     AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
 
 // Euclidean modulo into [0, 95] before dividing by 4 so negative quarters or UTC offsets stay in [0, 23].
@@ -854,6 +856,9 @@ function prepareAll(db: DatabaseSync) {
     deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
     deleteBucketsLike: sql('DELETE FROM buckets WHERE source = ? AND agent_id LIKE ?'),
+    deleteRow: sql('DELETE FROM usage WHERE key = ?'),
+    deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
+    harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
     deleteCursorsLike: sql('DELETE FROM cursors WHERE agent_id LIKE ?'),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
@@ -1095,6 +1100,13 @@ export class UsageDb {
     return changed
   }
 
+  /** Every name `model`'s rows may be stored under; `knownModels` holds all stored names. */
+  private storedNames(model: string): string[] {
+    const canonical = canonicalModel(model)
+    const names = [...this.knownModels].filter((name) => canonicalModel(name) === canonical)
+    return [...new Set([model, canonical, ...names])]
+  }
+
   private ensureModelPrice(sql: Statements, model: string): void {
     if (!model || this.knownModels.has(model)) return
     this.knownModels.add(model)
@@ -1240,24 +1252,26 @@ export class UsageDb {
         }
         const filtered =
           filter !== undefined && (filter.model !== undefined || filter.projects !== undefined)
-        const modelParam = filter?.model ?? null
+        const modelFlag = filter?.model !== undefined ? 1 : null
+        const modelsJson =
+          filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null
         const projectsFlag = filter?.projects !== undefined ? 1 : null
         const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
         const queryDays = (a: number, b: number) =>
           filtered
-            ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            ? sql.filteredDayBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
             : sql.dayBuckets.all(a, b)
         const queryModels = (a: number, b: number) =>
           filtered
-            ? sql.filteredModelBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            ? sql.filteredModelBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
             : sql.modelBuckets.all(a, b)
         const queryProjects = (a: number, b: number) =>
           filtered
             ? sql.filteredProjectBuckets.all(
                 a,
                 b,
-                modelParam,
-                modelParam,
+                modelFlag,
+                modelsJson,
                 projectsFlag,
                 projectsJson,
               )
@@ -1268,8 +1282,8 @@ export class UsageDb {
                 offsetQuarters,
                 a,
                 b,
-                modelParam,
-                modelParam,
+                modelFlag,
+                modelsJson,
                 projectsFlag,
                 projectsJson,
               )
@@ -1298,7 +1312,7 @@ export class UsageDb {
         const models = new Map<string, ModelUsage>()
         for (const row of queryModels(quarterOf(from), quarterOf(to)).filter(counts)) {
           const agentId = String(row.agent_id) as AgentId
-          const model = String(row.model)
+          const model = canonicalModel(String(row.model))
           const key = `${agentId}\n${model}`
           const sum = models.get(key)
           if (sum) addTokenParts(sum, parts(row))
@@ -1505,6 +1519,50 @@ export class UsageDb {
     }, undefined)
   }
 
+  /** The files a harness has read, its added instances' included. */
+  cursorsOf(harness: string): { id: string; agentId: AgentId }[] {
+    return this.guard(
+      (sql) =>
+        sql.harnessCursors
+          .all(harness, `${harness}~%`)
+          .map((row) => ({ id: String(row.id), agentId: String(row.agent_id) as AgentId })),
+      [],
+    )
+  }
+
+  /**
+   * Removes the rows an agent stored from `files`, which belong to another now, and returns how
+   * many. A row can stand for a request copied into a file the agent keeps, so all its files but
+   * the `unread` ones are read again, which restores such a row.
+   */
+  releaseLogs(
+    agentId: AgentId,
+    files: readonly string[],
+    keys: Iterable<string>,
+    unread: ReadonlySet<string>,
+  ): number {
+    return this.guard((sql, db) => {
+      let removed = 0
+      this.transaction(db, () => {
+        for (const key of keys) {
+          const stored = sql.row.get(key)
+          if (!stored) continue
+          const row = fromRow(stored)
+          if (row.source !== 'log' || row.agentId !== agentId) continue
+          sql.deleteRow.run(key)
+          this.bucket(sql, row, -1)
+          removed++
+        }
+        const again = removed > 0 ? this.cursorsOf(agentId) : []
+        for (const cursor of again) {
+          if (cursor.agentId === agentId && !unread.has(cursor.id)) sql.deleteCursor.run(cursor.id)
+        }
+        for (const file of files) sql.deleteCursor.run(file)
+      })
+      return removed
+    }, 0)
+  }
+
   /** Deletes Kettu's own record and the prices it kept; the imported logs stay. */
   clearRecord(): void {
     this.guard((sql, db) => {
@@ -1532,6 +1590,11 @@ export class UsageDb {
     this.guard((_sql, db) => {
       db.exec('PRAGMA wal_checkpoint(PASSIVE)')
     }, undefined)
+  }
+
+  /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
+  foldWal(minBytes?: number): boolean {
+    return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
   }
 
   /** Reads SQLite page and auto_vacuum metrics for diagnostics and tests. */
@@ -1566,7 +1629,7 @@ export class UsageDb {
     try {
       if (checkpoint) {
         this.reclaimDb(db)
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        foldWalToClose(db)
       }
     } finally {
       db.close()

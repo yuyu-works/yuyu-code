@@ -5,6 +5,8 @@ import {
   collectAccountPlaces,
   mergedAccountTitle,
   paysPerRequest,
+  planAccountKeys,
+  type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'
@@ -205,8 +207,12 @@ function isLimitsOff(agent: AgentStatus): boolean {
  * Whether `agent` is already represented among `cards`, so listing it again as unreported or
  * turned off would contradict the card shown right beside the notice.
  */
-function representedInCards(agent: AgentStatus, cards: readonly UsageCard[]): boolean {
-  const account = accountKey(agent)
+function representedInCards(
+  agent: AgentStatus,
+  cards: readonly UsageCard[],
+  keys: PlanAccountKeys,
+): boolean {
+  const account = keys.of(agent)
   const cardKey = account === null ? null : accountCardKey(account)
   const name = normalizeName(agent.name)
   return cards.some((card) => {
@@ -254,12 +260,13 @@ export function usageCards(
   // can mark cards that appear on more than one shown host with an explicit host label.
   const unidentifiedGroups: { card: UsageCard; group: string }[] = []
   const accountPlaces = collectAccountPlaces(hosts)
+  const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   const accountByCardKey = new Map<string, string>()
   const agentsByAccount = new Map<string, { hostId: string | null; agent: AgentStatus }[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
-      const account = accountKey(agent)
+      const account = keys.of(agent)
       if (account === null) continue
       const list = agentsByAccount.get(account)
       if (list) list.push({ hostId, agent })
@@ -311,7 +318,7 @@ export function usageCards(
         }
         continue
       }
-      const account = accountKey(agent)
+      const account = keys.of(agent)
       const limits = newestLimits(readings, agent)
       const balances = agent.balances ?? []
       const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
@@ -436,13 +443,13 @@ export function usageCards(
   }
   const limitsOff: AgentStatus[] = []
   for (const agent of limitsOffCandidates) {
-    if (representedInCards(agent, cards)) continue
+    if (representedInCards(agent, cards, keys)) continue
     const name = normalizeName(agent.name)
     if (!limitsOff.some((other) => normalizeName(other.name) === name)) limitsOff.push(agent)
   }
   const unreported: AgentStatus[] = []
   for (const agent of unreportedCandidates) {
-    if (representedInCards(agent, cards)) continue
+    if (representedInCards(agent, cards, keys)) continue
     if (limitsOff.some((other) => sameListedAgent(agent, other))) continue
     const name = normalizeName(agent.name)
     if (!unreported.some((other) => normalizeName(other.name) === name)) unreported.push(agent)

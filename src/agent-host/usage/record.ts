@@ -7,6 +7,7 @@ import { turnModelTotalTokens } from '@shared/turn-usage'
 import { DOLLARS } from '@shared/usage'
 import type { ModelTokens } from '../connection'
 import {
+  canonicalModel,
   currencyCode,
   estimateRowCost,
   normalizeModel,
@@ -183,10 +184,11 @@ export function buildTurnUsage(
     if (total <= 0) continue
     const bill = billOf(row, options?.priceOf?.(row.model))
     const estimated = bill ? { costUsd: bill.cost, fromPriceList: false } : estimateRowCost(row)
-    const existing = grouped.get(row.model)
+    const model = canonicalModel(row.model)
+    const existing = grouped.get(model)
     if (!existing) {
-      grouped.set(row.model, {
-        model: row.model,
+      grouped.set(model, {
+        model,
         input: row.input,
         output: row.output,
         reasoning,

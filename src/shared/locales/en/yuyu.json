@@ -266,7 +266,10 @@
       "reset_leave_failed": "Couldn’t stop waiting on this computer. Free up disk space or check the data folder permissions, then try again.",
       "reset_record_failed": "Could not save the reset request on this computer. The cloud copy was not erased. Free up disk space or check the data folder permissions, then confirm the reset again.",
       "vault_generation_mismatch": "The cloud content was just reset. Try again.",
-      "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again"
+      "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again",
+      "sync_rollback_partial": "Only part of the backup was restored. Check the free disk space and the data folder's permissions, then restore it again. Content managed by a plugin or another computer is not restored.",
+      "sync_rollback_failed": "The backup could not be restored. Check the free disk space and the data folder's permissions, then try again.",
+      "sync_rollback_deferred": "Nothing was restored: the content is managed by a plugin or another computer, or its name is already used on this computer."
     },
     "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
     "reset": "Reset cloud content"

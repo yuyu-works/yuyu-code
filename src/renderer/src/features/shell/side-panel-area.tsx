@@ -51,6 +51,7 @@ import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   botOfPanel,
   isNewSessionPanel,
+  keepSidePanelOpen,
   newSessionPanelHost,
   panelBrowserSession,
   panelSession,
@@ -65,6 +66,7 @@ import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/mo
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
+import { RowEndContext } from './corner'
 import { SHEET, SHEET_PANEL } from './sheet'
 import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
 import {
@@ -120,6 +122,27 @@ const BrowserPane = lazy(() =>
     default: module.BrowserPane,
   })),
 )
+
+// Stable kebab-case `data-kettu-pane` value for every side-panel pane kind.
+const SIDE_PANE_ATTR: Record<SidePane, string> = {
+  terminal: 'terminal',
+  files: 'files',
+  file: 'files',
+  diff: 'diff',
+  git: 'git',
+  gitGraph: 'git-graph',
+  browser: 'browser',
+  devices: 'devices',
+  surfaces: 'surfaces',
+  computer: 'computer',
+  requests: 'requests',
+  artifacts: 'artifacts',
+  artifact: 'artifact',
+  plugin: 'plugin',
+  board: 'board',
+  sideChat: 'side-chat',
+  swarm: 'swarm',
+}
 
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
@@ -301,6 +324,10 @@ export function SidePanelArea({
   )
   const renderPanel = heldPanel
   const renderProjectPath = heldProjectPath
+  // The user's use of the panel, its menus or its edge, which an agent's terminal then never closes.
+  const touched = () => {
+    if (renderPanel) keepSidePanelOpen(renderPanel)
+  }
   const doc = useViewStore((s) => shownDoc(s, renderPanel))
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
   const artifactWidth = useArtifactsStore((s) => {
@@ -815,7 +842,11 @@ export function SidePanelArea({
         >
           {/* 右侧面板展开且主列可见时，向主列内的悬停预览提供边界约束，避免越过中缝覆盖浏览器原生视图。 */}
           <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
-            <div className="kp-main-col__body">{children}</div>
+            {/* A closing glide lays the content out at full width from its first frame, so it holds
+                the title row's end while the panel still slides away. */}
+            <RowEndContext value={!held || glide === 'close'}>
+              <div className="kp-main-col__body">{children}</div>
+            </RowEndContext>
           </OverlayBoundaryContext>
           {bottomOpen && dockPanel && dockProjectPath && (
             <Suspense fallback={null}>
@@ -841,6 +872,8 @@ export function SidePanelArea({
             onMouseDown={(event) => {
               if (event.button === 0) event.preventDefault()
             }}
+            onPointerDownCapture={touched}
+            onKeyDownCapture={touched}
             onPointerDown={onResizerPointerDown}
             onDoubleClick={onResizerDoubleClick}
             onKeyDown={onResizerKeyDown}
@@ -866,11 +899,16 @@ export function SidePanelArea({
                   <div
                     ref={paneShellRef}
                     data-kettu-region="side-panel"
+                    data-kettu-pane={SIDE_PANE_ATTR[held]}
                     data-side-panel={renderPanel}
                     data-pane={held}
                     data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
                     data-floating-chat={floatingChatActive ? floatingChatMode : undefined}
                     className={cn('kp-pane', SHEET)}
+                    onPointerDownCapture={touched}
+                    onKeyDownCapture={touched}
+                    onWheelCapture={touched}
+                    onDropCapture={touched}
                   >
                     <SurfaceTabs
                       panel={renderPanel}

@@ -6,8 +6,6 @@ import { readAgentIconImages, readAgentIcons } from '@shared/agent-icon'
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
-import { readSidebarBotsMode } from '@shared/sidebar-bots'
-import { readSidebarPinsMode } from '@shared/sidebar-pins'
 import {
   HOST_SETTING_KEYS,
   READ_ONLY_HOST_SETTING_KEYS,
@@ -19,16 +17,20 @@ import {
 } from '@shared/remote/host-admin'
 import {
   DEFAULT_SETTINGS,
-  isCodeSize,
   isConversationWidth,
   isEffortStyle,
   isPetChoice,
+  isTerminalFontSize,
   isTokenUnit,
+  migrateCodeSize,
   normalizeAppIcon,
+  normalizeTextSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
   normalizeToolbarSettings,
+  normalizeZoom,
   readSidebarOrder,
+  readSidebarArrangement,
   readSidebarPages,
   readSidebarStyle,
   readUsageIndicators,
@@ -53,7 +55,11 @@ export interface SettingsLink {
 
 type Section = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'startedSessionsLimitsVersion'
+  | 'version'
+  | 'agentRegistrationVersion'
+  | 'remoteDirectVersion'
+  | 'startedSessionsLimitsVersion'
+  | 'usageLogsVersion'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -64,6 +70,7 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'agentRegistrationVersion' ||
       section === 'remoteDirectVersion' ||
       section === 'startedSessionsLimitsVersion' ||
+      section === 'usageLogsVersion' ||
       section === 'hostWorkspaces'
     ) {
       return []
@@ -287,16 +294,28 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     effortStyle: isEffortStyle(next.appearance.effortStyle)
       ? next.appearance.effortStyle
       : DEFAULT_SETTINGS.appearance.effortStyle,
-    codeSize: isCodeSize(next.appearance.codeSize)
-      ? next.appearance.codeSize
-      : DEFAULT_SETTINGS.appearance.codeSize,
+    textSize:
+      normalizeTextSize(
+        rawAppearance && 'textSize' in rawAppearance
+          ? rawAppearance.textSize
+          : next.appearance.textSize,
+      ) ?? DEFAULT_SETTINGS.appearance.textSize,
+    codeSize:
+      migrateCodeSize(
+        rawAppearance && 'codeSize' in rawAppearance
+          ? rawAppearance.codeSize
+          : next.appearance.codeSize,
+      ) ?? DEFAULT_SETTINGS.appearance.codeSize,
+    zoom:
+      normalizeZoom(
+        rawAppearance && 'zoom' in rawAppearance ? rawAppearance.zoom : next.appearance.zoom,
+      ) ?? DEFAULT_SETTINGS.appearance.zoom,
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     pet: isPetChoice(next.appearance.pet) ? next.appearance.pet : DEFAULT_SETTINGS.appearance.pet,
     sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
-    sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
-    sidebarBots: readSidebarBotsMode(next.appearance.sidebarBots),
+    sidebarArrangement: readSidebarArrangement(next.appearance.sidebarArrangement),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
@@ -304,6 +323,12 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
     agentIcons: readAgentIcons(next.appearance.agentIcons),
     agentIconImages: readAgentIconImages(next.appearance.agentIconImages),
+  }
+  next.terminal = {
+    ...next.terminal,
+    fontSize: isTerminalFontSize(next.terminal.fontSize)
+      ? next.terminal.fontSize
+      : DEFAULT_SETTINGS.terminal.fontSize,
   }
   next.usage = {
     ...next.usage,

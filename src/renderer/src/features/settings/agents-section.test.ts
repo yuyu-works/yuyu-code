@@ -12,6 +12,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   isHosted: false,
   platform: 'win32',
+  TITLE_ROW: 44,
 }))
 
 const translations = createInstance()

@@ -51,7 +51,10 @@ export interface ChannelInboundMessage {
   isDirect: boolean
   /** The user's text; on a shared app, with the leading `@handle` / `/handle` stripped. */
   text: string
-  /** The group's name, for a group message. */
+  /**
+   * The group's name, for a group message. For a private one, only the title its chat is opened
+   * with: outside text, never a sign of a group and never given to the agent.
+   */
   chatTitle?: string | null
   /** The message this one replied to, when someone else wrote it. */
   quoted?: ChannelQuotedMessage | null
@@ -97,6 +100,8 @@ export interface ChannelPairedTarget {
   threadId: string | null
   /** Human-readable group title or paired owner label, when known. */
   chatTitle: string | null
+  /** The platform's id of the person a direct chat is with, when known. */
+  peerId?: string
   /** True for a paired owner direct chat; false for an allowlisted/joined group chat. */
   isDirect: boolean
   /** Whether the underlying channel or Bot connection is currently running. */

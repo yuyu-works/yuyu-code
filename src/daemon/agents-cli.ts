@@ -1138,7 +1138,7 @@ export async function runAgentsCli(
   if (command.kind === 'toggle') {
     if (!deps.toggleDaemonCliAgents) {
       writeErr(
-        `${CLI_NAME} agents: toggling via CLI requires a running ${PRODUCT_NAME} daemon; on desktop, update \`cli.agents.enabled\` in ${PRODUCT_NAME} settings.\n`,
+        `${CLI_NAME} agents: this can only be turned on or off in the ${PRODUCT_NAME} app: "Command line" under Marketplace > Installed > Built into ${PRODUCT_NAME}.\n`,
       )
       return 1
     }

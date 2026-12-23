@@ -1,4 +1,5 @@
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
+import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
@@ -131,7 +132,6 @@ const TRANSLATED_READY_TIMEOUT_MS = 90_000
 export function readyTimeoutMs(translated: boolean): number {
   return translated ? TRANSLATED_READY_TIMEOUT_MS : READY_TIMEOUT_MS
 }
-const STOP_TIMEOUT_MS = 6000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
 

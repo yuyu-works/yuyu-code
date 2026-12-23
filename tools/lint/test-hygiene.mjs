@@ -38,9 +38,11 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
+  'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
+  'src/renderer/src/features/session/markdown/mermaid-render.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
   'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
   'src/renderer/src/features/usage/plan-limits.test.ts',
@@ -50,6 +52,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/sent-messages.test.ts',
+  'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
@@ -59,6 +62,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
+  // These rules guard against crashes that only show at runtime.
+  'tools/lint/eslint-plugin.test.mjs',
 ])
 
 const STATIC_RENDER_REGRESSIONS = new Set([
@@ -103,6 +108,10 @@ const FEATURE_REGRESSIONS = new Set([
 const ALLOWED_INTEGRATION_GLOBS = new Set(['src/agent-host/integration/**/*.test.ts'])
 
 const REACT_DOM_IMPORT_RE = /\bfrom\s+['"]react-dom(?:\/[^'"]+)?['"]/
+const TESTING_LIBRARY_IMPORT_RE = /\bfrom\s+['"]@testing-library\//
+// The render smoke tests: they mount every view to prove it opens, and assert nothing it shows.
+const RENDER_SMOKE_DIR = 'src/renderer/src/smoke/'
+const RENDER_SMOKE_FILE_RE = /\.render\.test\.tsx$/
 const RENDERER_LOCALE_IMPORT_RE = /\bfrom\s+['"]@shared\/locales\//
 const SOURCE_CSS_TSX_READ_RE = /\breadFile(?:Sync)?\([^)\n]*['"`][^'"`\n]*\.(?:tsx|css)['"`]/
 const START_TEST_HOST_RE = /\bstartTestHost\s*\(/
@@ -200,8 +209,14 @@ for (const rel of files) {
 
   const text = readFileSync(join(ROOT, rel), 'utf8')
 
-  // 4. Disallow React DOM rendering tests and renderer locale copy assertions.
-  if (REACT_DOM_IMPORT_RE.test(text) && !STATIC_RENDER_REGRESSIONS.has(rel)) {
+  // 4. Disallow React DOM rendering tests and renderer locale copy assertions, except the render
+  // smoke tests, which live in their own folder and only check that each view mounts.
+  const renderSmoke = rel.startsWith(RENDER_SMOKE_DIR) && RENDER_SMOKE_FILE_RE.test(rel)
+  if (RENDER_SMOKE_FILE_RE.test(rel) && !renderSmoke) {
+    errors.push(`${rel}: render smoke tests belong in ${RENDER_SMOKE_DIR}`)
+  }
+  const reactDom = REACT_DOM_IMPORT_RE.test(text) && !STATIC_RENDER_REGRESSIONS.has(rel)
+  if (reactDom || (!renderSmoke && TESTING_LIBRARY_IMPORT_RE.test(text))) {
     errors.push(`${rel}: React DOM rendering tests are disallowed by AGENTS.md`)
   }
   if (rel.startsWith('src/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {

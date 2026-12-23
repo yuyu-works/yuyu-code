@@ -4,20 +4,29 @@ import type { AgentDefinition } from '../catalog'
 import { getEnv } from '../find-command'
 import { packageCli } from '../installed-cli'
 
-// DevEco Code 0.2.6 shares MCP names across sessions in a folder and gives tool calls no
-// session ID. Keep each session in its own CLI and its embedded server on loopback.
+// DevEco Code in its ACP mode, checked on 0.3.1. It is built on OpenCode, with its commands,
+// variables and files under its own names. It carries no added agents: DEVECO_CONFIG_DIR moves only
+// its configuration, while its sign-in and sessions stay in ~/.local/share/deveco.
+// yuyu: 0.2.6 shares MCP names across sessions in a folder and gives tool calls no session ID, so
+// each session keeps a CLI of its own, with its embedded server on loopback.
 export const DEVECO: AgentDefinition = {
   id: 'deveco',
   name: 'DevEco Code',
-  registryId: 'deveco-code',
+  registryId: 'deveco',
   launch: {
     kind: 'binary',
     command: 'deveco',
     args: ['acp', '--hostname', '127.0.0.1', '--port', '0', '--mdns', 'false'],
     perSession: true,
   },
+  // Kettu updates it through npm, so its own updater stays off.
+  env: { DEVECO_DISABLE_AUTOUPDATE: '1' },
+  // It runs a folder's plugins and MCP servers at `session/new`.
   protocol: 'acp-folders',
   folderConfigOff: { DEVECO_DISABLE_PROJECT_CONFIG: '1' },
+  requiresNode: '>=22',
+  // The package also names Linux, but its publisher builds no program for it.
+  builds: { darwin: ['arm64', 'x64'], win32: ['x64'] },
   install: {
     hint: 'detect.hint.deveco',
     url: 'https://www.npmjs.com/package/@deveco/deveco-code',
@@ -36,18 +45,20 @@ export const DEVECO: AgentDefinition = {
       return prefix ? [path.posix.join(prefix, 'bin', 'deveco')] : []
     },
   },
+  // The method it declares names OpenCode's command, `opencode auth login`.
   terminalLogins: [
     {
       id: 'deveco-login',
-      name: 'deveco.auth.login',
-      description: 'deveco.auth.description',
+      name: 'deveco.auth.huawei',
+      description: 'deveco.auth.huaweiDescription',
       args: ['auth', 'login'],
+      replaces: ['opencode-login'],
     },
   ],
   limitsReason: 'not-yet-supported',
 }
 
-// The official package has no Linux build.
+/** Whether the publisher builds a program for the system, whatever its processor. */
 export function supportsDevEco(platform: Platform): boolean {
-  return platform === 'darwin' || platform === 'win32'
+  return DEVECO.builds?.[platform] !== undefined
 }

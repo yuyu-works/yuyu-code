@@ -28,7 +28,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
-import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
+import { DOMSerializer, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model'
+import { NodeSelection } from '@tiptap/pm/state'
 import { useTranslation } from 'react-i18next'
 import { resolveMarkdownFileLink, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import {
@@ -56,11 +57,13 @@ import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { yuyuCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { formulaSource } from '@renderer/features/session/markdown/formula-copy'
 import {
   handleSessionLinkAuxClick,
   handleSessionLinkClick,
 } from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import {
   codeBlockHeads,
@@ -163,6 +166,9 @@ function drawDiagram(code: string, into: HTMLElement): void {
 const theme = (): 'light' | 'dark' =>
   document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 
+let readerThemeStyleVersion = 0
+const diagramTheme = (): string => `${theme()}:${readerThemeStyleVersion}`
+
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
   const [granted, setGranted] = useState<ReadonlyMap<string, MediaGrant>>(() => new Map())
@@ -200,7 +206,12 @@ function blockSpans(text: string) {
 function passageOf(editor: Editor, text: string, spans: readonly (readonly [number, number])[]) {
   const { from, to, empty } = editor.state.selection
   if (empty) return null
-  const words = editor.state.doc.textBetween(from, to, '\n\n', ' ').trim()
+  // A formula is one leaf, quoted as its source; any other leaf, such as a picture, is a space.
+  const leaf = ({ type, attrs }: PMNode): string =>
+    type.name === 'inlineMath' || type.name === 'blockMath'
+      ? formulaSource(String(attrs.latex ?? ''), type.name === 'blockMath')
+      : ' '
+  const words = editor.state.doc.textBetween(from, to, '\n\n', leaf).trim()
   if (!words) return null
   const doc = editor.state.doc
   const first = doc.resolve(Math.min(from, doc.content.size)).index(0)
@@ -342,7 +353,7 @@ export default function MarkdownReader({
         copiedLabel: t('common:actions.copied'),
         write: (code) => navigator.clipboard.writeText(code),
       }),
-      pictures(drawDiagram, theme),
+      pictures(drawDiagram, diagramTheme),
     ],
     [t],
   )
@@ -368,14 +379,21 @@ export default function MarkdownReader({
     }
   }, [editor, content, granted])
 
-  // Diagrams and <picture> color-scheme sources follow the app theme when data-theme changes.
+  // Diagrams and <picture> color-scheme sources follow light/dark mode and custom theme styles.
   useEffect(() => {
     const observer = new MutationObserver(() => {
       if (!editor.isDestroyed) redrawPictures(editor.view)
       if (page.current) syncGrantedHtmlImages(page.current, grantedRef.current, theme())
     })
     observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
+    const unsubscribeThemeStyle = onThemeStyleChange(() => {
+      readerThemeStyleVersion += 1
+      if (!editor.isDestroyed) redrawPictures(editor.view)
+    })
+    return () => {
+      observer.disconnect()
+      unsubscribeThemeStyle()
+    }
   }, [editor])
 
   const measureBlockMetrics = useRef<() => PreviewBlockMetric[]>(() => [])
@@ -468,7 +486,9 @@ export default function MarkdownReader({
       const inside = !!root && !!range && root.contains(range.commonAncestorContainer)
       const passage = inside && !editor.isDestroyed ? passageOf(editor, text, spans) : null
       onSelect(passage)
-      if (!passage || !range || !root) return setSelected(null)
+      // A click on a formula selects it too, but only words dragged over offer the actions.
+      const clicked = !editor.isDestroyed && editor.state.selection instanceof NodeSelection
+      if (!passage || clicked || !range || !root) return setSelected(null)
       const rect = range.getBoundingClientRect()
       const firstLine = firstLineSelectionRect(range.getClientRects(), rect) ?? rect
       const origin = root.getBoundingClientRect()

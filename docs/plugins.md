@@ -573,6 +573,7 @@ Declare one or more chat integrations under `botChannels` with capabilities (`di
 
 - Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
+- A private message (`isDirect: true`) may carry `chatTitle`, such as the sender's name: Kettu cleans it and uses it as the title of the chat it opens, instead of the default one. It never renames an open chat, and changes neither pairing nor permissions.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 
 ### External Quota Sources (`quotaSource`)
@@ -604,7 +605,7 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 - Only plugins that declare `quotaSource` can request a refresh with `kettu.call('quota.invalidate')`. The call returns `{ accepted: boolean }`. The host accepts at most one request per plugin every five seconds.
 - With `providers.read`, call `kettu.call('providers.list')` to get provider summaries (`id`, `name`, `kind`, `presetId`, `isLocal`, `endpoints`, `models`). Set `card.route = { providerId, active }` so Yuyu Code can show quota notices for sessions using that provider.
 - For a single account, set `accountIdentityHash` to the lowercase hex SHA-256 digest of `"kettu:quota-account:v1\0" + canonicalBrand + "\0" + email.trim().toLowerCase()` using `kettu.call('crypto.sha256', ...)`. Yuyu Code keeps the newest reading for matching accounts across subscriptions and external sources. Omit the hash for pooled accounts.
-- These cards show plan limits and balances without changing the usage statistics database. For providers that serve the same v1 payload at `GET /v1/kettu/quotas`, configure the source directly in **Settings › Model APIs**.
+- These cards show plan limits and balances without changing the usage statistics database. For providers that serve the same v1 payload at `GET /v1/kettu/quotas`, configure the source directly in **Settings › Model providers**.
 
 ## 9. Tier 3 Native Plugins
 

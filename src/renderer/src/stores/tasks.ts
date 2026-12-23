@@ -48,6 +48,12 @@ interface TasksStore {
   load(hostId?: string | null): Promise<void>
   /** Reads one task in full, for its page. */
   read(taskId: string): Promise<TaskView>
+  /**
+   * Sends a request that answers with a task's view and takes the answer, unless the task changed
+   * or was removed meanwhile. Resolves to the view to go on with.
+   */
+  request(hostId: string | null, send: () => Promise<TaskView>): Promise<TaskView>
+  /** Takes a view the host pushed; a request's answer goes through `request`. */
   receive(view: TaskView, hostId: string | null): void
   removed(taskId: string): void
   /** Starts a task on the host of its project. */
@@ -88,6 +94,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.pinnedAt !== b.pinnedAt ||
     a.archivedAt !== b.archivedAt ||
     a.unread !== b.unread ||
+    a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
     a.steps.length !== b.steps.length ||
     a.agents.length !== b.agents.length
@@ -133,6 +140,36 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
 
 let nextStepDraftTextVersion = 1
 
+interface PendingRequest {
+  hostId: string | null
+  /** The views when it was sent: one that differs since arrived while it was pending. */
+  before: Record<string, TaskView>
+  /** The tasks removed since. */
+  removed: Set<string>
+  /** The connection to its host ended since. */
+  closed: boolean
+}
+
+/** Requests in flight, so one that answers after a task was removed does not bring it back. */
+const pendingRequests = new Set<PendingRequest>()
+
+function trackRequest(hostId: string | null): PendingRequest {
+  const { views } = useTasksStore.getState()
+  const pending = { hostId, before: views, removed: new Set<string>(), closed: false }
+  pendingRequests.add(pending)
+  return pending
+}
+
+/** The view of the task that arrived from the same host while the request was pending, if any. */
+function arrivedSince(
+  { views, hosts }: Pick<TasksStore, 'views' | 'hosts'>,
+  pending: PendingRequest,
+  taskId: string,
+): TaskView | undefined {
+  const current = hosts[taskId] === pending.hostId ? views[taskId] : undefined
+  return current !== pending.before[taskId] ? current : undefined
+}
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
@@ -143,26 +180,42 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   remoteSettled: {},
   error: null,
   async load(hostId = null) {
+    const pending = trackRequest(hostId)
     try {
       const list = await hostAt(hostId, 'tasks.list', undefined)
+      if (pending.closed) return
+      const listed = new Set(list.map((summary) => summary.id))
+      const current = get()
+      const missing = Object.keys(current.hosts).filter(
+        (id) =>
+          current.hosts[id] === hostId && !listed.has(id) && !arrivedSince(current, pending, id),
+      )
+      // Deleted on the host: a request still in flight must not bring one back.
+      for (const other of pendingRequests) {
+        if (other.hostId === hostId) for (const id of missing) other.removed.add(id)
+      }
       set((state) => {
         const summaries = { ...state.summaries }
+        const views = { ...state.views }
         const hosts = { ...state.hosts }
-        for (const [id, on] of Object.entries(hosts)) {
-          if (on === hostId) {
-            delete summaries[id]
-            delete hosts[id]
-          }
+        for (const id of missing) {
+          delete summaries[id]
+          delete views[id]
+          delete hosts[id]
         }
         for (const summary of list) {
+          if (pending.removed.has(summary.id)) continue
+          const arrived = arrivedSince(state, pending, summary.id)
+          if (arrived && arrived.updatedAt >= summary.updatedAt) continue
           summaries[summary.id] = summary
           hosts[summary.id] = hostId
           learnTaskHost(summary.id, hostId)
         }
         return hostId === null
-          ? { summaries, hosts, loaded: true, error: null }
+          ? { summaries, views, hosts, loaded: true, error: null }
           : {
               summaries,
+              views,
               hosts,
               remoteSettled: state.remoteSettled[hostId]
                 ? state.remoteSettled
@@ -179,12 +232,28 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
             : { remoteSettled: { ...state.remoteSettled, [hostId]: true } },
         )
       }
+    } finally {
+      pendingRequests.delete(pending)
     }
   },
   async read(taskId) {
-    const view = await hostAt(taskHost(taskId), 'tasks.get', { taskId })
-    get().receive(view, taskHost(taskId))
-    return view
+    const hostId = taskHost(taskId)
+    return get().request(hostId, () => hostAt(hostId, 'tasks.get', { taskId }))
+  },
+  async request(hostId, send) {
+    const pending = trackRequest(hostId)
+    try {
+      const view = await send()
+      if (pending.closed || pending.removed.has(view.id)) return view
+      const arrived = arrivedSince(get(), pending, view.id)
+      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
+      // while this request was pending wins.
+      if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+      get().receive(view, hostId)
+      return view
+    } finally {
+      pendingRequests.delete(pending)
+    }
   },
   receive(view, hostId) {
     learnTaskHost(view.id, hostId)
@@ -199,6 +268,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     })
   },
   removed(taskId) {
+    for (const pending of pendingRequests) pending.removed.add(taskId)
     set((state) => {
       const summaries = { ...state.summaries }
       const views = { ...state.views }
@@ -213,9 +283,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   },
   async start(params, hostId) {
     const language = params.language ?? (i18n.language || undefined)
-    const view = await hostAt(hostId, 'tasks.start', language ? { ...params, language } : params)
-    get().receive(view, hostId)
-    return view
+    return get().request(hostId, () =>
+      hostAt(hostId, 'tasks.start', language ? { ...params, language } : params),
+    )
   },
   setStepDraftText(taskId, stepId, text) {
     set((state) => {
@@ -304,6 +374,9 @@ export function tasksHostOpened(hostId: string): void {
 
 /** The connection to another host ended: its tasks leave the sidebar. */
 export function tasksHostClosed(hostId: string): void {
+  for (const pending of pendingRequests) {
+    if (pending.hostId === hostId) pending.closed = true
+  }
   useTasksStore.setState((state) => {
     const summaries = { ...state.summaries }
     const views = { ...state.views }

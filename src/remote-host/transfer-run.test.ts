@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
 import { generateKeyPair } from '@shared/remote/noise'
+import type { InboxOffer } from '@shared/remote/inbox'
 import { importRelayKey, newRelaySeed, relayHostId, type RelayPolicy } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import type { RankedRegion } from '@shared/remote/relay-regions'
@@ -120,6 +121,8 @@ async function setup(
     oldHost?: boolean
     /** The connection goes just as the host says the file is saved. */
     loseAnswer?: boolean
+    /** The host asks its user, who answers so, before it takes an upload into the inbox. */
+    confirm?: (offer: InboxOffer) => boolean
     /** Runs before each host `pull-file` chunk write; returning `false` drops the link instead. */
     beforePullWrite?: (sentBytes: number) => Promise<boolean> | boolean
     /** The host is on several nodes, in this order, and `PICKED`, the slowest, is picked here. */
@@ -158,9 +161,12 @@ async function setup(
   const service = new HostFileTransferService({
     getInboxConfig: () => ({
       dir: inbox,
-      requireConfirm: false,
+      requireConfirm: options.confirm !== undefined,
       minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
     }),
+    ...(options.confirm
+      ? { requestConfirmation: async (offer: InboxOffer) => options.confirm!(offer) }
+      : {}),
     log,
   })
   const inner = new DataLaneRouter()
@@ -540,6 +546,47 @@ describe('a transfer whose connection is lost', () => {
     env.cut()
     env.actAs('another-device')
     expect(await ackOf()).toEqual({ ok: true, resumeOffset: 0, resumable: true })
+  })
+
+  it('asks about an upload once, however often it is cut, but again under another name', async () => {
+    const offered: string[] = []
+    const env = await setup({
+      confirm: ({ filename }) => {
+        offered.push(filename)
+        return filename === 'c.bin'
+      },
+    })
+    const content = randomBytes(100 * KB)
+    const ackOf = async (filename: string): Promise<unknown> => {
+      const stream = await env.open(
+        env.host.id,
+        { kind: 'core', service: 'file-transfer' },
+        {
+          op: 'push-file',
+          transferId: 'asked-id-1',
+          filename,
+          sizeBytes: content.length,
+          sha256: sha256(content),
+          resume: true,
+        },
+      )
+      const first = new Promise<string>((resolve) =>
+        stream.onData((chunk) => resolve(Buffer.from(chunk).toString())),
+      )
+      const ack = JSON.parse(await first) as { ok: boolean }
+      if (ack.ok) await stream.write(content.subarray(0, 50 * KB))
+      return ack
+    }
+    expect(await ackOf('c.bin')).toMatchObject({ ok: true, resumeOffset: 0 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    env.cut()
+    expect(await ackOf('c.bin')).toMatchObject({ ok: true, resumeOffset: 50 * KB })
+    expect(offered).toEqual(['c.bin'])
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    env.cut()
+    expect(await ackOf('d.command')).toMatchObject({ ok: false, error: 'declined' })
+    expect(offered).toEqual(['c.bin', 'd.command'])
+    expect(await readdir(env.inbox)).toEqual([])
   })
 
   it('keeps nothing of an upload the user cancelled, nor of one from a 0.2.0 sender', async () => {

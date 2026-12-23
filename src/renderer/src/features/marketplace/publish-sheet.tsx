@@ -1,13 +1,13 @@
 import { siteUrl } from '@shared/yuyu/brand'
-// The Publish sheet: pick what to publish by clicking its card, from this computer, a folder or
-// archive, a GitHub repo, or an agent. Kettu checks it, and the review page opens with the result.
+// Publish something new: pick what to publish from this computer, a folder or an archive, or an
+// agent; a second tab holds a GitHub repository. Kettu checks it, and the publish page opens with
+// the result.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
   Folder01Icon,
-  GithubIcon,
   InformationCircleIcon,
   Message01Icon,
   Upload01Icon,
@@ -20,6 +20,7 @@ import { classifySheetPlan, startReviewFailureMessage } from '@shared/market-pub
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
@@ -41,6 +42,7 @@ import { ItemTile } from './tiles'
 import './publish-flow.css'
 
 type Source = 'folder' | 'github'
+type Tab = 'here' | 'github'
 
 type GithubState =
   | { kind: 'idle' }
@@ -64,6 +66,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const store = usePublishedStore()
   const mine = store((s) => s.published?.mine?.listings ?? [])
   const localDesktop = !isWeb && scope.hostId === null
+  const [tab, setTab] = useState<Tab>(github !== null ? 'github' : 'here')
   const [source, setSource] = useState<Source | null>(github !== null ? 'github' : null)
   const [url, setUrl] = useState(github ?? '')
   const [repo, setRepo] = useState<GithubState>({ kind: 'idle' })
@@ -211,7 +214,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
           .join(' · ')
       : `${kindName(item.kind)} · ${homeShort(item.path)}`
 
-  const showLocal = source === null && local.length > 0
+  const showLocal = source !== 'folder' && local.length > 0
   const folderCardText = localDesktop
     ? t('marketplace:publishFlow.sheet.source.folderOrZip')
     : isWeb
@@ -231,7 +234,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             <Icon icon={Upload01Icon} size={19} />
           </span>
           <div className="mx-sheet-head__text">
-            <h2 className="mx-sheet-head__title">{t('marketplace:publishFlow.sheet.title')}</h2>
+            <h2 className="mx-sheet-head__title">{t('marketplace:publishPage.list.publishNew')}</h2>
             <p className="mx-sheet-head__sub">{t('marketplace:publishFlow.sheet.subtitle')}</p>
           </div>
           <button
@@ -245,7 +248,22 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         </header>
 
         <div className="mx-sheet-body pf-sheet__body">
-          {showLocal && (
+          <SegmentedControl
+            aria-label={t('marketplace:publishPage.sheet.tabs')}
+            variant="tray"
+            size="sm"
+            value={tab}
+            onChange={(next) => {
+              setTab(next)
+              setZipError(null)
+              setSource(next === 'github' ? 'github' : null)
+            }}
+            options={[
+              { value: 'here', label: t('marketplace:publishPage.sheet.here') },
+              { value: 'github', label: t('marketplace:publishPage.sheet.github') },
+            ]}
+          />
+          {tab === 'here' && showLocal && (
             <section className="pf-sec">
               <div className="pf-lbl">
                 <span>{t('marketplace:publishFlow.sheet.here')}</span>
@@ -266,48 +284,45 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             </section>
           )}
 
-          <section className="pf-sec">
-            <div className="pf-lbl">
-              <span>{t('marketplace:publishFlow.sheet.elsewhere')}</span>
-            </div>
-            <div className="pf-cards" data-cols="3">
-              <PickCard
-                kind="source"
-                tile={<Icon icon={Folder01Icon} size={18} />}
-                name={folderCardText}
-                line={folderCardLine}
-                on={localDesktop ? source === 'folder' : undefined}
-                busy={zipBusy}
-                disabled={zipBusy}
-                onClick={() => {
-                  if (localDesktop) toggle('folder')
-                  else if (isWeb) void pickWebZip()
-                  else pickLocalFolder()
-                }}
-              />
-              <PickCard
-                kind="source"
-                tile={<Icon icon={GithubIcon} size={18} />}
-                name={t('marketplace:publishFlow.sheet.source.github')}
-                line={t('marketplace:publishFlow.sheet.source.githubLine')}
-                on={source === 'github'}
-                onClick={() => toggle('github')}
-              />
-              <PickCard
-                kind="source"
-                tile={<Icon icon={Message01Icon} size={18} />}
-                name={t('marketplace:publishFlow.sheet.source.agent')}
-                line={t('marketplace:publishFlow.sheet.source.agentLine')}
-                onClick={() => {
-                  onClose()
-                  askAgent(t('marketplace:published.askPrompt'), null)
-                }}
-              />
-            </div>
-            {zipError && (
-              <FlowError title={t('marketplace:publishFlow.sheet.error.zip')} message={zipError} />
-            )}
-          </section>
+          {tab === 'here' && (
+            <section className="pf-sec">
+              <div className="pf-lbl">
+                <span>{t('marketplace:publishFlow.sheet.elsewhere')}</span>
+              </div>
+              <div className="pf-cards" data-cols="2">
+                <PickCard
+                  kind="source"
+                  tile={<Icon icon={Folder01Icon} size={18} />}
+                  name={folderCardText}
+                  line={folderCardLine}
+                  on={localDesktop ? source === 'folder' : undefined}
+                  busy={zipBusy}
+                  disabled={zipBusy}
+                  onClick={() => {
+                    if (localDesktop) toggle('folder')
+                    else if (isWeb) void pickWebZip()
+                    else pickLocalFolder()
+                  }}
+                />
+                <PickCard
+                  kind="source"
+                  tile={<Icon icon={Message01Icon} size={18} />}
+                  name={t('marketplace:publishFlow.sheet.source.agent')}
+                  line={t('marketplace:publishFlow.sheet.source.agentLine')}
+                  onClick={() => {
+                    onClose()
+                    askAgent(t('marketplace:published.askPrompt'), null)
+                  }}
+                />
+              </div>
+              {zipError && (
+                <FlowError
+                  title={t('marketplace:publishFlow.sheet.error.zip')}
+                  message={zipError}
+                />
+              )}
+            </section>
+          )}
 
           {source === 'folder' && localDesktop && (
             <section className="pf-sec pf-pick">
@@ -320,7 +335,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             </section>
           )}
 
-          {source === 'github' && (
+          {tab === 'github' && (
             <section className="pf-sec">
               <form className="pf-url" onSubmit={submitRepo}>
                 <input
@@ -395,7 +410,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             </section>
           )}
 
-          {source === null && (
+          {tab === 'here' && source === null && (
             <p className="pf-note">
               <Icon icon={InformationCircleIcon} size={14} />
               <span>

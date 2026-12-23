@@ -14,11 +14,14 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { basename, clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import type { DoneBlockingItem } from './use-overview'
+
+const glideHistory = pageGlide('.k-ov-history-row')
 
 export type ResolvedHistoryEntry =
   | { kind: 'message'; key: string; item: AgentInboxItem; hostId: string | null; at: number }
@@ -94,7 +97,7 @@ export function ResolvedView({
             aria-label={t(`workbench.history.day.${day}`)}
           >
             <h3 className="k-ov-history-day">{t(`workbench.history.day.${day}`)}</h3>
-            <div className="k-ov-surface-card">
+            <div ref={glideHistory} data-kettu-slot="overview-card" className="k-ov-surface-card">
               {rows.map((entry) => {
                 const isMsg = entry.kind === 'message'
                 const msg = isMsg ? localizeAutoFailedInboxItem(entry.item, i18n.language) : null

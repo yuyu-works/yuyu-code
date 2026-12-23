@@ -27,6 +27,7 @@ import {
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   STEP_ALLOWED_PATH_CHARS,
+  hasUnsupportedPathPattern,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
   STEP_INPUT_CHOICE_CHARS,
@@ -817,6 +818,11 @@ function validateView(
               entry.length > STEP_ALLOWED_PATH_CHARS
             ) {
               add(`${at}.options.allowed_paths[${pi}]`, 'invalid relative path')
+            } else if (hasUnsupportedPathPattern(entry.trim())) {
+              add(
+                `${at}.options.allowed_paths[${pi}]`,
+                'only the wildcards *, ** and ? are supported',
+              )
             }
           })
         }
@@ -2381,6 +2387,10 @@ export function upgradeWorkflowYamlToV2(raw: string): string {
   if (view.shortName.trim()) setScalar(nextRoot, 'short_name', view.shortName.trim())
   if (view.description.trim()) setScalar(nextRoot, 'description', view.description)
   if (view.when.trim()) setScalar(nextRoot, 'when', view.when)
+  for (const key of ['category', 'tags']) {
+    const kept = pairOf(root, key)
+    if (kept) nextRoot.items.push(kept)
+  }
   const limitsMap = new YAMLMap()
   if (view.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT) {
     setScalar(limitsMap, 'send_back', view.sendBackLimit)
@@ -2411,6 +2421,12 @@ export function serializeWorkflowToYamlV2(workflow: Workflow): string {
   if (workflow.shortName?.trim()) setScalar(nextRoot, 'short_name', workflow.shortName.trim())
   if (workflow.description.trim()) setScalar(nextRoot, 'description', workflow.description)
   if (workflow.when?.trim()) setScalar(nextRoot, 'when', workflow.when)
+  if (workflow.category) setScalar(nextRoot, 'category', workflow.category)
+  if (workflow.tags && workflow.tags.length > 0) {
+    const tags = new YAMLSeq()
+    for (const tag of workflow.tags) tags.items.push(new Scalar(tag))
+    nextRoot.items.push(new Pair(new Scalar('tags'), tags))
+  }
   const limitsMap = new YAMLMap()
   if (workflow.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT) {
     setScalar(limitsMap, 'send_back', workflow.sendBackLimit)

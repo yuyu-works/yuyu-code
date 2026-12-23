@@ -25,7 +25,7 @@ import { useStage, type Stage } from './yuyu/stage'
 import { useFigureTouch } from './yuyu/touch'
 
 export type BotAvatarSize =
-  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
+  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 42 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -306,6 +306,7 @@ export function BotAvatar({
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
+      data-kettu-slot="avatar"
       ref={box}
       className={cn(
         'relative inline-flex shrink-0 select-none',
@@ -427,6 +428,7 @@ export function BotAvatar({
       )}
       {badge === 'running' && (
         <span
+          data-running-mark
           aria-hidden
           className={cn(
             'absolute -right-1 -bottom-0.5 inline-flex items-center gap-[1.5px] rounded-full bg-(--bg-raised) px-[3px] py-[2px] ring-1 ring-(--border-default)',

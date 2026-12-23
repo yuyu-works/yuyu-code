@@ -79,7 +79,12 @@ import {
 } from '@renderer/stores/fleet-updates'
 import { useIsLocalBetaBuild } from '@renderer/stores/updates'
 import { BetaChannelPill } from './beta-verification-well'
-import { deriveFleetViewModel, fleetErrorCause, type FleetTaskItem } from './fleet-view-model'
+import {
+  deriveFleetViewModel,
+  fleetErrorCause,
+  fleetWaitingText,
+  type FleetTaskItem,
+} from './fleet-view-model'
 import {
   forgetFleetHarnessUpdate,
   requestFleetHarnessUpdates,
@@ -159,7 +164,7 @@ function nodeSubtext(
           })
         : t('fleet.nodeReadySelfHold', { version: node.targetVersion ?? '' })
     case 'waiting_idle':
-      return t('fleet.nodeWaitingIdle')
+      return fleetWaitingText(node, t)
     case 'awaiting_confirmation':
       if (node.error) return fleetErrorCause(node.error, t)
       return node.unsavedFiles > 0
@@ -916,7 +921,7 @@ export function FleetTaskDialog({
         ? containerManualUpdateCommand(node.targetVersion)
         : DAEMON_UPDATE_COMMAND)
     return (
-      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent size="confirm" showCloseButton>
           <DialogHeader>
             <DialogTitle>
@@ -943,7 +948,7 @@ export function FleetTaskDialog({
     const host = node.isSelf ? t('fleet.thisComputer') : node.name
     const version = node.targetVersion ?? ''
     return (
-      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent size="confirm" showCloseButton>
           <DialogHeader>
             <DialogTitle>{t('fleet.taskLinkOnlyTitle', { host, version })}</DialogTitle>
@@ -998,7 +1003,7 @@ export function FleetTaskDialog({
   const offersNow = Boolean(conf?.choices.includes('now'))
 
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

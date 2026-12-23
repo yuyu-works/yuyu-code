@@ -562,6 +562,9 @@
 /* ---------- Options list ---------- */
 
 .ks-dec__opts {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: grid;
   gap: calc(2px * var(--spacing-scale));
   margin: 0 -8px;
@@ -577,10 +580,6 @@
   cursor: pointer;
   text-align: left;
   transition: background-color var(--duration-xs) ease;
-}
-
-.ks-dec__opt:hover {
-  background: var(--bg-hover);
 }
 
 .ks-dec__opt[data-picked='true'] {
@@ -1069,7 +1068,7 @@
 
 .ks-dec-modal {
   width: min(1040px, 100%);
-  max-height: calc(100vh - 48px);
+  max-height: min(calc(100vh - 48px), var(--dialog-room));
   overflow-y: auto;
   border-radius: calc(var(--radius-modal) * 4 / 3);
   background: var(--bg-surface);

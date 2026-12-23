@@ -6,7 +6,12 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { WorkflowBlueprint } from './workflow-blueprint'
 import { WorkflowStepInspector } from './workflow-step-inspector'
 
-vi.mock('@renderer/lib/platform', () => ({ platform: 'darwin', isMac: true, isWeb: false }))
+vi.mock('@renderer/lib/platform', () => ({
+  platform: 'darwin',
+  isMac: true,
+  isWeb: false,
+  TITLE_ROW: 44,
+}))
 
 const workflow = inspectWorkflowYaml(`format: 2
 name: Review a change

@@ -1,6 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
-import { parseHookFailureEntry } from '@shared/hook-failure'
+import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   entryMessageId,
@@ -103,9 +103,15 @@ export function toolLabel(
   if (mcp) return mcp
   const hookFailure = parseHookFailureEntry(entry)
   if (hookFailure) {
+    const { hookEvent: event, hookMatcher: matcher } = hookFailure
+    const name = !event
+      ? null
+      : matcher
+        ? i18n.t('session:tool.hookNameMatcher', { event, matcher })
+        : i18n.t('session:tool.hookName', { event })
     return {
       verb: i18n.t('session:tool.hookFailed'),
-      target: hookFailure.summary || null,
+      target: hookFailureSummary(hookFailure, name) || null,
       kind: 'tool',
     }
   }
@@ -434,7 +440,7 @@ export function forkEntry(
   agent: ForkCapabilities | undefined,
 ): string | null {
   const last = reply.agentIds.at(-1)
-  if (last === undefined || !agent?.forkSession) return null
+  if (typeof last !== 'string' || last === '' || !agent?.forkSession) return null
   if (reply.latest) return last
   if (agent.forkAtMessage && entryMessageId(last) !== null) return last
   return agent.forkAtMessageFallback ? last : null
@@ -446,7 +452,7 @@ export function isCarriedForkEntry(
   agent: ForkCapabilities | undefined,
 ): boolean {
   const last = reply.agentIds.at(-1)
-  if (last === undefined || !agent?.forkSession || reply.latest) return false
+  if (typeof last !== 'string' || last === '' || !agent?.forkSession || reply.latest) return false
   if (agent.forkAtMessage && entryMessageId(last) !== null) return false
   return agent.forkAtMessageFallback === true
 }

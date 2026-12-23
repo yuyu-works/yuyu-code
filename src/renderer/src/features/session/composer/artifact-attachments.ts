@@ -162,6 +162,8 @@ export interface SelectableArtifactsOptions {
   attachedIds?: ReadonlySet<string>
   /** Free-text search query matching title, kind, or artifact id. */
   query?: string
+  /** Matches the query against titles alone. */
+  titleOnly?: boolean
   /** Resolves which remote host owns an artifact; defaults to `artifactHost`. */
   hostOfArtifact?: (id: string) => string | null
 }
@@ -191,6 +193,7 @@ export function selectableArtifacts(
     hostId,
     attachedIds,
     query = '',
+    titleOnly = false,
     hostOfArtifact = artifactHost,
   }: SelectableArtifactsOptions,
 ): SelectableArtifactsResult {
@@ -218,8 +221,9 @@ export function selectableArtifacts(
     ? available.filter(
         (artifact) =>
           foldForMatch(artifact.title).includes(wanted) ||
-          foldForMatch(artifact.id).includes(wanted) ||
-          foldForMatch(artifactKind(artifact)).includes(wanted),
+          (!titleOnly &&
+            (foldForMatch(artifact.id).includes(wanted) ||
+              foldForMatch(artifactKind(artifact)).includes(wanted))),
       )
     : available
 
@@ -236,6 +240,12 @@ export function selectableArtifacts(
 function escapeLinkLabel(title: string): string {
   const singleLine = title.replace(/\s+/g, ' ').trim() || 'Untitled artifact'
   return singleLine.replace(/([[\]\\])/g, '\\$1')
+}
+
+/** An artifact named in text pasted elsewhere: its title as a link, its id and `place`, its project. */
+export function artifactReference(artifact: { id: string; title: string }, place: string): string {
+  const where = place.replace(/\s+/g, ' ').trim()
+  return `[${escapeLinkLabel(artifact.title)}](${artifactLink(artifact.id)}) (\`${artifact.id}\`, ${where})`
 }
 
 function unescapeLinkLabel(label: string): string {

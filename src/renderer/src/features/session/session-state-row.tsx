@@ -8,6 +8,7 @@ import { openInstall, type MissingCopy } from '@renderer/features/settings/harne
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openReport } from '@renderer/stores/report'
 import { StateDetailText, StateRow, TrayButton } from './tray-state'
+import { useStartAccessFix } from './use-start-access-fix'
 
 const ALERT = <Glyph icon={AlertCircleIcon} size={15} />
 
@@ -40,7 +41,13 @@ export function FailedRow({
 }) {
   const { t } = useTranslation(['session', 'settings', 'common'])
   const whole = detail ? `${message}\n\n${detail}` : message
-  const fix = missingCopy ? (
+  const accessFix = useStartAccessFix(whole, report.hostId)
+  const note = accessFix?.note ?? message
+  const fix = accessFix ? (
+    <TrayButton variant="ink" onClick={accessFix.run}>
+      {accessFix.label}
+    </TrayButton>
+  ) : missingCopy ? (
     <TrayButton
       variant="ink"
       disabled={missingCopy.installing}
@@ -59,9 +66,9 @@ export function FailedRow({
       data-state="failed"
       mark={ALERT}
       title={title}
-      note={message}
+      note={note}
       error={error}
-      hint={`${title} · ${error ?? message}`}
+      hint={`${title} · ${error ?? note}`}
       actions={
         <>
           {fix}
@@ -85,7 +92,9 @@ export function FailedRow({
           </TrayButton>
         </>
       }
-      details={<StateDetailText>{whole}</StateDetailText>}
+      details={
+        <StateDetailText>{accessFix ? `${accessFix.note}\n\n${whole}` : whole}</StateDetailText>
+      }
     />
   )
 }

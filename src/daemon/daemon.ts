@@ -115,6 +115,7 @@ import {
   validateSettingsPatch,
 } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
+import type { AgentFolders } from '../main/agent-folders'
 import { startDaemonAdmin } from './admin'
 import {
   callControl,
@@ -151,7 +152,7 @@ import { keyPath, logFolderPath } from './paths'
 import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
-import { DaemonUpdater, detectContainerEnvironment } from './remote-updater'
+import { DaemonUpdater, runsFromDockerImage } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { installedVersions } from './update'
 import { createStorageCleanupService, type StorageCleanupOptions } from '../main/storage-cleanup'
@@ -1131,6 +1132,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })
     }
     let themesRef: ThemeStore | null = null
+    let daemonAgentFolders: AgentFolders | null = null
     const running = new Hosts({
       bundleDir: options.bundleDir,
       dataPath: options.dataPath,
@@ -1171,8 +1173,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           () => null,
           (error: unknown) => (error as Error).message,
         ),
-      providerKey: (providerId, value) =>
-        marketKeys.setProviderKey(providerId, value).then(
+      providerKey: (providerId, value, addresses) =>
+        marketKeys.setProviderKey(providerId, value, addresses).then(
           () => null,
           (error: unknown) => (error as Error).message,
         ),
@@ -1213,6 +1215,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             await assertSafeScratchSettingsOnDisk(merged, validated, {
               userDataPath: settings.dataPath,
             })
+          },
+          addAgent: async (harnessId, name, configDir) => {
+            if (!daemonAgentFolders) throw new Error('Daemon agent registry is still starting.')
+            daemonAgentFolders.remember(configDir)
+            return daemonAgentFolders.add(harnessId, name, configDir, { readOnlyExisting: true })
           },
         }),
       themeCall: (call) =>
@@ -1598,12 +1605,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     void configSync?.start().catch((error: unknown) => {
       configSyncLog.warn(`Config sync failed to start: ${syncErrorKind(error)}`)
     })
-    const inContainer = await detectContainerEnvironment({ env: options.env })
     const updater = new DaemonUpdater({
       version: options.version,
       bundleDir: options.bundleDir,
       service: options.env[SERVICE_ENV] === '1',
-      container: inContainer,
+      container: runsFromDockerImage(options.env),
       env: options.env,
       proxy: () => settings.get().proxy,
       ownRelayUrl: () => ownRelayBypassUrls(settings.get()),
@@ -1659,6 +1665,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshAudit,
       themes,
       sync: configSync,
+      onAgentFolders: (folders) => {
+        daemonAgentFolders = folders
+      },
       useOwnRelay: useOwn,
       addOwnRelay: addOwn,
       updateOwnRelay: updateOwn,
@@ -1785,7 +1794,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return
       }
       const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-      if (result.ok) log.info(`Using the relay at ${parsed.url}`)
+      if (result.ok) log.info(`Using the relay in ${RELAY_LINK_ENV}`)
       else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
     }
 
@@ -1794,7 +1803,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         .split(/[\r\n,]+/)
         .map((item) => item.trim())
         .filter((item) => item.length > 0)
-      for (const item of items) {
+      // The log names a relay by its place in the variable, since its address is the owner's own.
+      for (const [index, item] of items.entries()) {
+        const which = `relay ${index + 1} in ${RELAY_LINKS_ENV}`
         const parsed = parseRelayLink(item)
         if (!parsed?.key) {
           log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
@@ -1816,17 +1827,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             pin: parsed.pin,
             enabled: true,
           })
-          if (updated.ok) log.info(`Updated relay at ${parsed.url}`)
-          else
-            log.error(
-              `The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${updated.problem}`,
-            )
+          if (updated.ok) log.info(`Updated ${which}`)
+          else log.error(`The ${which} failed its check: ${updated.problem}`)
           continue
         }
         const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-        if (added.ok) log.info(`Added relay at ${parsed.url}`)
-        else
-          log.error(`The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${added.problem}`)
+        if (added.ok) log.info(`Added ${which}`)
+        else log.error(`The ${which} failed its check: ${added.problem}`)
       }
     }
     log.info(

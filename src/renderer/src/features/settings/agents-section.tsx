@@ -50,6 +50,7 @@ import {
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   KEY_ONLY_ADDED_HARNESSES,
   reorderAgentOrder,
   signsInWithKeyOnly,
@@ -61,9 +62,9 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
-import { takesAutoCompact } from '@shared/auto-compact'
 import { paysPerRequest } from '@shared/plan-accounts'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { providerModelsCleared } from '@shared/providers'
 import {
   AGENT_COLORS,
   AGENT_NAME_CHARS,
@@ -115,12 +116,13 @@ import { cn } from '@renderer/lib/utils'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { clearFirstRead, readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import {
+  optionsFailed,
   optionsLoaded,
   optionsOn,
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { resolveSignInRecovery } from '@shared/sign-in-recovery'
+import { orderSignInMethods, resolveSignInRecovery } from '@shared/sign-in-recovery'
 import {
   addableHarnesses,
   cancelAgentSignIn,
@@ -135,8 +137,11 @@ import {
   setAgentProviderConfig,
   usableBoundProvidersFor,
   useAgentProviderConfig,
+  officialSourceOff,
   useHostModelProviders,
+  type HostProviderState,
 } from '@renderer/stores/agent-providers'
+import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -185,9 +190,9 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
+import { useAddAgentRequest, type AddAgentRequest } from './add-agent-request'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
-import { AutoCompactRows } from './auto-compact-rows'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
 import { AgentIconRow } from './agent-icon-row'
 import { AgentProxyRow } from './agent-proxy-row'
@@ -216,6 +221,7 @@ import {
   RowLine,
   RowShell,
   RowText,
+  PendingItemRow,
 } from './rows'
 import { entryText, type RowDef } from './model'
 import { useApply } from './use-apply'
@@ -302,6 +308,12 @@ function accountIdentity(
   return null
 }
 
+/** The line of an agent on model providers alone when none of them can be named. */
+function sourcesLine(sources: Pick<HostProviderState, 'loaded' | 'error'>) {
+  if (sources.loaded) return 'agents.modelProviders.noSourcesLine'
+  return sources.error ? 'agents.modelProviders.readFailed.title' : 'agents.modelProviders.reading'
+}
+
 /** Subscribes to a single agent's status only while the Agents list row is mounted. */
 export function AgentListItemById({
   agentId,
@@ -340,16 +352,13 @@ export function AgentListItem({
 }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
-    hostId,
-    status.id,
-  )
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers: hostProviders, config: providerConfig } = sources
   const dot = useScopedDot(status)
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const officialDisabled = officialSourceOff(sources, status)
   // yuyu: an agent nobody signed in to runs on its model APIs all the same.
   const signedOut = ready.kind === 'sign-in'
   const usableProviders =
@@ -378,7 +387,7 @@ export function AgentListItem({
         ? t('agents.modelProviders.onlyApiLine', {
             names: formatNameList(usableProviders.map((u) => u.provider.name)),
           })
-        : t('agents.modelProviders.noSourcesLine')
+        : t(sourcesLine(sources))
       : [identity?.text, plan].filter(Boolean).join(' · ')
   const secondaryNote =
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
@@ -389,7 +398,7 @@ export function AgentListItem({
     status.limitsReason !== 'console-managed' &&
     !paysPerRequest(status)
   const end: ReactNode = onlyApi ? (
-    usableProviders.length === 0 && !blocked ? (
+    sources.loaded && usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
   ) : ready.kind === 'sign-in' ? (
@@ -632,9 +641,24 @@ export function AgentsGroupActions() {
 /** Adding stays discoverable before the first harness is installed. */
 function AddAgentButton({ primary = false }: { primary?: boolean }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const addable = useAddable()
+  const request = useAddAgentRequest((s) => (s.request?.hostId === hostId ? s.request : null))
+  const [preset, setPreset] = useState<AddAgentRequest | null>(null)
+  if (request && request !== preset) {
+    setPreset(request)
+    setOpen(true)
+  }
+  // Taken over above, so the list does not open the dialog again when it next shows.
+  useEffect(() => {
+    if (request) useAddAgentRequest.setState({ request: null })
+  }, [request])
+  const onOpenChange = (next: boolean): void => {
+    setOpen(next)
+    if (!next) setPreset(null)
+  }
   const add = (): void => {
     if (addable.length === 0) openHarnessSettings(null)
     else setOpen(true)
@@ -649,14 +673,46 @@ function AddAgentButton({ primary = false }: { primary?: boolean }) {
       >
         {t('agents.add.button')}
       </SetButton>
-      <AddAgentDialog open={open} onOpenChange={setOpen} harnesses={addable} finalFocus={trigger} />
+      <AddAgentDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        harnesses={addable}
+        preset={preset}
+        finalFocus={trigger}
+      />
     </>
   )
 }
 
 export function NoAgents() {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const addable = useAddable()
+  const { useAgentsStore } = useHostScope()
+  const loaded = useAgentsStore((s) => s.loaded)
+  const loadError = useAgentsStore((s) => s.loadError)
+  // A host that has not listed its agents yet may well have some.
+  if (!loaded && loadError === null) return <PendingItemRow label={t('agents.readingList')} />
+  if (!loaded) {
+    return (
+      <EmptyRow
+        title={t('agents.listUnread')}
+        hint={loadError}
+        action={
+          <SetButton
+            onClick={() => {
+              // The row shows why it failed again.
+              void useAgentsStore
+                .getState()
+                .refresh()
+                .catch(() => {})
+            }}
+          >
+            {t('common:actions.retry')}
+          </SetButton>
+        }
+      />
+    )
+  }
   return (
     <EmptyRow
       title={t('agents.empty.title')}
@@ -702,11 +758,14 @@ function AddAgentDialog({
   open,
   onOpenChange,
   harnesses,
+  preset,
   finalFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   harnesses: AgentStatus[]
+  /** Fills the form in for a separate agent of a harness; null for an empty one. */
+  preset: AddAgentRequest | null
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
   finalFocus: RefObject<HTMLElement | null>
 }) {
@@ -739,7 +798,8 @@ function AddAgentDialog({
   const flowStateRef = useRef<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
   const busyRef = useRef(false)
   const rollingBackRef = useRef(false)
-  const { providers: hostProviders } = useHostModelProviders(hostId)
+  const hostSources = useHostModelProviders(hostId)
+  const { providers: hostProviders } = hostSources
   const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
   const checkpoint = flowState.checkpoint
   const hasPartialFailure = checkpoint !== null && flowState.lastErrorPhase !== null
@@ -852,12 +912,22 @@ function AddAgentDialog({
 
   const hostScopeKey = hostId ?? '__local__'
   const scopeKey = `${open ? 'open' : 'closed'}:${hostScopeKey}`
-  const [seenScopeKey, setSeenScopeKey] = useState(scopeKey)
+  const [seenScopeKey, setSeenScopeKey] = useState(`closed:${hostScopeKey}`)
+  const ofPreset = useAgentsStore((s) =>
+    preset ? s.order.filter((id) => s.byId[id]?.harnessId === preset.harnessId).length : 0,
+  )
   if (seenScopeKey !== scopeKey) {
     setSeenScopeKey(scopeKey)
     const prevHostKey = seenScopeKey.slice(seenScopeKey.indexOf(':') + 1)
     if (!open || prevHostKey !== hostScopeKey) {
       resetFormState()
+    }
+    const presetHarness = harnesses.find((h) => h.harnessId === preset?.harnessId)
+    if (open && presetHarness) {
+      setHarness(presetHarness.harnessId)
+      setName(`${presetHarness.harnessName} ${ofPreset + 1}`)
+      setFolder('new')
+      setAgyConfigMode('shared')
     }
   }
 
@@ -1562,7 +1632,11 @@ function AddAgentDialog({
                       </div>
                       {hostProviders.length === 0 ? (
                         <p className="kmp-add-sources-empty">
-                          {t('agents.add.modelSources.emptyProvidersHint')}
+                          {t(
+                            hostSources.loaded
+                              ? 'agents.add.modelSources.emptyProvidersHint'
+                              : sourcesLine(hostSources),
+                          )}
                         </p>
                       ) : (
                         hostProviders.map((provider) => {
@@ -1576,7 +1650,9 @@ function AddAgentDialog({
                           const modelsSummary =
                             provider.models.length === 0
                               ? t('agents.modelProviders.noModelsHint')
-                              : t('agents.modelProviders.modelCount', { count: enabledCount })
+                              : providerModelsCleared(provider)
+                                ? t('agents.modelProviders.noneTicked')
+                                : t('agents.modelProviders.modelCount', { count: enabledCount })
                           const balance = provider.isLocal
                             ? null
                             : formatProviderBalance(
@@ -1967,14 +2043,11 @@ function AgentTitle({ status }: { status: AgentStatus }) {
 function AgentPageLine({ status }: { status: AgentStatus }) {
   const { t } = useTranslation(['settings', 'agents'])
   const { hostId } = useHostScope()
-  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
-    hostId,
-    status.id,
-  )
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers: hostProviders, config: providerConfig } = sources
   const r = readiness(status)
   const ready = r.kind === 'ready'
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const officialDisabled = officialSourceOff(sources, status)
   // yuyu: an agent nobody signed in to runs on its model APIs all the same.
   const signedOut = r.kind === 'sign-in'
   const usableProviders =
@@ -2018,9 +2091,9 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
     }
     return (
       <>
-        <span aria-hidden className="k-dot" data-tone="attention" />
+        <span aria-hidden className="k-dot" data-tone={sources.loaded ? 'attention' : undefined} />
         <span className="k-name">
-          {t('agents.modelProviders.noSourcesLine')} · {harness}
+          {t(sourcesLine(sources))} · {harness}
         </span>
       </>
     )
@@ -2109,12 +2182,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common', 'session'])
   const [act, busy, error] = useAction()
-  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
-    hostId,
-    status.id,
-  )
-  const officialDisabled =
-    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers: hostProviders, config: providerConfig } = sources
+  const officialDisabled = officialSourceOff(sources, status)
   const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
   const accountExpanded = officialDisabled && expandedAccountFor === status.id
   const r = readiness(status)
@@ -2137,11 +2207,14 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const modelProviderMode = status.modelProviders !== undefined
   // A DeepSeek account is billed by use like an API key, with no plan limits.
   const dshAccount = status.harnessId === 'deepseek' && status.account?.kind === 'account'
+  const remote = isWeb || hostId !== null
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
+  const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
   const codex = hasCodexSignIn(status)
   const [signInFor, setSignInFor] = useState<AgentId | null>(null)
   const terminalSignIn = codex
     ? undefined
-    : status.authMethods.find((m) => m.type === 'terminal' && m.command)
+    : signInMethods.find((m) => m.type === 'terminal' && m.command)
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
@@ -2211,9 +2284,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             <div>
               <SignInNotice
                 status={status}
+                methods={signInMethods}
                 busy={busy}
                 started={started}
-                remote={isWeb || hostId !== null}
+                remote={remote}
                 credentialsCleared={credentialsClearedFor === status.id}
                 optional={
                   usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders).length >
@@ -2237,7 +2311,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       const recovery = resolveSignInRecovery({
                         status,
                         methods: status.authMethods,
-                        remote: isWeb || hostId !== null,
+                        remote,
                         canRunTerminal: hostId === null,
                         keyOnly: signsInWithKeyOnly(status.id),
                         modelProviders: modelProviderMode,
@@ -2513,7 +2587,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
 
         <FavoriteModelsGroup key={status.id} status={status} />
 
-        <ConfigurationGroup status={status} />
+        <RunGroup status={status} />
+
+        <FilesAndServersGroup status={status} />
 
         <AgentCapabilitiesGroup status={status} />
 
@@ -2527,7 +2603,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         />
       )}
       {/* Signing out of an agent that shares its sign-in signs its vendor's own apps out too. */}
-      <AlertDialog open={signingOut} onOpenChange={setSigningOut}>
+      <AlertDialog protected surface="sign-in" open={signingOut} onOpenChange={setSigningOut}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -2770,18 +2846,17 @@ function ApiKeyDialog({
   )
 }
 
-/** Where the agent reads its configuration, and the harness it runs on. */
-function ConfigurationGroup({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
+/** Settings › Agents › [Agent] › Run: harness link, start mode, proxy, and harness runtime options. */
+function RunGroup({ status }: { status: AgentStatus }) {
+  const { useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const details = useAgentsStore((s) => s.details[status.id])
   const piModesEnabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
   const version = harnessVersion(status)
   const optionalModes = takesOptionalPermissionModes(status.id)
   const showStartMode = takesStartMode(status.id) && (!optionalModes || piModesEnabled)
   return (
-    <section className="k-group" aria-label={t('agents.configuration')}>
-      <GroupLabel group={{ id: 'configuration', label: t('agents.configuration') }} />
+    <section className="k-group" aria-label={t('agents.runGroup')}>
+      <GroupLabel group={{ id: 'run', label: t('agents.runGroup') }} />
       <RowGroup>
         <RowFrame text={<RowText name={t('agents.harness')} />}>
           <span className="k-fact">
@@ -2796,9 +2871,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         )}
         {showStartMode && <StartModeRow key={`start-mode-${status.id}`} status={status} />}
         <AgentProxyRow key={`proxy-${status.id}`} status={status} />
-        {takesAutoCompact(status.id) && (
-          <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
-        )}
         {takesClaudeSettings(status.id) && (
           <ClaudeSettingsRows key={`claude-settings-${status.id}`} status={status} />
         )}
@@ -2808,7 +2880,28 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />
         )}
-        {/* 解除旧版 hostId === null 限制，远程主机也可直接管理自身的 MCP 服务器与终端同步 */}
+      </RowGroup>
+    </section>
+  )
+}
+
+/** Settings › Agents › [Agent] › Files & servers: config folder/files and MCP servers. */
+function FilesAndServersGroup({ status }: { status: AgentStatus }) {
+  const { hostId, useAgentsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const details = useAgentsStore((s) => s.details[status.id])
+  return (
+    <section className="k-group" aria-label={t('agents.filesAndServersGroup')}>
+      <GroupLabel group={{ id: 'files-and-servers', label: t('agents.filesAndServersGroup') }} />
+      <RowGroup>
+        {details?.config.map((item) => (
+          <PlaceRow
+            key={item.id}
+            name={t(`agents.config.${item.id}`)}
+            item={item}
+            note={item.id === 'folder' && status.configDir?.created && t('agents.createdByKettu')}
+          />
+        ))}
         <RowFrame
           id="mcp-servers"
           text={
@@ -2825,19 +2918,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.mcpServers.open')}
           </SetButton>
         </RowFrame>
-        {details?.config.map((item) => (
-          <PlaceRow
-            key={item.id}
-            name={t(`agents.config.${item.id}`)}
-            item={item}
-            note={item.id === 'folder' && status.configDir?.created && t('agents.createdByKettu')}
-          />
-        ))}
-        {details && details.config.length === 0 && (
-          <RowShell>
-            <p className="ui-ss-empty">{t('agents.noConfig')}</p>
-          </RowShell>
-        )}
       </RowGroup>
     </section>
   )
@@ -2955,21 +3035,21 @@ function StartModeRow({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[status.id])
   const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
-  const loadFailed = useAgentOptionsStore((s) => hostId === null && s.error !== null)
+  const loadFailed = useAgentOptionsStore((s) => optionsFailed(s, hostId))
   // An older host sends no start modes.
   const stored = useSettingsStore((s) => s.settings.startModes?.[status.id])
-  const [hostFailed, setHostFailed] = useState(false)
   const [apply, error] = useApply()
   // Another host's options are read when a connection to it opens; Settings may come before.
   useEffect(() => {
     if (hostId === null || loaded) return
-    readHostAgentOptions(hostId).catch(() => setHostFailed(true))
+    // The row says that it failed.
+    readHostAgentOptions(hostId).catch(() => {})
   }, [hostId, loaded])
   const view = startModeView({
     agentId: status.id,
     entry,
     loaded,
-    failed: loadFailed || hostFailed,
+    failed: loadFailed,
     stored,
   })
   const note =
@@ -3009,7 +3089,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                 label: choice.offered
                   ? choice.name
                   : t('agents.startMode.unoffered', { mode: choice.name }),
-                danger: isFullAccessMode(choice.value),
+                danger: isFullAccessMode(choice.value) || isUnrestrictedSandboxMode(choice.value),
               })),
             ]}
             onChange={(next) =>
@@ -3132,7 +3212,7 @@ function RemoveDialog({
   const created = !!status.configDir?.created
   const [trash, setTrash] = useState(false)
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('agents.remove.title', { name: status.name })}</AlertDialogTitle>

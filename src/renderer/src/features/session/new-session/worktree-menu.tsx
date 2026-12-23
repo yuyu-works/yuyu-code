@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type RefObject,
   type ReactNode,
 } from 'react'
@@ -39,7 +38,14 @@ import {
   type ExistingWorktreeSelection,
   type WorktreeBranchResolution,
 } from '@shared/existing-worktree'
-import type { BranchInfo, BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
+import {
+  changedFileCount,
+  type BranchInfo,
+  type BranchList,
+  type GitStatus,
+  type ProjectWorktreeSettings,
+} from '@shared/git'
+import { createImeCompositionGuard } from '@shared/ime-guard'
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
@@ -63,7 +69,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
@@ -323,7 +329,10 @@ export function WorktreeMenu({
           ...baseSettings,
           branchTemplate: nextTemplate,
         }
-        await host('projects.setWorktreeSettings', { path: settingsPath, settings: nextSettings })
+        // These settings may be old, so the host keeps its own answer on what Bots may do.
+        const sent = { ...nextSettings }
+        delete sent.botsOnCurrentBranch
+        await host('projects.setWorktreeSettings', { path: settingsPath, settings: sent })
         if (saveSeqRef.current === seq) {
           keepWorktreeSettings(settingsPath, nextSettings)
           applyLocalTemplate(nextSettings.branchTemplate)
@@ -710,12 +719,7 @@ function Home({
   const slug = useWorktreeChoice((s) => s.slug)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
-  const uncommitted = status
-    ? status.changes.staged +
-      status.changes.unstaged +
-      status.changes.untracked +
-      status.changes.conflicted
-    : 0
+  const uncommitted = status ? changedFileCount(status.changes) : 0
   const kind = hasBaseTarget ? baseKind(base, baseCurrent, baseDetached, loaded) : 'branch'
   const oid = hasBaseTarget ? baseOid(base, baseStatus, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
@@ -978,12 +982,12 @@ function TruncatedTooltipText({
   )
 }
 
-const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+const attachWorktreeRepoListGlide = glideRef({
   resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
   followFocus: true,
-}
+})
 
-const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+const attachWorktreeRowsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest(
       '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
@@ -992,17 +996,14 @@ const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
     return undefined
   },
   followFocus: true,
-}
+})
 
-function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
-}
-
-function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
-}
+const attachWorktreeActionsGlide = glideRef({
+  resolve: (target) =>
+    target.closest('[data-slot="worktree-action-open"], [data-slot="worktree-action-new"]') ??
+    undefined,
+  followFocus: true,
+})
 
 /** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
 export function WorktreeRepoChecklist({
@@ -1257,7 +1258,11 @@ function LocalBranchPage({
             {rawFolder}
           </p>
         )}
-        <div data-slot="local-branch-worktree-actions" className="flex flex-col gap-0.5 pb-0.5">
+        <div
+          ref={attachWorktreeActionsGlide}
+          data-slot="local-branch-worktree-actions"
+          className="relative isolate flex flex-col gap-0.5 pb-0.5 [--glide-fill-bg:var(--bg-hover)]"
+        >
           <button
             type="button"
             autoFocus={Boolean(openTarget)}
@@ -1266,7 +1271,7 @@ function LocalBranchPage({
             onClick={() => {
               if (openTarget) onOpenWorktreeSession(openTarget.id, openTarget.projectPath)
             }}
-            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
           >
             <Glyph icon={LinkSquare02Icon} size={14} className="shrink-0 text-secondary" />
             <span className="shrink-0">{tg('switcher.openWorktreeSession')}</span>
@@ -1289,7 +1294,7 @@ function LocalBranchPage({
                 })
               }
             }}
-            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
           >
             <Glyph icon={Add01Icon} size={14} className="shrink-0 text-secondary" />
             <span className="min-w-0 truncate">{tg('switcher.newSessionInWorktree')}</span>
@@ -1665,10 +1670,6 @@ function BasePage({
   )
 }
 
-function isComposingEvent(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229
-}
-
 function NamePage({
   projectPath,
   settingsPath,
@@ -1701,6 +1702,7 @@ function NamePage({
   const canEditPrefix = Boolean(parts?.editable && !failed && allowed)
   const [prefixDraft, setPrefixDraft] = useState(() => parts?.prefix ?? '')
   const [prefixDirty, setPrefixDirty] = useState(false)
+  const [ime] = useState(createImeCompositionGuard)
   const mountedRef = useRef(true)
   const displayedPrefix = prefixDirty ? prefixDraft : (parts?.prefix ?? '')
 
@@ -1852,9 +1854,14 @@ function NamePage({
                     setPrefixDirty(true)
                     setPrefixDraft(event.target.value.trim())
                   }}
-                  onBlur={() => commitPrefix()}
+                  onBlur={() => {
+                    ime.reset()
+                    commitPrefix()
+                  }}
+                  onCompositionStart={() => ime.onCompositionStart()}
+                  onCompositionEnd={() => ime.onCompositionEnd()}
                   onKeyDown={(event) => {
-                    if (isComposingEvent(event)) return
+                    if (ime.isComposingKeyDown(event)) return
                     if (event.key === '/') {
                       event.preventDefault()
                       commitPrefix()
@@ -1923,8 +1930,11 @@ function NamePage({
             aria-invalid={slugInvalid || undefined}
             placeholder={t('worktree.namedForYou')}
             onChange={(event) => writeSlug(event.target.value.trim())}
+            onBlur={() => ime.reset()}
+            onCompositionStart={() => ime.onCompositionStart()}
+            onCompositionEnd={() => ime.onCompositionEnd()}
             onKeyDown={(event) => {
-              if (isComposingEvent(event)) return
+              if (ime.isComposingKeyDown(event)) return
               if (
                 canEditPrefix &&
                 (event.key === 'Backspace' || event.key === 'ArrowLeft') &&

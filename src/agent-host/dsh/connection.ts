@@ -543,9 +543,9 @@ export function mcpPatch(servers: readonly McpServer[]): {
     lines.push(`      name: '@deepseek-ai/dsh-mcp-client'`)
     lines.push('      config:')
     lines.push(`        serverName: ${q(name)}`)
+    lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS[server.type]}`)
     if (server.type === 'http') {
       lines.push(`        transport: streamable-http`)
-      lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS.http}`)
       lines.push(`        url: ${q(server.url)}`)
       if (server.headers.length > 0) {
         lines.push('        headers:')
@@ -554,7 +554,6 @@ export function mcpPatch(servers: readonly McpServer[]): {
       }
     } else if (server.type === 'stdio') {
       lines.push(`        transport: stdio`)
-      lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS.stdio}`)
       lines.push(`        command: ${q(server.command)}`)
       lines.push(`        args: [${server.args.map(q).join(', ')}]`)
       if (server.env.length > 0) {
@@ -2137,7 +2136,11 @@ export class DshConnection implements AgentConnection {
     const effort = session.effort === DEFAULT_LEVEL ? null : session.effort
     let initTimer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
-      initTimer = setTimeout(() => reject(new Error(t('dsh.didNotStart'))), INITIALIZE_TIMEOUT_MS)
+      initTimer = setTimeout(
+        () =>
+          reject(new Error(t('dsh.initializeTimeout', { seconds: INITIALIZE_TIMEOUT_MS / 1000 }))),
+        INITIALIZE_TIMEOUT_MS,
+      )
       initTimer.unref()
     })
     try {
