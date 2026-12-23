@@ -93,8 +93,11 @@ class InstanceManagerTest {
 
         override fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = secretStoreFor(layout)
 
+        override fun teamStoreFor(layout: InstanceStorageLayout): SecretStore =
+            byName.getOrPut(layout.teamVaultName) { MemorySecretStore() }
+
         override fun destroyVault(layout: InstanceStorageLayout) {
-            byName.remove(layout.secureVaultName)
+            byName -= setOf(layout.secureVaultName, layout.teamVaultName)
         }
     }
 

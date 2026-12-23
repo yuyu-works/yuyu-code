@@ -34,6 +34,10 @@ data class InstanceStorageLayout(
     val artifactsCacheDir: File,
     val relayRegionsFile: File,
     val deviceIdDir: File,
+    /** What was read of teams. The keys to it are in a vault of their own, apart from the sign-in. */
+    val teamsDir: File,
+    val teamKeystoreAlias: String,
+    val teamVaultName: String,
 ) {
     /** Creates isolated company directories with owner-only (`0700`) POSIX permissions. */
     fun ensurePrivateDirectories() {
@@ -69,6 +73,9 @@ data class InstanceStorageLayout(
         private const val COMPANY_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.instance_key.v1."
         private const val COMPANY_VAULT_PREFIX = "yuyu_secure_vault_"
         private const val COMPANY_PREFS_PREFIX = "yuyu_instance_prefs_"
+        private const val TEAMS_DIRNAME = "teams"
+        private const val TEAM_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.team_key.v1."
+        private const val TEAM_VAULT_PREFIX = "yuyu_team_vault_"
 
         internal fun ensurePrivateDir(dir: File?) {
             if (dir == null) return
@@ -115,6 +122,9 @@ data class InstanceStorageLayout(
                     artifactsCacheDir = File(appCacheDir, "artifacts"),
                     relayRegionsFile = File(appFilesDir, "relay_regions.json"),
                     deviceIdDir = appNoBackupDir,
+                    teamsDir = File(appNoBackupDir, TEAMS_DIRNAME),
+                    teamKeystoreAlias = "$TEAM_KEYSTORE_ALIAS_PREFIX$instanceKey",
+                    teamVaultName = "$TEAM_VAULT_PREFIX$instanceKey",
                 )
             }
             val instFiles = File(File(appFilesDir, "instances"), instanceKey)
@@ -136,6 +146,9 @@ data class InstanceStorageLayout(
                 artifactsCacheDir = File(instCache, "artifacts"),
                 relayRegionsFile = File(instFiles, "relay_regions.json"),
                 deviceIdDir = instNoBackup,
+                teamsDir = File(instNoBackup, TEAMS_DIRNAME),
+                teamKeystoreAlias = "$TEAM_KEYSTORE_ALIAS_PREFIX$instanceKey",
+                teamVaultName = "$TEAM_VAULT_PREFIX$instanceKey",
             )
         }
     }
