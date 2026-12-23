@@ -50,7 +50,7 @@ internal fun RevokeDialogs(
     }
     val owner = rememberOwnerCheck(app, activity)
     // What is asked stays as it was while the device goes off the list.
-    val isLast = remember(device.id) { view.devices.none { it.id != device.id && !it.isLost } }
+    val isLast = remember(device.id) { view.devices.none { it.id != device.id && !it.isLost && !it.isLeaving } }
     StepDialog(
         activity = activity,
         title = if (isLast) {
@@ -100,7 +100,7 @@ internal fun RevokeDialogs(
  */
 private fun TeamsState.alsoWith(view: TeamView, device: TeamDeviceView): TeamView? = teams.firstOrNull { other ->
     other.id != view.id && other.canSign && other.devices.any {
-        if (device.isThisPhone) it.isThisPhone else !it.isThisPhone && it.kind == device.kind
+        !it.isLeaving && if (device.isThisPhone) it.isThisPhone else !it.isThisPhone && it.kind == device.kind
     }
 }
 

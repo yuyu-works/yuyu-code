@@ -590,7 +590,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                                 onClick = { asked = mine.id },
                                 modifier = Modifier.padding(start = 50.dp, end = 14.dp, bottom = 14.dp),
                                 style = YuyuButtonStyle.Danger,
-                                enabled = view.canSign,
+                                enabled = view.canSign && !mine.isLeaving,
                                 compact = true,
                             )
                         }
@@ -641,27 +641,25 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                     if (index > 0) SettingsRowDivider()
                     val isOpen = openDevice == device.id
                     val revoking = listOfNotNull(t("Revoke"), device.kind.label, device.model).joinToString(", ")
+                    val button = @Composable {
+                        YuyuButton(
+                            text = t("Revoke"),
+                            onClick = { asked = device.id },
+                            modifier = Modifier.semantics { contentDescription = revoking },
+                            style = YuyuButtonStyle.Danger,
+                            enabled = view.canSign,
+                            compact = true,
+                        )
+                    }
                     SettingsItemRow(
                         title = device.kind.label,
-                        subtitle = if (device.isLost) {
+                        subtitle = if (device.isLost && !device.isLeaving) {
                             t("What this phone was before. It doesn’t work any more.")
                         } else {
-                            listOfNotNull(
-                                device.model,
-                                YuyuTeamStrings.tf("Approved %@", dayText(device.approvedAtMs)),
-                            ).joinToString(" · ")
+                            listOfNotNull(device.model, device.sinceWhen).joinToString(" · ")
                         },
                         icon = device.kind.icon,
-                        trailing = {
-                            YuyuButton(
-                                text = t("Revoke"),
-                                onClick = { asked = device.id },
-                                modifier = Modifier.semantics { contentDescription = revoking },
-                                style = YuyuButtonStyle.Danger,
-                                enabled = view.canSign,
-                                compact = true,
-                            )
-                        },
+                        trailing = button.takeUnless { device.isLeaving },
                         wraps = true,
                         onClick = { toggle(device) },
                     )
@@ -691,6 +689,10 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
     }
 }
 
+/** When it was let in, or that it is about to be out. */
+private val TeamDeviceView.sinceWhen: String
+    get() = if (isLeaving) YuyuTeamStrings.t("Revoking…") else YuyuTeamStrings.tf("Approved %@", dayText(approvedAtMs))
+
 /** The tag goes below the rest where there is no room for it at the end. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -713,7 +715,7 @@ private fun ThisPhoneRow(phone: TeamDeviceView) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(text = YuyuTeamStrings.t("This phone"), style = YuyuType.rowTitle, color = colors.ink)
                 Text(
-                    text = YuyuTeamStrings.tf("Approved %@", dayText(phone.approvedAtMs)),
+                    text = phone.sinceWhen,
                     style = YuyuType.facts,
                     color = colors.ink3,
                 )

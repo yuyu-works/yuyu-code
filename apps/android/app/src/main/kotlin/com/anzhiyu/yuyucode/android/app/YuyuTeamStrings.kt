@@ -557,6 +557,7 @@ object YuyuTeamStrings {
             "注销以后，要用团队恢复码才能回来。先确认恢复码在手边。",
         "Revoke anyway" to "仍然注销",
         "Confirm it’s you before revoking this device" to "确认是你本人，再注销这台设备",
+        "Revoking…" to "正在注销",
         "Revoked" to "注销好了",
         "You’re also in %@. Revoke this %@ there too." to "你还在%@。这台%@在那边也要注销一次。",
         "Go to %@" to "去%@",

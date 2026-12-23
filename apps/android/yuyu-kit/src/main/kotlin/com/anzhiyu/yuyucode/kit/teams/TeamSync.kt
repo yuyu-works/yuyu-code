@@ -376,7 +376,7 @@ internal class TeamSync(
         }
         val models = api.devices(team).associate { it.deviceId to (it.model ?: it.name) }
         val devices = ownDevices(ledger, state, models)
-        val gone = if (session.device == null && devices.isNotEmpty()) shutOut() else emptySet()
+        val gone = if (session.device == null && devices.isNotEmpty()) shutOut(api.keyTasks(team)) else emptySet()
         view = view.copy(
             role = role,
             members = members.sortedBy { it.role },
@@ -388,6 +388,7 @@ internal class TeamSync(
 
     private fun ownDevices(ledger: TeamLedger, state: ChainState, models: Map<String, String?>): List<TeamDeviceView> {
         val phone = session.deviceId?.let(TeamSuite::hexEncode)
+        val leaving = view.devices.filter { it.isLeaving }.mapTo(HashSet()) { it.id }
         return state.devices.filterValues { !it.revoked && it.isPersonal() && it.account == me }.map { (id, device) ->
             val approval = ledger.entries[device.added.toInt()].verified
             TeamDeviceView(
@@ -399,13 +400,14 @@ internal class TeamSync(
                 fingerprint = TeamIdentity.fingerprint(device.keys()),
                 isThisPhone = id == phone,
                 isLost = TeamIds.textOfHex(id) in saved.lost,
+                isLeaving = TeamIds.textOfHex(id) in leaving,
             )
         }.sortedWith(compareByDescending<TeamDeviceView> { it.isThisPhone }.thenByDescending { it.approvedAtMs })
     }
 
     /** The devices that can let nobody in any more, as the server shut them out, while the records have yet to say so. */
-    private suspend fun shutOut(): Set<String> = api.keyTasks(team)
-        .filter { it.project == null && it.reason == KeyReason.DEVICE_REVOKED }.mapNotNullTo(HashSet()) { it.device }
+    private fun shutOut(tasks: List<KeyTask>): Set<String> =
+        tasks.filter { it.project == null && it.reason == KeyReason.DEVICE_REVOKED }.mapNotNullTo(HashSet()) { it.device }
 
     /** What happened since this phone was let in that everybody should hear about. */
     private fun notices(ledger: TeamLedger, state: ChainState): List<TeamNotice> {
@@ -474,9 +476,11 @@ internal class TeamSync(
             if (tasks.any(::isForbidden)) throw TeamStopException(ProtocolReason.COMMIT_FORBIDDEN.code, head = session.ledger!!.head)
         }
         fun since(project: String?) = tasks.filter { it.project == project }.minOfOrNull { it.createdAtMs }
+        val leaving = shutOut(tasks)
         view = view.copy(
             rekeyingSinceMs = since(null),
             projects = view.projects.map { it.copy(rekeyingSinceMs = since(it.id)) },
+            devices = view.devices.map { it.copy(isLeaving = it.id in leaving) },
         )
         return tasks
     }

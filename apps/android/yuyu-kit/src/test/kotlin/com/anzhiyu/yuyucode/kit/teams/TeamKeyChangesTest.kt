@@ -845,6 +845,36 @@ class TeamKeyChangesTest {
     }
 
     @Test
+    fun `a device that the server shut out is on its way until the records have it`() = runTest {
+        settle()
+        val id = TeamIds.text(laptop.id)
+        assertEquals(listOf(id), view.otherDevices.map { it.id })
+        team.shutOut(laptop)
+        phone.app.look(team.id)
+        fun assertLeaving() {
+            assertEquals(listOf(id), view.devices.filter { it.isLeaving }.map { it.id })
+            // It lets nothing in any more.
+            assertTrue(view.otherDevices.isEmpty())
+        }
+        assertLeaving()
+        // Reading the team again shows it that way all along.
+        var isAsked = false
+        world.waits = { _, path ->
+            if (path.endsWith("/rekey")) {
+                isAsked = true
+                assertLeaving()
+            }
+        }
+        phone.app.look(team.id)
+        assertTrue(isAsked)
+        world.waits = { _, _ -> }
+        phone.app.changeKeys()
+        phone.app.look(team.id)
+        assertEquals(listOf(true), view.devices.map { it.isThisPhone && !it.isLeaving })
+        assertDone()
+    }
+
+    @Test
     fun `a device leaves after a record that came first, but not after one again and again`() = runTest {
         settle()
         var isLeft = 1
