@@ -1,0 +1,584 @@
+// What the tests of teams share: a company server in memory that keeps team records by the real
+// one's rules, and the people and devices that write them. Everybody in here is made up.
+
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  applyTeamCommit, cloneTeamState, currentCryptoPrimitives, decodeTeamCbor, deriveTeamRecoveryKeys, encodeBase64,
+  encodeHex, encodeTeamCbor, encodeTeamHead, generateTeamDevice, initialTeamState, isActiveTeamMember, rewrapTeamObject,
+  sealTeamEnvelope, sealTeamObject, signTeamBody, TeamCborValue, teamDeviceId, teamDomainMessage, teamKeyCheck,
+  teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, unwrapTeamDek, teamWrapAad,
+} from '../main/ets/index.ts';
+import { reply } from './company-server.mjs';
+
+export const LEAD = 1;
+export const MEMBER = 2;
+export const ADMIN = 1;
+export const COMPUTER = 1;
+export const PHONE = 2;
+export const SKILL = 1;
+export const PROMPT = 2;
+export const BLOCK_NEW = 1;
+export const STOP = 2;
+
+export const idBytes = (id) => new Uint8Array(Buffer.from(id.replaceAll('-', ''), 'hex'));
+export const idText = (bytes) => {
+  const hex = Buffer.from(bytes).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+export const hexOf = (id) => id.replaceAll('-', '');
+
+function value(item) {
+  if (item === undefined || item instanceof TeamCborValue) return item;
+  if (typeof item === 'number') return TeamCborValue.uint(item);
+  if (typeof item === 'string') return TeamCborValue.text(item);
+  if (Array.isArray(item)) return TeamCborValue.array(item.map(value));
+  return TeamCborValue.bytes(item);
+}
+/** A map with the keys 0, 1, 2 and so on, without those that are undefined. */
+export const fields = (...items) => TeamCborValue.fields(items.map(value));
+
+export function person(name) {
+  return { name, id: randomUUID() };
+}
+
+/** A device of `owner` that is in no team yet. */
+export async function newDevice(owner, kind = COMPUTER) {
+  const keys = await generateTeamDevice();
+  return { ...keys, id: idText(await teamDeviceId(keys.sign, keys.kem)), owner, kind };
+}
+
+/** One chain on the server, with what belongs to it. */
+class Scope {
+  rows = [];
+  states = [];
+  /** The scope's keys by epoch, which only the devices in it have in truth. */
+  keys = new Map();
+  envelopes = [];
+  objects = new Map();
+  /** The resources, in the order they came. */
+  resources = [];
+  /** The device that writes in a project when nobody says which. */
+  lead;
+
+  constructor(world, project) {
+    this.world = world;
+    this.project = project;
+    this.ids = {
+      instance: idBytes(world.instanceId), team: idBytes(world.teamId),
+      ...(project === undefined ? {} : { project: idBytes(project) }),
+    };
+    this.state = initialTeamState(this.ids, world.mode === 'hosted' ? 1 : 2);
+  }
+
+  get key() {
+    return this.keys.get(this.state.epoch);
+  }
+}
+
+export class TeamWorld {
+  instanceId = randomUUID();
+  teamId = randomUUID();
+  name = '支付组';
+  mode = 'self-hosted';
+  isRestoring = false;
+  /** Unix seconds, for commits. */
+  now = Date.UTC(2026, 11, 3, 2) / 1000;
+  /** Every request, and what answers in the server's place: null leaves it to the server. */
+  seen = [];
+  answer = null;
+  projects = new Map();
+  requests = [];
+  rekeys = [];
+  people = new Map();
+  suspended = new Set();
+  /** What the server knows of devices beyond their keys. */
+  deviceNames = new Map();
+  codes = new Map();
+  /** The devices that were approved, with their private keys. */
+  devices = [];
+
+  /** A team with an owner, who has a computer. */
+  static async start(owner, { company = false, mode = 'self-hosted' } = {}) {
+    const world = new TeamWorld();
+    world.mode = mode;
+    const receipt = await generateTeamDevice();
+    world.receiptSeed = receipt.seed;
+    world.receiptKey = receipt.sign;
+    world.team = new Scope(world, undefined);
+    world.owner = owner;
+    world.recoverySeed = new Uint8Array(randomBytes(32));
+    const recovery = await deriveTeamRecoveryKeys(world.recoverySeed, 3);
+    world.computer = await newDevice(owner);
+    world.people.set(owner.id, owner);
+    const ops = [
+      fields(1, mode === 'hosted' ? 1 : 2, company ? 2 : 1, idBytes(owner.id)),
+      world.addDeviceOp(world.computer, 0),
+      fields(6, undefined, recovery.signPublicKey, recovery.kemPublicKey, 3, 0),
+    ];
+    const extra = [[recovery.signPublicKey, recovery.kemPublicKey, 3]];
+    if (company) {
+      world.companyKeys = await deriveTeamRecoveryKeys(new Uint8Array(randomBytes(32)), 5);
+      ops.push(fields(6, undefined, world.companyKeys.signPublicKey, world.companyKeys.kemPublicKey, 5, 0));
+      extra.push([world.companyKeys.signPublicKey, world.companyKeys.kemPublicKey, 5]);
+    }
+    await world.commit(world.team, world.computer, ops, {
+      rotate: async (draft) => {
+        draft.owner = hexOf(owner.id);
+        draft.members.set(hexOf(owner.id), { role: 1, since: 0, epoch: 1 });
+        world.putDevice(draft, world.computer);
+        for (const [sign, kem, kind] of extra) {
+          const id = await teamDeviceId(sign, kem);
+          draft.devices.set(encodeHex(id), { id, sign, kem, kind, account: '', revoked: false, added: 0 });
+        }
+      },
+    });
+    return world;
+  }
+
+  addDeviceOp(device, method, request) {
+    return fields(6, idBytes(device.owner.id), device.sign, device.kem, device.kind, method,
+      request === undefined ? undefined : idBytes(request));
+  }
+
+  deviceOf(who) {
+    return this.devices.findLast(({ id, owner }) =>
+      owner.id === who.id && this.team.state.devices.get(hexOf(id))?.revoked === false);
+  }
+
+  putDevice(draft, device) {
+    this.devices.push(device);
+    draft.devices.set(hexOf(device.id), {
+      id: idBytes(device.id), sign: device.sign, kem: device.kem, kind: device.kind, account: hexOf(device.owner.id),
+      revoked: false, added: 0,
+    });
+  }
+
+  /**
+   * Signs a commit and puts it on the record. `rotate` changes a copy of the state the way the operations do, for the
+   * recipients of the next key. `accept` is false for one the server would refuse.
+   */
+  async commit(scope, signer, ops, { rotate, anchors, events, forge } = {}) {
+    const { state } = scope;
+    const isProject = scope.project !== undefined;
+    const team = isProject ? this.team.state : undefined;
+    const all = [...ops];
+    let key;
+    let recipients = [];
+    if (rotate !== undefined) {
+      const draft = cloneTeamState(state);
+      await rotate(draft);
+      recipients = teamRecipientIds(draft, isProject ? team : draft);
+      key = new Uint8Array(randomBytes(32));
+      const epoch = state.epoch + 1;
+      all.push(fields(isProject ? 27 : 8, epoch, await teamKeyCheck(scope.ids, epoch, key),
+        await teamRecipientsHash(recipients)));
+    }
+    const seq = state.head === undefined ? 0 : state.head.seq + 1;
+    const anchorRows = anchors?.length > 0 ? anchors.map(({ project, seq: at, hash }) => [idBytes(project), at, hash])
+      : undefined;
+    const body = fields(1, isProject ? 2 : 1, scope.ids.instance, scope.ids.team, scope.ids.project, seq,
+      state.head?.hash, idBytes(signer.id), all, isProject ? encodeTeamHead(team.head) : undefined,
+      events, this.now, anchorRows);
+    const record = await signTeamBody('commit', body, signer.seed);
+    forge?.(record);
+    const next = await applyTeamCommit(state, record, team);
+    await this.append(scope, record, next);
+    if (key !== undefined) {
+      scope.keys.set(next.epoch, key);
+      for (const id of recipients) await this.seal(scope, next.epoch, idText(id), signer);
+    }
+    return next;
+  }
+
+  async append(scope, record, next) {
+    const { seq, hash } = next.head;
+    scope.rows.push({
+      seq, hash: encodeBase64(hash), body: encodeBase64(record.body), signature: encodeBase64(record.signature),
+      receipt: encodeBase64(await this.receipt(scope, seq, hash)),
+    });
+    scope.states[seq] = next;
+    scope.state = next;
+  }
+
+  receipt(scope, seq, hash, seed = this.receiptSeed) {
+    const signed = fields(scope.ids.instance, scope.ids.team, scope.ids.project, seq, hash);
+    return currentCryptoPrimitives().ed25519Sign(seed, teamDomainMessage('receipt', [encodeTeamCbor(signed)]));
+  }
+
+  /** Gives a device the scope's key of one epoch. */
+  async seal(scope, epoch, deviceId, sender) {
+    const device = this.team.state.devices.get(hexOf(deviceId)) ?? scope.state.devices.get(hexOf(deviceId));
+    const key = scope.keys.get(epoch);
+    const context = {
+      ...scope.ids, epoch, recipient: device.id, check: await teamKeyCheck(scope.ids, epoch, key),
+    };
+    const envelope = encodeBase64(await sealTeamEnvelope(context, device.kem, key));
+    scope.envelopes.push({ deviceId, epoch, senderDeviceId: sender.id, envelope });
+  }
+
+  /** A person joins with a first device, which gets the keys from then on. */
+  async join(who, { kind = COMPUTER, role = MEMBER, method = 4, request = randomUUID() } = {}) {
+    const device = await newDevice(who, kind);
+    this.people.set(who.id, who);
+    await this.admit(device, { method, request });
+    if (role === ADMIN) await this.commit(this.team, this.computer, [fields(4, idBytes(who.id), ADMIN)]);
+    return device;
+  }
+
+  async admit(device, { method = 4, request = randomUUID(), signer = this.computer } = {}) {
+    const hex = hexOf(device.owner.id);
+    this.people.set(device.owner.id, device.owner);
+    const isMember = this.team.state.members.has(hex);
+    const ops = isMember ? [] : [fields(2, idBytes(device.owner.id))];
+    await this.commit(this.team, signer, [...ops, this.addDeviceOp(device, method, request)], {
+      rotate: (draft) => {
+        if (!isMember) draft.members.set(hex, { role: MEMBER, since: draft.head.seq + 1, epoch: draft.epoch + 1 });
+        this.putDevice(draft, device);
+      },
+    });
+  }
+
+  /** One more device of somebody who is in the team, approved with `signer`. It gets every key `signer` has. */
+  async addDevice(who, signer, { kind = PHONE, method = 1, request = randomUUID(), device } = {}) {
+    const added = device ?? await newDevice(who, kind);
+    await this.commit(this.team, signer, [this.addDeviceOp(added, method, request)]);
+    this.devices.push(added);
+    await this.handOver(added, signer);
+    return added;
+  }
+
+  async handOver(device, signer) {
+    for (const epoch of this.team.keys.keys()) await this.seal(this.team, epoch, device.id, signer);
+    for (const project of this.projects.values()) {
+      if (!isActiveTeamMember(project.state, this.team.state, hexOf(device.owner.id))) continue;
+      for (const epoch of project.keys.keys()) await this.seal(project, epoch, device.id, signer);
+    }
+  }
+
+  /** The heads of every project, as a commit that takes somebody's rights away names them. */
+  anchors() {
+    return [...this.projects.values()].map(({ project, state }) => ({ project, ...state.head }))
+      .sort((a, b) => (a.project < b.project ? -1 : 1));
+  }
+
+  async revoke(device, signer = this.computer, reason = 1) {
+    await this.commit(this.team, signer, [fields(7, idBytes(device.id), reason)], {
+      rotate: (draft) => { draft.devices.get(hexOf(device.id)).revoked = true; },
+      anchors: this.anchors(),
+    });
+    this.dropEnvelopes(device.id);
+  }
+
+  /** The company makes `who` the owner with its own key, and gives the team a new recovery code. */
+  async companyTransfer(who) {
+    const { state } = this.team;
+    const old = [...state.devices.values()].find((device) => device.kind === 3 && !device.revoked);
+    const recovery = await deriveTeamRecoveryKeys(new Uint8Array(randomBytes(32)), 3);
+    const device = this.deviceOf(who);
+    const id = idBytes(who.id);
+    const accepted = fields(this.team.ids.instance, this.team.ids.team, id, old.id, recovery.signPublicKey,
+      recovery.kemPublicKey, idBytes(device.id), encodeTeamHead(state.head));
+    const { signature } = await signTeamBody('transfer-accept', accepted, device.seed);
+    const company = await teamDeviceId(this.companyKeys.signPublicKey, this.companyKeys.kemPublicKey);
+    await this.commit(this.team, { id: idText(company), seed: this.companyKeys.signSeed }, [
+      fields(5, id, idBytes(device.id), signature),
+      fields(7, old.id, 4),
+      fields(6, undefined, recovery.signPublicKey, recovery.kemPublicKey, 3, 5),
+    ], {
+      rotate: async (draft) => {
+        const added = await teamDeviceId(recovery.signPublicKey, recovery.kemPublicKey);
+        draft.members.get(draft.owner).role = MEMBER;
+        draft.members.get(hexOf(who.id)).role = LEAD;
+        draft.owner = hexOf(who.id);
+        draft.devices.get(encodeHex(old.id)).revoked = true;
+        draft.devices.set(encodeHex(added), {
+          id: added, sign: recovery.signPublicKey, kem: recovery.kemPublicKey, kind: 3, account: '', revoked: false,
+          added: 0,
+        });
+      },
+      anchors: this.anchors(),
+    });
+    this.owner = who;
+    this.computer = device;
+  }
+
+  dropEnvelopes(deviceId) {
+    for (const scope of [this.team, ...this.projects.values()]) {
+      scope.envelopes = scope.envelopes.filter((envelope) => envelope.deviceId !== deviceId);
+    }
+  }
+
+  /** Takes a person out of the team, or only stops them for a while. */
+  async remove(who, { isSuspended = false } = {}) {
+    const hex = hexOf(who.id);
+    const devices = [...this.team.state.devices.values()].filter((device) =>
+      !device.revoked && device.kind <= 2 && device.account === hex);
+    await this.commit(this.team, this.computer, [
+      fields(3, idBytes(who.id), isSuspended ? 2 : 1), ...devices.map(({ id }) => fields(7, id, 2)),
+    ], {
+      rotate: (draft) => {
+        draft.members.delete(hex);
+        for (const { id } of devices) draft.devices.get(encodeHex(id)).revoked = true;
+      },
+      anchors: this.anchors(),
+    });
+    for (const { id } of devices) this.dropEnvelopes(idText(id));
+    if (isSuspended) this.suspended.add(who.id);
+  }
+
+  async addProject(name, { about, lead = this.computer, code = `P-${this.projects.size + 1}` } = {}) {
+    const project = new Scope(this, randomUUID());
+    project.lead = lead;
+    this.projects.set(project.project, project);
+    this.codes.set(project.project, code);
+    const hex = hexOf(lead.owner.id);
+    await this.commit(project, lead, [fields(21, idBytes(lead.owner.id))], {
+      rotate: (draft) => {
+        draft.members.set(hex, { role: LEAD, since: this.team.state.head.seq, epoch: 1 });
+      },
+    });
+    await this.publish(project, 1, project.project, fields(name, about), lead);
+    return project;
+  }
+
+  async grant(project, who, role = MEMBER) {
+    const hex = hexOf(who.id);
+    const isNew = !project.state.members.has(hex);
+    await this.commit(project, project.lead, [fields(22, idBytes(who.id), role)],
+      isNew || role === MEMBER ? {
+        rotate: (draft) => {
+          const { since, epoch } = draft.members.get(hex) ?? { since: this.team.state.head.seq, epoch: draft.epoch + 1 };
+          draft.members.set(hex, { role, since, epoch });
+        },
+      } : {});
+  }
+
+  async takeOut(project, who) {
+    await this.commit(project, project.lead, [fields(23, idBytes(who.id), 1)], {
+      rotate: (draft) => { draft.members.delete(hexOf(who.id)); },
+    });
+  }
+
+  /** Gives a project new keys after somebody's rights in the team changed. */
+  async refresh(project, removed = []) {
+    await this.commit(project, project.lead, removed.map(({ id }) => fields(23, idBytes(id), 2)), {
+      rotate: (draft) => { for (const { id } of removed) draft.members.delete(hexOf(id)); },
+      events: [idBytes(randomUUID())],
+    });
+  }
+
+  async encrypt(scope, type, id, version, payload, signer) {
+    const isProject = scope.project !== undefined;
+    const context = { ...scope.ids, type, id: idBytes(id), version, epoch: scope.state.epoch };
+    return sealTeamObject(context, scope.state, isProject ? this.team.state : undefined, idBytes(signer.id),
+      signer.seed, scope.key, encodeTeamCbor(payload, true));
+  }
+
+  /** Publishes the next version of what only counts once the record names it. */
+  async publish(scope, type, id, payload, signer = scope.lead ?? this.computer) {
+    const version = (scope.state.publications.get(teamObjectKey(type, idBytes(id)))?.version ?? 0) + 1;
+    const sealed = await this.encrypt(scope, type, id, version, payload, signer);
+    const digest = await teamObjectDigest(sealed.body, sealed.ciphertext);
+    await this.commit(scope, signer, [fields(scope.project === undefined ? 9 : 28, type, idBytes(id), version, digest)]);
+    return this.store(scope, type, id, version, sealed, digest);
+  }
+
+  store(scope, type, id, version, sealed, digest) {
+    const key = `${type}-${id}`;
+    const versions = scope.objects.get(key) ?? [];
+    versions[version] = {
+      id, version, header: encodeBase64(sealed.body), ciphertext: encodeBase64(sealed.ciphertext),
+      signature: encodeBase64(sealed.signature), wraps: [],
+    };
+    scope.objects.set(key, versions);
+    return { id, version, digest, scope };
+  }
+
+  async addRepository(project, host, url, { branch, name } = {}) {
+    const id = randomUUID();
+    await this.publish(project, 2, id, fields(host, url, undefined, branch, name));
+    return id;
+  }
+
+  /** A version of a skill or prompt. Nothing uses it yet. */
+  async write(scope, { id = randomUUID(), kind = SKILL, name, body = '', summary, signer = scope.lead ?? this.computer }) {
+    const version = Math.max(0, ...Object.keys(scope.objects.get(`3-${id}`) ?? []).map(Number)) + 1;
+    const sealed = await this.encrypt(scope, 3, id, version, fields(kind, name, body, summary), signer);
+    if (!scope.resources.some((resource) => resource.id === id)) scope.resources.push({ id, kind });
+    return this.store(scope, 3, id, version, sealed, await teamObjectDigest(sealed.body, sealed.ciphertext));
+  }
+
+  /** Says which versions a project uses. */
+  activate(project, resources) {
+    return this.publish(project, 4, project.project, fields(resources.map(({ id, scope, version, digest }) =>
+      [idBytes(id), scope.project === undefined ? 1 : 2, version, digest])));
+  }
+
+  withdraw(scope, resources) {
+    const id = scope.project ?? this.teamId;
+    return this.publish(scope, 5, id, fields(resources.map(({ id: resource, scope: from, version, mode = STOP }) =>
+      [idBytes(resource), from.project === undefined ? 1 : 2, version, 2, mode])));
+  }
+
+  /** Wraps the key of a stored object again with the scope's newest one. */
+  async rewrap(scope, type, id, version, signer = scope.lead ?? this.computer) {
+    const row = scope.objects.get(`${type}-${id}`)[version];
+    const header = decodeTeamCbor(new Uint8Array(Buffer.from(row.header, 'base64'))).asMap();
+    const epoch = header.get(7).asUint();
+    const context = { ...scope.ids, type, id: idBytes(id), version, epoch };
+    const dek = await unwrapTeamDek(scope.keys.get(epoch), header.get(12).asBytes(), header.get(13).asBytes(),
+      teamWrapAad(context));
+    const { body, signature } = await rewrapTeamObject(context, scope.state,
+      scope.project === undefined ? undefined : this.team.state, idBytes(signer.id), signer.seed, scope.key, dek);
+    row.wraps.push({ record: encodeBase64(body), signature: encodeBase64(signature) });
+  }
+
+  isMember(accountId) {
+    return this.team.state.members.has(hexOf(accountId)) && !this.suspended.has(accountId);
+  }
+
+  roleOf(accountId) {
+    const hex = hexOf(accountId);
+    if (this.team.state.owner === hex) return 'owner';
+    return this.team.state.members.get(hex)?.role === ADMIN ? 'admin' : 'member';
+  }
+
+  /** The way to this server for somebody who is signed in. */
+  sender(who) {
+    return async (request) => {
+      this.seen.push(request);
+      const answer = await this.answer?.(request, who);
+      return answer ?? this.route(request, who);
+    };
+  }
+
+  count(part) {
+    return this.seen.filter(({ path }) => path.includes(part)).length;
+  }
+
+  route({ method, path }, who) {
+    const { isRestoring: restoreReplayMode } = this;
+    if (path === '/api/v1/teams' && method === 'GET') {
+      const teams = this.isMember(who.id) ? [{
+        id: this.teamId, name: this.name, recovery: 'members-only', role: this.roleOf(who.id), generation: 1,
+        restoreReplayMode,
+      }] : [];
+      return reply(200, { teams });
+    }
+    const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
+    if (team !== this.teamId || !this.isMember(who.id)) return reply(404, { error: 'not_found' });
+    const [, project, inner = ''] = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/) ?? [];
+    if (project === undefined) return this.teamRoute(rest, who);
+    const scope = this.projects.get(project);
+    if (!scope?.state.members.has(hexOf(who.id))) return reply(404, { error: 'not_found' });
+    if (inner === '') return this.objectRoute(scope, 1, project, '');
+    if (inner.startsWith('versions/')) return this.objectRoute(scope, 1, project, inner);
+    return this.scopeRoute(scope, inner);
+  }
+
+  teamRoute(rest, who) {
+    const isManager = this.roleOf(who.id) !== 'member';
+    switch (rest) {
+      case 'members':
+        return reply(200, {
+          members: [...this.people.values()].filter(({ id }) => this.isMember(id) || (isManager && this.suspended.has(id)))
+            .map(({ id, name }) => ({
+              accountId: id, ...(name === '' ? {} : { displayName: name }), role: this.roleOf(id),
+              status: this.suspended.has(id) ? 'suspended' : 'active', accountStatus: 'active', generation: 1,
+            })),
+        });
+      case 'projects':
+        return reply(200, {
+          projects: [...this.projects.values()].filter(({ state }) => state.members.has(hexOf(who.id)))
+            .map(({ project }) => ({ id: project, code: this.codes.get(project), role: 'member' })),
+        });
+      case 'devices':
+        return reply(200, {
+          devices: [...this.team.state.devices.values()].map((device) => {
+            const id = idText(device.id);
+            const isTheirs = device.account === hexOf(who.id);
+            return {
+              deviceId: id, accountId: device.account === '' ? null : idText(Buffer.from(device.account, 'hex')),
+              kind: device.kind, signPk: encodeBase64(device.sign), kemPk: encodeBase64(device.kem),
+              addedSeq: device.added, revokedSeq: null, revokedAt: null,
+              ...(isTheirs || isManager ? this.deviceNames.get(id) : {}),
+            };
+          }),
+        });
+      case 'devices/requests':
+        return reply(200, {
+          requests: this.requests.filter(({ status = 'pending', accountId }) =>
+            status === 'pending' && (accountId === who.id || isManager)),
+        });
+      case 'rekey':
+        return reply(200, { tasks: this.rekeys });
+    }
+    return this.scopeRoute(this.team, rest);
+  }
+
+  scopeRoute(scope, rest) {
+    const from = rest.match(/^chain\/from\/(\d+)$/)?.[1];
+    if (from !== undefined) {
+      const { seq, hash } = scope.state.head;
+      const commits = scope.rows.slice(Number(from), Number(from) + this.pageSize);
+      return reply(200, {
+        head: { seq, hash: encodeBase64(hash) }, commits, hasMore: Number(from) + commits.length <= seq,
+      });
+    }
+    const [, device, epoch] = rest.match(/^devices\/([^/]+)\/envelopes\/from\/(\d+)$/) ?? [];
+    if (device !== undefined) {
+      const envelopes = scope.envelopes.filter((row) => row.deviceId === device && row.epoch >= Number(epoch))
+        .sort((a, b) => a.epoch - b.epoch);
+      return reply(200, { envelopes });
+    }
+    const listed = (type) => [...scope.objects.keys()].filter((key) => key.startsWith(`${type}-`))
+      .map((key) => ({ id: key.slice(2), version: scope.objects.get(key).length - 1 }));
+    if (rest === 'repositories') return reply(200, { repositories: listed(2) });
+    if (rest === 'resources') {
+      return reply(200, {
+        resources: scope.resources.map(({ id, kind }) =>
+          ({ id, kind, version: scope.objects.get(`3-${id}`).length - 1 })),
+      });
+    }
+    const [, kind, id, version = ''] = rest.match(/^(repositories|resources)\/([^/]+)(?:\/(.*))?$/) ?? [];
+    if (kind !== undefined) return this.objectRoute(scope, kind === 'resources' ? 3 : 2, id, version);
+    const [, list, listVersion = ''] = rest.match(/^(activations|withdrawals)(?:\/(.*))?$/) ?? [];
+    if (list !== undefined) {
+      return this.objectRoute(scope, list === 'activations' ? 4 : 5, scope.project ?? this.teamId, listVersion);
+    }
+    return reply(404, { error: 'not_found' });
+  }
+
+  pageSize = 500;
+
+  objectRoute(scope, type, id, rest) {
+    const versions = scope.objects.get(`${type}-${id}`);
+    const version = rest === '' ? (versions?.length ?? 0) - 1 : Number(rest.replace('versions/', ''));
+    const row = versions?.[version];
+    return row === undefined ? reply(404, { error: 'not_found' }) : reply(200, row);
+  }
+}
+
+/** The team the walkthrough tells about: 林晓 owns it, 陈默 has been in it for long, 唐棠 is new. */
+export async function paymentsTeam() {
+  const [lin, chen, tang] = ['林晓', '陈默', '唐棠'].map(person);
+  const world = await TeamWorld.start(lin);
+  const chenComputer = await world.join(chen);
+  const settlement = await world.addProject('结算服务', { about: '每天的结算和对账。' });
+  await world.grant(settlement, chen, LEAD);
+  const checkout = await world.addProject('收银台');
+  await world.grant(checkout, chen);
+  return { world, lin, chen, tang, chenComputer, settlement, checkout };
+}
+
+/** Runs `check` and says why it failed with, which is to be a code and not a text. */
+export async function codeOf(check) {
+  try {
+    await check();
+  } catch (error) {
+    assert.ok(error instanceof Error);
+    return error.code ?? error.message;
+  }
+  return null;
+}
