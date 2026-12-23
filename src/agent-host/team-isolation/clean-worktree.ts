@@ -840,6 +840,8 @@ export async function inspectIsolatedWorktree(input: {
     'status',
     '--porcelain=v1',
     '-uall',
+    // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
+    '--ignore-submodules=all',
   ])
   if (statusRes.code !== 0) {
     throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)

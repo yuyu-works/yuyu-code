@@ -497,6 +497,21 @@ describe('clean-worktree resource validation', () => {
     await expect(verify('https://git.example.com/org/app', 'origin')).rejects.toThrow(/match/)
   })
 
+  it('is inspected without entering its submodules', async () => {
+    const { source, params } = await attemptWorktree()
+    const { workspacePath } = params
+    const entry = `160000,${source.baseCommit},vendor/lib`
+    await gitRun(['update-index', '--add', '--cacheinfo', entry], workspacePath)
+    await gitRun(['commit', '-m', 'mine'], workspacePath)
+    // Git would take this for a repository, and find that it is none.
+    await mkdir(path.join(workspacePath, 'vendor', 'lib', '.git'), { recursive: true })
+    await writeFile(path.join(workspacePath, 'new.txt'), 'unfinished\n')
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({
+      dirtyFiles: ['?? new.txt'],
+      aheadCommits: 1,
+    })
+  })
+
   it('names the last commit of a worktree while there is one', async () => {
     const { params } = await attemptWorktree()
     const { workspacePath, baseCommit } = params
