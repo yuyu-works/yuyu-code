@@ -526,7 +526,6 @@ object YuyuTeamStrings {
         "The same fingerprint is next to the code on the new device." to "新设备的二维码旁边有同一串指纹，可以对一下。",
         "Approve" to "核准",
         "That’s not an approval code" to "这不是核准码",
-        "This phone isn’t in that team" to "这台手机不在那个团队里",
         "On the new device, open Devices & security in %@ and scan the code there." to
             "在新设备上打开%@的「设备与安全」，扫那里的二维码。",
         "Scan again" to "再扫一次",

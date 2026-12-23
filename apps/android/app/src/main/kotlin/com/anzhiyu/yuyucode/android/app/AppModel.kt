@@ -1604,13 +1604,13 @@ class AppModel(val context: Context) {
         return true
     }
 
-    /** A team on this phone's list, whether its server is in use or not, or null when there is no such team. */
+    /** A team that is not over for the user, whether its server is in use or not, or null when there is no such team. */
     internal suspend fun findTeam(id: String): FoundTeam? {
         for (server in _state.value.instances) {
             val teams = instanceManager.teamsOf(server) ?: continue
             teams.load()
             val view = teams.directory.value?.state?.value?.teams?.firstOrNull { it.id == id } ?: continue
-            return FoundTeam(server, view)
+            if (view.ending?.isOver != true) return FoundTeam(server, view)
         }
         return null
     }
@@ -1620,7 +1620,7 @@ class AppModel(val context: Context) {
         scope.launch {
             val found = findTeam(device.team)
             if (found == null) {
-                showToast(YuyuTeamStrings.t("This phone isn’t in that team"))
+                showToast(YuyuTeamStrings.t("That’s not an approval code"))
             } else if (openTeam(found.server.key, device.team) && found.view.standing == TeamStanding.APPROVED) {
                 teams.begin(TeamErrand.Scanned(device.team, device))
             }

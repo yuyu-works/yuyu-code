@@ -231,6 +231,8 @@ internal class TeamApproving(
             api.request(team, id)
         } catch (e: TeamCallException.Refused) {
             if (!e.isNotThere) throw e
+            // The server can have forgotten a request that the records have an answer to.
+            waiting.letInBy(id)?.let { return letIn(by = it, view.waiting.firstOrNull { row -> row.request == id }) }
             val isMine = code != null || view.waiting.any { it.request == id && it.isMine }
             if (!isMine && !TeamChain.manager(state, me)) stuck(TeamTrouble.NOT_ALLOWED)
             gone(id)
@@ -247,13 +249,18 @@ internal class TeamApproving(
             }
             val device = view.waiting.firstOrNull { it.request == id }
                 ?: waiting.enrollmentOf(answer.record, id)?.let { waiting.shown(it, name = null, answer.expiresAtMs, invite = null) }
-            device?.let { waiting.close(it, isApproved = true, by = by) }
-            return if (waiting.isByMe(by)) null else stuck(TeamTrouble.ALREADY)
+            return letIn(by, device)
         }
-        if (answer.status != DeviceRequestAnswer.PENDING) gone(id)
+        // One that was put aside here stays so, as this phone compares digits with a request only once.
+        if (answer.status != DeviceRequestAnswer.PENDING || id in session.saved.dismissed) gone(id)
         val asked = waiting.enrollmentOf(answer.record, id)
         if (code != null && (asked == null || !code.body.contentEquals(answer.record.body))) different()
         return Asked(id, asked ?: stuck(TeamTrouble.FAILED), answer)
+    }
+
+    private fun letIn(by: LedgerEntry, device: WaitingDevice?): Asked? {
+        device?.let { waiting.close(it, isApproved = true, by = by) }
+        return if (waiting.isByMe(by)) null else stuck(TeamTrouble.ALREADY)
     }
 
     private fun gone(id: String): Nothing {

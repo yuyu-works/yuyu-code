@@ -59,11 +59,11 @@ import kotlinx.coroutines.launch
 
 /** What the camera read, when that lets nobody in to the team it is about. */
 private sealed interface Reading {
-    /** Some other code. */
+    /** Some other code, or that of a team which the user has nothing to do with here. */
     data object Other : Reading
 
-    /** The code of a device that waits in another team, which is null when this phone has no such team. */
-    class Elsewhere(val device: ScannedDevice, val team: TeamView?) : Reading
+    /** The code of a device that waits in another team. */
+    class Elsewhere(val device: ScannedDevice, val team: TeamView) : Reading
 }
 
 /** Reading the code of another device of the user's own. They came from the one that sent [request], if from any. */
@@ -78,15 +78,8 @@ internal fun ScanPages(place: ErrandPlace, request: String?) {
     LookAfterWaiting(app, view.id)
     val last = reading
     when {
-        last is Reading.Elsewhere && last.team != null ->
-            OtherTeamPage(place, last.device, last.team, onAgain = { reading = null })
-        last != null -> OtherCodePage(
-            place,
-            title = YuyuTeamStrings.t(
-                if (last is Reading.Elsewhere) "This phone isn’t in that team" else "That’s not an approval code",
-            ),
-            onAgain = { reading = null },
-        )
+        last is Reading.Elsewhere -> OtherTeamPage(place, last.device, last.team, onAgain = { reading = null })
+        last != null -> OtherCodePage(place, onAgain = { reading = null })
         usesDigits -> ChooseDevicePage(place, onBack = { usesDigits = false })
         else -> CameraPage(
             place,
@@ -96,7 +89,10 @@ internal fun ScanPages(place: ErrandPlace, request: String?) {
                 when {
                     device == null -> reading = Reading.Other
                     device.team == view.id -> app.teams.begin(TeamErrand.Scanned(view.id, device))
-                    else -> scope.launch { reading = Reading.Elsewhere(device, app.findTeam(device.team)?.view) }
+                    else -> scope.launch {
+                        val team = app.findTeam(device.team)?.view
+                        reading = if (team == null) Reading.Other else Reading.Elsewhere(device, team)
+                    }
                 }
             },
             onDigits = {
@@ -211,11 +207,11 @@ private fun ChooseDevicePage(place: ErrandPlace, onBack: () -> Unit) {
 
 /** What was read lets nobody in to this team. */
 @Composable
-private fun OtherCodePage(place: ErrandPlace, title: String, onAgain: () -> Unit) {
+private fun OtherCodePage(place: ErrandPlace, onAgain: () -> Unit) {
     StepPage(
         reach = Reach.Cut,
         marks = YuyuIcon.Phone to YuyuIcon.Scan,
-        title = title,
+        title = YuyuTeamStrings.t("That’s not an approval code"),
         lead = YuyuTeamStrings.tf(
             "On the new device, open Devices & security in %@ and scan the code there.",
             place.view.title,

@@ -265,6 +265,16 @@ class TeamApprovingTest {
         assertOver(TeamTrouble.GONE) { world.now += 49 * Asking.HOUR_MS }
         assertOver(TeamTrouble.ALREADY) { new -> team.approve(new.request.id, by = desk, method = 1) }
         assertTrue(view.handled.single().isByMe)
+        // The records say so as well when the server has forgotten the request.
+        assertOver(TeamTrouble.ALREADY) { new ->
+            team.approve(new.request.id, by = desk, method = 1)
+            team.requests.remove(new.request.id)
+        }
+        // Digits were compared with it, and the user has put it aside.
+        assertOver(TeamTrouble.GONE) { new ->
+            assertNull(start(new.request.id))
+            assertNull(phone.app.dismiss(team.id, new.request.id))
+        }
     }
 
     @Test
