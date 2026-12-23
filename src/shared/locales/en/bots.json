@@ -1940,7 +1940,7 @@
       "approveInKettu": "Grants, questions and reviews are never answered in a group or a comment",
       "memoryAsks": "Writing memory or changing its role needs your OK",
       "newGroupAsks": "The first @ in a new group waits for your OK here",
-      "notKettu": "It cannot change settings, create or delete Bots, or use Computer use",
+      "notKettu": "It asks before changing settings or Bots, and cannot use Computer use",
       "noSecrets": "Tokens and keys stay in the keychain and never reach the logs"
     }
   }

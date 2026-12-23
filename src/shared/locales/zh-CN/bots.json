@@ -1872,7 +1872,7 @@
       "approveInKettu": "授权、提问和审阅从不在群里或评论里答",
       "memoryAsks": "写记忆、改职责都要你点头",
       "newGroupAsks": "第一次在新群里被 @，等你在这里同意",
-      "notKettu": "不能改设置、建删 Bot、用 Computer use",
+      "notKettu": "改设置、Bot 先问你，禁用 Computer use",
       "noSecrets": "Token 和密钥存在钥匙串里，不进日志"
     }
   }
