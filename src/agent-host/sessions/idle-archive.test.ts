@@ -484,13 +484,14 @@ describe('what did not read', () => {
   async function hostWith(
     records: readonly SessionRecord[],
     damaged: readonly Partial<SessionRecord>[],
+    deps: Partial<SessionManagerDeps> = {},
   ): Promise<SessionManager> {
     const notes = new DamagedRecords(dir, () => {})
     await notes.load()
     const file = sessionsFile(dir, () => {}, {
       onDamaged: (found) => notes.note('sessions', found),
     })
-    return host([...records, ...(damaged as SessionRecord[])], { file, damaged: notes })
+    return host([...records, ...(damaged as SessionRecord[])], { file, damaged: notes, ...deps })
   }
 
   it('keeps the sessions above it in the list, and no others', async () => {
@@ -520,6 +521,28 @@ describe('what did not read', () => {
     expect(sessions.inactiveStepHold('deleted', WEEK)).toBe('gone')
     await expect(sessions.restoreStep('damaged')).rejects.toMatchObject({ code: 'not_found' })
     await sessions.restoreStep('deleted')
+  })
+
+  it('keeps a session with no message that it may be under', async () => {
+    const page = async (id: string) => {
+      return { head: { agentId: 'claude-code', acpSessionId: `acp-${id}` }, entries: [] }
+    }
+    const threads = { page, remove: async () => {} } as unknown as SessionManagerDeps['threads']
+    const records = ['p', 'other'].map((id) => idle(id, { title: null }))
+    const sessions = await hostWith(records, [{ id: 'c', parentId: 'p' }], { threads })
+    await sessions.removeEmptyOnce()
+    expect(['p', 'other'].filter((id) => sessions.has(id))).toEqual(['p'])
+  })
+
+  it("keeps the subagents under it with its project gone, as a routine's stay", async () => {
+    const under = (parentId: string) => idle(`under-${parentId}`, { origin: 'subagent', parentId })
+    const sessions = await hostWith(
+      [idle('s'), under('s'), under('damaged'), under('deleted')],
+      [{ id: 'damaged', parentId: null }],
+    )
+    await sessions.removeProject('/repo')
+    const ids = ['s', 'under-s', 'under-damaged', 'under-deleted']
+    expect(ids.filter((id) => sessions.has(id))).toEqual(['under-damaged'])
   })
 
   it('keeps every session while the messages given back cannot be told', async () => {

@@ -55204,7 +55204,12 @@ export class SessionManager {
       if (!record) continue
       const root = record.origin === 'subagent' ? resolveRoot(record) : record
       if (!belongs(record) && !belongs(root)) continue
-      if (root.origin === 'routine' || root.origin === 'task') {
+      // yuyu: What it is under did not read, and may be a routine's or a task's session.
+      const unread =
+        root.origin === 'subagent' &&
+        root.parentId !== null &&
+        this.deps.damaged?.mayBe('sessions', root.parentId) === true
+      if (unread || root.origin === 'routine' || root.origin === 'task') {
         retainedRecords.push(record)
       } else {
         removedRecords.push(record)
@@ -55302,6 +55307,8 @@ export class SessionManager {
         mayBeEmpty(record) &&
         !keep.has(id) &&
         !this.inUse(id) &&
+        // yuyu: A sub-session of it may be among those that did not read.
+        this.deps.damaged?.mayUse('sessions', id) !== true &&
         this.children(id).every((child) => removable(child.id))
       decided.set(id, yes)
       return yes
