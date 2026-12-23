@@ -154,6 +154,7 @@ import {
   botNotDoneBuckets,
   botNotDoneCategory,
   botTaskLists,
+  botTodayCount,
   botWorkedMs,
   canArchiveBotRequest,
   expiryHoursLeft,
@@ -420,7 +421,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         (item) => item.fromBotId === bot.id && !item.reassignedTo && item.createdAt >= dayStart,
       ).length
     : 0
-  const todayTotal = Math.max(bot.todayCount + handedToday, lists.today.length + todayDoneExtras)
+  const todayTotal = Math.max(
+    botTodayCount(lists, now) + handedToday,
+    lists.today.length + todayDoneExtras,
+  )
   const previewBot = previewFile ? (byId[previewOwnerBotId] ?? bot) : bot
   const isSubpage =
     (view === 'tasks' && tasksPage.kind !== 'list') || (view === 'space' && previewFile !== null)

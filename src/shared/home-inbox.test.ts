@@ -653,6 +653,44 @@ describe('Running Now projection & Task Panel status', () => {
     })
   })
 
+  it('counts a stuck workflow as waiting for the user, at the step that is stuck (#963)', () => {
+    const step = (name: string, state: 'running' | 'error') => ({
+      id: name,
+      name,
+      state,
+      agentId: null,
+      sessionId: null,
+      startedAt: 1_000,
+      endedAt: null,
+      rounds: 1,
+    })
+    const stuck = makeTask({
+      id: 'stuck',
+      needsYou: true,
+      needKinds: ['stuck'],
+      error: true,
+      steps: [step('Docs', 'running'), step('Merge', 'error')],
+    })
+    expect(countBlockingHomeBadge({ stuck }, {})).toBe(1)
+
+    const [item] = buildRunningNowTasks({
+      tasks: { stuck },
+      sessionsById: {},
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels: {
+        waitingNeedsYou: 'Waiting on you',
+        runningStep: 'Working',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
+      },
+    })
+    expect(item).toMatchObject({ state: 'needs-you', step: 'Merge', canCancel: false })
+  })
+
   it('matches full-scan buildRunningNowTasks when given pre-filtered candidateSessions', () => {
     const sessions: Record<string, SessionSummary> = {
       'parent-idle': makeSession({ id: 'parent-idle', status: 'ready', updatedAt: 1_000 }),
