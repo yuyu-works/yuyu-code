@@ -256,7 +256,9 @@ export class LetterService {
   private restOf({ letter, failed }: Answer): number {
     if (failed) return letter ? REST.failedLetter : REST.failed
     if (letter?.status === 'available') return REST.letter
-    return creditOf(letter, this.now()) ? REST.credit : REST.nothing
+    if (creditOf(letter, this.now())) return REST.credit
+    // Until it lapses, credit that was spent may still come back.
+    return (letter?.expiresAt ?? 0) > this.now() ? REST.letter : REST.nothing
   }
 
   /** Asks with one key after another until one has the letter; `again` tries failed ones anew. */
