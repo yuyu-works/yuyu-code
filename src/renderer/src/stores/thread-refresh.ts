@@ -19,15 +19,17 @@ export interface JoinedPage extends Loaded {
   /** Where the page starts, when anything from before it was kept. */
   page: { entryId: string; older: number } | null
   /**
-   * The kept entries that the page says nothing of and that the host may have changed since they
-   * were loaded, the latest first, to be read again.
+   * The kept entries that the page says nothing of and that the host may have changed or taken back
+   * since they were loaded, the latest first, to be read again.
    */
   unsure: string[]
 }
 
+/** `unread` are those an earlier page left unsure that were not read again since. */
 export function joinLatestPage(
   previous: Pick<Replica, 'state' | 'older' | 'gap'> | undefined,
   snapshot: SessionSnapshot,
+  unread: readonly string[] = [],
 ): JoinedPage {
   const latest = threadFromSnapshot(snapshot)
   const alone: JoinedPage = {
@@ -43,7 +45,9 @@ export function joinLatestPage(
   const { byId } = previous.state
   const held: string[] = previous.state.order.filter((id) => !isOptimisticSendingId(id))
   const gapAt = previous.gap ? held.indexOf(previous.gap.beforeEntryId) : -1
-  const before = gapAt >= 0 ? previous.gap : null
+  // Nothing tells which of the entries held come after what the gap left out.
+  if (previous.gap && gapAt < 0) return alone
+  const before = previous.gap
   const joint = held.indexOf(first)
   let kept: string[]
   let gap: HistoryGap | null = null
@@ -65,7 +69,7 @@ export function joinLatestPage(
 
   const { plan } = snapshot
   const entries = kept.map((id) => (id === plan?.id ? plan : byId[id]!))
-  const unsure = kept.filter((id) => mayChange(byId[id]!))
+  const unsure = kept.filter((id) => unread.includes(id) || mayChange(byId[id]!))
   // With no entry in common, the last one kept tells whether the host took any of them back.
   const last = kept.at(-1)!
   if (joint < 0 && unsure.at(-1) !== last) unsure.push(last)
@@ -76,6 +80,21 @@ export function joinLatestPage(
     page: { entryId: first, older: snapshot.older },
     unsure: unsure.reverse(),
   }
+}
+
+/**
+ * The gap after patches took `before` to `after`. When they took back the entry after it, what it
+ * left out is still there, so it stays until a snapshot tells where the thread goes on; when they
+ * took back entries before it too, nothing is left out any more.
+ */
+export function gapAfter(
+  gap: HistoryGap,
+  before: ThreadState,
+  after: ThreadState,
+): HistoryGap | null {
+  if (gap.beforeEntryId in after.byId || !(gap.beforeEntryId in before.byId)) return gap
+  const last = before.order[before.order.indexOf(gap.beforeEntryId) - 1]
+  return last === undefined || last in after.byId ? { ...gap, loading: false } : null
 }
 
 /** The states of work under way and of cards that wait for an answer. */
@@ -95,8 +114,10 @@ const OPEN: ReadonlySet<unknown> = new Set([
   'deleting',
 ])
 
-/** Whether the entry still streams, runs or waits, so more is to come to it. */
+/** Whether more may come to the entry: it still streams, runs or waits, or can be asked anew. */
 function mayChange(entry: ThreadEntry): boolean {
+  // The agent can put an answered card back to waiting under the same id.
+  if (entry.kind === 'decision' || entry.kind === 'genui') return true
   if (entry.kind === 'bot_handoff') return entry.status === 'sent'
   if (entry.kind === 'bot_receipt') return entry.jobs.some((job) => OPEN.has(job.status))
   if (entry.kind === 'bot_delivery') return entry.delivery.cleanedAt === undefined

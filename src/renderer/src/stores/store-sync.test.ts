@@ -20,6 +20,7 @@ import type {
   Attachment,
   ConfigOption,
   HarnessId,
+  Patch,
   SessionSnapshot,
   ThreadEntry,
   ThreadState,
@@ -7336,6 +7337,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const threads = new Map<string, Thread>()
       const asked: { method: string; sessionId: string; from?: number; entryId?: string }[] = []
       const line = { bytesPerSecond, freeAt: 0 }
+      /** Methods whose next request times out. */
+      const failing = new Set<string>()
       let snapshots = 0
       const most = { snapshots: 0 }
       const thread = (id: string): Thread => {
@@ -7395,11 +7398,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (method.startsWith('sessions.') && !method.endsWith('watch')) {
           asked.push({ method, ...params } as (typeof asked)[number])
         }
+        if (failing.delete(method)) {
+          return Promise.reject(Object.assign(new Error('timed out'), { code: 'timeout' }))
+        }
         let answer: unknown
         try {
           answer = structuredClone(read(method, params))
         } catch (error) {
-          return Promise.reject(error as Error)
+          return new Promise((_, reject) => setTimeout(reject, 10, error))
         }
         if (answer === undefined) return Promise.resolve(undefined)
         if (isSnapshot) most.snapshots = Math.max(most.snapshots, ++snapshots)
@@ -7423,7 +7429,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return {
         asked,
         line,
+        failing,
         most,
+        seq: (id: string) => thread(id).seq,
         /** Puts entries at the thread's end, `skip` positions after its last. */
         add(id: string, entries: ThreadEntry[], skip = 0) {
           const known = thread(id)
@@ -7476,6 +7484,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     /** A window that shows `sessionId` with its latest `pages` pages loaded. */
     async function shown(sessionId: string, pages: number) {
       const threads = await import('./threads')
+      const { flushFrame } = await import('./frame-batch')
       threads.keepWatched([sessionId])
       const run = async (work: Promise<unknown> | undefined): Promise<void> => {
         let done = false
@@ -7491,6 +7500,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         replica,
         order: () => replica().state!.order,
         held: () => replica().state!.order.map((id) => replica().state!.byId[id]),
+        /** Applies what the host sent, as one batch, at once. */
+        receive: (from: number, seq: number, patches: Patch[]) => {
+          threads.receiveBatch({ sessionId, from, seq, patches })
+          flushFrame()
+        },
         reconnect: async (ms = 1000) => {
           threads.rewatchAll()
           await vi.advanceTimersByTimeAsync(ms)
@@ -7731,6 +7745,225 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.order()).toEqual([...jumped, ...host.ids('S').slice(-PAGE)])
       expect(view.replica().gap).toMatchObject({ from: 100 + PAGE })
 
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    /** What the other computer takes back while the connection is gone, and more than a page after. */
+    async function tookBack() {
+      const host = farHost()
+      host.add('S', texts('e', 0, 150))
+      const view = await shown('S', 3)
+      host.rewind('S', 'e100')
+      host.add('S', texts('new', 0, 90))
+      const settled = async () => {
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      }
+      return { host, view, settled }
+    }
+
+    it('drops what was taken back on Retry after the check of it timed out', async () => {
+      const { host, view, settled } = await tookBack()
+      host.failing.add('sessions.entry')
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'error', error: 'timed out' })
+      expect(view.order()).toContain('e149')
+
+      await view.run(view.threads.reloadSession('S'))
+      await vi.advanceTimersByTimeAsync(100)
+      await settled()
+    })
+
+    it('drops what was taken back when the connection goes again during the check', async () => {
+      const { host, view, settled } = await tookBack()
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      while (view.replica().gap === null) await vi.advanceTimersByTimeAsync(1)
+      await view.reconnect(5000)
+      await settled()
+    })
+
+    it('drops what was taken back when a reply streams on faster than the page comes', async () => {
+      const { host, view, settled } = await tookBack()
+      const [entry] = texts('new', 89, 1) as [Extract<ThreadEntry, { kind: 'agent' }>]
+      host.line.bytesPerSecond = 2 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      for (let i = 0; i < 1100; i++) {
+        entry.markdown += '.'
+        host.set('S', { ...entry })
+        const seq = host.seq('S')
+        view.receive(seq, seq, [{ op: 'entry.appendText', id: 'new89', text: '.' }])
+      }
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      await settled()
+    })
+
+    it('keeps the order when a page from below the gap reaches over what is held', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 1)
+      // An edit leaves the positions of what it took back unused, so the gap turns out empty.
+      const rewound = host.seq('S')
+      host.rewind('S', 'e50')
+      host.add('S', texts('f', 0, 10))
+      view.receive(rewound + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'e50' },
+        ...texts('f', 0, 10).map((entry) => ({ op: 'entry.add' as const, entry })),
+      ])
+      expect(view.order()).toEqual(host.ids('S').slice(40))
+
+      host.add('S', texts('new', 0, PAGE))
+      await view.reconnect()
+      expect(view.replica().gap).not.toBeNull()
+      await view.run(view.threads.loadGap('S', 'before', true))
+      expect(view.replica().gap).toBeNull()
+      expect(view.order()).toEqual(host.ids('S').slice(40))
+      await view.readAll('before')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it.each([
+      ['a few entries', 5],
+      ['more than a page', 70],
+    ] as const)(
+      'never closes the gap unread when the entry after it is edited and %s follow',
+      async (_, count) => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 100))
+        const view = await shown('S', 2)
+        host.add('S', texts('new', 0, 177))
+        await view.reconnect()
+        const edited = view.replica().gap!.beforeEntryId
+        expect(edited).toBe('new117')
+
+        const known = host.seq('S')
+        host.rewind('S', edited)
+        const after = texts('after', 0, count)
+        host.add('S', after)
+        // A window in the background applies the edit and what follows it at once.
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: edited },
+          ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+        ])
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica().status).toBe('ready')
+        await view.readAll('before')
+        expect(view.held()).toEqual(host.entries('S'))
+      },
+    )
+
+    it('never closes the gap unread when its edit comes while the page is on its way', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 2)
+      host.add('S', texts('new', 0, 160))
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      const known = host.seq('S')
+      host.rewind('S', 'new100')
+      const after = texts('after', 0, 70)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'new100' },
+        ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+      ])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.replica().status).toBe('ready')
+      await view.readAll('before')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('reads the page again when an edit of an entry not loaded comes while it is on its way', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 2)
+      host.add('S', texts('new', 0, 160))
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      const known = host.seq('S')
+      host.rewind('S', 'new50')
+      const after = texts('after', 0, 1)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'new50' },
+        { op: 'entry.add', entry: after[0]! },
+      ])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('keeps the earlier part a reader jumped to when an edit there takes the gap back', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 600))
+      const view = await shown('S', 1)
+      await view.run(view.threads.loadForJump('S', { pos: 100, entryId: 'e100' }))
+      expect(view.replica().gap).not.toBeNull()
+
+      const known = host.seq('S')
+      host.rewind('S', 'e120')
+      const after = texts('after', 0, 1)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'e120' },
+        { op: 'entry.add', entry: after[0]! },
+      ])
+      expect(view.replica().gap).toBeNull()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(view.order()).toContain('e100')
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('shows the cards that wait for an answer again', async () => {
+      const card = (status: 'answered' | 'waiting', version: number): ThreadEntry => ({
+        kind: 'decision',
+        id: 'card',
+        format: 1,
+        version,
+        title: 'Which one?',
+        context: '',
+        options: [],
+        compare: 'side',
+        blocking: false,
+        status,
+        answer: null,
+        fallbackMarkdown: '',
+        after: null,
+        at: 1,
+      })
+      const form = (status: 'submitted' | 'waiting'): ThreadEntry => ({
+        kind: 'genui',
+        id: 'form',
+        format: 1,
+        mode: 'html',
+        title: 'Settings',
+        interaction: 'blocking',
+        status,
+        state: {},
+        after: null,
+      })
+      const host = farHost()
+      host.add('S', [...texts('e', 0, 5), card('answered', 1), form('submitted')])
+      host.add('S', texts('f', 0, 20))
+      const view = await shown('S', 1)
+
+      host.set('S', card('waiting', 2))
+      host.set('S', form('waiting'))
+      host.add('S', texts('new', 0, 90))
+      await view.reconnect()
+      expect(view.replica().state!.byId).toMatchObject({
+        card: { status: 'waiting', version: 2 },
+        form: { status: 'waiting' },
+      })
       await view.readAll('after')
       expect(view.held()).toEqual(host.entries('S'))
     })
