@@ -28,6 +28,8 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   goes back when a new one does not. The account service names the version and says when to switch.
   `--no-auto-update` or `KETTU_RELAY_AUTO_UPDATE=off` turns it off. A node installed before goes on as
   it was until `install-node.sh upgrade`, which keeps its port and its identity.
+- The service of a node opens no Unix sockets any more, and the node's user has no home folder, so that
+  nothing which gets into its program can go on outside of the service.
 - The account service may set the connection limits, keepalive, write timeout, queue length and fair
   sharing of a node that updates itself, within bounds built into the node.
 - `Relay.SetLimits` changes limits while the relay runs, and `Relay.EndIdleRD` ends the lease for

@@ -41,7 +41,12 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# No Unix sockets: whoever takes the program over could otherwise ask the system to run another one
+# outside of these limits. 32-bit programs and io_uring would get around the first line.
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
 RestrictNamespaces=yes
 RestrictRealtime=yes
 LockPersonality=yes

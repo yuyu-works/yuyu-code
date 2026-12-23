@@ -39,7 +39,9 @@ week, and a fix is released before the problem is made public.
   with and the service file belong to root, and neither ever runs as root. The account service names a
   version and never an address, so whoever controls it can only have nodes switch to a newer release of
   ours, or keep them from it. Whoever controls a node's own user can keep that node from updating, and
-  cannot have the launcher start anything unsigned, or older than what the script installed.
+  cannot have the launcher start anything unsigned, or older than what the script installed. Nor can
+  they leave something behind that runs outside of the service: it opens no Unix sockets, which lead to
+  the system's own services, and its user has no home, where a key to log in with could go.
 
 ## Supported versions
 

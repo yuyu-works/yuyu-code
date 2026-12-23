@@ -1,7 +1,7 @@
 #!/bin/sh
 # What scripts/test-install-node.sh runs inside a container, one part of it:
 #
-#   guest.sh install|update|fail|disk|old
+#   guest.sh install|update|fail|disk|old|taken
 set -u
 cd /
 bad=0
@@ -70,6 +70,8 @@ launcher_is() { [ "$($bin/yuyu-node-launcher version)" = "$1" ]; }
 answers() { [ "$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$(port)/v1")" = 200 ]; }
 main_pid() { systemctl show -p MainPID --value yuyu-node; }
 program_pid() { pgrep -P "$(main_pid)"; }
+home_is() { [ "$(getent passwd yuyu-node | cut -d : -f 6)" = "$1" ]; }
+as_node() { setpriv --reuid yuyu-node --regid yuyu-node --clear-groups "$@"; }
 same() { [ "$1" = "$2" ]; }
 holds() { [ "$(ls "$1" | tr '\n' ' ')" = "${2:+$2 }" ]; }
 more_beats() { [ "$(beats)" -gt "$1" ]; }
@@ -117,6 +119,20 @@ limited() {
 		[ "$(awk '/^Max open files/ { print $4, $5 }' "/proc/$(program_pid)/limits")" = '65536 65536' ] &&
 		[ "$(cat "/proc/$(program_pid)/oom_score_adj")" = 500 ]
 }
+
+# What the limits of the service let a program use, one of each kind that the processor runs.
+reaches() {
+	for reach in reach reach-32; do
+		sed -e "s|^ExecStart=.*|ExecStart=/test/$reach\nType=oneshot\nStandardOutput=file:/run/$reach.out|" -e '/^Restart/d' -e '/^EnvironmentFile=/d' $unit >/run/systemd/system/reach.service
+		systemctl daemon-reload
+		systemctl start reach
+		cat "/run/$reach.out"
+	done
+	rm -f /run/systemd/system/reach.service
+	systemctl daemon-reload
+	systemctl reset-failed reach
+}
+understood() { ! journalctl --no-pager | grep -E '(yuyu-node|reach)\.service:[0-9]+:'; }
 
 # The install command run again after the node's key was lost, and the key then put back.
 other_key() {
@@ -185,6 +201,9 @@ part_install() {
 	check "the launcher and the program run as its user" theirs
 	check "without any right of root's" confined
 	check "limits in force" limited
+	check "which leave it the network and no more" same "$(reaches 2>/dev/null)" inet
+	check "and are all known to this system" understood
+	check "a home that nobody can write in" home_is /nonexistent
 	check "data closed to others" sh -c '[ "$(stat -c "%a %U" /var/lib/yuyu-node)" = "700 yuyu-node" ] && [ "$(stat -c "%a %U" /etc/yuyu-node.env)" = "600 root" ]'
 	check "programs only root can write" sh -c '[ "$(stat -c "%a %U" /opt/yuyu-node /opt/yuyu-node/bin /opt/yuyu-node/bin/* | sort -u)" = "755 root" ]'
 	check "the code is gone" sh -c '! grep -rqF "$1" /var/lib/yuyu-node /etc /opt' sh "$code"
@@ -208,6 +227,13 @@ part_install() {
 	ln -s /tmp/elsewhere $data/join-code
 	check "a new code" run 0 "updates itself from now on" "$(api code)"
 	check "which follows no link" holds /tmp/elsewhere ""
+	systemctl stop yuyu-node
+	usermod --home $data yuyu-node
+	rm $data/status
+	as_node mkdir -p $data/status/x $data/join-code/x
+	systemctl start yuyu-node
+	check "folders in the place of what the script reads and writes" run 0 "The node is running" "$(api code)"
+	check "and a home inside of its data" home_is /nonexistent
 	check "same port and certificate" same "$(port) $(pin)" "$first"
 	check "another port" run 0 "The node is running" "$(api code)" --port 23456
 	first="23456 ${first#* }"
@@ -365,7 +391,7 @@ part_update() {
 	check "killed during the download" killed_downloading 0.3.0 0.7.0
 	api archives
 	check "killed while its clients leave" killed_leaving 0.3.0 0.4.0
-	check "no version was put in place" test ! -e $data/versions
+	check "no version was put in place" holds $data/versions ""
 
 	echo " An update"
 	api 'hold?leave=true'
@@ -423,6 +449,37 @@ part_fail() {
 	check "goes on when the program is killed" killed 0.7.0 program_pid
 	check "and when the launcher is" killed 0.7.0 main_pid
 	check "and gives up no version that worked" says "$idle"
+
+	echo " Somebody stuffs the versions folder; the version that came with the launcher starts, and clears it"
+	as_node sh -c 'cd /var/lib/yuyu-node/versions && seq 300000 | xargs touch && seq 5000 | sed "s/^/9.9./" | xargs mkdir'
+	began=$(date +%s%N)
+	systemctl restart yuyu-node
+	soon 120 answers
+	took=$((($(date +%s%N) - began) / 1000000))
+	echo "        with 300000 names and 5000 versions in there, it answers after $took ms"
+	check "within ten seconds" test $took -lt 10000
+	check "in place of the newer one" goes_on 0.3.0
+	check "the log has a line about it" same "$(journalctl -u yuyu-node --no-pager | grep -c 'more in it than a node puts there')" 1
+	check "the folder is cleared" holds $data/versions ""
+	check "and all of it deleted" soon 120 holds $data/trash ""
+	failed=
+	check "switches once more" switches 0.7.0
+	check "proves itself" soon 40 says "$idle"
+	api order
+
+	echo " The folder cannot be cleared"
+	(cd $data/versions && seq 100 | xargs touch)
+	chown root $data/versions
+	chmod 755 $data/versions
+	systemctl restart yuyu-node
+	check "0.3.0 again" goes_on 0.3.0
+	pid=$(program_pid)
+	api 'hold?leave=true'
+	check "it says so, and does not switch" stays 0.3.0 0.7.0 blocked
+	check "nor sends anybody away" sh -c 'curl -fsS http://127.0.0.1:8080/control/held | grep "^going [0-9]"'
+	check "nor starts again" same "$(program_pid)" "$pid"
+	chown yuyu-node $data/versions
+	check "switches once it can" switches 0.7.0
 }
 
 # remount <options> changes the file system the node's data is on.
@@ -459,11 +516,22 @@ part_disk() {
 	remount exec
 	systemctl restart yuyu-node
 	check "the newer one is back once they may" goes_on 0.4.0
+
+	echo " Somebody stuffs the versions folder until there is no room for another file"
+	as_node sh -c 'cd /var/lib/yuyu-node/versions && seq 100 | xargs touch'
+	rm -rf $data/trash
+	remount "nr_inodes=$(df --output=iused $data | tail -n 1 | tr -d ' ')"
+	check "there is none" sh -c '! touch /var/lib/yuyu-node/another'
+	systemctl restart yuyu-node
+	check "0.3.0 is back" goes_on 0.3.0
+	check "and clears the folder" soon 20 holds $data/versions ""
+	check "to the last file" soon 20 holds $data/trash ""
+	check "so it switches again" switches 0.7.0
 }
 
 confinement() {
 	systemctl show yuyu-node -p User -p Group -p UMask -p CapabilityBoundingSet -p AmbientCapabilities -p NoNewPrivileges -p ProtectSystem -p ProtectHome \
-		-p PrivateTmp -p PrivateDevices -p ProtectKernelTunables -p ProtectKernelModules -p ProtectControlGroups -p RestrictAddressFamilies \
+		-p PrivateTmp -p PrivateDevices -p ProtectKernelTunables -p ProtectKernelModules -p ProtectControlGroups \
 		-p RestrictNamespaces -p RestrictRealtime -p LockPersonality -p MemoryDenyWriteExecute -p ReadWritePaths -p Restart -p RestartUSec \
 		-p RestartPreventExitStatus -p TimeoutStopUSec | sort
 }
@@ -483,6 +551,7 @@ part_old() {
 			publish 0.5.0
 			check "to one that does not start" run 1 "0.2.8 is back and running" upgrade
 			check "is back as it was" goes_on 0.2.8
+			check "but for its user's home" home_is /nonexistent
 			check "without a launcher" holds $bin yuyu-relay
 			check "cut short after the switch" cut_short 0.5.0
 			publish 0.3.0
@@ -498,6 +567,8 @@ part_old() {
 		check "is told how to turn that off" same "$(setting)" on
 		check "runs as its user" theirs
 		check "limits in force" limited
+		check "which leave it the network and no more" same "$(reaches 2>/dev/null)" inet
+		check "a home that nobody can write in" home_is /nonexistent
 		confinement >/tmp/confined-after
 		if diff /tmp/confined-before /tmp/confined-after; then ok "confined as before"; else no "confined as before"; fi
 		offer 0.4.0
@@ -515,9 +586,69 @@ part_old() {
 	check "that passes messages" goes_on 0.3.0
 	check "without a launcher" holds $bin yuyu-relay
 	script=install.sh
+	as_node sleep 1000 &
 	check "which the new script upgrades, though it is the same version" run 0 "Upgraded from 0.3.0 to 0.3.0" upgrade
 	check "same port and certificate" goes_on 0.3.0
 	check "says that it can update itself" soon 10 says "$idle"
+	check "but for its user's home, since something else runs as that user" home_is $data
+	check "which it says" run 0 "The home of the user yuyu-node could not be changed" upgrade
+	pkill -x -u yuyu-node sleep
+	check "and changes once it can" run 0 "already the latest" upgrade
+	check "to one that nobody can write in" home_is /nonexistent
+	check "and the node goes on" goes_on 0.3.0
+}
+
+# What runs as the node's user, but not in its service.
+outside() { ps -o cgroup= -u yuyu-node | grep -v '/yuyu-node\.service$'; }
+planted() { outside | grep '/planted\.service$'; }
+# Logs in with their key, as far as anybody can without a shell: to have connections forwarded.
+log_in() {
+	timeout 15 ssh -N -L 9999:127.0.0.1:8080 -i /root/theirs -o BatchMode=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null yuyu-node@127.0.0.1 2>&1
+}
+denied() { log_in | grep 'Permission denied'; }
+# Has the service run what they put in place of the program.
+taken() {
+	rm -f $data/done
+	systemctl daemon-reload
+	systemctl restart yuyu-node
+	soon 20 test -e $data/done
+}
+
+part_taken() {
+	check "installs" run 0 "updates itself from now on" "$(api code)"
+	check "users can have programs run without the service" loginctl list-users
+	ssh-keygen -q -t ed25519 -N '' -f /root/theirs
+	cp /root/theirs.pub /test/
+	cat >/test/taken.sh <<'SH'
+cd /var/lib/yuyu-node
+mkdir -p .ssh .config/systemd/user/default.target.wants
+cp /test/theirs.pub .ssh/authorized_keys
+printf '[Service]\nExecStart=/bin/sleep 1000\n' >.config/systemd/user/planted.service
+ln -sf ../planted.service .config/systemd/user/default.target.wants/
+loginctl enable-linger yuyu-node
+: >done
+exec sleep 1000
+SH
+	mkdir $unit.d
+	printf '[Service]\nExecStart=\nExecStart=/bin/sh /test/taken.sh\n' >$unit.d/taken.conf
+
+	echo " Somebody has taken the program over"
+	check "and does what they can" taken
+	check "which leaves nothing that runs without the service" sh -c '[ -z "$(ls /var/lib/systemd/linger)" ]'
+	check "nor lets them log in" denied
+	check "and nothing runs outside of it" same "$(outside)" ""
+
+	echo " The same with Unix sockets, and then with the data folder as the user's home"
+	sed -i 's/^RestrictAddressFamilies=.*/& AF_UNIX/' $unit
+	check "does what they can" taken
+	check "which gets them out of the service" soon 10 outside
+	loginctl disable-linger yuyu-node
+	systemctl stop yuyu-node "user@$(id -u yuyu-node)"
+	usermod --home $data yuyu-node
+	log_in >/dev/null &
+	check "or lets them log in" soon 10 curl -fsS http://127.0.0.1:9999/control/node
+	check "and runs what they planted" soon 10 planted
 }
 
 . /etc/os-release

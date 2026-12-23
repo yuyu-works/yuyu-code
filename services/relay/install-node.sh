@@ -26,6 +26,9 @@ program=$root/bin/yuyu-relay
 launcher=$root/bin/yuyu-node-launcher
 unit_old=$root/bin/yuyu-node.service.old
 data=/var/lib/$name
+# The home of the node's user: no folder, since that user could leave a key to log in with in one, and
+# programs for the system to run outside of the service's limits.
+home=/nonexistent
 env_file=/etc/$name.env
 unit=/etc/systemd/system/$name.service
 # How the setting starts that an owner may have changed by hand; systemd takes it with spaces too.
@@ -326,6 +329,33 @@ wait_for_join() {
 	exit 1
 }
 
+has_home() { grep -q "^$name:.*:$home:[^:]*\$" /etc/passwd; }
+
+# An earlier install gave the user the data folder for a home. The system changes that only while
+# nothing runs as that user.
+move_home() { has_home || usermod --home "$home" "$name" >/dev/null 2>&1 || true; }
+
+tell_home() {
+	has_home ||
+		say "没能把用户 $name 的家目录改成 $home，不影响节点运行。看看还有什么在用这个用户：ps -u $name" \
+			"The home of the user $name could not be changed to $home; the node runs all the same. See what else runs as that user: ps -u $name"
+}
+
+restart_node() {
+	if has_home; then
+		systemctl restart "$name"
+		return
+	fi
+	# This goes on when the script is cut short, or the node would stay down.
+	(
+		trap '' HUP INT TERM
+		systemctl stop "$name" || true
+		move_home
+		systemctl start "$name"
+	) &
+	wait $!
+}
+
 install_node() {
 	case $code in
 	yn1_*[!A-Za-z0-9_-]*) die "安装口令的样子不对，重新复制整条命令。" "the install code is malformed; copy the whole command again." ;;
@@ -337,14 +367,16 @@ install_node() {
 	stage
 
 	id "$name" >/dev/null 2>&1 ||
-		useradd --system --user-group --no-create-home --home-dir "$data" --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$name"
+		useradd --system --user-group --no-create-home --home-dir "$home" --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$name"
 	install -d -m 0700 -o "$name" -g "$name" "$data"
 	choose_updates
 	write_env
 	printf '%s\n' "$code" >"$tmp/code"
 	systemctl stop "$name" 2>/dev/null || true
-	rm -f "$data/status"
-	# -T: the node's user owns that folder, so a link it left there is replaced, never followed.
+	move_home
+	# The node's user owns that folder and may have left anything there, folders and links too. Neither
+	# rm nor install -T follows one.
+	rm -rf "$data/status" "$data/join-code"
 	install -T -m 0600 -o "$name" -g "$name" "$tmp/code" "$data/join-code"
 	rm -f "$tmp/code"
 	rm -f "$program.old" "$launcher.old" "$unit_old"
@@ -357,6 +389,7 @@ install_node() {
 	systemctl restart "$name" || explain ""
 	say "程序已经装好，正在接入，端口 $port……" "The program is installed; joining on port $port..."
 	tell_updates
+	tell_home
 	wait_for_join
 }
 
@@ -428,12 +461,13 @@ upgrade_node() {
 	old=$("$program" version 2>/dev/null || true)
 	# A node from before the launcher gets it, whatever version it is.
 	if [ "$old" = "$version" ] && [ "$("$launcher" version 2>/dev/null || true)" = "$version" ]; then
-		if [ "$updates" != "$updated" ]; then
+		if [ "$updates" != "$updated" ] || ! has_home; then
 			set_updates
-			systemctl try-restart "$name"
+			if systemctl is-active --quiet "$name"; then restart_node; else move_home; fi
 		fi
 		say "已经是最新版 $version。" "Version $version is already the latest."
 		tell_updates
+		tell_home
 		return 0
 	fi
 	if [ -n "$old" ] && [ "$old" != "$version" ] && [ "$(printf '%s\n%s\n' "$old" "$version" | sort -V | tail -n 1)" = "$old" ]; then
@@ -452,15 +486,18 @@ upgrade_node() {
 	mv -f "$program.new" "$program"
 	place_unit
 	if [ "$running" = no ]; then
+		move_home
 		rm -f "$program.old" "$launcher.old" "$unit_old"
 		say "已经换成 $version。节点原来就没在运行，没有启动它。" "Switched to $version. The node was not running before, so it was not started."
 		tell_updates
+		tell_home
 		return 0
 	fi
-	if systemctl restart "$name" && healthy; then
+	if restart_node && healthy; then
 		rm -f "$program.old" "$launcher.old" "$unit_old"
 		say "已经从 ${old:-旧版} 升级到 $version，节点在运行。" "Upgraded from ${old:-the old version} to $version; the node is running."
 		tell_updates
+		tell_home
 		return 0
 	fi
 	put_back

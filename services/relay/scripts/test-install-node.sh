@@ -5,7 +5,8 @@
 #   scripts/test-install-node.sh ubuntu:24.04 rockylinux:9
 #
 # Each part of test-install-node-guest.sh gets a container of its own, and they run side by side;
-# PARTS="install update" picks some. Needs docker, go, openssl, curl, the history of this repository
+# PARTS="install update" picks some. The part "taken", in which somebody has taken the node's program
+# over, runs on Ubuntu 24.04 alone. Needs docker, go, openssl, curl, the history of this repository
 # and the right to run privileged containers. Every key is made here. With CACHE=<folder>, the
 # published releases it downloads stay there for the next time.
 set -eu
@@ -47,6 +48,10 @@ printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s"}}' "$PWD/internal/launch/key.p
 	"$PWD/internal/launch/timing.go" "$work/timing.go" "$PWD/internal/node/node.go" "$work/node.go" >"$work/overlay.json"
 build() { CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -overlay "$work/overlay.json" "$@"; }
 build -o "$t/serve" ./internal/node/fakeapi/serve
+build -o "$t/reach" ./internal/node/fakeapi/reach
+# The same for the other kind of program that the processor runs.
+case $arch in amd64) other=386 ;; arm64) other=arm ;; esac
+CGO_ENABLED=0 GOOS=linux GOARCH=$other go build -trimpath -o "$t/reach-32" ./internal/node/fakeapi/reach
 
 # release <version> <archive> signs a release and lays it out in $t/<version>, as the download
 # service has it.
@@ -127,19 +132,23 @@ esac
 cat >"$work/ctx/Dockerfile" <<'DOCKER'
 ARG IMAGE
 FROM ${IMAGE}
+# With these, somebody can log in, and ask the system to go on running their programs.
+ARG LOGINS
 # Debian 11's updates have left the mirrors: its image names the snapshot that still has them.
 RUN if grep -qs 'VERSION_ID="11"' /etc/os-release; then \
       sed -i -e '/^deb /d' -e 's/^# deb /deb [check-valid-until=no] /' /etc/apt/sources.list; \
     fi; \
     if command -v apt-get >/dev/null; then \
-      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv curl ca-certificates openssl procps util-linux passwd; \
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv curl ca-certificates openssl procps util-linux passwd ${LOGINS}; \
     else \
       $(command -v dnf || command -v microdnf || command -v yum) install -y systemd $(command -v curl >/dev/null || echo curl) openssl tar gzip gawk sed procps-ng util-linux shadow-utils findutils diffutils; \
     fi
 # Of no use here. The first holds up the start until it has the package lists. The others watch files,
 # and fs.inotify.max_user_instances is for all containers together.
-RUN for unit in dnf-makecache.timer getty.target systemd-logind.service systemd-resolved.service systemd-timesyncd.service \
-      systemd-ask-password-console.path systemd-ask-password-wall.path; do ln -sf /dev/null /etc/systemd/system/$unit; done
+RUN for unit in dnf-makecache.timer getty.target systemd-resolved.service systemd-timesyncd.service \
+      systemd-ask-password-console.path systemd-ask-password-wall.path $([ -n "${LOGINS}" ] || echo systemd-logind.service); do \
+      ln -sf /dev/null /etc/systemd/system/$unit; \
+    done
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKER
@@ -149,11 +158,21 @@ for image in "$@"; do
 	echo "== $image"
 	tag=yuyu-node-test:$(echo "$image" | tr '/:' '--')
 	docker build -q --build-arg "IMAGE=$image" -t "$tag" "$work/ctx" >/dev/null || { failed="$failed $image"; continue; }
-	for part in $parts; do
-		volume=
+	own=$parts tags=$tag
+	if [ -z "${PARTS-}" ] && [ "$image" = ubuntu:24.04 ]; then own="$parts taken"; fi
+	case $own in
+	*taken*)
+		tags="$tag $tag-logins"
+		docker build -q --build-arg "IMAGE=$image" --build-arg "LOGINS=dbus polkitd libpam-systemd openssh-server openssh-client" \
+			-t "$tag-logins" "$work/ctx" >/dev/null || { failed="$failed $image"; continue; }
+		;;
+	esac
+	for part in $own; do
+		volume= from=$tag
+		[ "$part" != taken ] || from=$tag-logins
 		# One part has the nodes' data on the host's file system, the others on the container's layers.
 		[ "$part" != update ] || volume='-v /var/lib'
-		container=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock $volume "$tag" /sbin/init)
+		container=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock $volume "$from" /sbin/init)
 		echo "$container" >"$work/container.$part"
 		(
 			docker cp -q "$t" "$container:/test"
@@ -163,12 +182,12 @@ for image in "$@"; do
 		) >"$work/log.$part" 2>&1 &
 	done
 	wait
-	for part in $parts; do
+	for part in $own; do
 		cat "$work/log.$part"
 		[ -e "$work/passed.$part" ] || failed="$failed $image($part)"
 		docker rm -fv "$(cat "$work/container.$part")" >/dev/null
 		rm -f "$work/container.$part" "$work/passed.$part" "$work/log.$part"
 	done
-	docker rmi "$tag" >/dev/null
+	docker rmi $tags >/dev/null
 done
 [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
