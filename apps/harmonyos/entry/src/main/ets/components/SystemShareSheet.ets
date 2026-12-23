@@ -362,23 +362,23 @@ export struct SystemShareSheet {
   }
 
   @Builder
-  private PreviewCard(p: IncomingSharePayload) {
+  private PreviewCard() {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text(this.previewHeaderLabel(p))
+        Text(this.previewHeaderLabel(this.payload!))
           .fontSize(scaledFont(11.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-        if (p.combinedText.length > 0) {
-          Text(p.combinedText)
+        if (this.payload!.combinedText.length > 0) {
+          Text(this.payload!.combinedText)
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-        } else if (p.fileItems.length > 0) {
-          Text(p.fileItems.map((f: IncomingShareItem): string => f.title).slice(0, 3).join('\n'))
+        } else if (this.payload!.fileItems.length > 0) {
+          Text(this.payload!.fileItems.map((f: IncomingShareItem): string => f.title).slice(0, 3).join('\n'))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .maxLines(3)
@@ -388,15 +388,15 @@ export struct SystemShareSheet {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
-      if (this.firstImageUri(p).length > 0) {
-        Image(this.firstImageUri(p))
+      if (this.firstImageUri(this.payload!).length > 0) {
+        Image(this.firstImageUri(this.payload!))
           .width(52)
           .height(52)
           .borderRadius(10)
           .objectFit(ImageFit.Cover)
           .backgroundColor(this.palette.subtle)
           .border({ width: 0.5, color: this.palette.line });
-      } else if (p.fileItems.length > 0) {
+      } else if (this.payload!.fileItems.length > 0) {
         Stack({ alignContent: Alignment.Center }) {
           YuyuIcon({ icon: 'file', iconSize: 22, tint: this.palette.ink2 });
         }
@@ -614,7 +614,7 @@ export struct SystemShareSheet {
                 .width('100%');
               }
 
-              this.PreviewCard(this.payload);
+              this.PreviewCard();
 
               if (this.payload.oversizedNames.length > 0) {
                 ForEach(this.payload.oversizedNames, (name: string) => {
@@ -705,12 +705,12 @@ export struct SystemShareSheet {
             Button(this.copy().shareSecondaryDraft, { type: ButtonType.Normal })
               .layoutWeight(this.hasPersonalAgentMode() ? 2 : 1)
               .height(46)
-              .borderRadius(23)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.lineStrong })
+              .borderRadius(23)
               .enabled(this.canSaveDraft())
               .opacity(this.canSaveDraft() ? 1 : 0.45)
               .accessibilityText(this.copy().shareSecondaryDraft)
@@ -735,9 +735,9 @@ export struct SystemShareSheet {
               }
               .layoutWeight(3)
               .height(46)
-              .borderRadius(23)
               .backgroundColor(this.palette.controlTint)
               .border({ width: 0.8, color: this.palette.control })
+              .borderRadius(23)
               .enabled(this.canSubmitNow())
               .opacity(this.canSubmitNow() ? 1 : 0.45)
               .accessibilityText(this.copy().sharePrimaryHandToIt)

@@ -176,6 +176,18 @@ export const textOn = (page) => words(draw(page));
 /** What was set on each component of a kind, for what comes from the system instead of from a press. */
 export const all = (page, name) => nodes(draw(page)).filter((node) => node.name === name).map(({ set }) => set);
 
+/** A menu drawn by a builder. It is built each time it opens, so it keeps nothing from the last time. */
+function menu(page, build) {
+  const drawn = now;
+  before = new Map();
+  now = new Map();
+  try {
+    return fill({ args: [], children: [] }, () => build.call(page));
+  } finally {
+    now = drawn;
+  }
+}
+
 /** What a user can press on the page as it is now, each by the words or icons on it. */
 export function controls(page) {
   const found = [];
@@ -192,8 +204,8 @@ export function controls(page) {
         onSubmit[0]();
       } });
     }
-    // A menu drawn by a builder has no list of items to press.
-    for (const item of Array.isArray(bindMenu?.[0]) ? bindMenu[0] : []) found.push({ label: item.value, press: item.action });
+    if (typeof bindMenu?.[0] === 'function') menu(page, bindMenu[0]).children.forEach(visit);
+    else for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
     node.children.forEach(visit);
   };
   visit(draw(page));
@@ -201,5 +213,5 @@ export function controls(page) {
 }
 
 const words = ({ name, args, children }) =>
-  [name === 'YuyuIcon' ? args[0].icon : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
+  [name === 'YuyuIcon' ? args[0].icon : name === 'MenuItem' ? args[0].content : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
     .filter(Boolean).join(' ');

@@ -75,7 +75,8 @@ test('an earlier refusal does not undo a later choice, and news waits for the an
 test("the computer's settings pages use it, so none keeps a switch the computer refused", () => {
   const pages = new URL('../../../entry/src/main/ets/pages/', import.meta.url);
   for (const name of [...readdirSync(pages).filter((file) => /^Host\w+SettingsPage\.ets$/.test(file)),
-    'HostUpdatesPage.ets', 'HostDiagnosticsPage.ets', 'HostMemoryPage.ets', 'RemoteAccessPage.ets']) {
+    'HostUpdatesPage.ets', 'HostDiagnosticsPage.ets', 'HostMemoryPage.ets', 'RemoteAccessPage.ets',
+    'BotSettingsPage.ets']) {
     assert.doesNotMatch(readFileSync(new URL(name, pages), 'utf8'), /ToggleType\.Switch/, name);
   }
   assert.ok(yuyuUiCopy('en').saveFailed.length > 0);

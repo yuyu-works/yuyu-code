@@ -11,6 +11,10 @@ export struct HostSwitch {
   @Prop usable: boolean = true;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
+  /** Its color while on, when that is not the usual one. */
+  @Prop tint: string = '';
+  /** What a screen reader calls it. */
+  @Prop label: string = '';
   /** What the computer says now, read after its answer: `on` only follows on the next frame. */
   current: () => boolean = (): boolean => this.on;
   change: (on: boolean) => Promise<void> = async (): Promise<void> => {};
@@ -37,8 +41,9 @@ export struct HostSwitch {
 
   build() {
     Toggle({ type: ToggleType.Switch, isOn: this.shown })
-      .selectedColor(this.palette.switchOn)
+      .selectedColor(this.tint.length > 0 ? this.tint : this.palette.switchOn)
       .enabled(this.usable)
+      .accessibilityText(this.label)
       .onChange((on: boolean): void => {
         // Also called when the switch goes back by itself.
         if (on === this.shown) return;

@@ -2,73 +2,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 
-import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
+import { ATTACHMENT_COUNT } from '../main/ets/state/AttachmentDraft.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
-import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
-import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
-import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
-import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
-
-const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
-  .replace(/^@Observed\r?\n/gm, ''))
-  .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-
-/** The app store on a disk that outlives it, connected to the computer `h1`. */
-function openApp(disk = new Map()) {
-  const app = { disk, calls: [], background: 0, uploads: 0, removed: [], answers: {} };
-  const deps = {
-    ...kit, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions, joinDraftText, normalizeLoadedDraft,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, withSessionChanges, withThread,
-    util: { generateRandomUUID: randomUUID },
-    accountSession: { state: { status: 'signedOut' } },
-    showAppToast: () => {},
-    readDraft: (id) => structuredClone(disk.get(id) ?? { text: '', held: [] }),
-    writeDraft: async (id, draft) => {
-      const stored = serializeDraftForStorage(draft);
-      if (stored.text.length === 0 && stored.attachments === undefined) disk.delete(id);
-      else disk.set(id, structuredClone(stored));
-    },
-    writeOfflineShares: async () => {},
-    cleanupStagedShareFiles: () => {},
-    attachmentName: (uri) => uri.split('/').pop(),
-    prepareSharedFile: async () => ({ bytes: new Uint8Array(3), mimeType: 'text/plain', thumb: null }),
-    finishInBackground: async (work) => {
-      app.background++;
-      try {
-        return await work();
-      } finally {
-        app.background--;
-      }
-    },
-  };
-  const store = new Function(...Object.keys(deps), `${SOURCE}\nreturn new AppStore();`)(...Object.values(deps));
-  store.effectiveAppLanguage = () => 'en';
-  store.hosts = [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'connected' }];
-  store.connections.set('h1', { carriesBytes: true, personalAgentSupported: true });
-  store.personalAgentSupportedByHost = { h1: true };
-  store.clients.set('h1', {
-    wire: new LiveSessions('h1', 'Mac'),
-    async call(req) {
-      app.calls.push({ method: req.method, params: req.params, background: app.background > 0 });
-      if (req.method === 'attachments.add') {
-        const name = req.params.source.name;
-        return { attachment: { id: `up-${++app.uploads}`, name, type: 'text/plain' } };
-      }
-      if (req.method === 'attachments.remove') app.removed.push(req.params.id);
-      if (req.method === 'bots.sendMain') return { botSendMain: { bot: store.bots[0], sessionId: 's-new' } };
-      return app.answers[req.method] ?? {};
-    },
-  });
-  app.store = store;
-  return app;
-}
+import { openApp } from './app-store.mjs';
 
 const bot = (overrides = {}) => parseBotView({
   id: 'bot-pa', name: 'My Assistant', handle: 'me', agentId: 'claude-code', targets: [],

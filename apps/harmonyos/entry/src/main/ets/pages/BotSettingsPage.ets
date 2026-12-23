@@ -99,6 +99,7 @@ import {
   saveBotExportZip,
 } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { HostSwitch } from '../components/HostSwitch';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
@@ -289,11 +290,15 @@ export struct BotSettingsPage {
   private syncDraftsFromBot(): void {
     const b = this.bot();
     if (b === undefined) return;
+    this.syncIdentityDrafts(b);
+    this.roleDraft = b.roleMarkdown;
+    this.specialtiesDraft = (b.routing?.specialties ?? []).join(this.lang() === 'zh-CN' ? '、' : ', ');
+  }
+
+  private syncIdentityDrafts(b: BotView): void {
     this.nameDraft = b.name;
     this.handleDraft = b.handle;
     this.descDraft = b.description;
-    this.roleDraft = b.roleMarkdown;
-    this.specialtiesDraft = (b.routing?.specialties ?? []).join(this.lang() === 'zh-CN' ? '、' : ', ');
   }
 
   private personalCopy(): YuyuPersonalAgentCopy {
@@ -371,6 +376,10 @@ export struct BotSettingsPage {
     } finally {
       this.savingRouting = false;
     }
+  }
+
+  private async saveAutoRoute(bot: BotView, accept: boolean): Promise<void> {
+    await this.saveRouting(bot, buildRoutingProfileForAutoRouteToggle(bot, accept));
   }
 
   private async saveSpecialties(bot: BotView): Promise<void> {
@@ -601,14 +610,14 @@ export struct BotSettingsPage {
     }
   }
 
-  private updateCollab(bot: BotView, patchAccept?: boolean, patchPrivate?: boolean, patchExceptions?: string[]): void {
+  private updateCollab(bot: BotView, patchAccept?: boolean, patchPrivate?: boolean, patchExceptions?: string[]): Promise<void> {
     const cur = this.collab(bot);
     const next: BotCollab = {
       acceptHandoffs: patchAccept !== undefined ? patchAccept : cur.acceptHandoffs,
       isPrivate: patchPrivate !== undefined ? patchPrivate : cur.isPrivate,
       exceptions: patchExceptions !== undefined ? patchExceptions : cur.exceptions.slice(),
     };
-    void this.patchBot({ collab: next });
+    return this.patchBot({ collab: next });
   }
 
   private toggleCollabException(bot: BotView, otherBotId: string): void {
@@ -616,17 +625,17 @@ export struct BotSettingsPage {
     const next = cur.includes(otherBotId)
       ? cur.filter((id: string): boolean => id !== otherBotId)
       : cur.concat([otherBotId]);
-    this.updateCollab(bot, undefined, undefined, next);
+    void this.updateCollab(bot, undefined, undefined, next);
   }
 
-  private updateNotify(bot: BotView, waiting?: boolean, done?: boolean, failed?: boolean): void {
+  private updateNotify(bot: BotView, waiting?: boolean, done?: boolean, failed?: boolean): Promise<void> {
     const cur = this.notify(bot);
     const next: BotNotify = {
       waiting: waiting !== undefined ? waiting : cur.waiting,
       done: done !== undefined ? done : cur.done,
       failed: failed !== undefined ? failed : cur.failed,
     };
-    void this.patchBot({ notify: next });
+    return this.patchBot({ notify: next });
   }
 
   private directChats(bot: BotView): BotChat[] {
@@ -773,7 +782,7 @@ export struct BotSettingsPage {
         action: (): void => {
           void this.store.resetBotMain(this.hostId, this.botId).then((): void => {
             this.store.showToast(s.resetDefaultChatToast, '', undefined, 'refresh');
-          }).catch(() => {});
+          }).catch((error: Error): void => this.showPersonalError(error, b));
         },
       },
     });
@@ -905,7 +914,7 @@ export struct BotSettingsPage {
   }
 
   @Builder
-  private LimitOptionRow(bot: BotView, field: BotLimitField, label: string, hint: string) {
+  private LimitOptionRow(field: BotLimitField, label: string, hint: string) {
     Row({ space: 10 }) {
       Column({ space: 2 }) {
         Text(label)
@@ -919,10 +928,10 @@ export struct BotSettingsPage {
       .alignItems(HorizontalAlign.Start);
 
       Row({ space: 4 }) {
-        Text(this.formatLimitChoice(field, this.limitValueOf(bot, field)))
+        Text(this.formatLimitChoice(field, this.limitValueOf(this.bot()!, field)))
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-          .fontWeight(this.limitValueOf(bot, field) !== null ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.limitValueOf(bot, field) !== null ? this.palette.ink : this.palette.ink3);
+          .fontWeight(this.limitValueOf(this.bot()!, field) !== null ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.limitValueOf(this.bot()!, field) !== null ? this.palette.ink : this.palette.ink3);
         YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
       }
     }
@@ -930,7 +939,7 @@ export struct BotSettingsPage {
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
     .enabled(this.online())
-    .bindMenu((): void => { this.LimitMenu(bot, field); });
+    .bindMenu((): void => { this.LimitMenu(this.bot()!, field); });
   }
 
   @Builder
@@ -1312,17 +1321,17 @@ export struct BotSettingsPage {
   // MARK: Single-Page 8 Sections
 
   @Builder
-  private IdentityCard(bot: BotView) {
+  private IdentityCard() {
     Row({ space: 13 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
         BotAvatarView({
-          avatar: bot.avatar,
+          avatar: this.bot()!.avatar,
           avatarSize: 52,
-          fallbackName: bot.name,
+          fallbackName: this.bot()!.name,
           botHostId: this.hostId,
-          botId: bot.id,
-          botUpdatedAt: bot.updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
+          botId: this.bot()!.id,
+          botUpdatedAt: this.bot()!.updatedAt,
+          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.bot()!.id}`] ?? '',
           palette: this.palette,
           isDark: this.isDark,
           quiet: true,
@@ -1336,23 +1345,24 @@ export struct BotSettingsPage {
         .borderRadius(10)
         .backgroundColor(this.palette.control);
       }
-      .onClick((): void => { if (this.online()) this.avatarPickerOpen = true; });
+      .enabled(this.online())
+      .onClick((): void => { this.avatarPickerOpen = true; });
 
       Column({ space: 2 }) {
-        Text(bot.name)
+        Text(this.bot()!.name)
           .fontSize(scaledFont(16.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(bot.handle.length > 0 ? `@${bot.handle} · ${this.hostName()}` : this.hostName())
+        Text(this.bot()!.handle.length > 0 ? `@${this.bot()!.handle} · ${this.hostName()}` : this.hostName())
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontFamily(MONO_FONT_FAMILY)
           .fontColor(this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (bot.description.length > 0) {
-          Text(bot.description)
+        if (this.bot()!.description.length > 0) {
+          Text(this.bot()!.description)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
             .maxLines(1)
@@ -1361,9 +1371,9 @@ export struct BotSettingsPage {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
+      .enabled(this.online())
       .onClick((): void => {
-        if (!this.online()) return;
-        this.syncDraftsFromBot();
+        this.syncIdentityDrafts(this.bot()!);
         this.identitySheetOpen = true;
       });
 
@@ -1379,7 +1389,7 @@ export struct BotSettingsPage {
 
   // Section 1: Role (ROLE.md summary row + Bot Memory summary)
   @Builder
-  private RoleSection(bot: BotView) {
+  private RoleSection() {
     Column({ space: 8 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpRole);
 
@@ -1400,7 +1410,7 @@ export struct BotSettingsPage {
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
-              if (botHasDeliveryRules(bot.roleMarkdown)) {
+              if (botHasDeliveryRules(this.bot()!.roleMarkdown)) {
                 Text(botV2Strings(this.lang()).deliveryRulesBadge)
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
@@ -1412,9 +1422,9 @@ export struct BotSettingsPage {
             }
             .alignItems(VerticalAlign.Center);
 
-            Text(botV2Strings(this.lang()).roleLinesCount.replace('{n}', String(this.roleLineCount(bot))) +
-              (bot.roleChangedAt !== undefined && bot.roleChangedAt > 0
-                ? ` · ${relativeTimeText(bot.roleChangedAt, this.lang())}`
+            Text(botV2Strings(this.lang()).roleLinesCount.replace('{n}', String(this.roleLineCount(this.bot()!))) +
+              ((this.bot()!.roleChangedAt ?? 0) > 0
+                ? ` · ${relativeTimeText(this.bot()!.roleChangedAt ?? 0, this.lang())}`
                 : ''))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
@@ -1428,7 +1438,7 @@ export struct BotSettingsPage {
         .padding(13)
         .alignItems(VerticalAlign.Center)
         .onClick((): void => {
-          this.roleDraft = bot.roleMarkdown;
+          this.roleDraft = this.bot()!.roleMarkdown;
           this.roleEditMode = false;
           this.roleEditorOpen = true;
         });
@@ -1455,13 +1465,13 @@ export struct BotSettingsPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
             Text(botV2Strings(this.lang()).memoriesCount
-              .replace('{n}', String(Math.max(this.memoryCount, bot.memoryCount))))
+              .replace('{n}', String(Math.max(this.memoryCount, this.bot()!.memoryCount))))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-          .onClick((): void => this.onOpenPanel(this.hostId, bot.id, 'memory'));
+          .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'memory'));
 
           if (this.proposals().length > 0) {
             Text(botV2Strings(this.lang()).pendingProposalsBadge.replace('{n}', String(this.proposals().length)))
@@ -1492,7 +1502,7 @@ export struct BotSettingsPage {
         .width('100%')
         .padding(13)
         .alignItems(VerticalAlign.Center)
-        .onClick((): void => this.onOpenPanel(this.hostId, bot.id, 'memory'));
+        .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'memory'));
       }
       .width('100%')
       .backgroundColor(this.palette.card)
@@ -1515,21 +1525,22 @@ export struct BotSettingsPage {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start);
 
-            Toggle({ type: ToggleType.Switch, isOn: this.store.isPersonalBot(bot) })
-              .selectedColor(this.palette.control)
-              .enabled(this.online() && !this.savingPersonal)
-              .accessibilityText(this.personalCopy().settingsPersonalToggleTitle)
-              .onChange((isOn: boolean): void => {
-                if (isOn !== this.store.isPersonalBot(bot)) {
-                  void this.togglePersonalAssistant(bot, isOn);
-                }
-              });
+            HostSwitch({
+              on: this.store.isPersonalBot(this.bot()!),
+              usable: this.online() && !this.savingPersonal,
+              tint: this.palette.control,
+              label: this.personalCopy().settingsPersonalToggleTitle,
+              palette: this.palette,
+              language: this.lang(),
+              current: (): boolean => this.store.isPersonalBot(this.bot()!),
+              change: (on: boolean): Promise<void> => this.togglePersonalAssistant(this.bot()!, on),
+            });
           }
           .width('100%')
           .padding(14)
           .alignItems(VerticalAlign.Center);
 
-          if (this.store.isPersonalBot(bot)) {
+          if (this.store.isPersonalBot(this.bot()!)) {
             if (this.routingMode() !== undefined) {
               Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
@@ -1556,7 +1567,7 @@ export struct BotSettingsPage {
               .padding(14)
               .alignItems(VerticalAlign.Center)
               .enabled(this.online() && !this.savingPersonal)
-              .bindMenu((): void => { this.RoutingModeMenu(bot); });
+              .bindMenu((): void => { this.RoutingModeMenu(this.bot()!); });
             }
           } else {
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -1574,16 +1585,16 @@ export struct BotSettingsPage {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
 
-              Toggle({ type: ToggleType.Switch, isOn: effectiveAcceptAutoRoute(bot) })
-                .selectedColor(this.palette.control)
-                .enabled(this.online() && !this.savingRouting)
-                .accessibilityText(this.personalCopy().settingsAutoRouteTitle)
-                .onChange((isOn: boolean): void => {
-                  const cur = effectiveAcceptAutoRoute(bot);
-                  if (isOn !== cur) {
-                    void this.saveRouting(bot, buildRoutingProfileForAutoRouteToggle(bot, isOn));
-                  }
-                });
+              HostSwitch({
+                on: effectiveAcceptAutoRoute(this.bot()!),
+                usable: this.online() && !this.savingRouting,
+                tint: this.palette.control,
+                label: this.personalCopy().settingsAutoRouteTitle,
+                palette: this.palette,
+                language: this.lang(),
+                current: (): boolean => effectiveAcceptAutoRoute(this.bot()!),
+                change: (on: boolean): Promise<void> => this.saveAutoRoute(this.bot()!, on),
+              });
             }
             .width('100%')
             .padding(14)
@@ -1598,7 +1609,7 @@ export struct BotSettingsPage {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                if (this.specialtiesDirty(bot)) {
+                if (this.specialtiesDirty(this.bot()!)) {
                   Text(botV2Strings(this.lang()).save)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -1606,7 +1617,8 @@ export struct BotSettingsPage {
                     .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                     .backgroundColor(this.palette.controlTint)
                     .borderRadius(999)
-                    .onClick((): void => { void this.saveSpecialties(bot); });
+                    .enabled(this.online())
+                    .onClick((): void => { void this.saveSpecialties(this.bot()!); });
                 }
               }
               .width('100%')
@@ -1646,7 +1658,7 @@ export struct BotSettingsPage {
 
   // Section 2: Model (Agent / Model / Effort + persistent Default chat level)
   @Builder
-  private ModelSection(bot: BotView) {
+  private ModelSection() {
     Column({ space: 6 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpModel);
 
@@ -1656,47 +1668,50 @@ export struct BotSettingsPage {
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Text(this.store.agentNameForHost(this.hostId, bot.agentId))
+          Text(this.store.agentNameForHost(this.hostId, this.bot()!.agentId))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3);
           YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-        .bindMenu((): void => { this.AgentMenu(bot); });
+        .enabled(this.online())
+        .bindMenu((): void => { this.AgentMenu(this.bot()!); });
 
-        if (this.modelChoices(bot).length > 0) {
+        if (this.modelChoices(this.bot()!).length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Row({ space: 8 }) {
             Text(botV2Strings(this.lang()).modelLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            Text(this.currentModelLabel(bot))
+            Text(this.currentModelLabel(this.bot()!))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
             YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-          .bindMenu((): void => { this.ModelMenu(bot); });
+          .enabled(this.online())
+          .bindMenu((): void => { this.ModelMenu(this.bot()!); });
         }
 
-        if (this.effortChoices(bot).length > 0) {
+        if (this.effortChoices(this.bot()!).length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Row({ space: 8 }) {
             Text(botV2Strings(this.lang()).effortLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            Text(this.currentEffortLabel(bot))
+            Text(this.currentEffortLabel(this.bot()!))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
             YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-          .bindMenu((): void => { this.EffortMenu(bot); });
+          .enabled(this.online())
+          .bindMenu((): void => { this.EffortMenu(this.bot()!); });
         }
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -1713,17 +1728,17 @@ export struct BotSettingsPage {
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontWeight((bot.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor((bot.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
+                .fontWeight((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
                   ? (lvl === 'full' ? this.palette.dangerStrong : this.palette.primaryInk)
                   : this.palette.ink2)
                 .padding({ top: 7, bottom: 7 })
-                .backgroundColor((bot.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
+                .backgroundColor((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
                   ? (lvl === 'full' ? this.palette.dangerTint : this.palette.primaryBg)
                   : this.palette.subtle)
                 .borderRadius(9)
+                .enabled(this.online())
                 .onClick((): void => {
-                  if (!this.online()) return;
                   if (lvl === 'full') {
                     const s = botV2Strings(this.lang());
                     this.getUIContext().showAlertDialog({
@@ -1757,7 +1772,7 @@ export struct BotSettingsPage {
 
   // Section 3: Access (pending grantAsks, place/SSH grants, MCP tool grants, <Bot>'s files)
   @Builder
-  private AccessSection(bot: BotView) {
+  private AccessSection() {
     Column({ space: 8 }) {
       this.SectionHeading(
         botV2Strings(this.lang()).settingsJumpAccess,
@@ -1766,8 +1781,8 @@ export struct BotSettingsPage {
       );
 
       // Pending grantAsks banners
-      if ((bot.grantAsks ?? []).length > 0) {
-        ForEach(bot.grantAsks ?? [], (ask: BotGrantAsk) => {
+      if ((this.bot()!.grantAsks ?? []).length > 0) {
+        ForEach(this.bot()!.grantAsks ?? [], (ask: BotGrantAsk) => {
           Row({ space: 10 }) {
             Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
             Column({ space: 2 }) {
@@ -1804,13 +1819,13 @@ export struct BotSettingsPage {
       }
 
       // Place & SSH grants card
-      if (this.placeAndSshGrants(bot).length === 0) {
+      if (this.placeAndSshGrants(this.bot()!).length === 0) {
         Column({ space: 8 }) {
           Text(botV2Strings(this.lang()).noResourcesGranted)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
-          Text(botV2Strings(this.lang()).noResourcesGrantedBody.replace('{name}', bot.name))
+          Text(botV2Strings(this.lang()).noResourcesGrantedBody.replace('{name}', this.bot()!.name))
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .textAlign(TextAlign.Center);
@@ -1833,7 +1848,7 @@ export struct BotSettingsPage {
         .border({ width: 0.5, color: this.palette.line });
       } else {
         Column({ space: 0 }) {
-          ForEach(this.placeAndSshGrants(bot), (grant: BotGrant, idx: number) => {
+          ForEach(this.placeAndSshGrants(this.bot()!), (grant: BotGrant, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 40 });
             Row({ space: 10 }) {
               YuyuIcon({
@@ -1876,7 +1891,8 @@ export struct BotSettingsPage {
                 }
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
               }
-              .bindMenu((): void => { this.GrantLevelMenu(bot, grant); });
+              .enabled(this.online())
+              .bindMenu((): void => { this.GrantLevelMenu(this.bot()!, grant); });
             }
             .width('100%')
             .padding({ left: 13, right: 13, top: 11, bottom: 11 });
@@ -1896,7 +1912,7 @@ export struct BotSettingsPage {
           .fontColor(this.palette.ink3)
           .padding({ left: 4 });
 
-        if (this.mcpToolGrants(bot).length === 0) {
+        if (this.mcpToolGrants(this.bot()!).length === 0) {
           Text(botV2Strings(this.lang()).noMcpToolGrants)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
@@ -1907,7 +1923,7 @@ export struct BotSettingsPage {
             .border({ width: 0.5, color: this.palette.line });
         } else {
           Column({ space: 0 }) {
-            ForEach(this.mcpToolGrants(bot), (grant: BotGrantMcpTool, idx: number) => {
+            ForEach(this.mcpToolGrants(this.bot()!), (grant: BotGrantMcpTool, idx: number) => {
               if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 53 });
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
@@ -1943,7 +1959,7 @@ export struct BotSettingsPage {
                   .backgroundColor(this.palette.dangerTint)
                   .borderRadius(8)
                   .enabled(this.online())
-                  .onClick((): void => this.revokeMcpToolGrant(bot, grant.server, grant.tool));
+                  .onClick((): void => this.revokeMcpToolGrant(this.bot()!, grant.server, grant.tool));
               }
               .width('100%')
               .padding({ left: 13, right: 13, top: 10, bottom: 10 });
@@ -1990,14 +2006,14 @@ export struct BotSettingsPage {
       .borderRadius(14)
       .border({ width: 0.5, color: this.palette.line })
       .alignItems(VerticalAlign.Center)
-      .onClick((): void => this.onOpenPanel(this.hostId, bot.id, 'space'));
+      .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'space'));
     }
     .width('100%');
   }
 
   // Section 4: Who can call it (Direct chats, Channels, Webhooks w/ PR #120 auth badges, Routines, Private & Handoffs)
   @Builder
-  private WhoCanCallSection(bot: BotView) {
+  private WhoCanCallSection() {
     Column({ space: 8 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpWhoCanCall);
 
@@ -2010,20 +2026,20 @@ export struct BotSettingsPage {
           .padding({ left: 14, right: 14, top: 11, bottom: 6 })
           .width('100%');
 
-        if (this.directChats(bot).length === 0) {
+        if (this.directChats(this.bot()!).length === 0) {
           Text(botV2Strings(this.lang()).noDirectChats)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
         } else {
-          ForEach(this.directChats(bot).slice(0, 6), (chat: BotChat, idx: number) => {
+          ForEach(this.directChats(this.bot()!).slice(0, 6), (chat: BotChat, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 46 });
             Row({ space: 10 }) {
               YuyuIcon({
-                icon: isBotDefaultChat(bot, chat) ? 'star-filled' : 'chat',
+                icon: isBotDefaultChat(this.bot()!, chat) ? 'star-filled' : 'chat',
                 iconSize: 14,
-                tint: isBotDefaultChat(bot, chat) ? this.palette.fox : this.palette.ink3,
+                tint: isBotDefaultChat(this.bot()!, chat) ? this.palette.fox : this.palette.ink3,
               });
               Text(this.chatTitle(chat))
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2036,7 +2052,7 @@ export struct BotSettingsPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenChat(this.hostId, bot.id, chat.id));
+            .onClick((): void => this.onOpenChat(this.hostId, this.bot()!.id, chat.id));
           }, (chat: BotChat): string => `dc-${chat.id}-${chat.title}`);
         }
       }
@@ -2102,8 +2118,8 @@ export struct BotSettingsPage {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);
                 Text(botChannelEffectiveMode(ch) === 'connections'
-                  ? (botChannelConnectionFor(ch, bot.id)?.identity?.label ??
-                    (botChannelConnectionFor(ch, bot.id) !== undefined
+                  ? (botChannelConnectionFor(ch, this.bot()!.id)?.identity?.label ??
+                    (botChannelConnectionFor(ch, this.bot()!.id) !== undefined
                       ? botV2Strings(this.lang()).channelConnectedStatus
                       : botV2Strings(this.lang()).channelNotConnectedStatus))
                   : (ch.state === 'connected'
@@ -2118,7 +2134,7 @@ export struct BotSettingsPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenChannel(this.hostId, bot.id, ch.channelKey));
+            .onClick((): void => this.onOpenChannel(this.hostId, this.bot()!.id, ch.channelKey));
           }, (ch: BotChannelView): string => `ch-${ch.channelKey}-${ch.state}`);
         }
       }
@@ -2135,7 +2151,7 @@ export struct BotSettingsPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .layoutWeight(1);
-          if (this.online() && !this.collab(bot).isPrivate) {
+          if (this.online() && !this.collab(this.bot()!).isPrivate) {
             Row({ space: 3 }) {
               YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.palette.control });
               Text(botV2Strings(this.lang()).newWebhookAction)
@@ -2149,20 +2165,20 @@ export struct BotSettingsPage {
         .width('100%')
         .padding({ left: 14, right: 14, top: 11, bottom: 6 });
 
-        if (this.collab(bot).isPrivate) {
+        if (this.collab(this.bot()!).isPrivate) {
           Text(botV2Strings(this.lang()).privateNoWebhooksFooter)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
-        } else if ((bot.webhooks ?? []).length === 0) {
+        } else if ((this.bot()!.webhooks ?? []).length === 0) {
           Text(botV2Strings(this.lang()).noWebhooksYet)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
         } else {
-          ForEach(bot.webhooks ?? [], (wh: BotWebhook, idx: number) => {
+          ForEach(this.bot()!.webhooks ?? [], (wh: BotWebhook, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 32 });
             Row({ space: 10 }) {
               Column()
@@ -2201,7 +2217,7 @@ export struct BotSettingsPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenWebhook(this.hostId, bot.id, wh.id));
+            .onClick((): void => this.onOpenWebhook(this.hostId, this.bot()!.id, wh.id));
           }, (wh: BotWebhook): string => `wh-${wh.id}-${wh.enabled}-${wh.name}-${wh.authMode}`);
         }
       }
@@ -2211,7 +2227,7 @@ export struct BotSettingsPage {
       .border({ width: 0.5, color: this.palette.line });
 
       // Bot Routines
-      if (this.botRoutines(bot).length > 0) {
+      if (this.botRoutines(this.bot()!).length > 0) {
         Column({ space: 0 }) {
           Text(botV2Strings(this.lang()).botRoutinesHeader)
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -2220,7 +2236,7 @@ export struct BotSettingsPage {
             .padding({ left: 14, right: 14, top: 11, bottom: 6 })
             .width('100%');
 
-          ForEach(this.botRoutines(bot), (routine: Routine, idx: number) => {
+          ForEach(this.botRoutines(this.bot()!), (routine: Routine, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 40 });
             Row({ space: 10 }) {
               YuyuIcon({ icon: 'routines', iconSize: 15, tint: routine.enabled ? this.palette.control : this.palette.ink3 });
@@ -2259,10 +2275,14 @@ export struct BotSettingsPage {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
-          Toggle({ type: ToggleType.Switch, isOn: this.collab(bot).acceptHandoffs })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.online())
-            .onChange((v: boolean): void => this.updateCollab(bot, v, undefined, undefined));
+          HostSwitch({
+            on: this.collab(this.bot()!).acceptHandoffs,
+            usable: this.online(),
+            palette: this.palette,
+            language: this.lang(),
+            current: (): boolean => this.collab(this.bot()!).acceptHandoffs,
+            change: (on: boolean): Promise<void> => this.updateCollab(this.bot()!, on, undefined, undefined),
+          });
         }
         .width('100%')
         .padding(14);
@@ -2280,15 +2300,19 @@ export struct BotSettingsPage {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
-          Toggle({ type: ToggleType.Switch, isOn: this.collab(bot).isPrivate })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.online())
-            .onChange((v: boolean): void => this.updateCollab(bot, undefined, v, undefined));
+          HostSwitch({
+            on: this.collab(this.bot()!).isPrivate,
+            usable: this.online(),
+            palette: this.palette,
+            language: this.lang(),
+            current: (): boolean => this.collab(this.bot()!).isPrivate,
+            change: (on: boolean): Promise<void> => this.updateCollab(this.bot()!, undefined, on, undefined),
+          });
         }
         .width('100%')
         .padding(14);
 
-        if (this.collab(bot).isPrivate) {
+        if (this.collab(this.bot()!).isPrivate) {
           Row({ space: 7 }) {
             YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.palette.warning });
             Text(botV2Strings(this.lang()).privateModeActiveNote)
@@ -2304,7 +2328,7 @@ export struct BotSettingsPage {
         if (this.peerBots().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Column({ space: 8 }) {
-            Text(this.collab(bot).isPrivate
+            Text(this.collab(this.bot()!).isPrivate
               ? botV2Strings(this.lang()).collabAllowExceptions
               : botV2Strings(this.lang()).collabBlockExceptions)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -2314,13 +2338,14 @@ export struct BotSettingsPage {
               ForEach(this.peerBots(), (peer: BotView) => {
                 Text(peer.name)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(this.collab(bot).exceptions.includes(peer.id) ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.collab(bot).exceptions.includes(peer.id) ? this.palette.primaryInk : this.palette.ink2)
+                  .fontWeight(this.collab(this.bot()!).exceptions.includes(peer.id) ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.collab(this.bot()!).exceptions.includes(peer.id) ? this.palette.primaryInk : this.palette.ink2)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .margin({ right: 6, bottom: 6 })
-                  .backgroundColor(this.collab(bot).exceptions.includes(peer.id) ? this.palette.primaryBg : this.palette.subtle)
+                  .backgroundColor(this.collab(this.bot()!).exceptions.includes(peer.id) ? this.palette.primaryBg : this.palette.subtle)
                   .borderRadius(999)
-                  .onClick((): void => { if (this.online()) this.toggleCollabException(bot, peer.id); });
+                  .enabled(this.online())
+                  .onClick((): void => this.toggleCollabException(this.bot()!, peer.id));
               }, (p: BotView): string => `peer-${p.id}`);
             }
             .width('100%');
@@ -2335,14 +2360,14 @@ export struct BotSettingsPage {
       .border({ width: 0.5, color: this.palette.line });
 
       // Recent handoffs
-      if ((bot.handoffs ?? []).length > 0) {
+      if ((this.bot()!.handoffs ?? []).length > 0) {
         Column({ space: 8 }) {
           Text(botV2Strings(this.lang()).recentHandoffsHeader)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .width('100%');
-          ForEach((bot.handoffs ?? []).slice(0, 10), (ho: BotHandoffView) => {
+          ForEach((this.bot()!.handoffs ?? []).slice(0, 10), (ho: BotHandoffView) => {
             Row({ space: 8 }) {
               Column()
                 .width(7)
@@ -2376,7 +2401,7 @@ export struct BotSettingsPage {
 
   // Section 5: Notifications
   @Builder
-  private NotificationsSection(bot: BotView) {
+  private NotificationsSection() {
     Column({ space: 6 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpNotifications);
 
@@ -2386,10 +2411,14 @@ export struct BotSettingsPage {
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.notify(bot).waiting })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.online())
-            .onChange((v: boolean): void => this.updateNotify(bot, v, undefined, undefined));
+          HostSwitch({
+            on: this.notify(this.bot()!).waiting,
+            usable: this.online(),
+            palette: this.palette,
+            language: this.lang(),
+            current: (): boolean => this.notify(this.bot()!).waiting,
+            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, on, undefined, undefined),
+          });
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 10, bottom: 10 });
@@ -2401,10 +2430,14 @@ export struct BotSettingsPage {
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.notify(bot).done })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.online())
-            .onChange((v: boolean): void => this.updateNotify(bot, undefined, v, undefined));
+          HostSwitch({
+            on: this.notify(this.bot()!).done,
+            usable: this.online(),
+            palette: this.palette,
+            language: this.lang(),
+            current: (): boolean => this.notify(this.bot()!).done,
+            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, undefined, on, undefined),
+          });
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 10, bottom: 10 });
@@ -2416,10 +2449,14 @@ export struct BotSettingsPage {
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.notify(bot).failed })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.online())
-            .onChange((v: boolean): void => this.updateNotify(bot, undefined, undefined, v));
+          HostSwitch({
+            on: this.notify(this.bot()!).failed,
+            usable: this.online(),
+            palette: this.palette,
+            language: this.lang(),
+            current: (): boolean => this.notify(this.bot()!).failed,
+            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, undefined, undefined, on),
+          });
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 10, bottom: 10 });
@@ -2434,34 +2471,30 @@ export struct BotSettingsPage {
 
   // Section 6: Limits
   @Builder
-  private LimitsSection(bot: BotView) {
+  private LimitsSection() {
     Column({ space: 6 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpLimits);
 
       Column({ space: 0 }) {
         this.LimitOptionRow(
-          bot,
           'concurrent',
           botV2Strings(this.lang()).maxConcurrentLabel,
           botV2Strings(this.lang()).maxConcurrentHint,
         );
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
         this.LimitOptionRow(
-          bot,
           'daily',
           botV2Strings(this.lang()).maxDailyLabel,
           botV2Strings(this.lang()).maxDailyHint,
         );
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
         this.LimitOptionRow(
-          bot,
           'time',
           botV2Strings(this.lang()).timeLimitLabel,
           botV2Strings(this.lang()).timeLimitHint,
         );
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
         this.LimitOptionRow(
-          bot,
           'rounds',
           botV2Strings(this.lang()).unattendedRoundsLabel,
           botV2Strings(this.lang()).unattendedRoundsHint,
@@ -2507,6 +2540,7 @@ export struct BotSettingsPage {
           }
           .width('100%')
           .padding(14)
+          .enabled(this.online())
           .bindMenu(this.MoveHomeMenu);
         }
       }
@@ -2520,24 +2554,26 @@ export struct BotSettingsPage {
 
   // Section 8: Pause or delete
   @Builder
-  private PauseOrDeleteSection(bot: BotView) {
+  private PauseOrDeleteSection() {
     Column({ space: 8 }) {
       this.SectionHeading(botV2Strings(this.lang()).settingsJumpPauseOrDelete);
 
       Column({ space: 0 }) {
         Row({ space: 10 }) {
-          YuyuIcon({ icon: bot.paused ? 'play' : 'pause', iconSize: 16, tint: this.palette.ink2 });
-          Text(bot.paused
-            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', bot.name)
-            : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', bot.name))
+          YuyuIcon({ icon: this.bot()!.paused ? 'play' : 'pause', iconSize: 16, tint: this.palette.ink2 });
+          Text(this.bot()!.paused
+            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.bot()!.name)
+            : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.bot()!.name))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
         }
         .width('100%')
         .padding(14)
+        .enabled(this.online())
         .onClick((): void => {
-          if (this.online()) void this.store.setBotPaused(this.hostId, bot.id, !bot.paused).catch(() => {});
+          this.store.setBotPaused(this.hostId, this.botId, !this.bot()!.paused)
+            .catch((error: Error): void => this.showPersonalError(error, this.bot()!));
         });
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -2551,7 +2587,8 @@ export struct BotSettingsPage {
         }
         .width('100%')
         .padding(14)
-        .onClick((): void => { if (this.online()) this.confirmResetDefaultChat(); });
+        .enabled(this.online())
+        .onClick((): void => this.confirmResetDefaultChat());
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
@@ -2564,6 +2601,7 @@ export struct BotSettingsPage {
         }
         .width('100%')
         .padding(14)
+        .enabled(this.online())
         .onClick((): void => { void this.exportZip(); });
       }
       .width('100%')
@@ -2571,7 +2609,7 @@ export struct BotSettingsPage {
       .borderRadius(15)
       .border({ width: 0.5, color: this.palette.line });
 
-      Button(botV2Strings(this.lang()).deleteNamedBotAction.replace('{name}', bot.name), { type: ButtonType.Normal })
+      Button(botV2Strings(this.lang()).deleteNamedBotAction.replace('{name}', this.bot()!.name), { type: ButtonType.Normal })
         .width('100%')
         .height(44)
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
@@ -2674,31 +2712,31 @@ export struct BotSettingsPage {
           List({ space: 12, scroller: this.listScroller }) {
             // Index 0: Identity card
             ListItem() {
-              this.IdentityCard(this.bot()!);
+              this.IdentityCard();
             }
             // Index 1: Section 1 — Role
             ListItem() {
-              this.RoleSection(this.bot()!);
+              this.RoleSection();
             }
             // Index 2: Section 2 — Model
             ListItem() {
-              this.ModelSection(this.bot()!);
+              this.ModelSection();
             }
             // Index 3: Section 3 — Access
             ListItem() {
-              this.AccessSection(this.bot()!);
+              this.AccessSection();
             }
             // Index 4: Section 4 — Who can call it
             ListItem() {
-              this.WhoCanCallSection(this.bot()!);
+              this.WhoCanCallSection();
             }
             // Index 5: Section 5 — Notifications
             ListItem() {
-              this.NotificationsSection(this.bot()!);
+              this.NotificationsSection();
             }
             // Index 6: Section 6 — Limits
             ListItem() {
-              this.LimitsSection(this.bot()!);
+              this.LimitsSection();
             }
             // Index 7: Section 7 — Computer
             ListItem() {
@@ -2706,7 +2744,7 @@ export struct BotSettingsPage {
             }
             // Index 8: Section 8 — Pause or delete
             ListItem() {
-              this.PauseOrDeleteSection(this.bot()!);
+              this.PauseOrDeleteSection();
             }
             // Index 9: Bottom safe-area padding
             ListItem() {

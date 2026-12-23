@@ -1498,6 +1498,7 @@ struct Index {
         isBot: ev.isBot,
         botId: ev.botId,
         botName: ev.botName,
+        chatId: ev.chatId,
         requestId: ev.requestId,
         deliverableCount: ev.deliverableCount,
         primaryDeliverable: ev.primaryDeliverable,
@@ -1984,7 +1985,9 @@ struct Index {
     const action = link.action ?? 'open';
     const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
     if (action === 'mute' && fullSessionId.length > 0) {
-      await this.store.setSessionMuted(fullSessionId, true);
+      if (await this.store.setSessionMuted(fullSessionId, true)) return;
+      // Not muted: open the session, where the user can try again.
+      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
       return;
     }
     if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {

@@ -9332,7 +9332,13 @@ export class AppStore {
     if (target === undefined || slash <= 0) return false;
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
-    const current = this.mutedSessionsByHost[hostId] ?? [];
+    // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
+    if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
+    const current = this.mutedSessionsByHost[hostId];
+    if (current === undefined) {
+      this.issue(fullSessionId, 'action');
+      return false;
+    }
     const next = muted
       ? (current.includes(rawId) ? current.slice() : current.concat([rawId]))
       : current.filter((id: string): boolean => id !== rawId);
