@@ -6,6 +6,7 @@ import type {
   InviteDeclineResult,
   InvitePreviewResult,
   ServerProbeResult,
+  StartSignInResult,
   SwitchInstanceResult,
   TrustServerInput,
   TrustServerResult,
@@ -738,7 +739,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
     args: [instanceId: string]
     result: { ok: boolean; snapshot: InstancesSnapshot }
   }
-  'instances:sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:sign-in': { args: [instanceId: string]; result: StartSignInResult }
   'instances:cancel-sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
   'instances:sign-out': { args: [instanceId: string]; result: InstancesSnapshot }
   'instances:check-session': { args: [instanceId: string]; result: InstancesSnapshot }
@@ -2479,7 +2480,7 @@ export interface YuyuApi {
     trustAndAdd(input: TrustServerInput): Promise<TrustServerResult>
     switchInstance(targetId: string): Promise<SwitchInstanceResult>
     removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }>
-    signIn(instanceId: string): Promise<InstancesSnapshot>
+    signIn(instanceId: string): Promise<StartSignInResult>
     cancelSignIn(instanceId: string): Promise<InstancesSnapshot>
     signOut(instanceId: string): Promise<InstancesSnapshot>
     checkSession(instanceId: string): Promise<InstancesSnapshot>
