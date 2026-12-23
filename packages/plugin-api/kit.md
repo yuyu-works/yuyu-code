@@ -1,6 +1,6 @@
 ## Offline script kit
 
-Use the kit from one client tag. With Node.js 22.13 or later, run these in the kit directory.
+Use the kit from one client tag. With Node.js 22.13 or later, run these commands in the kit directory.
 
 ```sh
 node plugin.cjs create my-studio --template image-studio --lang ts
