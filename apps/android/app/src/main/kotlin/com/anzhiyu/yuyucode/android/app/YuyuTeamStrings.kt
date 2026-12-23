@@ -559,6 +559,18 @@ object YuyuTeamStrings {
         "Approve your new computer" to "核准你的新电脑",
         "%@ · Check 3 groups of digits" to "%@ · 核对 3 组数字",
         "%@ · Scan" to "%@ · 扫码",
+        "Approved %@’s phone" to "核准了%@的手机",
+        "Approved %@’s computer" to "核准了%@的电脑",
+        "Approved your new phone" to "核准了你的新手机",
+        "Approved your new computer" to "核准了你的新电脑",
+        "Didn’t approve %@’s phone" to "没有核准%@的手机",
+        "Didn’t approve %@’s computer" to "没有核准%@的电脑",
+        "Didn’t approve your new phone" to "没有核准你的新手机",
+        "Didn’t approve your new computer" to "没有核准你的新电脑",
+        // The company account, and its server without a team
+        "When someone sends you an invite link, open it to join." to "收到团队邀请链接后，点开就能加入。",
+        "Account ID" to "账号 ID",
+        "The person inviting you may ask for this." to "邀请你的人可能会要。",
     )
 
     fun t(key: String): String = if (YuyuStrings.isChinese()) zh[key] ?: key else key

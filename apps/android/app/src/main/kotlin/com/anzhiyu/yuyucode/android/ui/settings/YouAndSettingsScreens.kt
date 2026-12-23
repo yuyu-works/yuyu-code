@@ -85,8 +85,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +116,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -2558,6 +2561,21 @@ private fun AccountSettingsSubScreen(
                                 onClick = { onNavigate(AppRoute.VerifyServerCertificate(activeInst.key)) },
                             )
                         }
+                    }
+                }
+                item(key = "acct_self_hosted_id") {
+                    val clipboard = LocalClipboardManager.current
+                    SettingsGroupSection(footer = YuyuTeamStrings.t("The person inviting you may ask for this.")) {
+                        SettingsItemRow(
+                            title = YuyuTeamStrings.t("Account ID"),
+                            subtitle = signedIn.profile.id,
+                            icon = YuyuIcon.User,
+                            trailing = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink3) },
+                            onClick = {
+                                clipboard.setText(AnnotatedString(signedIn.profile.id))
+                                app.showToast(YuyuStrings.t("Copied"))
+                            },
+                        )
                     }
                 }
                 item(key = "acct_self_hosted_sign_out") {

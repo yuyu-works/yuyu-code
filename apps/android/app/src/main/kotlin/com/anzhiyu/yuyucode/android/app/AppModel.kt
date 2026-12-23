@@ -1023,10 +1023,29 @@ class AppModel(val context: Context) {
         return true
     }
 
-    /** Removes a company server and destroys its isolated Keystore key, prefs, and caches. */
-    fun removeCompanyServer(instanceKey: String): Boolean {
+    private val _serverBeingRemoved = MutableStateFlow<String?>(null)
+
+    /** The key of the company server that goes once this phone has left the teams there. */
+    val serverBeingRemoved: StateFlow<String?> = _serverBeingRemoved.asStateFlow()
+
+    /**
+     * Removes a company server and destroys its isolated Keystore key, prefs, and caches. This phone leaves the
+     * teams there first, as far as the server is in use and answers within a few seconds.
+     */
+    fun removeCompanyServer(instanceKey: String, onRemoved: () -> Unit) {
+        if (_serverBeingRemoved.value != null) return
+        _serverBeingRemoved.value = instanceKey
+        scope.launch {
+            if (activeScope.instance.key == instanceKey) teams.leaveAll()
+            forgetCompanyServer(instanceKey)
+            _serverBeingRemoved.value = null
+            onRemoved()
+        }
+    }
+
+    private fun forgetCompanyServer(instanceKey: String) {
         val wasActive = activeScope.instance.key == instanceKey
-        val removed = instanceManager.registry.remove(instanceKey) ?: return false
+        val removed = instanceManager.registry.remove(instanceKey) ?: return
         if (companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
         teams.forgetServer(instanceKey)
         if (wasActive) {
@@ -1042,7 +1061,6 @@ class AppModel(val context: Context) {
         if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
             _state.update { it.copy(pendingCertificateChange = null) }
         }
-        return true
     }
 
     fun reportCertificateChange(change: PendingCertificateChange) {
@@ -1609,12 +1627,16 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Takes [text] from any of the app's scanners, and says whether it was the code of a device that waits in a team. */
+    /** Goes on with a code that any of the app's scanners read, when it is that of a device that waits in a team. */
     internal fun openApprovalCode(text: String): Boolean {
-        val device = ScannedDevice.of(text)?.takeIf { YuyuBrand.TEAM_INSTANCES } ?: return false
+        val device = approvalCode(text) ?: return false
         openScanned(device)
         return true
     }
+
+    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null
+
+    private fun approvalCode(text: String): ScannedDevice? = if (YuyuBrand.TEAM_INSTANCES) ScannedDevice.of(text) else null
 
     /** Reads the teams because the user asked for it, and looks whether their server answers again. */
     internal suspend fun readTeams() {

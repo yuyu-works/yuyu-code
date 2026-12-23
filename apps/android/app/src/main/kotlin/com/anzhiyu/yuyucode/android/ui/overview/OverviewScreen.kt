@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
+import com.anzhiyu.yuyucode.android.ui.teams.teamsOn
 import com.anzhiyu.yuyucode.kit.model.OverviewTab
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.countArchivableOpenReports
@@ -215,8 +216,9 @@ fun OverviewScreen(
     val liveJobs = remember(scopedHostPairs, requestSnapshot.routinesByHost) {
         buildOverviewLiveJobs(scopedHostPairs, requestSnapshot.routinesByHost)
     }
-    val resolvedEntries = remember(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter) {
-        buildOverviewResolvedEntries(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter)
+    val teams = app.teamsOn(ui.activeInstance)?.teams.orEmpty()
+    val resolvedEntries = remember(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter, teams) {
+        buildOverviewResolvedEntries(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter, teams)
     }
 
     val unreadInboxCount = remember(inboxState, effectiveHostFilter) {
@@ -582,7 +584,7 @@ fun OverviewScreen(
                                         },
                                         onRunBatchAllow = ::runBatchAllow,
                                         onOpenItem = { clicked -> selectedReviewKey = clicked.key },
-                                        onOpenTeamItem = { onNavigate(AppRoute.TeamMembers(it.team.id)) },
+                                        onOpenTeamItem = { app.teams.beginWith(it.team.id, it.device) },
                                         allHostStates = allHostStates,
                                         answersByHost = answersByHost,
                                         requestSnapshot = requestSnapshot,
@@ -662,7 +664,7 @@ fun OverviewScreen(
                                         selectedReviewKey = clicked.key
                                         phoneStageOpen = true
                                     },
-                                    onOpenTeamItem = { onNavigate(AppRoute.TeamMembers(it.team.id)) },
+                                    onOpenTeamItem = { app.teams.beginWith(it.team.id, it.device) },
                                     allHostStates = allHostStates,
                                     answersByHost = answersByHost,
                                     requestSnapshot = requestSnapshot,
@@ -737,6 +739,7 @@ fun OverviewScreen(
                                             !rec.botId.isNullOrBlank() -> onNavigate(AppRoute.BotPage(rec.hostId, rec.botId))
                                         }
                                     }
+                                    is OverviewResolvedEntry.Device -> onNavigate(AppRoute.TeamMembers(entry.team.id))
                                 }
                             },
                         )

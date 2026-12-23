@@ -63,6 +63,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
 import com.anzhiyu.yuyucode.kit.teams.JoinedBy
 import com.anzhiyu.yuyucode.kit.teams.TeamAccess
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
@@ -119,14 +120,18 @@ internal fun isToday(atMs: Long): Boolean = dayOf(atMs) == dayOf(System.currentT
 private fun dayOf(atMs: Long): LocalDate = Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /** Whose device waits, as the title of its row. */
-internal val WaitingDevice.title: String
-    get() = when {
-        isMine -> YuyuTeamStrings.t(if (kind == TeamDeviceKind.PHONE) "Your new phone" else "Your new computer")
-        else -> YuyuTeamStrings.tf(
-            if (kind == TeamDeviceKind.PHONE) "%@’s phone" else "%@’s computer",
-            name ?: YuyuTeamStrings.t("the new member"),
-        ).replaceFirstChar { it.titlecase() }
-    }
+internal val WaitingDevice.title: String get() = deviceTitle(kind, name, isMine)
+
+/** The same for one that does not wait any more. */
+internal val HandledDevice.title: String get() = deviceTitle(kind, name, isMine)
+
+private fun deviceTitle(kind: TeamDeviceKind, name: String?, isMine: Boolean): String = when {
+    isMine -> YuyuTeamStrings.t(if (kind == TeamDeviceKind.PHONE) "Your new phone" else "Your new computer")
+    else -> YuyuTeamStrings.tf(
+        if (kind == TeamDeviceKind.PHONE) "%@’s phone" else "%@’s computer",
+        name ?: YuyuTeamStrings.t("the new member"),
+    ).asStart
+}
 
 /** How it came to wait, and since when. */
 internal fun WaitingDevice.detail(nowMs: Long): String {

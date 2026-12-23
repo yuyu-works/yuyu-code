@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -48,9 +49,14 @@ import kotlinx.coroutines.delay
 /**
  * Reads the QR code a company's IT hands out, or without a camera the same as text. [onRead] gets
  * what was read and how to call its source, and returns whether there was anything to go on with.
+ * The code of a device that waits in a team leads there.
  */
 @Composable
-internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolean, onClose: () -> Unit) {
+internal fun ServerSetupScanner(
+    app: AppModel,
+    onRead: (text: String, source: String) -> Boolean,
+    onClose: () -> Unit,
+) {
     val t = YuyuInstanceStrings::t
     val colors = Palette.colors
     val context = LocalContext.current
@@ -69,7 +75,14 @@ internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolea
             contentAlignment = Alignment.Center,
         ) {
             if (hasPermission && !isCameraBroken) {
-                CameraReader(onRead = onRead, onBroken = { isCameraBroken = true })
+                CameraReader(
+                    onRead = { text, source ->
+                        val isApproval = app.openApprovalCode(text)
+                        if (isApproval) onClose()
+                        isApproval || onRead(text, source)
+                    },
+                    onBroken = { isCameraBroken = true },
+                )
             } else {
                 WithoutCamera(
                     text = if (isCameraBroken) {

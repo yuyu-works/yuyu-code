@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -40,11 +41,16 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.teams.asStart
+import com.anzhiyu.yuyucode.android.ui.teams.icon
+import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.ResolvedDayBucket
 import com.anzhiyu.yuyucode.kit.model.defaultAgentInboxAnswerLabel
 import com.anzhiyu.yuyucode.kit.model.groupResolvedByDay
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -150,18 +156,23 @@ internal fun OverviewResolvedView(
                                 if (idx > 0) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 }
-                                ResolvedHistoryRow(
-                                    entry = entry,
-                                    isToday = dayGroup.bucket == ResolvedDayBucket.TODAY,
-                                    showHostName = showHostName,
-                                    busy = entry is OverviewResolvedEntry.InboxMessage && busyItemId == entry.item.id,
-                                    onReopen = {
-                                        if (entry is OverviewResolvedEntry.InboxMessage) {
-                                            onReopenMessage(entry.host, entry.item)
-                                        }
-                                    },
-                                    onOpen = { onOpenEntry(entry) },
-                                )
+                                val isToday = dayGroup.bucket == ResolvedDayBucket.TODAY
+                                when (entry) {
+                                    is OverviewResolvedEntry.OnHost -> ResolvedHistoryRow(
+                                        entry = entry,
+                                        isToday = isToday,
+                                        showHostName = showHostName,
+                                        busy = entry is OverviewResolvedEntry.InboxMessage && busyItemId == entry.item.id,
+                                        onReopen = {
+                                            if (entry is OverviewResolvedEntry.InboxMessage) {
+                                                onReopenMessage(entry.host, entry.item)
+                                            }
+                                        },
+                                        onOpen = { onOpenEntry(entry) },
+                                    )
+                                    is OverviewResolvedEntry.Device ->
+                                        HandledDeviceRow(entry = entry, isToday = isToday, onOpen = { onOpenEntry(entry) })
+                                }
                             }
                         }
                     }
@@ -185,9 +196,79 @@ internal fun localizedInboxOutcomeLabel(raw: String): String = when (raw.trim())
     else -> raw
 }
 
+/** When it was resolved, for a list that names the day only of what is not from today. */
+@Composable
+private fun resolvedTime(atMs: Long, isToday: Boolean): String = remember(atMs, isToday, LocalLanguageVersion.current) {
+    val pattern = if (isToday) "HH:mm" else "MM-dd HH:mm"
+    SimpleDateFormat(pattern, YuyuStrings.activeLocale()).format(Date(atMs))
+}
+
+/** What became of a device that waited to be let into a team. */
+@Composable
+private fun HandledDeviceRow(entry: OverviewResolvedEntry.Device, isToday: Boolean, onOpen: () -> Unit) {
+    val colors = Palette.colors
+    val device = entry.device
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(modifier = Modifier.padding(top = 2.dp).size(20.dp), contentAlignment = Alignment.Center) {
+            YuyuIconView(icon = device.kind.icon, size = 16.dp, tint = colors.ink3)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = device.outcome,
+                style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = listOfNotNull(
+                    YuyuTeamStrings.t("Device"),
+                    // The title is about who it was then.
+                    device.title.takeIf { device.isApproved && !device.isByMe },
+                    entry.team.title,
+                    resolvedTime(entry.atMs, isToday),
+                ).joinToString(" · "),
+                style = YuyuType.facts.copy(fontSize = 12.sp).tabular,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** "Approved Tang Tang’s phone", or who else did. */
+private val HandledDevice.outcome: String
+    get() {
+        val isPhone = kind == TeamDeviceKind.PHONE
+        return when {
+            isApproved && !isByMe ->
+                YuyuTeamStrings.tf("%@ already approved it", (byName ?: YuyuTeamStrings.t("an admin")).asStart)
+            isMine -> YuyuTeamStrings.t(
+                when {
+                    isApproved -> if (isPhone) "Approved your new phone" else "Approved your new computer"
+                    else -> if (isPhone) "Didn’t approve your new phone" else "Didn’t approve your new computer"
+                },
+            )
+            else -> YuyuTeamStrings.tf(
+                when {
+                    isApproved -> if (isPhone) "Approved %@’s phone" else "Approved %@’s computer"
+                    else -> if (isPhone) "Didn’t approve %@’s phone" else "Didn’t approve %@’s computer"
+                },
+                name ?: YuyuTeamStrings.t("the new member"),
+            )
+        }
+    }
+
 @Composable
 private fun ResolvedHistoryRow(
-    entry: OverviewResolvedEntry,
+    entry: OverviewResolvedEntry.OnHost,
     isToday: Boolean,
     showHostName: Boolean,
     busy: Boolean,
@@ -245,11 +326,7 @@ private fun ResolvedHistoryRow(
         }
     }
 
-    val langVersion = LocalLanguageVersion.current
-    val timeLabel = remember(entry.atMs, isToday, langVersion) {
-        val pattern = if (isToday) "HH:mm" else "MM-dd HH:mm"
-        SimpleDateFormat(pattern, YuyuStrings.activeLocale()).format(Date(entry.atMs))
-    }
+    val timeLabel = resolvedTime(entry.atMs, isToday)
 
     Column(
         modifier = Modifier

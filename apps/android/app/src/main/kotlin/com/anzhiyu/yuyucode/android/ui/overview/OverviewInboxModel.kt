@@ -59,6 +59,8 @@ import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 
 internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
@@ -1123,8 +1125,12 @@ internal fun buildRecentDeliveries24h(
 
 internal sealed interface OverviewResolvedEntry {
     val key: String
-    val hostId: String
     val atMs: Long
+
+    /** What an agent on one of the computers asked. */
+    sealed interface OnHost : OverviewResolvedEntry {
+        val hostId: String
+    }
 
     data class InboxMessage(
         override val key: String,
@@ -1133,7 +1139,7 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState,
         val item: AgentInboxItem,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
 
     data class DoneBlocking(
         override val key: String,
@@ -1141,14 +1147,22 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState?,
         val record: DoneBlockingRecord,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
+
+    /** A device that waited to be let into a team. */
+    data class Device(val team: TeamView, val device: HandledDevice) : OverviewResolvedEntry {
+        override val key get() = "device:${team.id}/${device.request}"
+        override val atMs get() = device.atMs
+    }
 }
 
+/** [teams] are on no computer, so [effectiveHostFilter] leaves out nothing of them. */
 internal fun buildOverviewResolvedEntries(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     inboxState: AgentInboxStoreState,
     recentDoneBlocking: List<DoneBlockingRecord>,
     effectiveHostFilter: String?,
+    teams: List<TeamView>,
 ): List<OverviewResolvedEntry> {
     val hostsById = scopedHosts.associate { it.first.id to it }
     val out = mutableListOf<OverviewResolvedEntry>()
@@ -1180,6 +1194,8 @@ internal fun buildOverviewResolvedEntries(
             ),
         )
     }
+
+    for (team in teams) team.handled.mapTo(out) { OverviewResolvedEntry.Device(team, it) }
 
     return out.sortedByDescending { it.atMs }
 }
