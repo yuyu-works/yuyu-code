@@ -1655,6 +1655,24 @@ describe('the host files', () => {
     expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: null }] })).toBe(
       'routine 0 is malformed',
     )
+
+    // Where sync brought a copy from persists. What is no source is dropped, never the file.
+    const synced = { ...routine, syncedFrom: { deviceId: 'install-a', name: 'Studio' } }
+    store.save({ version: 1, routines: [synced] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [synced] })
+    const read = (syncedFrom: unknown) =>
+      parseRoutinesFile({ routines: [{ ...routine, syncedFrom }] })
+    const unnamed = {
+      version: 1,
+      routines: [{ ...routine, syncedFrom: { deviceId: null, name: null } }],
+    }
+    expect(read({ deviceId: null, name: null })).toEqual(unnamed)
+    expect(read({ deviceId: 7, name: ['Studio'] })).toEqual(unnamed)
+    expect(read({ deviceId: '', name: 'x'.repeat(10_000) })).toEqual(unnamed)
+    for (const other of [null, 'Studio', 7, []]) {
+      expect(read(other)).toEqual({ version: 1, routines: [routine] })
+    }
   })
 
   it('validates projects', async () => {

@@ -214,6 +214,8 @@ export interface HostSyncRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  /** Added on this computer when the item arrives; never part of what is synced. */
+  syncedFrom?: Routine['syncedFrom']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: boolean
 }

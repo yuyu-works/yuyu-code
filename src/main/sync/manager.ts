@@ -37,6 +37,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { ProviderEndpoints } from '@shared/providers'
+import type { RoutineSource } from '@shared/routines'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
@@ -845,6 +846,8 @@ export interface ConfigSyncManagerOptions {
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  /** The account's computers by device ID, as far as they have a name. Never rejects. */
+  deviceNames?: () => Promise<ReadonlyMap<string, string>>
   onFolderRestore?: () => Promise<void>
   maxRounds?: number
   maxBackups?: number
@@ -880,6 +883,10 @@ function exportedItem(
 ): unknown {
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
+}
+
+function isRoutineItem({ domain, itemId, value }: SyncUpsert): boolean {
+  return domain === 'optional' && optionalDomainKeyOf(itemId, value) === 'routines'
 }
 
 function isFields(value: unknown): value is Record<string, unknown> {
@@ -2433,12 +2440,18 @@ export class ConfigSyncManager {
         else delete items[key]
       }
       if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
+      const source = asked === 'remote' ? remoteDeviceId : this.options.deviceId
+      const names = await this.namesForCopies(local, batch.upserts)
       const applyResult =
         batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
-                this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
+                this.withSource(
+                  this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
+                  source,
+                  names,
+                ),
               ),
             })
           : undefined
@@ -4043,6 +4056,7 @@ export class ConfigSyncManager {
       (batch.providerKeyHolds?.length ?? 0)
     if (changes() + retries.length === 0) return first
 
+    const names = await this.namesForCopies(first, [...batch.upserts, ...retries])
     const before = await this.readLocal(state, first.knownPrefs)
     this.dropChangedSettings(round, first, before, batch)
     const writes = [...batch.upserts, ...retries]
@@ -4097,9 +4111,10 @@ export class ConfigSyncManager {
     const result = await this.applyLocally({
       ...batch,
       settings: this.withClearedModes(before, incoming),
-      upserts: batch.upserts.map((item) =>
-        this.withBeside(item, state.items[itemKey(item.domain, item.itemId)]),
-      ),
+      upserts: batch.upserts.map((item) => {
+        const entry = state.items[itemKey(item.domain, item.itemId)]
+        return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
+      }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
     if (pulledChanges === 0) {
@@ -4700,6 +4715,31 @@ export class ConfigSyncManager {
     const { editedModels, presetOrigins } = item.domain === 'optional' ? (beside ?? {}) : {}
     if (!editedModels && !presetOrigins) return item
     return { ...item, value: { ...(item.value as object), editedModels, presetOrigins } }
+  }
+
+  /** The names of the account's computers, asked for only when a routine is new to this one. */
+  private async namesForCopies(
+    local: LocalRead | null,
+    upserts: readonly SyncUpsert[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const isCopy = (item: SyncUpsert): boolean =>
+      isRoutineItem(item) &&
+      local !== null &&
+      exportedItem(local.exported, item.domain, item.itemId) === undefined
+    if (!upserts.some(isCopy)) return new Map()
+    return (await this.options.deviceNames?.()) ?? new Map()
+  }
+
+  /** A routine with the computer it comes from, which the host notes when it makes a copy. */
+  private withSource(
+    item: SyncUpsert,
+    deviceId: string | null | undefined,
+    names: ReadonlyMap<string, string>,
+  ): SyncUpsert {
+    if (!isRoutineItem(item) || deviceId === this.options.deviceId) return item
+    const known = deviceId && deviceId !== 'remote' ? deviceId : null
+    const syncedFrom: RoutineSource = { deviceId: known, name: (known && names.get(known)) || null }
+    return { ...item, value: { ...(item.value as object), syncedFrom } }
   }
 
   private isKeyHeld(local: LocalRead, domain: CollectionDomain, itemId: string): boolean {

@@ -2947,6 +2947,80 @@ describe('RoutinesManager', () => {
     expect(listed?.reportPolicy).toBeUndefined()
   })
 
+  describe('where a synced routine came from (#1085)', () => {
+    const COPY = 'r-ba9876543210'
+    const SOURCE = { deviceId: 'install-a', name: 'Studio' }
+    const template = {
+      kind: 'routine' as const,
+      id: COPY,
+      name: 'Daily',
+      prompt: 'Look around',
+      agentId: 'claude-code' as const,
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60 as const,
+      keptRunSessions: 100 as const,
+      enabled: true,
+    }
+
+    it('stays with the copy through later syncs, changes made here and a restart', async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-source-'))
+      try {
+        const file = routinesFile(dir, () => {})
+        const { manager, shown } = setup({ file })
+        await manager.syncUpsertTemplate({ ...template, syncedFrom: SOURCE })
+        expect(shown.get(COPY)).toMatchObject({ enabled: false, syncedFrom: SOURCE })
+        const other = { deviceId: 'install-c', name: 'Laptop' }
+        await manager.syncUpsertTemplate({ ...template, prompt: 'Changed', syncedFrom: other })
+        await manager.syncUpsertTemplate({ ...template, prompt: 'Changed again' })
+        await manager.update(COPY, { enabled: true, name: 'Mine now' })
+        expect(shown.get(COPY)?.syncedFrom).toEqual(SOURCE)
+        await file.flush()
+
+        const restarted = setup({ file: routinesFile(dir, () => {}) })
+        expect((await restarted.manager.list()).routines).toMatchObject([
+          { id: COPY, name: 'Mine now', enabled: true, syncedFrom: SOURCE },
+        ])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('is not added to a routine that is here already, nor touches its Full access', async () => {
+      const scope = { level: 'commands' as const, web: false }
+      const own = { ...ROUTINE, projectPath: null, botId: 'bot-a', botFullAccess: true, scope }
+      const { manager, saved } = setup({ initialRoutines: [own] })
+      const created = await manager.create({ ...template, projectPath: null })
+      const incoming = { ...template, prompt: own.prompt, scope, syncedFrom: SOURCE }
+      await manager.syncUpsertTemplate({ ...incoming, id: ID, name: 'Renamed there' })
+      await manager.syncUpsertTemplate({ ...incoming, id: created.id, name: 'Renamed there' })
+      expect(saved.at(-1)!.routines).toMatchObject([
+        { id: ID, name: 'Renamed there', enabled: true, botFullAccess: true },
+        { id: created.id, name: 'Renamed there', enabled: true },
+      ])
+      for (const routine of saved.at(-1)!.routines) expect(routine).not.toHaveProperty('syncedFrom')
+    })
+
+    it('takes only what reads as a source', async () => {
+      const { manager } = setup({ initialRoutines: [] })
+      const sources = [{ deviceId: 7, name: 'x'.repeat(10_000) }, 'Studio', undefined]
+      for (const [index, syncedFrom] of sources.entries()) {
+        await manager.syncUpsertTemplate({
+          ...template,
+          id: `r-00000000000${index}`,
+          syncedFrom,
+        } as Parameters<RoutinesManager['syncUpsertTemplate']>[0])
+      }
+      expect((await manager.list()).routines.map((routine) => routine.syncedFrom)).toEqual([
+        { deviceId: null, name: null },
+        undefined,
+        undefined,
+      ])
+    })
+  })
+
   it('disableForBot disables all bound routines, stops timers, flushes to disk, and keeps other routines active (#7773)', async () => {
     const rMoved1: Routine = {
       ...ROUTINE,

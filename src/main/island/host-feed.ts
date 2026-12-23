@@ -47,6 +47,8 @@ export const ISLAND_HOST_EVENTS = [
   'task.removed',
   'bot.changed',
   'bot.removed',
+  'bot.request',
+  'bot.requestsRemoved',
 ] as const satisfies readonly HostEvent['type'][]
 
 const ISLAND_HOST_EVENT_SET: ReadonlySet<string> = new Set(ISLAND_HOST_EVENTS)
@@ -155,6 +157,15 @@ function botNameEntries(value: unknown): [string, string][] {
   return out
 }
 
+/** The ids of the work requests a `bots.list` answer holds; none from an older host. */
+function botRequestIds(value: unknown): string[] {
+  const requests = (value as { requests?: unknown } | null)?.requests
+  if (!Array.isArray(requests)) return []
+  return requests.flatMap((request: { id?: unknown } | null) =>
+    typeof request?.id === 'string' ? [request.id] : [],
+  )
+}
+
 /** Whether a summary has what the view reads of it, as one from another host may not. */
 function readable(value: unknown): value is SessionSummary {
   if (typeof value !== 'object' || value === null) return false
@@ -179,6 +190,8 @@ export class HostFeed {
   readonly tasks = new Map<string, IslandTaskState>()
   /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时覆盖会话快照中的旧名称。 */
   readonly botNames = new Map<string, string>()
+  /** The ids of the work requests this host's Bots made. */
+  readonly botRequests = new Set<string>()
   readonly requests = new Map<
     string,
     { requests: PendingRequest[]; askedAt: Record<string, number> }
@@ -226,6 +239,7 @@ export class HostFeed {
         if (state && typeof task.id === 'string') this.tasks.set(task.id, state)
       }
       for (const [id, name] of botNameEntries(botList)) this.botNames.set(id, name)
+      for (const id of botRequestIds(botList)) this.botRequests.add(id)
       for (const event of buffered) this.applyEvent(event, false)
       for (const summary of this.sessions.values()) {
         if (generation !== this.generation) return
@@ -253,6 +267,7 @@ export class HostFeed {
     this.options.clear()
     this.tasks.clear()
     this.botNames.clear()
+    this.botRequests.clear()
     this.requests.clear()
     this.readAt.clear()
     this.reading.clear()
@@ -315,6 +330,19 @@ export class HostFeed {
       case 'bot.removed': {
         const id = (event as { botId?: unknown }).botId
         return typeof id === 'string' && this.botNames.delete(id)
+      }
+      case 'bot.request': {
+        const id = (event as { request?: { id?: unknown } }).request?.id
+        if (typeof id !== 'string' || this.botRequests.has(id)) return false
+        this.botRequests.add(id)
+        return true
+      }
+      case 'bot.requestsRemoved': {
+        const ids = (event as { requestIds?: unknown }).requestIds
+        if (!Array.isArray(ids)) return false
+        let removed = false
+        for (const id of ids) removed = this.botRequests.delete(id as string) || removed
+        return removed
       }
       default:
         return false

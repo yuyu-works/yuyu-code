@@ -541,7 +541,12 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
 } from './attention'
-import type { AgentInboxKind } from '@shared/agent-inbox'
+import {
+  formatAgentInboxAnswerNote,
+  type AgentInboxCardRef,
+  type AgentInboxKind,
+  withAgentInboxAnswerNote,
+} from '@shared/agent-inbox'
 import {
   buildAutoTurnFailure,
   isUnattendedInboxSession,
@@ -1066,6 +1071,7 @@ import {
   isBotWorkSearchExcluded,
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
+import { listStatus, sessionSentRefs } from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
@@ -1811,6 +1817,7 @@ export interface SessionManagerDeps {
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
+    postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
     removeForSessions(sessionIds: readonly string[]): void
   }
@@ -4349,6 +4356,22 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          status: listStatus(deps.file.status, deps.returned.status),
+          records: this.records,
+          live: this.live,
+          kept: [
+            this.returned,
+            [...this.unqueuedUndo.values()].map((held) => held.item),
+            [...this.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -8679,6 +8702,40 @@ export class SessionManager {
         `Could not deliver inbox answer to ${sessionId}: ${(error as Error).message}`,
       )
       return false
+    }
+  }
+
+  /**
+   * An inbox answer as it goes out: with a note of when the user gave it, how long it waited and
+   * what the session posted since. An answer queued by an older version has no time of its own, so
+   * the time it was queued stands in. Any other prompt is returned as it is.
+   */
+  private withAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
+    sessionId: string,
+    item: T,
+  ): T {
+    const event = item.from?.event
+    if (!item.from || event?.kind !== 'inbox_answer') return item
+    const answeredAt = event.answeredAt ?? item.at
+    const note = formatAgentInboxAnswerNote({
+      answeredAt,
+      deliveredAt: this.now(),
+      newer: this.deps.agentInbox?.postedAfter?.(sessionId, answeredAt) ?? [],
+    })
+    // In the answer's own text part: agents join the text parts of a message when they replay it, and
+    // its origin is found again only by the same text.
+    const last = item.content.at(-1)
+    const content: UserContent[] =
+      last?.type === 'text'
+        ? [
+            ...item.content.slice(0, -1),
+            { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+          ]
+        : [...item.content, { type: 'text', text: note }]
+    return {
+      ...item,
+      content,
+      from: { ...item.from, event: { ...event, answeredAt } },
     }
   }
 
@@ -22231,6 +22288,21 @@ export class SessionManager {
   }
 
   /**
+   * The attachments, by their records' ids, of messages that still wait here at a start: queued
+   * ones, the draft an edit put by and those given back. Null when the lists could not be read.
+   */
+  waitingAttachments(): Set<string> | null {
+    const status = listStatus(this.deps.file.status, this.deps.returned.status)
+    if (status !== 'ok' && status !== 'migrated') return null
+    const waiting = [...this.records.values()].flatMap((record) => [
+      ...(record.queue ?? []),
+      ...(record.pendingInterSession ?? []),
+      ...(record.rewound ? [{ content: record.rewound.draft }] : []),
+    ])
+    return new Set([...waiting, ...this.returned].flatMap(promptAttachmentIds))
+  }
+
+  /**
    * Removes and returns the messages kept for a session, or for every one when `sessionId` is
    * undefined, oldest first, but those held for another port; a taken one is gone.
    */
@@ -34287,6 +34359,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -34615,10 +34688,11 @@ export class SessionManager {
           : queue.length === 0 || queuePaused)
       ) {
         // At once: another prompt waiting on the same revive must see this turn running.
+        const sent = this.withAnswerNote(sessionId, { content, from, at: this.now() })
         this.sendPrompt(
           live,
-          content,
-          from,
+          sent.content,
+          sent.from,
           portId,
           device,
           undefined,
@@ -34764,7 +34838,8 @@ export class SessionManager {
     }
     live.autoSteering = true
     try {
-      const resolved = await this.resolveAttachments(live, item.content)
+      const sent = this.withAnswerNote(live.id, item)
+      const resolved = await this.resolveAttachments(live, sent.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
       const mentionHandles = opensWithSlash(resolved.wire)
         ? null
@@ -34807,7 +34882,7 @@ export class SessionManager {
         id: this.nextId(live),
         content: resolved.shown,
         at: now,
-        ...(item.from ? { from: item.from } : {}),
+        ...(sent.from ? { from: sent.from } : {}),
         ...(item.device ? { device: item.device } : {}),
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35317,7 +35392,8 @@ export class SessionManager {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.resolveAttachments(live, item.content)
+        const sent = this.withAnswerNote(live.id, item)
+        const resolved = await this.resolveAttachments(live, sent.content)
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -35403,7 +35479,7 @@ export class SessionManager {
           content: resolved.shown,
           at: now,
           ...(fromWaiting ? {} : { steered: true as const }),
-          ...(item.from ? { from: item.from } : {}),
+          ...(sent.from ? { from: sent.from } : {}),
           ...(item.device ? { device: item.device } : {}),
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35694,10 +35770,11 @@ export class SessionManager {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
+    const sent = this.withAnswerNote(live.id, next)
     this.sendPrompt(
       live,
-      next.content,
-      next.from,
+      sent.content,
+      sent.from,
       queuedBy,
       next.device,
       next.approval,
@@ -54378,13 +54455,18 @@ export class SessionManager {
         }[]
       >()
       const deletingAgents = new Set<AgentId>()
+      // The agents' own sessions for these that are left, by which one can be imported again.
+      let importable = 0
       for (const item of all) {
         if (item.origin === 'subagent') continue
         // Every agent that had the session keeps a session of its own for it.
-        const owned = [
+        const owners = [
           { agentId: item.agentId, acpSessionId: item.acpSessionId },
           ...(item.earlier ?? []),
-        ].filter((owner) => owner.acpSessionId !== '')
+        ]
+        // One whose id is not known any more stays, as does the one a fork was imported from.
+        importable += owners.length + (item.importInfo?.forked ? 1 : 0)
+        const owned = owners.filter((owner) => owner.acpSessionId !== '')
         for (const { agentId, acpSessionId } of owned) {
           if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
           try {
@@ -54409,8 +54491,12 @@ export class SessionManager {
         for (const { agentId, acpSessionId, runtime } of entries) {
           try {
             await runtime.connection.deleteSession(acpSessionId)
+            importable--
           } catch (error) {
-            if (error instanceof AgentRequestError && unknownSession(error)) continue
+            if (error instanceof AgentRequestError && unknownSession(error)) {
+              importable--
+              continue
+            }
             this.deleteFailed(item, error)
             if (harnessOf(agentId) === 'codex') {
               itemFailed = error
@@ -54456,7 +54542,7 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
-      this.removeThreads(deletedIds)
+      this.removeThreads(deletedIds, importable === 0 && record.origin !== 'bot_main')
     } finally {
       leaveTeardown()
     }
@@ -54469,15 +54555,26 @@ export class SessionManager {
     )
   }
 
-  private removeThreads(sessionIds: string[]): void {
+  /**
+   * Drops the stored threads of removed sessions and, when those are gone for good (`files`), the
+   * files only they had sent. One whose agent still has the conversation can be imported again,
+   * and a Bot's chats are deleted too when it moves to another computer, so the files of these
+   * wait for the clean-up of a later start.
+   */
+  private removeThreads(sessionIds: string[], files = false): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => {
+        if (files) return this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? [])
+      })
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
   }
 
   /**

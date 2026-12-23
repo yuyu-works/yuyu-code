@@ -4414,6 +4414,7 @@ export class AgentHost {
           this.agentInbox.add(input)
         },
         blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
+        postedAfter: (sessionId, since) => this.agentInbox.postedAfter(sessionId, since),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
         },
@@ -5709,6 +5710,7 @@ export class AgentHost {
       host.agentInbox.load(),
     ])
     host.sessionsLoaded = true
+    await host.attachments.dropOld(host.sessions.waitingAttachments())
     host.agentProvidersData = loadedAgentProviders
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
@@ -5839,6 +5841,7 @@ export class AgentHost {
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
+    host.attachments.sent.start()
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
@@ -7102,6 +7105,7 @@ export class AgentHost {
         title: open.title,
         label: resolvedLabel,
         ...(text ? { note: text } : {}),
+        ...(item.done ? { answeredAt: item.done.at } : {}),
       }
       await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
     }
@@ -11111,6 +11115,7 @@ export class AgentHost {
       this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
+      this.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -12728,8 +12733,9 @@ export class AgentHost {
               }
             : { kind: 'main' },
         }),
+      // Requests name the computer that runs them by its host ID, which is not its device ID.
       'bots.workRetry': (params, { device }) =>
-        this.bots.remoteWorkRetry(device?.id ?? null, params),
+        this.bots.remoteWorkRetry(device?.hostId ?? null, params),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),

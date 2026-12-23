@@ -42,6 +42,7 @@ import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marke
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { fullTime, sentTime } from '@renderer/lib/format'
 import { rawBotId } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -396,6 +397,7 @@ export function YuyuEventLine({
   const sender = useSender(
     event.kind === 'work_asks' || event.kind === 'work_stall' ? from.sessionId : '',
   )
+  const today = useClock(dayStart)
   if (event.kind === 'resumed') {
     return (
       <div className={cn('ks-botevent', className)} data-selectable="">
@@ -464,6 +466,11 @@ export function YuyuEventLine({
         <span className="min-w-0 truncate" title={text}>
           {text}
         </span>
+        {event.answeredAt !== undefined && (
+          <span className="shrink-0 tabular-nums" title={fullTime(event.answeredAt)}>
+            {sentTime(event.answeredAt, today)}
+          </span>
+        )}
       </div>
     )
   }

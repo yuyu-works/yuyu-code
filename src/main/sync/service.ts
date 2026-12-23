@@ -2084,6 +2084,10 @@ export class ConfigSyncService {
         backend,
         adapter: this.deps.adapter,
         peerNotifier: this.createPeerNotifier(acct),
+        deviceNames: async () => {
+          await this.refreshDeviceNames(acct)
+          return acct.deviceNames ?? new Map()
+        },
         onFolderRestore: async () => {
           await this.emitChanged(acct)
         },

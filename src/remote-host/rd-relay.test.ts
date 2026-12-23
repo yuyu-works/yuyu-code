@@ -10,6 +10,7 @@ import {
 } from '@shared/remote-desktop'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import { RdRelay } from './rd-relay'
+import { registrationLost } from './rd-relay-preparations'
 import * as relayNet from './relay-net'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { selfSigned } from './testing/certificate'
@@ -61,6 +62,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
   const sockets = new WebSocketServer({ server })
   let registration: WebSocket | undefined
   let viewer: WebSocket | undefined
+  let accepted: WebSocket | undefined
   let bytes = 0
   sockets.on('connection', (ws, req) => {
     paths.push(req.url!)
@@ -71,6 +73,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     } else if (req.url === path + '/connect') viewer = ws
     else if (req.url === path + '/accept/' + ticket && viewer) {
       const paired = viewer
+      accepted = ws
       ws.on('close', () => paired.close())
       paired.on('close', () => ws.close())
       ws.on('message', (data, binary) => {
@@ -143,7 +146,9 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
       return grants.viewer
     },
   })
+  const log: string[] = []
   const env = await setupRdRelayServer({
+    log: (_level, message) => void log.push(message),
     relay: () => ({ id, urls: ['https://main.example.test'], groups: ['community'] }),
     prepareRdRelay: (binding, signal) =>
       hostRelay.prepare(
@@ -155,7 +160,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
               regionId: grant.id,
               generation: grant.generation,
             }),
-          lost: () => env.server.resetRdRelay(binding),
+          lost: (reason, code) => env.server.resetRdRelay(binding, registrationLost(reason, code)),
         },
         binding,
         signal,
@@ -205,6 +210,10 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     issue,
     close,
     disconnect: (code: number) => viewer?.close(code),
+    // What the node does to the host's end of the pair, or to the host itself.
+    refuse: (end: 'pair' | 'host', code: number) =>
+      (end === 'pair' ? accepted : registration)?.close(code),
+    log,
     online: () => client.hostRouteInfo(hostId).online,
     live: () => sockets.clients.size,
     videoBytes: () => bytes,
@@ -430,6 +439,32 @@ describe('the paired desktop relay path', () => {
       await vi.waitFor(() => expect(env.live()).toBe(0))
     },
   )
+
+  it.each([
+    ['pair', 1000, 'by the device (node code 1000)'],
+    ['pair', 4430, 'by the node (code 4430)'],
+    ['host', 4401, 'by the node (code 4401)'],
+    ['host', null, 'by this computer (authorization withdrawn)'],
+  ] as const)('logs who closed an open picture: %s, code %s', async (end, code, why) => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { ui, events } = env.view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
+    if (code !== null) env.refuse(end, code)
+    else {
+      env.hostRelay.catalog.rdCurrent = () => null
+      env.hostRelay.changed()
+    }
+    const closed = () => env.log.filter((line) => line.startsWith('Data lane: rd-relay closed'))
+    await vi.waitFor(() => expect(closed()).toHaveLength(1))
+    expect(closed()[0]).toMatch(/, watched \d+ s$/)
+    expect(closed()[0]).toContain(`rd-relay closed ${why}, `)
+    for (const secret of [env.url, env.grants.host.token, env.grants.host.account]) {
+      expect(env.log.join('\n')).not.toContain(secret)
+    }
+  })
 
   it('rechecks the signed view after the prompt before contacting the node', async () => {
     const env = await setup()
