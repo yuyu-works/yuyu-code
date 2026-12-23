@@ -68,6 +68,8 @@ function hostCacheKey(hostId: string): string {
 export interface HostSessionHandlers {
   /** One of a host's events, its folders named as the window names them. */
   event(hostId: string, event: HostEvent): void
+  /** A new connection to the host opened; its lists are asked for next, and may fail or take long. */
+  connected(hostId: string): void
   /** A new connection to the host opened, after its lists were read again. */
   opened(hostId: string): void
   /** The connection to the host ended, or the host is no longer known here. */
@@ -656,6 +658,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
         openHosts.add(hostId)
         failedLists.delete(hostId)
         notifyHostListsChanged(hostId)
+        handlers.connected(hostId)
         readAgents(hostId, epoch)
         void readLists(hostId, epoch).then((ok) => {
           if (ok && isCurrentOpenEpoch(hostId, epoch)) handlers.opened(hostId)

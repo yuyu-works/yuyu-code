@@ -21,14 +21,14 @@ import { failurePenalty, PathPings, PathTimes } from './PathTimes';
 import type { PathRef } from './PathTimes';
 import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
-  relayOriginsForHost, trustedRelay,
+  relayOriginsForHost, relayTokenNode, trustedRelay,
 } from './Relay';
 import { dialRelays, HostClosedError, RelayDialCancelledError } from './RelayDial';
 import type { RelayAttempt, RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
 import { CancelController } from '../transport/Transport';
-import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
+import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
 
 export { HostClosedError } from './RelayDial';
 
@@ -85,6 +85,11 @@ export interface ResolveRelayOptions {
   lastRelay?: string;
   hostId?: string;
   routePreference?: HostRelayRoutePreference;
+}
+
+/** A sponsor node this device may dial now. */
+export interface SponsorNode extends SponsorTarget {
+  token: string;
 }
 
 export interface PrepareRelayOptions {
@@ -162,6 +167,10 @@ export interface LiveHostOptions {
   getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference) => string | null;
   /** Official pins from a verified region list, never from host metadata or pairing codes. */
   getRelayPin?: (origin: string) => string | null;
+  /** The sponsor node at an origin with the token made for it alone, or null when it may not be dialed. */
+  getSponsorNode?: (origin: string) => SponsorNode | null;
+  /** Whether the user has turned off the sponsor nodes, of which `origin` is one. */
+  isRelayBarred?: (origin: string) => boolean;
   /** Unified relay token lookup (iOS RelayRegionService.token): checks features and obtains
    * a scoped relay token before resolving endpoints. */
   prepareRelayToken?: (refused?: string) => Promise<string | null>;
@@ -1102,6 +1111,7 @@ export class HostConnection {
           coolingDown: coolingDown ? true : undefined,
         };
         if (ep.isSponsor === true) out.isSponsor = true;
+        if (ep.node !== undefined) out.node = ep.node;
         if (ep.proPool !== undefined) out.proPool = ep.proPool;
         if (ep.isPicked === true) out.isPicked = true;
         if (ep.rttMs !== undefined) out.rttMs = ep.rttMs;
@@ -1137,9 +1147,11 @@ export class HostConnection {
               }
               continue;
             }
-            if (item.sendsToken && includeOfficial && isOfficialOrigin(item.origin)) {
+            const sponsor = isOfficialOrigin(item.origin) || this.options.isRelayBarred?.(item.origin) === true
+              ? null : this.options.getSponsorNode?.(item.origin) ?? null;
+            if (item.sendsToken && includeOfficial && (sponsor !== null || isOfficialOrigin(item.origin))) {
               if (!out.some((e: RelayEndpoint): boolean => e.origin === item.origin)) {
-                const verifiedPin = this.options.getRelayPin?.(item.origin) ?? null;
+                const verifiedPin = sponsor !== null ? sponsor.pin : this.options.getRelayPin?.(item.origin) ?? null;
                 const penaltyMs = item.penaltyMs !== undefined
                   ? item.penaltyMs
                   : (this.options.getRelayPenalty?.(item.origin) ?? 0);
@@ -1151,7 +1163,8 @@ export class HostConnection {
                   tier: item.tier,
                   coolingDown: item.coolingDown,
                 };
-                if (item.isSponsor === true) candidate.isSponsor = true;
+                if (item.isSponsor === true || sponsor !== null) candidate.isSponsor = true;
+                if (sponsor !== null) candidate.node = sponsor.id;
                 if (item.proPool !== undefined) candidate.proPool = item.proPool;
                 if (item.isPicked === true) candidate.isPicked = true;
                 if (item.rttMs !== undefined) candidate.rttMs = item.rttMs;
@@ -1286,6 +1299,7 @@ export class HostConnection {
           open: (target: RelayEndpoint, attemptSignal: CancelSignal): Promise<FrameTransport> => {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
             const sendsTok = target.own === true ? false : target.sendsToken;
+            if (target.node !== undefined) return this.dialSponsor(target, relay.id, options.timeoutMs, attemptSignal);
             return this.dialer.dialRelay(
               target.origin,
               relay.id,
@@ -1319,6 +1333,16 @@ export class HostConnection {
             result = await runDial(targets, fresh);
           }
         }
+      }
+      // Sponsor nodes were turned off meanwhile: the others are tried instead.
+      while (result.kind === 'joined' && result.endpoint.node !== undefined &&
+        this.options.isRelayBarred?.(result.relay) === true) {
+        result.transport.close();
+        targets = worthMovingFirst(filterPreferred(buildTargets(allowOfficial)));
+        if (targets.length === 0) {
+          return null;
+        }
+        result = await runDial(targets, token);
       }
       if (result.kind === 'joined') {
         const joinedTransport = result.transport;
@@ -1361,6 +1385,18 @@ export class HostConnection {
       relayRoutes = this.sortFallbackRoutes(relayRoutes);
     }
     return this.dialLegacyRelays(relayRoutes, options.timeoutMs, signal, options.preferredOnly === true ? 'auto' : effective.mode, effective.order, ownByUrl);
+  }
+
+  /** Dials a sponsor node with what it may have by now, if anything: the token that names it. */
+  private async dialSponsor(target: RelayEndpoint, relayId: string, timeoutMs: number,
+    signal: CancelSignal): Promise<FrameTransport> {
+    const node = this.options.getSponsorNode?.(target.origin) ?? null;
+    if (node === null || node.id !== target.node || relayTokenNode(node.token) !== node.id) {
+      throw new RelayDialCancelledError();
+    }
+    return this.dialer.dialRelay(target.origin, relayId, node.token,
+      (origin: string): void => this.options.onRelayDrain?.(origin, true), undefined,
+      { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin } });
   }
 
   private sortFallbackEndpoints(list: RelayEndpoint[]): RelayEndpoint[] {

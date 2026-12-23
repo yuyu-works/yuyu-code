@@ -1581,6 +1581,8 @@ export interface RegionListCache {
   etag: string | null;
   serial: number;
   forwardedSigned?: SignedRegionList[];
+  /** The newest serial seen of a sponsors' list; absent while none was, or in an older cache. */
+  sponsorSerial?: number;
 }
 
 /** The cache text a persisted list parses to, or null when it is not one. */
@@ -1632,6 +1634,10 @@ export function parseRegionCache(text: string): RegionListCache | null {
   if (forwardedSigned !== undefined) {
     out.forwardedSigned = forwardedSigned;
   }
+  const sponsorSerial = rec['sponsorSerial'];
+  if (typeof sponsorSerial === 'number' && Number.isSafeInteger(sponsorSerial) && sponsorSerial >= 0) {
+    out.sponsorSerial = sponsorSerial;
+  }
   return out;
 }
 
@@ -1652,6 +1658,9 @@ export function serializeRegionCache(cache: RegionListCache): string {
       encoded.push({ key: item.key, payload: item.payload, signature: item.signature });
     }
     payload.forwardedSigned = encoded;
+  }
+  if (cache.sponsorSerial !== undefined) {
+    payload.sponsorSerial = cache.sponsorSerial;
   }
   return JSON.stringify(payload);
 }

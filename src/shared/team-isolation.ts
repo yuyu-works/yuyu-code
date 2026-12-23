@@ -311,6 +311,11 @@ export interface TeamToolConfirmationRequest {
   toolCallId: string
   toolName: string
   toolKind: ToolKind
+  /**
+   * The command as the shell gets it, to the character. `executable` and `args` are its words without
+   * quotes and line breaks, so they cannot be shown in its place. An older host sends only those.
+   */
+  command?: string
   executable?: string
   args?: string[]
   cwd: string
@@ -392,6 +397,7 @@ export interface TeamWorktreeInspection {
   branch: string
   baseCommit: string
   exists: boolean
+  /** The paths in it of what is not committed. */
   dirtyFiles: string[]
   aheadCommits: number
   /** The last commit in it, `baseCommit` before any; null when the worktree is gone. */
@@ -523,6 +529,12 @@ export function normalizeTeamApiEndpoint(
     basePath,
     hostname: parsed.hostname.toLowerCase(),
   }
+}
+
+/** The origin that an entry of `allowedModelEndpoints` names, by its host or in an address. */
+export function modelOriginOf(entry: string): string | null {
+  const url = /^https?:\/\//i.test(entry) ? entry : `https://${entry}`
+  return normalizeTeamApiEndpoint(url)?.origin ?? null
 }
 
 /** Normalizes a list of policy-approved API origins, dropping any invalid entries. */

@@ -352,7 +352,10 @@ object InstanceTlsClientFactory {
     }
 }
 
-/** Fetches and validates `GET /api/v1/instance` without credentials and without following redirects. */
+/**
+ * Fetches and validates `GET /api/v1/instance` of a company server without credentials and without following
+ * redirects. Only the service that came with the app is hosted, so a server that says so is not understood.
+ */
 object InstanceDiscoveryClient {
     const val DISCOVERY_PATH: String = "/api/v1/instance"
     private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
@@ -394,7 +397,10 @@ object InstanceDiscoveryClient {
         }.getOrNull() ?: return InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE)
 
         return when (val result = InstanceDiscovery.parse(parsed, expectedOrigin = canonicalOrigin)) {
-            is DiscoveryParseResult.Success -> InstanceDiscoveryResult.Success(result.discovery)
+            is DiscoveryParseResult.Success -> when (result.discovery.mode) {
+                InstanceMode.SELF_HOSTED -> InstanceDiscoveryResult.Success(result.discovery)
+                InstanceMode.HOSTED -> InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE)
+            }
             is DiscoveryParseResult.Failure -> InstanceDiscoveryResult.InvalidDocument(result.error)
         }
     }

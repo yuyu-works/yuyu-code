@@ -21,6 +21,8 @@ const REASONS: Readonly<Record<string, WireSecurityAlarm['reasonCode'] | undefin
   preview_mismatch: 'chain_conflict',
   // The server has only older versions of what was published.
   content_rolled_back: 'invalid_object',
+  // The device that approved this computer is not the one that read its code.
+  approver_mismatch: 'invalid_signature',
 }
 
 export interface RaisedAlarm {

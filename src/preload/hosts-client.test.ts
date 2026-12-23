@@ -290,4 +290,44 @@ describe('HostsClient direct remote RPC routing', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each(['queued', 'main', 'direct'] as const)(
+    'waits on while the answer to a %s request keeps coming, and gives up once it stops (#1104)',
+    async (via) => {
+      vi.useFakeTimers()
+      try {
+        const h = makeHarness(true, () => 30_000)
+        h.client.onSession(() => {})
+        const ask = () => h.client.request(HOST_A, 'sessions.snapshot', { sessionId: 's1' })
+        const early = via === 'queued' ? ask() : null
+        const mainPort = h.attachMain()
+        mainPort.emit({ kind: 'open', hostId: HOST_A })
+        const port = via === 'direct' ? h.attachDirect() : mainPort
+        const hear = (at: number, message: object) => {
+          const { id } = (port.posted[at] as { message: { id: number } }).message
+          port.emit({ kind: 'message', hostId: HOST_A, message: { ...message, id } })
+        }
+
+        const coming = early ?? ask()
+        for (let part = 0; part < 4; part++) {
+          await vi.advanceTimersByTimeAsync(20_000)
+          hear(0, { type: 'progress' })
+        }
+        hear(0, { type: 'response', result: { seq: 4 } })
+        await expect(coming).resolves.toEqual({ seq: 4 })
+
+        const failed = vi.fn()
+        const stopping = ask().catch(failed)
+        await vi.advanceTimersByTimeAsync(20_000)
+        hear(1, { type: 'progress' })
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(failed).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        await stopping
+        expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'timeout' }))
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 })

@@ -1539,6 +1539,105 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   assert.equal(standbyRound.closed, true);
 });
 
+test('turning sponsor nodes off leaves the session and the standby through one at once, and no other path', async t => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+  const token = 'kr2.' + encodeBase64Url(new TextEncoder().encode(JSON.stringify({ n: 's-1' }))) + '.AA';
+  const sponsor = 'https://203.0.113.21:7443';
+  const official = 'https://203.0.113.22:7443';
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] };
+
+  async function openLink({ first, direct = false, onHello }) {
+    const f = { barred: false, rounds: [], connected: [], failed: [] };
+    const dial = async path => {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      const round = { path, closed: false };
+      f.rounds.push(round);
+      let frameHandler;
+      let closeHandler;
+      let channel;
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose(handler) { closeHandler = handler; },
+        close() { round.closed = true; closeHandler?.(1000); },
+        async send(frame) {
+          if (handshake.finished) return channel.receive(frame);
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          channel = new EncryptedChannel(await handshake.split(), {
+            write(bytes) { frameHandler(bytes); },
+            message(msg) {
+              if (msg.kind !== 'json' || msg.value.type !== 'hello') return;
+              onHello?.(f, path);
+              void channel.send({ kind: 'json', value: msg.value.standby === 'join' ? { type: 'standby' } : {
+                type: 'welcome', protocol: 4, features: ['standby'], resume: 'tok',
+                host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
+              } });
+            },
+            end() {},
+          });
+          frameHandler(reply);
+        },
+      };
+    };
+    f.link = new HostLink({
+      dialDirect: () => direct ? dial('direct') : Promise.reject(new Error('no direct')),
+      dialRelay: origin => dial(origin),
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+      isOfficialRelayAllowed: () => true,
+      getRelayPin: origin => origin === official ? pin : null,
+      getSponsorNode: origin => origin === sponsor && !f.barred ? { id: 's-1', pin, token } : null,
+      isRelayBarred: origin => origin === sponsor && f.barred,
+      prepareRelayToken: async () => 'kr1.account',
+      onRelayFailed: origin => f.failed.push(origin),
+      resolveRelayTargets: (_relay, opts) => !opts.includeOfficial || (direct && f.connected.length === 0) ? []
+        : (first === sponsor && !f.barred ? [sponsor, official] : [official])
+          .map(origin => ({ origin, pin, sendsToken: true })),
+    }, { onState() {}, onReceive() {}, onConnected(host) { f.connected.push(host); } });
+    t.after(() => f.link.close());
+    f.link.start({
+      id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: direct ? 'direct' : 'relay',
+      addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
+    }, key);
+    await until(() => f.connected.length >= 1);
+    f.turnOff = () => { f.barred = true; f.link.relayChanged(); };
+    f.through = path => f.rounds.filter(round => round.path === path);
+    return f;
+  }
+
+  const session = await openLink({ first: sponsor });
+  assert.equal(session.connected[0].lastRelay, sponsor);
+  session.turnOff();
+  assert.equal(session.through(sponsor)[0].closed, true);
+  await until(() => session.connected.length === 2);
+  assert.equal(session.connected[1].lastRelay, official);
+  assert.equal(session.through(sponsor).length, 1);
+  assert.deepEqual(session.failed, []);
+
+  const other = await openLink({ first: official });
+  other.turnOff();
+  await delay(20);
+  assert.equal(other.through(official)[0].closed, false);
+
+  const lan = await openLink({ first: sponsor, direct: true });
+  await until(() => lan.link.standby?.isStandby);
+  assert.equal(lan.through(sponsor)[0].closed, false);
+  lan.turnOff();
+  assert.equal(lan.through(sponsor)[0].closed, true);
+  assert.equal(lan.through('direct')[0].closed, false);
+
+  // Turned off after it was joined, before the host's welcome.
+  const late = await openLink({ first: sponsor, onHello(f, path) { if (path === sponsor) f.barred = true; } });
+  await until(() => late.connected.at(-1).lastRelay === official);
+  assert.equal(late.through(sponsor)[0].closed, true);
+  assert.equal(late.through(sponsor).length, 1);
+});
+
 test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/9s', () => {
   assert.equal(IDLE_KEEPALIVE_QUIET_MS, 10000);
   assert.equal(IDLE_KEEPALIVE_ANSWER_MS, 5000);

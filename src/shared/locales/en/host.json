@@ -105,6 +105,7 @@
       "deletedWithParent": "A subagent session is deleted with its parent",
       "failed": "The subagent failed"
     },
+    "botMovedAway": "“{{bot}}” moved to {{host}}. This chat stayed behind, so you can read it but not continue it.",
     "botWork": {
       "readOnly": "This work session belongs to a Bot and is read-only. Tell the Bot or copy it as your own session to take over.",
       "archiveRunning": "Stop this Bot work session before archiving it.",

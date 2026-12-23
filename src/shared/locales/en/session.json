@@ -1865,6 +1865,7 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "archivedComposer": "This session is archived and no longer takes messages.",
+    "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",
     "restoreProject": "Restore project",

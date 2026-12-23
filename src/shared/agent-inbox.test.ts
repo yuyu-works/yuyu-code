@@ -6,6 +6,7 @@ import {
   collectAgentInboxBlobHashes,
   defaultAgentInboxAnswerLabel,
   defaultAgentInboxRenderKind,
+  formatAgentInboxAnswerNote,
   formatAgentInboxFollowUpPrompt,
   isArchivableInboxReport,
   isSafeAgentInboxUrl,
@@ -18,6 +19,7 @@ import {
   validateAgentInboxOptionsInput,
   validateAgentInboxSuggestions,
   validateAgentInboxTitle,
+  withAgentInboxAnswerNote,
   type AgentInboxAnswer,
   type AgentInboxItem,
   type AgentInboxKind,
@@ -356,5 +358,48 @@ describe('shared agent-inbox contract', () => {
     expect(parseAgentInboxItem({ ...item, status: 'done' })).toBeNull()
     // Unknown kind is rejected
     expect(parseAgentInboxItem({ ...item, kind: 'unknown' })).toBeNull()
+  })
+})
+
+describe('formatAgentInboxAnswerNote', () => {
+  const answeredAt = Date.UTC(2026, 11, 20, 10, 30)
+  const note = (waited: number, newer: { id: string; title: string }[] = []): string =>
+    formatAgentInboxAnswerNote({
+      answeredAt,
+      deliveredAt: answeredAt + waited,
+      newer,
+      timeZone: 'Asia/Shanghai',
+    })
+
+  it('gives only the time for an answer that arrives at once', () => {
+    expect(note(0)).toBe('Reply timing: the user answered at 2026-12-20T18:30:00+08:00.')
+    expect(note(299_999)).toBe(note(0))
+    expect(note(-60_000)).toBe(note(0))
+  })
+
+  it('says how long a late answer waited', () => {
+    const waited = (ms: number) => /waited (.+?) before/.exec(note(ms))?.[1]
+    expect(waited(300_000)).toBe('5 min')
+    expect(waited(3 * 3_600_000)).toBe('3 h')
+    expect(waited(3 * 3_600_000 + 12 * 60_000)).toBe('3 h 12 min')
+    expect(waited(50 * 3_600_000)).toBe('2 d 2 h')
+  })
+
+  it('names the newest cards the user had not seen and counts the rest', () => {
+    expect(note(0, [{ id: 'ibx-2', title: 'Ship it?' }])).toContain('"Ship it?" (ibx-2). The user')
+    const many = Array.from({ length: 12 }, (_, i) => ({ id: `ibx-${i}`, title: `Card ${i}` }))
+    expect(note(0, many)).not.toContain('"Card 1"')
+    expect(note(0, many)).toContain('"Card 11" (ibx-11), and 2 earlier.')
+  })
+
+  it('replaces the note of an earlier try and leaves one the user quoted', () => {
+    const newer = [{ id: 'ibx-2', title: 'Two\nlines' }]
+    const late = note(3 * 3_600_000, newer)
+    expect(withAgentInboxAnswerNote('Yes', note(0))).toBe(`Yes\n\n${note(0)}`)
+    for (const earlier of [note(0), note(0, newer), note(3_600_000), note(3_600_000, newer)]) {
+      expect(withAgentInboxAnswerNote(`Yes\n\n${earlier}`, late)).toBe(`Yes\n\n${late}`)
+      const quoted = `User note: a\n\n${earlier}\nContinue based on their reply.`
+      expect(withAgentInboxAnswerNote(quoted, late)).toBe(`${quoted}\n\n${late}`)
+    }
   })
 })

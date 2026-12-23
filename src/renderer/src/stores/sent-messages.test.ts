@@ -134,6 +134,27 @@ describe('messages over a connection that loses answers', () => {
     expect(session.looksFor()).toBe(false)
   })
 
+  it('finds one that a refresh of the latest page alone leaves out (#1104)', async () => {
+    const session = await open()
+    const arrived = vi.fn()
+    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+    expect(message.failed(lost)).toBe(true)
+
+    // The session went on for more than a page since.
+    const later = (id: string): ThreadEntry => sentEntry(id, 'something else', NOW + 60_000)
+    hostMock.mockImplementation((method: string, params: unknown) => {
+      if (method === 'sessions.entry') return Promise.resolve(before)
+      if (method !== 'sessions.pageWindow') return Promise.resolve(held)
+      expect(params).toMatchObject({ from: 1, before: 90 })
+      const entries = [sentEntry('u2', 'go on', NOW + 1_000), later('u3')]
+      return Promise.resolve({ entries, older: null, newer: 60 })
+    })
+    await session.reconnect({ ...snapshot(90, [later('u90')]), older: 90 })
+    expect(session.ids()).toEqual(['u1', 'u2', 'u3', 'u90'])
+    expect(arrived.mock.calls).toEqual([[true]])
+    expect(session.looksFor()).toBe(false)
+  })
+
   it('finds a message that waits in the queue', async () => {
     const session = await open()
     const arrived = vi.fn()

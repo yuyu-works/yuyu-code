@@ -94,21 +94,27 @@ export function normalizeGitRemoteUrl(raw: string): NormalizedGitRemote | null {
   }
 }
 
-/** Checks whether a repository host is permitted by the instance's `allowedGitHosts` allowlist. */
+/** The host that an entry of `allowedGitHosts` names, by itself or in an address. */
+export function gitHostOf(entry: string): string | null {
+  const host = entry
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+  return host || null
+}
+
+/**
+ * Checks whether a repository host is permitted by the instance's `allowedGitHosts` allowlist.
+ * Without a list every host is, and with an empty one none.
+ */
 export function isGitHostAllowed(
   host: string,
   allowedGitHosts?: readonly string[] | null,
 ): boolean {
-  if (!allowedGitHosts || allowedGitHosts.length === 0) return true
+  if (!allowedGitHosts) return true
   const normalized = host.trim().toLowerCase()
-  return allowedGitHosts.some((entry) => {
-    const clean = entry
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '')
-    return clean.length > 0 && normalized === clean
-  })
+  return allowedGitHosts.some((entry) => gitHostOf(entry) === normalized)
 }
 
 export type GitRemoteComparison = 'match' | 'fork' | 'host-disallowed' | 'mismatch'

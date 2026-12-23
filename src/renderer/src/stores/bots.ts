@@ -348,6 +348,8 @@ interface BotsStore {
   emptyStart: Record<string, BotEmptyComposerStart>
   /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
   chatShown: Record<string, string>
+  /** Bots whose page waits for a new chat, until it comes or the user picks another one. */
+  startingChat: Record<string, true>
   /** Configured default Personal Agent Bot ID per host (`''` for this computer), or null when unset. */
   personalBotByHost: Record<string, string | null>
   /** Configured Personal Agent routing mode per host (`''` for this computer). */
@@ -387,14 +389,19 @@ interface BotsStore {
   /** Reassigns a Bot work request or handoff to another Bot or to self work. */
   reassign(params: BotReassignParams & { homeHostId?: string | null }): Promise<BotReassignResult>
   resetMain(botId: string): Promise<BotView>
-  /** Shows one of a Bot's chats on its page. */
+  /** Shows one of a Bot's chats on its page, which then waits for no other. */
   showChat(botId: string, chatId: string): void
+  /** Has a Bot's page wait for a new chat in place of the one it shows, or ends the wait. */
+  waitForChat(botId: string, waits: boolean): void
   /** 持久化空对话的手动起始模型/权限模式覆写。 */
   setEmptyStart(chatKey: string, start: BotEmptyComposerStart): void
   /** 清理单个空对话的手动起始配置覆写。 */
   clearEmptyStart(chatKey: string): void
-  /** Opens a new chat (or the empty one already open) and shows it. */
-  newChat(botId: string): Promise<string>
+  /**
+   * Opens a new chat (or the empty one already open) and shows it; one the Bot's page awaited,
+   * only while it still does.
+   */
+  newChat(botId: string, options?: { awaited?: boolean }): Promise<string>
   /** Sends into a chat other than the main one; its first message can pick its agent. */
   sendChat(
     botId: string,
@@ -541,8 +548,10 @@ interface BotsStore {
     hostId?: string | null,
   ): void
 
-  receiveBotList(list: BotList, hostId?: string | null): void
-  receiveBot(bot: BotView, hostId?: string | null): void
+  /** `askedAt` is what `chatsTaken` was when the list was asked for, by default just now. */
+  receiveBotList(list: BotList, hostId?: string | null, askedAt?: number): void
+  /** Takes a Bot from an answer, or from its host's own `bot.changed` when `pushed`. */
+  receiveBot(bot: BotView, hostId?: string | null, options?: { pushed?: boolean }): void
   receiveRemoved(botId: string, hostId?: string | null): void
   receivePersonalChanged(state: BotPersonalState, hostId?: string | null): void
   receiveRequest(request: BotRequest, hostId?: string | null): void
@@ -634,9 +643,8 @@ function scopeReassignRef(
   return scopedBotId === ref.botId ? ref : { ...ref, botId: scopedBotId }
 }
 
-/** Points the work another host sent here at that host's Bot, once its requests are known. */
-function relinkSentWork(hostId: string | null): void {
-  if (hostId === null) return
+/** Points work one computer sent another at its sender's Bot, once more is known of the sender. */
+export function relinkSentWork(): void {
   const sessions = useSessionsStore.getState()
   sessions.upsertMany(relinkBotWork(Object.values(sessions.byId)), { hydrated: true })
 }
@@ -821,6 +829,22 @@ export function shownBotChatSession(botId: string): string | null {
   return resolveShownBotChatSession(state.byId[botId], state.chatShown)
 }
 
+/**
+ * Whether a Bot's page shows that a new chat is on its way in place of the chat it showed. A blank
+ * chat stays in view, since the Bot's computer gives that one again.
+ */
+export function waitsForNewChat(
+  state: Pick<BotsStore, 'byId' | 'chatShown' | 'pendingChat' | 'startingChat'>,
+  botId: string,
+): boolean {
+  const bot = state.byId[botId]
+  if (!bot || !(botId in state.startingChat)) return false
+  const open = botChats(bot).filter((chat) => !chat.archived)
+  const shown = open.find((chat) => chat.id === state.chatShown[botId]) ?? open[0]
+  const blank = shown?.kind === 'user' && shown.sessionId === null
+  return !blank || shown.id in state.pendingChat
+}
+
 /** Stable signature of Bot IDs whose project work sessions default to shown in the project sidebar. */
 export function shownProjectBotIdsKey(
   byId: Readonly<Record<string, Pick<BotView, 'showWorkInProjects'>>>,
@@ -964,6 +988,77 @@ export function normalizeBotView(raw: BotView): BotView {
   }
 }
 
+// A state of a Bot may be older than the chats already shown: a short answer overtakes the
+// `bot.changed` events queued before it, and a list is read a while before it comes. Such a state
+// gives everything but its chats. Its host's clock tells which is newer, unless the order does: a
+// host sends its events in order and that of a change before its answer, so once that event is here
+// later ones are newer whatever their times, as with a clock set back. So is a list asked for since.
+
+/** Where the shown chats of a Bot come from. */
+interface ChatsSource {
+  /** The state of the Bot they were taken from. */
+  bot: BotView
+  /** `chatsTaken` once they were, so a list can tell whether that was after it was asked for. */
+  seq: number
+  /** From an answer whose own `bot.changed` is still to come, so others may come that are older. */
+  ahead: boolean
+}
+
+const chatsSources = new Map<string, ChatsSource>()
+let chatsTaken = 0
+
+function takeChats(bot: BotView, ahead: boolean): BotView {
+  chatsSources.set(bot.id, { bot, seq: ++chatsTaken, ahead })
+  return bot
+}
+
+/** When a Bot or one of its chats last changed, by its host's clock. */
+function changedAt(bot: BotView): number {
+  let at = bot.updatedAt
+  for (const chat of bot.chats ?? []) at = Math.max(at, finiteNumber(chat.updatedAt, 0))
+  return at
+}
+
+function sameChats(a: BotView, b: BotView): boolean {
+  return (
+    changedAt(a) === changedAt(b) &&
+    a.mainSessionId === b.mainSessionId &&
+    (a.defaultChatId ?? null) === (b.defaultChatId ?? null) &&
+    sameBotValue(a.chats ?? [], b.chats ?? [])
+  )
+}
+
+/** Whether the chats of `bot` are from before those of `shown`. */
+function hasOlderChats(bot: BotView, shown: BotView): boolean {
+  // Two changes can share a millisecond, so other chats at the same time are not newer.
+  return changedAt(bot) <= changedAt(shown) && !sameChats(bot, shown)
+}
+
+function withChatsOf(bot: BotView, shown: BotView): BotView {
+  const { chats, mainSessionId, defaultChatId } = shown
+  return { ...bot, chats, mainSessionId, defaultChatId }
+}
+
+function answeredBot(bot: BotView): BotView {
+  const shown = chatsSources.get(bot.id)
+  // Answers can overtake each other too.
+  if (shown?.ahead && changedAt(bot) < changedAt(shown.bot)) return withChatsOf(bot, shown.bot)
+  return takeChats(bot, !shown || shown.ahead || !sameChats(bot, shown.bot))
+}
+
+function pushedBot(bot: BotView): BotView {
+  const shown = chatsSources.get(bot.id)
+  if (shown?.ahead && hasOlderChats(bot, shown.bot)) return withChatsOf(bot, shown.bot)
+  return takeChats(bot, false)
+}
+
+function listedBot(bot: BotView, askedAt: number): BotView {
+  const shown = chatsSources.get(bot.id)
+  if (!shown || shown.seq <= askedAt) return takeChats(bot, false)
+  if (hasOlderChats(bot, shown.bot)) return withChatsOf(bot, shown.bot)
+  return takeChats(bot, shown.ahead)
+}
+
 let targetsSeq = 0
 
 export const useBotsStore = create<BotsStore>()((set, get) => ({
@@ -984,6 +1079,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   pendingChat: {},
   emptyStart: {},
   chatShown: {},
+  startingChat: {},
   personalBotByHost: {},
   routingModeByHost: {},
   loaded: false,
@@ -1002,8 +1098,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       )
     }
     try {
+      const askedAt = chatsTaken
       const list = await hostAt(hostId, 'bots.list', undefined)
-      get().receiveBotList(list, hostId)
+      get().receiveBotList(list, hostId, askedAt)
       takesOrder(hostId, list.order)
       return { ok: true }
     } catch (error) {
@@ -1032,7 +1129,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }
   },
 
-  receiveBotList(list, hostId = null) {
+  receiveBotList(list, hostId = null, askedAt = chatsTaken) {
     const rawBots = Array.isArray(list?.bots) ? list.bots : []
     const rawRequests = Array.isArray(list?.requests) ? list.requests : []
     const bots: BotView[] = []
@@ -1041,7 +1138,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       if (embedded !== null && embedded !== hostId) continue
       const scoped = scopeBotView(hostId, raw)
       if (!learnBotHost(scoped.id, hostId)) continue
-      bots.push(normalizeBotView(scoped))
+      bots.push(listedBot(normalizeBotView(scoped), askedAt))
     }
     const ids = new Set(bots.map((bot) => bot.id))
     const requests = rawRequests
@@ -1175,6 +1272,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     })
     for (const id of droppedIds) {
+      chatsSources.delete(id)
       forgetBotHost(id, hostId)
       cleanupDeletedBotPromptStash(id, prevById[id])
     }
@@ -1188,7 +1286,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     )
     if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
-    relinkSentWork(hostId)
+    if (hostId !== null) relinkSentWork()
   },
 
   async refreshTargets(home = null, options) {
@@ -1354,6 +1452,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ? state
         : { chatShown: { ...state.chatShown, [botId]: chatId } },
     )
+    get().waitForChat(botId, false)
+  },
+
+  waitForChat(botId, waits) {
+    set((state) => {
+      if (botId in state.startingChat === waits) return state
+      const startingChat = { ...state.startingChat }
+      if (waits) startingChat[botId] = true
+      else delete startingChat[botId]
+      return { startingChat }
+    })
   },
 
   setEmptyStart(chatKey, start) {
@@ -1381,12 +1490,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 
-  async newChat(botId) {
+  async newChat(botId, { awaited = false } = {}) {
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.newChat', { botId })
     const bot = scopeBotView(home, res.bot)
     get().receiveBot(bot, home)
-    get().showChat(botId, res.chatId)
+    if (!awaited || botId in get().startingChat) get().showChat(botId, res.chatId)
     return res.chatId
   },
 
@@ -2027,11 +2136,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     set((state) => ({ memoryProposals: { ...state.memoryProposals, [scopedId]: proposals } }))
   },
 
-  receiveBot(rawBot, hostId = botHost(rawBot.id)) {
+  receiveBot(rawBot, hostId = botHost(rawBot.id), { pushed = false } = {}) {
     const embedded = hostOfBotKey(rawBot.id)
     if (embedded !== null && embedded !== hostId) return
-    const bot = normalizeBotView(scopeBotView(hostId, rawBot))
-    if (!learnBotHost(bot.id, hostId)) return
+    const received = normalizeBotView(scopeBotView(hostId, rawBot))
+    if (!learnBotHost(received.id, hostId)) return
+    const bot = pushed ? pushedBot(received) : answeredBot(received)
     const previous = get().byId[bot.id]
     set((state) => {
       const existing = state.byId[bot.id]
@@ -2072,6 +2182,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     // A host removes only its own.
     if (!ownsBotOnHost(scopedId, hostId, get().homes)) return
     const removedBot = get().byId[scopedId]
+    chatsSources.delete(scopedId)
     forgetBotHost(scopedId, hostId)
     set((state) => {
       const byId = { ...state.byId }
@@ -2149,7 +2260,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
       syncedAt: { ...state.syncedAt, [resolvedHost ?? '']: Date.now() },
     }))
-    relinkSentWork(resolvedHost)
+    if (resolvedHost !== null) relinkSentWork()
   },
 
   receiveRequestsRemoved(botId, requestIds, hostId = botHost(botId)) {
@@ -2351,6 +2462,7 @@ export function botsHostClosed(hostId: string): void {
     let emptyStart = state.emptyStart
     let emptyStartChanged = false
     for (const id of gone) {
+      chatsSources.delete(id)
       delete byId[id]
       delete homes[id]
       delete pendingMain[id]

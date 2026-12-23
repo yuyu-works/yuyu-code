@@ -107,6 +107,7 @@ import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.remote.BOT_MOVE_KEEPS_CHATS_FEATURE
 import java.util.Locale
 
 private val DELIVERY_SECTION_REGEX = Regex("(?im)^#{1,3}\\s*(delivery|交付|交付规则)")
@@ -817,6 +818,21 @@ fun BotSettingsScreen(
 
         confirmMoveHost?.let { target ->
             val targetName = target.state.value.name
+            val moves = YuyuStrings.tf(
+                "Its memory, files, and configuration will move to %@. Make sure no active tasks are running.",
+                targetName,
+            )
+            // A chat has a session from its first message on.
+            val chats = if (bot.allChats.none { !it.sessionId.isNullOrEmpty() }) {
+                null
+            } else if (host.channel.hasFeature(BOT_MOVE_KEEPS_CHATS_FEATURE)) {
+                YuyuStrings.tf(
+                    "Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.",
+                    hostState.name,
+                )
+            } else {
+                YuyuStrings.tf("Its chats don’t move: they will be permanently deleted from %@.", hostState.name)
+            }
             AlertDialog(
                 onDismissRequest = { confirmMoveHost = null },
                 containerColor = colors.card,
@@ -829,10 +845,7 @@ fun BotSettingsScreen(
                 },
                 text = {
                     Text(
-                        text = YuyuStrings.tf(
-                            "All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.",
-                            targetName,
-                        ),
+                        text = listOfNotNull(moves, chats).joinToString("\n\n"),
                         style = YuyuType.body,
                         color = colors.ink2,
                     )

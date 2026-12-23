@@ -68,6 +68,12 @@ export interface RoutineRef {
   scheduledFor: number | null // the scheduled time it stands for; null for Run now
 }
 
+/** The computer a routine was synced from, as it was when the copy was made. */
+export interface RoutineSource {
+  deviceId: string | null // the ID cloud sync knows it by; null when the item had none
+  name: string | null // null when the account had no name for it
+}
+
 export interface Routine {
   id: string // 'r-' and 12 hex digits
   name: string // the user's, or the prompt's first line cut to 60 characters
@@ -106,6 +112,8 @@ export interface Routine {
   reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /** Set once, when cloud sync makes the copy. Copies made by earlier versions have none. */
+  syncedFrom?: RoutineSource
   enabled: boolean
   createdAt: number
   updatedAt: number
@@ -141,11 +149,21 @@ export const ROUTINE_OPTION_CHARS = 200
 export const ROUTINE_READ_ROOTS_LIMIT = 20
 export const ROUTINE_PATH_CHARS = 4096
 export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
+const ROUTINE_SOURCE_CHARS = 200
+
+/** Reads a source from a file or a synced item: what is unreadable in it is unknown. */
+export function routineSourceOf(value: unknown): RoutineSource | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { deviceId, name } = value as Record<string, unknown>
+  const text = (part: unknown): string | null =>
+    typeof part === 'string' && part.length > 0 && part.length <= ROUTINE_SOURCE_CHARS ? part : null
+  return { deviceId: text(deviceId), name: text(name) }
+}
 
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
+  'id' | 'syncedFrom' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

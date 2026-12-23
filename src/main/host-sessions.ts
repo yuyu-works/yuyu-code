@@ -51,6 +51,8 @@ type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: Po
 interface Asker {
   window: Window | null
   answer(answer: Answer): void
+  /** The answer keeps coming, in parts. */
+  progress?(): void
 }
 
 interface InFlight {
@@ -365,6 +367,8 @@ export class HostSessions {
         const message = { ...answer, id } as HostSessionMessage
         this.post(window, { kind: 'message', hostId, message })
       },
+      progress: () =>
+        this.post(window, { kind: 'message', hostId, message: { type: 'progress', id } }),
     }
   }
 
@@ -542,6 +546,11 @@ export class HostSessions {
       ) {
         this.remoteSessions.set(sessionId, hostId)
       }
+      return
+    }
+    if (message.type === 'progress') {
+      const request = typeof message.id === 'number' ? this.inFlight.get(message.id) : undefined
+      if (request?.hostId === hostId) request.asker.progress?.()
       return
     }
     if (message.type === 'response' || message.type === 'error') {
@@ -775,7 +784,7 @@ function fileMedia(media: HostMediaGrants, asker: Asker, hostId: string, params:
   const grantSessionId =
     typeof fields?.sessionId === 'string' && fields.sessionId.length > 0 ? fields.sessionId : null
   return {
-    window: asker.window,
+    ...asker,
     answer: (answer) => {
       const content = answer.type === 'response' ? (answer.result as DeviceFileContent) : null
       if (content?.kind !== 'media' || typeof projectPath !== 'string') return asker.answer(answer)
@@ -799,7 +808,7 @@ function fileMedia(media: HostMediaGrants, asker: Asker, hostId: string, params:
 /** A window's `bots.workspaceRead`, whose media the host describes and main grants a URL for. */
 function botWorkspaceMedia(media: HostMediaGrants, asker: Asker, hostId: string): Asker {
   return {
-    window: asker.window,
+    ...asker,
     answer: (answer) => {
       if (
         answer.type !== 'response' ||

@@ -105,6 +105,7 @@
       "deletedWithParent": "子智能体会话随父会话一起删除",
       "failed": "子智能体运行失败"
     },
+    "botMovedAway": "「{{bot}}」已搬到 {{host}}。这个对话留在原来的电脑上，只能看，不能接着发。",
     "botWork": {
       "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
       "archiveRunning": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
@@ -653,8 +654,8 @@
     "reportTimeout": "{{command}} 没有在 {{seconds}} 秒内完成",
     "unreadableReport": "{{agent}} 的 {{command}} 没有返回 Kettu 能读取的报告",
     "removed": "这个智能体已删除，这个会话无法继续。",
-    "providerBusy": "有一个厂商账号正在更改",
-    "noProviders": "这个智能体没有厂商账号",
+    "providerBusy": "有一个服务商账号正在更改",
+    "noProviders": "这个智能体没有服务商账号",
     "disabled": "{{agent}} 已停用。到设置 › 智能体里启用后才能使用。",
     "uninstall": {
       "busy": "{{agent}} 正在安装或更新，等它完成后才能卸载。"
@@ -678,7 +679,7 @@
     "grokUsageUnavailable": "当前版本的 Grok 未提供套餐用量接口，暂时无法读取用量",
     "grokTeamManagedUsage": "当前账号的用量限额由团队统一管理",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",
-    "providersFailed": "无法读取 OpenCode 的厂商。请检查已安装的 OpenCode 版本，然后重试。",
+    "providersFailed": "无法读取 OpenCode 的服务商。请检查已安装的 OpenCode 版本，然后重试。",
     "noSignInMethod": "{{agent}} 没有登录方式 {{method}}",
     "signInInTerminal": "{{method}} 要在终端里运行，请改用它的命令",
     "noApiKey": "{{agent}} 不通过 Kettu 设置 API key",
@@ -1566,7 +1567,7 @@
       "reject": "拒绝"
     },
     "provider": {
-      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型服务商。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
+      "noBuiltIn": "ZCode 要有桌面端自带的服务商文件，才能使用模型服务商。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
       "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"
     },
     "loginFailed": "ZCode 登录失败。",
@@ -1594,18 +1595,18 @@
       "compact": "压缩会话"
     },
     "account": {
-      "unknownProvider": "OpenCode 不认识这个厂商。",
+      "unknownProvider": "OpenCode 不认识这个服务商。",
       "unknownAction": "OpenCode 不认识这个操作。",
       "credentialRequired": "需要一个凭据。",
       "removeFailed": "OpenCode 无法移除这个账号。",
       "activateFailed": "OpenCode 无法把这个账号设为使用中。",
       "saveKeyFailed": "OpenCode 无法保存这个 key。",
       "keySavedNotActivated": "key 已保存，但 OpenCode 无法把这个账号设为使用中。",
-      "listFailed": "OpenCode 无法列出它的厂商。",
+      "listFailed": "OpenCode 无法列出它的服务商。",
       "readCredentialsFailed": "OpenCode 无法读取它的凭据。",
-      "wrongProvider": "这个凭据不属于这个厂商。",
+      "wrongProvider": "这个凭据不属于这个服务商。",
       "keyRequired": "需要填写 key。",
-      "noKeySignIn": "这个厂商不支持用 key 登录。"
+      "noKeySignIn": "这个服务商不支持用 key 登录。"
     },
     "turnFailed": "OpenCode 没能完成这一轮对话",
     "replyGone": "OpenCode 已经没有那条回复了",
@@ -1679,8 +1680,8 @@
     },
     "auth": {
       "terminal": "在终端里启动 pi",
-      "terminalDescription": "在终端里启动 pi，用 /login 登录模型厂商或添加 API key",
-      "required": "请配置 API key，或用 OAuth 登录一个模型厂商。"
+      "terminalDescription": "在终端里启动 pi，用 /login 登录模型服务商或添加 API key",
+      "required": "请配置 API key，或用 OAuth 登录一个模型服务商。"
     },
     "start": {
       "failed": "Pi 还没应答就退出了",
@@ -1789,7 +1790,7 @@
     "model": "模型",
     "provider": {
       "needsSdk": "Cline 只有通过它的 SDK 才能使用模型服务商，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
-      "name": "供应商",
+      "name": "服务商",
       "description": "Cline 通过它调用模型"
     },
     "autoApprove": {

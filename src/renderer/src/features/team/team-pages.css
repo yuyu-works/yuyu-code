@@ -16,7 +16,7 @@
 }
 
 .yy-team-page .k-routine__title[data-first] {
-  padding-left: 8px;
+  padding-left: 0;
   border-left: 0;
 }
 
@@ -32,6 +32,13 @@
 .yy-team-narrow {
   max-width: 680px;
   margin: 0 auto;
+}
+
+/* A notice at the top stands as far from the page's edge as a routine's does. */
+.yy-team-page
+  :is(.k-routine__body, .k-routine__body > .yy-team-narrow:first-child)
+  > :is(.yy-team-banner, .yy-task-notices):first-child {
+  margin-top: 12px;
 }
 
 .yy-team-aside {

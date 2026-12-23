@@ -11009,7 +11009,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加厂商"
+            "value": "添加服务商"
           }
         }
       }
@@ -11427,7 +11427,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加厂商"
+            "value": "添加服务商"
           }
         }
       }
@@ -23643,7 +23643,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法读取厂商。"
+            "value": "无法读取服务商。"
           }
         }
       }
@@ -32465,7 +32465,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "长按一个厂商可以使用或退出登录。API key 会交给 %@，由 OpenCode 保存。用套餐登录要打开浏览器，所以在电脑上进行。"
+            "value": "长按一个服务商可以使用或退出登录。API key 会交给 %@，由 OpenCode 保存。用套餐登录要打开浏览器，所以在电脑上进行。"
           }
         }
       }
@@ -35043,7 +35043,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "它可以点按、输入和截屏，截图会发送给智能体的模型提供方。"
+            "value": "它可以点按、输入和截屏，截图会交给智能体的模型服务商。"
           }
         }
       }
@@ -44551,7 +44551,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还没有连接厂商。"
+            "value": "还没有连接服务商。"
           }
         }
       }
@@ -44561,7 +44561,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有匹配的厂商。"
+            "value": "没有匹配的服务商。"
           }
         }
       }
@@ -49015,7 +49015,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "OpenCode 未提供厂商信息。"
+            "value": "OpenCode 未提供服务商信息。"
           }
         }
       }
@@ -49031,7 +49031,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "key 由 OpenCode 保存在 %1$@ 上。鱼鱼 Code 仅用它向这个厂商查询用量，这台 %2$@ 不留副本。"
+            "value": "key 由 OpenCode 保存在 %1$@ 上。鱼鱼 Code 仅用它向这个服务商查询用量，这台 %2$@ 不留副本。"
           }
         }
       }
@@ -52561,7 +52561,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "厂商"
+            "value": "服务商"
           }
         }
       }
@@ -60131,7 +60131,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索厂商"
+            "value": "搜索服务商"
           }
         }
       }
@@ -60167,7 +60167,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索 OpenCode 支持的厂商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应厂商查询用量。"
+            "value": "搜索 OpenCode 支持的服务商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应服务商查询用量。"
           }
         }
       }
@@ -80111,7 +80111,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用你自己的 key 和厂商，代替登录。"
+            "value": "用你自己的 key 和服务商，代替登录。"
           }
         }
       }
