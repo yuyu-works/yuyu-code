@@ -113,6 +113,8 @@ export struct BotChatPage {
   @State pickedMode: string = '';
 
   private screenId: string = '';
+  /** The chat the page is on, as `chatInView` gives it; empty once the page is gone. */
+  private shownChat: string = '';
   private lastTrackedSessionId: string = '';
   private appliedDraftQuote: string = '';
   private firstBox: AttachmentDraft | null = null;
@@ -136,6 +138,7 @@ export struct BotChatPage {
     botChatScreenSeq += 1;
     this.screenId = `bot-chat-${botChatScreenSeq}`;
     this.currentChatId = this.chatId.length > 0 ? this.chatId : 'main';
+    this.shownChat = this.chatInView();
     this.resetFirstAttachmentBox();
     this.seedDefaultsFromBot();
     this.syncSessionAndVisibility();
@@ -145,6 +148,7 @@ export struct BotChatPage {
   }
 
   aboutToDisappear(): void {
+    this.shownChat = '';
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
@@ -198,6 +202,7 @@ export struct BotChatPage {
   }
 
   private resetForChatSwitch(): void {
+    this.shownChat = this.chatInView();
     this.firstDraft = '';
     this.sendError = '';
     this.messageInstead = false;
@@ -277,6 +282,11 @@ export struct BotChatPage {
 
   private effectiveChatId(): string {
     return this.liveChat()?.id ?? (this.currentChatId.length > 0 ? this.currentChatId : 'main');
+  }
+
+  /** Tells the chat in view from those of every other Bot. */
+  private chatInView(): string {
+    return `${this.hostId}/${this.botId}/${this.effectiveChatId()}`;
   }
 
   private hostName(): string {
@@ -374,8 +384,12 @@ export struct BotChatPage {
     this.onStoreChanged();
   }
 
-  /** The computer may have let go of files that waited long; asks it each time it is back. */
   onStoreChanged(): void {
+    // The chat in view is gone. As after a tap on another one, what was typed for it goes to no other.
+    if (this.shownChat.length > 0 && this.liveBot() !== undefined && this.chatInView() !== this.shownChat) {
+      this.resetForChatSwitch();
+    }
+    // The computer may have let go of files that waited long; asks it each time it is back.
     if (!this.firstDraftStored) return;
     const online = this.store.canUpload(this.hostId);
     if (online && !this.firstFilesChecked) void this.firstBox?.confirm().catch((): void => {});
@@ -619,6 +633,18 @@ export struct BotChatPage {
     if (bot === undefined || (trimmed.length === 0 && !hasAttachments) ||
       this.isSendingFirst() || !this.hostConnected() || bot.paused || !this.firstAttachmentsReady()) return;
 
+    // Settled at the tap: the page may be on another chat once the message leaves or its answer comes.
+    const hostId = this.hostId;
+    const chatId = this.effectiveChatId();
+    const sentFrom = this.shownChat;
+    const start: BotChatStart = {
+      agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
+      model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
+      effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
+      mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
+    };
+    const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && chatId === 'main';
+
     this.sendError = '';
     // The stored copy stays as it is until the computer has the message.
     const stored = this.firstDraftStored;
@@ -637,36 +663,23 @@ export struct BotChatPage {
     const res = await this.pendingActions.run(
       sourceKey,
       async (): Promise<void> => {
-        const start: BotChatStart = {
-          agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
-          model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
-          effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
-          mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
-        };
-        const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && this.effectiveChatId() === 'main';
         const reply = useMainRpc
-          ? await this.store.sendBotMain(this.hostId, bot.id, trimmed, records, start)
-          : await this.store.sendBotChat(
-            this.hostId,
-            bot.id,
-            this.effectiveChatId(),
-            trimmed,
-            records,
-            start,
-          );
-        if (stored) this.store.setBotFirstDraft(this.hostId, bot.id, '', []);
+          ? await this.store.sendBotMain(hostId, bot.id, trimmed, records, start)
+          : await this.store.sendBotChat(hostId, bot.id, chatId, trimmed, records, start);
+        if (stored) this.store.setBotFirstDraft(hostId, bot.id, '', []);
+        if (this.shownChat !== sentFrom) return;
         this.activeSessionId = reply.sessionId;
         if (this.screenId.length > 0 && reply.sessionId !== this.lastTrackedSessionId) {
-          this.store.botAppear(this.hostId, this.screenId, bot.id, reply.sessionId);
+          this.store.botAppear(hostId, this.screenId, bot.id, reply.sessionId);
           this.lastTrackedSessionId = reply.sessionId;
         }
-        void this.store.openSession(`${this.hostId}/${reply.sessionId}`);
+        void this.store.openSession(`${hostId}/${reply.sessionId}`);
       },
       {
         groupKey: 'send_first',
         onError: (err: Error, timedOut: boolean): void => {
           const msg = pendingErrorMessage(err, timedOut, this.lang());
-          this.sendError = msg;
+          if (this.shownChat === sentFrom) this.sendError = msg;
           this.store.showToast(msg, '', undefined, 'alert');
         },
       },
@@ -674,8 +687,10 @@ export struct BotChatPage {
     if (res.status === 'completed') {
       box?.releaseTiles(taken);
     } else if (res.status === 'failed' || res.status === 'timeout') {
-      this.firstDraft = prevDraft.length > 0 ? prevDraft : text;
-      this.firstDraftStored = stored && this.firstBox === box;
+      if (this.shownChat === sentFrom) {
+        this.firstDraft = prevDraft.length > 0 ? prevDraft : text;
+        this.firstDraftStored = stored && this.firstBox === box;
+      }
       if (taken.length > 0 && box !== null) {
         if (this.firstBox === box) box.putBack(taken);
         else box.releaseTiles(taken);
