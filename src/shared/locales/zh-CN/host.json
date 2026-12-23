@@ -105,6 +105,7 @@
       "deletedWithParent": "子智能体会话随父会话一起删除",
       "failed": "子智能体运行失败"
     },
+    "botMovedAway": "「{{bot}}」已搬到 {{host}}。这个对话留在原来的电脑上，只能看，不能接着发。",
     "botWork": {
       "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
       "archiveRunning": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",

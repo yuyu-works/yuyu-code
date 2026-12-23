@@ -373,6 +373,14 @@ export interface StartSignInResult {
   notStarted: InstanceSignInFailure | null
 }
 
+/** A sign-in that came to nothing, and why. */
+export interface FailedSignIn {
+  instanceId: string
+  failure: InstanceSignInFailure
+  /** The version the server asks for, where the app is too old for it. */
+  minimumClientVersion?: string | null
+}
+
 export interface TeamInvitePreview {
   origin: string
   instanceId: string

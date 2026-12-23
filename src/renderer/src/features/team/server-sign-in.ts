@@ -146,10 +146,10 @@ export function companySignInProblem(
 }
 
 /**
- * Why a sign-in did not get as far as the browser, for a toast where no page shows it. A server that
- * was not reached, or is in trouble, is worth another try later.
+ * Why a sign-in came to nothing, for a toast where no page shows it. A server that was not reached,
+ * or is in trouble, is worth another try later.
  */
-export function signInNotStarted(
+export function failedSignInText(
   t: TeamTranslate,
   instance: Pick<SavedInstanceRecord, 'name' | 'origin'>,
   session: InstanceAccountSession,

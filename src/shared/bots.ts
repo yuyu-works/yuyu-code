@@ -2832,6 +2832,16 @@ export function isBotWorkSession(
 }
 
 /**
+ * Whether a Bot's chat stayed on its computer when the Bot moved to another one: it is in the
+ * archive to read, and neither restored nor gone on with.
+ */
+export function isLeftBotChat<T extends { origin?: string; bot?: BotSessionRef | null }>(
+  session: T | null | undefined,
+): session is T & { bot: BotSessionRef & { homeHostId: string } } {
+  return session?.origin === 'bot_main' && Boolean(session.bot?.homeHostId)
+}
+
+/**
  * Whether a linked Bot work request is still actively executing or awaiting approval, so its
  * work session must stay protected from user-initiated archiving.
  */
@@ -3039,6 +3049,11 @@ export interface BotSessionRef {
   role: 'main' | 'work'
   requestId?: string
   homeHostId?: string | null
+  /**
+   * Name of the computer in `homeHostId`, on a chat (`role: 'main'`) the Bot left here when it
+   * moved there: the chat stays in the archive, to read and not to go on with.
+   */
+  homeHostName?: string
   botName?: string
   botHandle?: string
   /** Source kind of this Bot session (external sessions trigger memory write confirmation). */

@@ -1,6 +1,7 @@
 import type { ProfileChange, ProfilePrompt, ProfileView } from './plugin-profiles'
 import type { AccountStatus } from './account'
 import type {
+  FailedSignIn,
   InstancesSnapshot,
   InviteClaimResult,
   InviteDeclineResult,
@@ -1505,6 +1506,8 @@ export interface IpcEventContract extends TeamTaskEventContract {
   'tray:host-agents-changed': TrayHostAgents[]
   /** Server instances, per-instance account sessions, or effective policy changed. */
   'instances:changed': InstancesSnapshot
+  /** A new sign-in failed in the browser. The snapshot has the one from before, which still holds. */
+  'instances:sign-in-failed': FailedSignIn
   /** Team workspaces, device approvals, projects, repo bindings, or resources changed. */
   'teams:changed': TeamsSnapshot
 }
@@ -2549,6 +2552,8 @@ export interface YuyuApi {
     claimInvite(rawLink: string): Promise<InviteClaimResult>
     declineInvite(rawLink: string): Promise<InviteDeclineResult>
     onChanged(listener: (snapshot: InstancesSnapshot) => void): () => void
+    /** Missing on the web, where nobody signs in to a company server. */
+    onSignInFailed?(listener: (failed: FailedSignIn) => void): () => void
   }
   /** Team workspaces, device approvals, key handoff, recovery, repo binding, and plain-text resources. */
   teams?: TeamsApi

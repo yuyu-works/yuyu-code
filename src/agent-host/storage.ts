@@ -1698,6 +1698,7 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
       ...(value.homeHostId === null || isString(value.homeHostId)
         ? { homeHostId: value.homeHostId }
         : {}),
+      ...(isString(value.homeHostName) ? { homeHostName: value.homeHostName } : {}),
       ...(isString(value.botName) ? { botName: value.botName } : {}),
       ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
       ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),

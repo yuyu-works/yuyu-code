@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   OFFICIAL_INSTANCE_ID,
   type CertificateSummary,
+  type FailedSignIn,
   type InstanceAccountSession,
   type InstanceSignInFailure,
 } from '@shared/instances'
@@ -56,6 +57,8 @@ let app: InstanceManager
 /** The addresses the browser was opened with. */
 let opened: string[]
 let broughtToFront: number
+/** The failed sign-ins the window was told of by themselves. */
+let told: FailedSignIn[]
 /** How long each connection may take, where the app says so. */
 let transportWaits: (number | undefined)[]
 let logged: string[]
@@ -78,6 +81,9 @@ async function start(): Promise<void> {
     cipher: keychain.cipher,
     deviceInfo: async () => ({ name: 'Studio', os: 'macOS 27', arch: 'arm64', version: '1.4.0' }),
     changed: () => {},
+    signInFailed: (failed) => {
+      told.push(failed)
+    },
     log: { debug: log, info: log, warn: log, error: log },
     managedPolicyPath: path.join(userDataPath, 'no-policy.json'),
     inspectCertificate: async () => certificate,
@@ -123,6 +129,7 @@ beforeEach(async () => {
   keychain = fakeKeychain()
   opened = []
   broughtToFront = 0
+  told = []
   transportWaits = []
   logged = []
   await writeInstanceRegistry(userDataPath, {
@@ -333,6 +340,30 @@ describe('signing in to a company server', () => {
     expect(notStarted).toBe(failure)
   })
 
+  it('says why the browser brought nothing where the sign-in from before still shows', async () => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    await app.signIn(id)
+    await browse(server.signIn(opened[0]!, { error: 'provider_failed' }))
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+    const providerFailed = { instanceId: id, failure: 'provider-failed' }
+    expect(told).toEqual([providerFailed])
+
+    // The user gave this one up, and whoever asked for the next one gets the reason right away.
+    await app.signIn(id)
+    app.cancelSignIn(id)
+    server.offline = true
+    expect(await app.signIn(id)).toMatchObject({ notStarted: 'network' })
+    server.offline = false
+
+    server.minimumClientVersion = '2.0.0'
+    await app.signIn(id)
+    await browse(server.signIn(opened.at(-1)!, { error: 'client_upgrade_required' }))
+    await app.flush()
+    const tooOld = { failure: 'upgrade-required', minimumClientVersion: '2.0.0' }
+    expect(told).toEqual([providerFailed, { instanceId: id, ...tooOld }])
+  })
+
   it('gives a slow server 15 seconds to answer that, on the connection too', async () => {
     await start()
     const waits = vi.spyOn(AbortSignal, 'timeout')
@@ -431,6 +462,7 @@ describe('which server answered a sign-in', () => {
     ['group_not_allowed', 'not-provisioned'],
     ['provider_failed', 'provider-failed'],
     ['server_error', 'service'],
+    ['constructor', 'service'],
   ])('is told why the server it began at let nobody in, as for %s', async (error, failure) => {
     server.minimumClientVersion = '2.0.0'
     await start()
@@ -439,6 +471,8 @@ describe('which server answered a sign-in', () => {
     await app.flush()
     expect(session().failure).toBe(failure)
     if (failure === 'upgrade-required') expect(session().minimumClientVersion).toBe('2.0.0')
+    // The session says it.
+    expect(told).toEqual([])
     expect(server.to(TOKEN_PATH)).toEqual([])
   })
 

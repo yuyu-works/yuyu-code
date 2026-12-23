@@ -239,6 +239,9 @@ final class HostModel: Identifiable {
   /// Whether synced items and key transfers can be approved from this phone.
   var supportsSyncApprovals: Bool { features.contains(syncApprovalsFeature) }
 
+  /// Whether the host keeps the chats of a Bot that moves away. An older one deletes them.
+  var keepsMovedBotChats: Bool { features.contains(botMoveKeepsChatsFeature) }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 
