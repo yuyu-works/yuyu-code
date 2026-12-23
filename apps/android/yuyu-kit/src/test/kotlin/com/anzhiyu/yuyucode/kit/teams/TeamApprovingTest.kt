@@ -548,18 +548,17 @@ class TeamApprovingTest {
         val new = asking()
         assertNull(phone.app.approve(new.code))
         val device = TeamSuite.hexEncode(new.store.request(lin.account, team.id)!!.deviceId)
+        // The keys of projects go after that, and wait while the service does not take them.
+        team.demand("restore", project)
+        follow()
+        assertTrue(team.handedOver.all { it.first == null })
+        team.tasks.clear()
         // A server that is behind may not know the device.
         val bringBack = records.loseFrom(records.rows.size - 1)
         val before = world.asked.size
         follow()
         assertEquals(0, askedSince(before, "/envelopes"))
         bringBack()
-
-        // The keys of projects go after that, and wait while the service does not take them.
-        team.demand("restore", project)
-        follow()
-        assertTrue(team.handedOver.all { it.first == null })
-        team.tasks.clear()
         phone.restart()
         phone.app.refresh()
         val wanted = (1..records.state.epoch).map { Triple(null, it, device) } +
