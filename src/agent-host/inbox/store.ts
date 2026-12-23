@@ -1,5 +1,6 @@
 // Host-side persistence and lifecycle management for non-blocking Agent inbox messages.
-// Backed by an atomic, versioned JsonFile with bounded open/done history and live change events.
+// Backed by an atomic, versioned JsonFile that keeps every open message and the newest done ones,
+// with live change events.
 
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
@@ -33,7 +34,6 @@ import { JsonFile, type LogFn, type Migration } from '../storage'
 export const AGENT_INBOX_FILE_VERSION = 1
 export const AGENT_INBOX_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 export const LEGACY_AUTO_REPORT_ARCHIVE_OUTCOME = 'Archived legacy turn summary'
-export const OPEN_INBOX_FULL = 'open_inbox_full'
 
 export interface AgentInboxFile {
   version: 1
@@ -80,7 +80,6 @@ export interface AgentInboxStoreOptions {
   onChanged?(event: AgentInboxChangedEvent): void
   now?: () => number
   random?: () => string
-  maxOpenItems?: number
   maxDoneItems?: number
 }
 
@@ -93,14 +92,39 @@ function cloneItem(item: AgentInboxItem): AgentInboxItem {
   return structuredClone(item)
 }
 
-function compareOpen(a: AgentInboxItem, b: AgentInboxItem): number {
-  return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+/**
+ * Where an item stands in a list: open ones first, the newest first among them, then done ones, the
+ * last answered first. It moves only as its status does, so a page can go on from it.
+ */
+interface Place {
+  status: AgentInboxStatus
+  at: number
+  id: string
 }
 
-function compareDone(a: AgentInboxItem, b: AgentInboxItem): number {
-  const aAt = a.done?.at ?? a.updatedAt
-  const bAt = b.done?.at ?? b.updatedAt
-  return bAt - aAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+function placeOf(item: AgentInboxItem): Place {
+  const at = item.status === 'open' ? item.createdAt : (item.done?.at ?? item.updatedAt)
+  return { status: item.status, at, id: item.id }
+}
+
+function comparePlaces(a: Place, b: Place): number {
+  if (a.status !== b.status) return a.status === 'open' ? -1 : 1
+  return b.at - a.at || (a.id === b.id ? 0 : a.id < b.id ? 1 : -1)
+}
+
+function compareItems(a: AgentInboxItem, b: AgentInboxItem): number {
+  return comparePlaces(placeOf(a), placeOf(b))
+}
+
+function cursorOf(item: AgentInboxItem): string {
+  const place = placeOf(item)
+  return `${place.status}:${place.at}:${place.id}`
+}
+
+function placeOfCursor(cursor: string): Place {
+  const [, status, at, id] = /^(open|done):([^:]+):(.+)$/s.exec(cursor) ?? []
+  if (!status || !id || !Number.isFinite(Number(at))) throw invalidParams('cursor is invalid')
+  return { status: status as AgentInboxStatus, at: Number(at), id }
 }
 
 function compareWithProtection(
@@ -158,14 +182,12 @@ export class AgentInboxStore {
   private readonly items = new Map<string, AgentInboxItem>()
   private readonly now: () => number
   private readonly random: () => string
-  private readonly maxOpenItems: number
   private readonly maxDoneItems: number
   private legacyAutoReportsArchivedAt: number | undefined
 
   constructor(private readonly options: AgentInboxStoreOptions) {
     this.now = options.now ?? Date.now
     this.random = options.random ?? randomId
-    this.maxOpenItems = Math.max(1, options.maxOpenItems ?? AGENT_INBOX_LIMITS.maxOpenItems)
     this.maxDoneItems = Math.max(1, options.maxDoneItems ?? AGENT_INBOX_LIMITS.maxDoneItems)
   }
 
@@ -213,25 +235,51 @@ export class AgentInboxStore {
     return item ? cloneItem(item) : null
   }
 
+  /**
+   * The list in one answer, for a client that reads no pages: the newest open items only, since all
+   * of them may be more than its line carries in time.
+   */
   list(filter: { status?: AgentInboxListStatus; limit?: number } = {}): AgentInboxItem[] {
-    const status = filter.status ?? 'all'
     const limit = Math.min(
       Math.max(1, filter.limit ?? AGENT_INBOX_LIMITS.maxListLimit),
       AGENT_INBOX_LIMITS.maxListLimit,
     )
-    const open: AgentInboxItem[] = []
-    const done: AgentInboxItem[] = []
-    for (const item of this.items.values()) {
-      if (item.status === 'open') {
-        if (status === 'open' || status === 'all') open.push(item)
-      } else if (status === 'done' || status === 'all') {
-        done.push(item)
-      }
+    const items = this.sorted(filter.status)
+    const open = items.filter((item) => item.status === 'open')
+    const done = items.filter((item) => item.status === 'done')
+    return [...open.slice(0, AGENT_INBOX_LIMITS.unpagedOpenItems), ...done]
+      .slice(0, limit)
+      .map(cloneItem)
+  }
+
+  /**
+   * One page of the whole list, after the item `cursor` names, or the first for null. Items that
+   * change place meanwhile are in the change events, so pages and events together miss none.
+   */
+  page(filter: { status?: AgentInboxListStatus; limit?: number; cursor: string | null }): {
+    items: AgentInboxItem[]
+    nextCursor: string | null
+  } {
+    const limit = Math.min(
+      Math.max(1, filter.limit ?? AGENT_INBOX_LIMITS.pageItems),
+      AGENT_INBOX_LIMITS.maxListLimit,
+    )
+    const after = filter.cursor === null ? null : placeOfCursor(filter.cursor)
+    const rest = this.sorted(filter.status).filter(
+      (item) => after === null || comparePlaces(placeOf(item), after) > 0,
+    )
+    const items = rest.slice(0, limit)
+    const last = items.at(-1)
+    return {
+      items: items.map(cloneItem),
+      nextCursor: last && rest.length > limit ? cursorOf(last) : null,
     }
-    open.sort(compareOpen)
-    done.sort(compareDone)
-    const combined = status === 'open' ? open : status === 'done' ? done : [...open, ...done]
-    return combined.slice(0, limit).map(cloneItem)
+  }
+
+  private sorted(status: AgentInboxListStatus = 'all'): AgentInboxItem[] {
+    return [...this.items.values()]
+      .filter((item) => status === 'all' || item.status === status)
+      .sort(compareItems)
   }
 
   /** Whether `sessionId` already has an inbox item for `turnId` (optionally matching `kinds`). */
@@ -290,11 +338,7 @@ export class AgentInboxStore {
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
     }
     this.items.set(id, item)
-    const evicted = this.trim(new Set([id]))
     this.persist()
-    for (const removedId of evicted) {
-      this.emit({ type: 'agentInbox.changed', removedId })
-    }
     const view = cloneItem(item)
     this.emit({ type: 'agentInbox.changed', item: view })
     return cloneItem(item)
@@ -413,13 +457,6 @@ export class AgentInboxStore {
 
   reopen(id: string): AgentInboxItem {
     const item = this.requireItem(id)
-    if (item.status !== 'open' && this.countByStatus('open') >= this.maxOpenItems) {
-      throw new HostError(
-        'conflict',
-        `Cannot reopen inbox message while the open queue is at its ${this.maxOpenItems}-item limit. Answer or archive an open message first.`,
-        { reason: OPEN_INBOX_FULL, limit: this.maxOpenItems },
-      )
-    }
     const at = this.now()
     const changed = item.status !== 'open' || item.laterAt !== undefined || item.done !== undefined
     item.status = 'open'
@@ -427,11 +464,7 @@ export class AgentInboxStore {
     delete item.laterAt
     if (changed) {
       item.updatedAt = at
-      const evicted = this.trim(new Set([id]))
       this.persist()
-      for (const removedId of evicted) {
-        this.emit({ type: 'agentInbox.changed', removedId })
-      }
       const view = cloneItem(item)
       this.emit({ type: 'agentInbox.changed', item: view })
     }
@@ -661,36 +694,16 @@ export class AgentInboxStore {
     return item
   }
 
-  private countByStatus(status: AgentInboxStatus): number {
-    let count = 0
-    for (const item of this.items.values()) {
-      if (item.status === status) count++
-    }
-    return count
-  }
-
+  /**
+   * Drops the oldest done items past the most that are kept, and answers their ids. An open item
+   * waits for the user, so it stays however many there are.
+   */
   private trim(protectedIds?: ReadonlySet<string>): string[] {
-    const open: AgentInboxItem[] = []
-    const done: AgentInboxItem[] = []
-    for (const item of this.items.values()) {
-      if (item.status === 'open') open.push(item)
-      else done.push(item)
-    }
-    const evicted: string[] = []
-    if (open.length > this.maxOpenItems) {
-      open.sort(compareWithProtection(compareOpen, protectedIds))
-      for (const drop of open.slice(this.maxOpenItems)) {
-        this.items.delete(drop.id)
-        evicted.push(drop.id)
-      }
-    }
-    if (done.length > this.maxDoneItems) {
-      done.sort(compareWithProtection(compareDone, protectedIds))
-      for (const drop of done.slice(this.maxDoneItems)) {
-        this.items.delete(drop.id)
-        evicted.push(drop.id)
-      }
-    }
+    const done = [...this.items.values()].filter((item) => item.status === 'done')
+    if (done.length <= this.maxDoneItems) return []
+    done.sort(compareWithProtection(compareItems, protectedIds))
+    const evicted = done.slice(this.maxDoneItems).map((item) => item.id)
+    for (const id of evicted) this.items.delete(id)
     return evicted
   }
 

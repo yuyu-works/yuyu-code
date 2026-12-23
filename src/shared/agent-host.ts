@@ -4968,10 +4968,13 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { dispatched: boolean }
   }
-  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports). The host
+  // keeps every open one, so a client reads the list in pages: `cursor` null asks for the first,
+  // and each answer's `nextCursor` for the next. Without `cursor` the answer holds the newest open
+  // ones alone. An answer without `nextCursor` has no more to read, as from a host with no pages.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number }
-    result: { items: AgentInboxItem[] }
+    params: { status?: AgentInboxListStatus; limit?: number; cursor?: string | null }
+    result: { items: AgentInboxItem[]; nextCursor?: string | null }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
