@@ -32,8 +32,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import { Head, Notice, SettingsStyles } from '@renderer/features/routines/kit'
 import {
   ControlError,
@@ -97,31 +96,29 @@ export function TeamPageLayout({
   fadeKey,
   children,
 }: TeamPageLayoutProps) {
-  const cornered = useCornered()
   return (
     <div key={fadeKey} className="yy-team-page yy-team-page-fade">
       <SettingsStyles />
+      <TopBar className="k-routine__bar">
+        {backLabel && onBack && (
+          <button type="button" className="k-back" onClick={onBack}>
+            <TeamIcon icon={ArrowLeft01Icon} size={15} />
+            {backLabel}
+          </button>
+        )}
+        <span className="k-routine__title" data-first={backLabel ? undefined : ''}>
+          {glyph && <TeamIcon icon={glyph} size={16} />}
+          <span className="k-routine__name yy-team-name">{title}</span>
+        </span>
+        {state && (
+          <span className="k-routine__state" data-tone={tone}>
+            {typeof state === 'string' ? <span>{state}</span> : state}
+          </span>
+        )}
+        {actions && <span className="k-routine__acts">{actions}</span>}
+      </TopBar>
       <div className="k-scroll">
         <div className="k-routine">
-          <header className="k-routine__bar app-region-drag" data-cornered={cornered || undefined}>
-            {cornered && <CornerControlsSpace />}
-            {backLabel && onBack && (
-              <button type="button" className="k-back" onClick={onBack}>
-                <TeamIcon icon={ArrowLeft01Icon} size={15} />
-                {backLabel}
-              </button>
-            )}
-            <span className="k-routine__title" data-first={backLabel ? undefined : ''}>
-              {glyph && <TeamIcon icon={glyph} size={16} />}
-              <span className="k-routine__name yy-team-name">{title}</span>
-            </span>
-            {state && (
-              <span className="k-routine__state" data-tone={tone}>
-                {state}
-              </span>
-            )}
-            {actions && <span className="k-routine__acts">{actions}</span>}
-          </header>
           <div className="k-routine__body ui-ss kettu-settings">
             {/* As wide as what it stands over. */}
             {aside || wide || !notice ? notice : <div className="yy-team-narrow">{notice}</div>}
