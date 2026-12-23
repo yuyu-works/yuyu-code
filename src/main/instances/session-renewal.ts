@@ -149,6 +149,13 @@ export function readRenewalAnswer({ status, headers, body }: TokenAnswer): Renew
       return { kind: 'ended', failure: 'no-access' }
     case 'account_disabled':
       return { kind: 'ended', failure: 'disabled' }
+    case 'forbidden':
+      // The server turns every request down for now, which says nothing about this sign-in.
+      return {
+        kind: 'trouble',
+        trouble: { failure: 'service' },
+        pauseMs: retryAfterMs(headers, 0),
+      }
     case 'invalid_session_proof':
       // Signed again already. Only a wrong key means that this is not the sign-in's own.
       return body?.reason === 'clock_skew' || body?.reason === 'replayed'

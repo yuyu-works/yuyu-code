@@ -303,6 +303,7 @@ describe('a company sign-in that its server renews', () => {
     ['503 idp_unavailable', () => refuse(503, 'idp_unavailable'), 'sign-in-unconfirmed'],
     ['500 server_error', () => refuse(500, 'server_error'), 'service'],
     ['503 server_error', () => refuse(503, 'server_error'), 'service'],
+    ['403 forbidden', () => refuse(403, 'forbidden'), 'service'],
     [
       'the page of a gateway',
       () => (server.answer = () => new Response('<h1>Bad gateway</h1>', { status: 502 })),
