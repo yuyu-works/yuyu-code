@@ -127,7 +127,7 @@ internal class TeamKeyChanges(
 
     /**
      * The last records of projects that a record is to name. What somebody signed after them does not count any
-     * more, so one that is not what this phone has of a project is not signed.
+     * more, so nothing more is taken from a team whose server names another one than this phone has.
      */
     private fun checked(anchors: List<ProjectAnchor>): List<ProjectAnchor> {
         for (anchor in anchors) {
@@ -135,7 +135,7 @@ internal class TeamKeyChanges(
             val known = session.projects[project]?.head ?: continue
             if (anchor.head.seq > known.seq || anchor.head == known) continue
             if (session.saved.stops.any { it.project == project }) stuck(TeamTrouble.STOPPED)
-            throw TeamStopException(ProtocolReason.CHAIN_CONFLICT.code, project, isAnotherRecord = true, head = known)
+            throw TeamStopException(ProtocolReason.CHAIN_CONFLICT.code, isAnotherRecord = true, head = session.ledger!!.head)
         }
         return anchors
     }

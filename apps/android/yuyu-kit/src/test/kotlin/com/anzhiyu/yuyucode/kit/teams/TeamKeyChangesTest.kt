@@ -699,8 +699,8 @@ class TeamKeyChangesTest {
             team.anchorsAre = { it.copy(head = other(project, it)) }
             val rows = records.rows.size
             assertEquals(TeamTrouble.DIFFERENT, revoke(laptop))
-            assertEquals("chain_conflict", viewOf(project).stop?.reason)
-            assertNull(view.stop)
+            assertEquals("chain_conflict", view.stop?.reason)
+            assertNull(viewOf(project).stop)
             assertEquals(TeamTrouble.STOPPED, revoke(laptop))
             assertEquals(rows, records.rows.size)
 
@@ -712,7 +712,7 @@ class TeamKeyChangesTest {
             team.anchorsAre = { it.copy(head = other(led, it)) }
             phone.app.refresh()
             phone.app.changeKeys()
-            assertEquals("chain_conflict", viewOf(led).stop?.reason)
+            assertEquals("chain_conflict", view.stop?.reason)
             assertEquals(listOf("chain_conflict"), alarms())
             assertTrue(he.hex in records.state.members)
         }
