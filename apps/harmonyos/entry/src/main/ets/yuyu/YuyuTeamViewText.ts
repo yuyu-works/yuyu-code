@@ -1,0 +1,960 @@
+// What pages say about teams: the words, and which of them go with the state a team is in.
+
+import type {
+  TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamPause, TeamPerson, TeamProject,
+  TeamProjectPerson, TeamResource, TeamSnapshot, TeamWaitingDevice,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import { formatInstanceTemplate, formatRelativeConnectedAgo, yuyuInstanceCopy } from './YuyuInstanceText';
+
+export interface YuyuTeamCopy {
+  pickerTitle: string;
+  computers: string;
+  rowWaiting: string;
+  rowNotApproved: string;
+  rowPaused: string;
+  rowRemoved: string;
+
+  nothing: string;
+  oneDeviceWaits: string;
+  devicesWait: string;
+  notApproved: string;
+  readOnly: string;
+  waitingGroup: string;
+  projectsGroup: string;
+  teamGroup: string;
+  membersRow: string;
+  resourcesRow: string;
+  devicesRow: string;
+  approved: string;
+  noProjectsTitle: string;
+  noProjectsBody: string;
+  oneNameAfterApproval: string;
+  namesAfterApproval: string;
+  stillConnecting: string;
+  savedAt: string;
+
+  newMember: string;
+  someone: string;
+  theirComputer: string;
+  theirPhone: string;
+  yourNewComputer: string;
+  yourNewPhone: string;
+  joinedByLink: string;
+  requested: string;
+
+  approveTitle: string;
+  approveWithPhone: string;
+  approveWithComputer: string;
+  newPhoneTitle: string;
+  newPhoneBody: string;
+
+  pausedTitle: string;
+  pausedBody: string;
+  resync: string;
+  checking: string;
+  stillWrongTitle: string;
+  stillWrongBody: string;
+  stoppedTitle: string;
+  stoppedBody: string;
+  viewSaved: string;
+  restoringTitle: string;
+  restoringBody: string;
+  oneRejected: string;
+  manyRejected: string;
+  rejectedBody: string;
+
+  replacedTitle: string;
+  replacedBody: string;
+  recoveredTitle: string;
+  recoveredBody: string;
+  gotIt: string;
+
+  fillingTitle: string;
+  fillingBody: string;
+  waitingForKey: string;
+  keyMissingTitle: string;
+  keyFromYourComputer: string;
+  keyFromOthers: string;
+  keyBrokenTitle: string;
+  keyBrokenBody: string;
+  updateTitle: string;
+  updateBody: string;
+  updateLateTitle: string;
+  updateLateBody: string;
+
+  projectPeople: string;
+  projectRepository: string;
+  projectResources: string;
+  youLead: string;
+  ledBy: string;
+  lead: string;
+  you: string;
+  mainBranch: string;
+  noRepository: string;
+  noActive: string;
+  noLead: string;
+  projectNote: string;
+  outTitle: string;
+  outBody: string;
+  backToTeam: string;
+
+  waitingDevices: string;
+  members: string;
+  needsCheck: string;
+  suspended: string;
+  owner: string;
+  admin: string;
+  teamOwner: string;
+  anAdmin: string;
+  membersNote: string;
+
+  skill: string;
+  prompt: string;
+  projectOnly: string;
+  noResources: string;
+
+  thisPhone: string;
+  approvedOn: string;
+  approvedBy: string;
+  approvedDevice: string;
+  fingerprint: string;
+  keysFresh: string;
+  otherDevices: string;
+  computer: string;
+  phone: string;
+  noOthersTitle: string;
+  noOthersBody: string;
+  devicesNote: string;
+
+  removedTitle: string;
+  removedBody: string;
+  removeFromList: string;
+  revokedTitle: string;
+  revokedBody: string;
+  removeServerBody: string;
+
+  overviewGroup: string;
+  overviewTag: string;
+  overviewApprove: string;
+  overviewCheck: string;
+  overviewScan: string;
+}
+
+const ZH: YuyuTeamCopy = {
+  pickerTitle: '电脑和团队',
+  computers: '电脑',
+  rowWaiting: '{count} 台待核准',
+  rowNotApproved: '这台手机还没核准',
+  rowPaused: '已暂停以保安全',
+  rowRemoved: '已移出',
+
+  nothing: '这里没有需要你处理的',
+  oneDeviceWaits: '有 1 台设备等你核准',
+  devicesWait: '有 {count} 台设备等你核准',
+  notApproved: '这台手机还没核准',
+  readOnly: '现在只能看，不能改',
+  waitingGroup: '等你核准',
+  projectsGroup: '项目',
+  teamGroup: '团队',
+  membersRow: '成员与核准',
+  resourcesRow: '团队资源',
+  devicesRow: '设备与安全',
+  approved: '这台手机已核准',
+  noProjectsTitle: '还没有项目',
+  noProjectsBody: '负责人把你加进项目以后，会出现在这里。',
+  oneNameAfterApproval: '1 个项目，核准后显示名字',
+  namesAfterApproval: '{count} 个项目，核准后显示名字',
+  stillConnecting: '还在连{server}…',
+  savedAt: '连不上{server}，下面是 {time} 存下来的内容。',
+
+  newMember: '新成员',
+  someone: '公司账号',
+  theirComputer: '{person}的电脑',
+  theirPhone: '{person}的手机',
+  yourNewComputer: '你的新电脑',
+  yourNewPhone: '你的新手机',
+  joinedByLink: '用网页链接加入',
+  requested: '{ago}申请',
+
+  approveTitle: '核准这台手机，就能看到项目',
+  approveWithPhone: '用你已经核准的手机扫一下就行。',
+  approveWithComputer: '在你已经核准的电脑上核对 3 组数字就行。',
+  newPhoneTitle: '换了手机，要重新核准一次',
+  newPhoneBody: '团队密钥不会跟着备份搬过来。用旧手机扫一下，或者在电脑上核对 3 组数字。',
+
+  pausedTitle: '团队操作已暂停以保护安全',
+  pausedBody: '团队记录没有通过这台手机的安全校验。存下的内容还能看。',
+  resync: '重新同步',
+  checking: '正在重新核对…',
+  stillWrongTitle: '还是对不上',
+  stillWrongBody: '先别在这台手机上核准设备。把详情发给公司 IT。',
+  stoppedTitle: '团队记录对不上，已经停下',
+  stoppedBody: '服务器给的记录和这台手机以前核对过的不一样。服务器可能刚恢复过备份，也可能有人改过。联系公司 IT。',
+  viewSaved: '先看存下的内容',
+  restoringTitle: '公司正在恢复服务器',
+  restoringBody: '这段时间只能看，不能改。恢复好了会自动继续。',
+  oneRejected: '有 1 条数据无法验证',
+  manyRejected: '有 {count} 条数据无法验证',
+  rejectedBody: '没有打开它，别的内容不受影响。',
+
+  replacedTitle: '{person}的全部设备已更换',
+  replacedBody: '说重要的事之前，先打电话或者当面确认是本人。',
+  recoveredTitle: '团队所有者已通过公司恢复完成交接',
+  recoveredBody: '所有者从{from}换成了{to}。你不知道这件事的话，问问公司 IT。',
+  gotIt: '知道了',
+
+  fillingTitle: '较早的内容还在补',
+  fillingBody: '你的电脑或同事的设备在线时，会接着补。',
+  waitingForKey: '正在等密钥',
+  keyMissingTitle: '这个项目的密钥还没到',
+  keyFromYourComputer: '打开你已经核准的电脑，它会自动交过来。',
+  keyFromOthers: '项目里任何一位同事的设备在线，就会自动交过来。',
+  keyBrokenTitle: '收到的密钥打不开',
+  keyBrokenBody: '更新一次团队密钥就能恢复，不影响同事手上的事。',
+  updateTitle: '等待安全更新',
+  updateBody: '现在能看，暂时不能改。通常几分钟就好。',
+  updateLateTitle: '安全更新等了 1 小时还没做完',
+  updateLateBody: '打开一台已核准的电脑，放几分钟就会自动完成。',
+
+  projectPeople: '项目成员',
+  projectRepository: '项目仓库',
+  projectResources: '项目生效中的资源',
+  youLead: '你是负责人',
+  ledBy: '{person}负责',
+  lead: '负责人',
+  you: '你',
+  mainBranch: '主分支 {branch}',
+  noRepository: '还没有登记项目仓库。',
+  noActive: '这个项目还没有启用的技能或提示词。',
+  noLead: '这个项目现在没有负责人，只能看。团队所有者可以指定一位。',
+  projectNote: '改成员、仓库和资源，到电脑上操作。',
+  outTitle: '你不在这个项目里了',
+  outBody: '它的内容已经从这台手机上清掉。',
+  backToTeam: '回到{team}',
+
+  waitingDevices: '等待核准的设备',
+  members: '团队成员',
+  needsCheck: '待核准设备',
+  suspended: '已停用',
+  owner: '所有者',
+  admin: '管理员',
+  teamOwner: '团队所有者',
+  anAdmin: '管理员',
+  membersNote: '邀请、改角色、停用和移出，到电脑或网页上操作。',
+
+  skill: '技能',
+  prompt: '提示词',
+  projectOnly: '项目专用',
+  noResources: '这里还没有发布过资源。',
+
+  thisPhone: '这台手机',
+  approvedOn: '{day}核准',
+  approvedBy: '由{person}核准',
+  approvedDevice: '已核准设备',
+  fingerprint: '设备指纹',
+  keysFresh: '所有设备的密钥都是最新的。',
+  otherDevices: '我的其他设备',
+  computer: '电脑',
+  phone: '手机',
+  noOthersTitle: '没有别的设备',
+  noOthersBody: '再核准一台，丢了手机也不怕回不来。',
+  devicesNote: '恢复码和转让所有者，到电脑上操作。',
+
+  removedTitle: '你已被移出「{team}」',
+  removedBody: '这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。',
+  removeFromList: '从列表中移除',
+  revokedTitle: '这台手机被注销了',
+  revokedBody: '团队密钥已经清掉。还要用，就重新核准一次。',
+  removeServerBody: '这台手机会忘掉它的证书、登录和团队密钥。以后要用，得重新添加、登录，再核准一次。',
+
+  overviewGroup: '团队',
+  overviewTag: '设备',
+  overviewApprove: '核准{device}',
+  overviewCheck: '核对 3 组数字',
+  overviewScan: '扫码',
+};
+
+const EN: YuyuTeamCopy = {
+  pickerTitle: 'Computers & teams',
+  computers: 'Computers',
+  rowWaiting: '{count} waiting',
+  rowNotApproved: 'Phone not approved yet',
+  rowPaused: 'Paused for safety',
+  rowRemoved: 'Removed',
+
+  nothing: 'Nothing needs you here',
+  oneDeviceWaits: '1 device is waiting for your approval',
+  devicesWait: '{count} devices are waiting for your approval',
+  notApproved: 'This phone isn’t approved yet',
+  readOnly: 'Read-only for now',
+  waitingGroup: 'Needs your approval',
+  projectsGroup: 'Projects',
+  teamGroup: 'Team',
+  membersRow: 'Members & approvals',
+  resourcesRow: 'Team resources',
+  devicesRow: 'Devices & security',
+  approved: 'This phone is approved',
+  noProjectsTitle: 'No projects yet',
+  noProjectsBody: 'Projects show up here once a lead adds you.',
+  oneNameAfterApproval: '1 project. Its name shows after approval.',
+  namesAfterApproval: '{count} projects. Names show after approval.',
+  stillConnecting: 'Still connecting to {server}…',
+  savedAt: 'Can’t reach {server}. This is what was saved at {time}.',
+
+  newMember: 'the new member',
+  someone: 'Company account',
+  theirComputer: '{person}’s computer',
+  theirPhone: '{person}’s phone',
+  yourNewComputer: 'your new computer',
+  yourNewPhone: 'your new phone',
+  joinedByLink: 'Joined with a web link',
+  requested: 'Requested {ago}',
+
+  approveTitle: 'Approve this phone to see your projects',
+  approveWithPhone: 'Scan it with a phone you’ve already approved.',
+  approveWithComputer: 'Check 3 groups of digits on a computer you’ve already approved.',
+  newPhoneTitle: 'New phone? Approve it once more',
+  newPhoneBody: 'Team keys don’t move with a backup. Scan it with your old phone, or check 3 groups of digits on a computer.',
+
+  pausedTitle: 'Team actions are paused for safety',
+  pausedBody: 'The team record didn’t pass this phone’s safety check. You can still read what’s saved.',
+  resync: 'Resync now',
+  checking: 'Checking again…',
+  stillWrongTitle: 'It still doesn’t match',
+  stillWrongBody: 'Don’t approve devices on this phone for now. Send the details to your company’s IT.',
+  stoppedTitle: 'The team record doesn’t match, so we stopped',
+  stoppedBody: 'The server’s record differs from what this phone checked before. It may have been restored from a backup, or someone may have changed it. Contact your company’s IT.',
+  viewSaved: 'View saved content',
+  restoringTitle: 'Your company is restoring the server',
+  restoringBody: 'You can read, but not change anything for now. It picks up on its own.',
+  oneRejected: '1 item couldn’t be verified',
+  manyRejected: '{count} items couldn’t be verified',
+  rejectedBody: 'We didn’t open it. Everything else is fine.',
+
+  replacedTitle: 'All devices were replaced for {person}',
+  replacedBody: 'Before you share anything important, call or meet to make sure it’s them.',
+  recoveredTitle: 'Ownership was transferred using company recovery',
+  recoveredBody: 'The owner changed from {from} to {to}. If this is news to you, ask your company’s IT.',
+  gotIt: 'Got it',
+
+  fillingTitle: 'Older content is still filling in',
+  fillingBody: 'It continues while your computer or a teammate’s device is online.',
+  waitingForKey: 'Waiting for its key',
+  keyMissingTitle: 'This project’s key hasn’t arrived',
+  keyFromYourComputer: 'Open a computer you’ve already approved. It hands the key over on its own.',
+  keyFromOthers: 'It arrives once any teammate on this project is online.',
+  keyBrokenTitle: 'The key we received doesn’t work',
+  keyBrokenBody: 'Updating the team’s keys fixes it, and nobody’s work is interrupted.',
+  updateTitle: 'Waiting for a security update',
+  updateBody: 'You can read, but not change anything yet. It usually takes a few minutes.',
+  updateLateTitle: 'The security update has been waiting for an hour',
+  updateLateBody: 'Open an approved computer and leave it on for a few minutes. It finishes on its own.',
+
+  projectPeople: 'Project members',
+  projectRepository: 'Project repository',
+  projectResources: 'Active project resources',
+  youLead: 'You’re the lead',
+  ledBy: 'Led by {person}',
+  lead: 'Lead',
+  you: 'You',
+  mainBranch: 'Main branch {branch}',
+  noRepository: 'No repository registered yet.',
+  noActive: 'No active skills or prompts on this project yet.',
+  noLead: 'This project has no lead right now, so it’s read-only. The team owner can choose one.',
+  projectNote: 'Change members, the repository or resources on a computer.',
+  outTitle: 'You’re no longer in this project',
+  outBody: 'Its content was cleared from this phone.',
+  backToTeam: 'Back to {team}',
+
+  waitingDevices: 'Waiting for device approval',
+  members: 'Team members',
+  needsCheck: 'Needs device check',
+  suspended: 'Suspended',
+  owner: 'Owner',
+  admin: 'Admin',
+  teamOwner: 'the team owner',
+  anAdmin: 'an admin',
+  membersNote: 'Invite people, change roles, suspend or remove on a computer or on the web.',
+
+  skill: 'Skill',
+  prompt: 'Prompt',
+  projectOnly: 'Project only',
+  noResources: 'No resources published in this scope yet.',
+
+  thisPhone: 'This phone',
+  approvedOn: 'Approved {day}',
+  approvedBy: 'Approved by {person}',
+  approvedDevice: 'Approved device',
+  fingerprint: 'Device fingerprint',
+  keysFresh: 'All device keys are up to date.',
+  otherDevices: 'My other devices',
+  computer: 'Computer',
+  phone: 'Phone',
+  noOthersTitle: 'No other devices',
+  noOthersBody: 'Approve one more, so losing this phone won’t lock you out.',
+  devicesNote: 'Use a computer for recovery codes and ownership transfer.',
+
+  removedTitle: 'You were removed from {team}',
+  removedBody: 'This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched.',
+  removeFromList: 'Remove from list',
+  revokedTitle: 'This phone was revoked',
+  revokedBody: 'Its team keys were cleared. To use it again, approve it once more.',
+  removeServerBody: 'This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.',
+
+  overviewGroup: 'Teams',
+  overviewTag: 'Device',
+  overviewApprove: 'Approve {device}',
+  overviewCheck: 'Check 3 groups of digits',
+  overviewScan: 'Scan',
+};
+
+function isChinese(language: string): boolean {
+  return language.toLowerCase().startsWith('zh');
+}
+
+export function yuyuTeamCopy(language: string): YuyuTeamCopy {
+  return isChinese(language) ? ZH : EN;
+}
+
+export type TeamCounted = 'projects' | 'people' | 'items' | 'devices';
+
+const COUNTED: Record<TeamCounted, [string, string, string]> = {
+  projects: ['个项目', 'project', 'projects'],
+  people: ['人', 'person', 'people'],
+  items: ['项', 'item', 'items'],
+  devices: ['台设备', 'device', 'devices'],
+};
+
+/** `3 projects` and the like. */
+export function teamCount(count: number, what: TeamCounted, language: string): string {
+  const [zh, one, many] = COUNTED[what];
+  return `${count} ${isChinese(language) ? zh : count === 1 ? one : many}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** `Dec 18`, with the year when it is another one. */
+export function teamDay(at: number, now: number, language: string): string {
+  const day = new Date(at);
+  const isThisYear = day.getFullYear() === new Date(now).getFullYear();
+  if (isChinese(language)) {
+    return `${isThisYear ? '' : `${day.getFullYear()} 年 `}${day.getMonth() + 1} 月 ${day.getDate()} 日`;
+  }
+  return `${MONTHS[day.getMonth()]} ${day.getDate()}${isThisYear ? '' : `, ${day.getFullYear()}`}`;
+}
+
+/** `9:12`, with the day when it was not today. */
+export function teamTime(at: number, now: number, language: string): string {
+  const day = new Date(at);
+  const time = `${day.getHours()}:${String(day.getMinutes()).padStart(2, '0')}`;
+  if (day.toDateString() === new Date(now).toDateString()) {
+    return time;
+  }
+  return `${teamDay(at, now, language)}${isChinese(language) ? ' ' : ', '}${time}`;
+}
+
+/** A server the way pages that show its teams need it. */
+export interface TeamServerLook {
+  name: string;
+  isInUse: boolean;
+  isHosted: boolean;
+}
+
+/** What there is to know about a team, the most important thing first. */
+export type TeamStanding =
+  'offline' | 'signed-out' | 'removed' | 'paused' | 'not-approved' | 'waiting' | 'quiet' | 'unknown';
+
+/** What there is to know about the team itself, whether or not the server can be asked. */
+export function teamConcern(team: TeamSnapshot): TeamStanding {
+  if (team.farewell?.reason === 'removed') {
+    return 'removed';
+  }
+  if (team.pauses.has('')) {
+    return 'paused';
+  }
+  if (team.approval === 'unknown') {
+    return 'unknown';
+  }
+  if (team.approval !== 'approved') {
+    return 'not-approved';
+  }
+  return (team.content?.waiting.length ?? 0) > 0 ? 'waiting' : 'quiet';
+}
+
+export function teamStanding(team: TeamSnapshot, server: TeamServerLook): TeamStanding {
+  // Leaving a company server ends the sign-in there. The official one is kept, and is asked once it is in use.
+  const connection = server.isInUse ? team.connection : server.isHosted ? 'online' : 'signed-out';
+  return connection === 'offline' || connection === 'signed-out' ? connection : teamConcern(team);
+}
+
+/** The second line of a team in the switcher. */
+export function teamRowLine(team: TeamSnapshot, server: TeamServerLook, language: string): string {
+  const words = yuyuTeamCopy(language);
+  const { serverStatusOffline, serverStatusSignInExpired } = yuyuInstanceCopy(language);
+  const { content } = team;
+  const state = ((): string => {
+    switch (teamStanding(team, server)) {
+      case 'offline':
+        return serverStatusOffline;
+      case 'signed-out':
+        return serverStatusSignInExpired;
+      case 'removed':
+        return words.rowRemoved;
+      case 'paused':
+        return words.rowPaused;
+      case 'not-approved':
+        return words.rowNotApproved;
+      case 'waiting':
+        return formatInstanceTemplate(words.rowWaiting, 'count', String(content?.waiting.length ?? 0));
+      default:
+        return content === null ? '' : teamCount(content.projects.length, 'projects', language);
+    }
+  })();
+  return state.length > 0 ? `${server.name} · ${state}` : server.name;
+}
+
+/** The dot before that line. */
+export function teamRowDot(team: TeamSnapshot, server: TeamServerLook): 'none' | 'warning' | 'danger' {
+  const standing = teamStanding(team, server);
+  if (standing === 'paused' || standing === 'removed') {
+    return 'danger';
+  }
+  return standing === 'waiting' || standing === 'not-approved' ? 'warning' : 'none';
+}
+
+/** The line under the greeting. */
+export function teamSentence(team: TeamSnapshot, language: string): string {
+  const words = yuyuTeamCopy(language);
+  const concern = teamConcern(team);
+  if (concern === 'paused' || team.isRestoring) {
+    return words.readOnly;
+  }
+  if (concern === 'waiting') {
+    const count = team.content?.waiting.length ?? 0;
+    return count === 1 ? words.oneDeviceWaits : formatInstanceTemplate(words.devicesWait, 'count', String(count));
+  }
+  return concern === 'not-approved' ? words.notApproved : concern === 'quiet' ? words.nothing : '';
+}
+
+/** Says that what is shown was saved earlier, or '' when it is not. */
+export function teamSavedLine(team: TeamSnapshot, server: TeamServerLook, now: number, language: string): string {
+  if (team.content === null || teamStanding(team, server) !== 'offline') {
+    return '';
+  }
+  const line = formatInstanceTemplate(yuyuTeamCopy(language).savedAt, 'server', server.name);
+  return formatInstanceTemplate(line, 'time', teamTime(team.content.savedAt, now, language));
+}
+
+/** The name of somebody in a list of people. An ID is never shown. */
+export function teamPersonName(content: TeamContent, accountId: string, language: string): string {
+  return content.names[accountId] ?? yuyuTeamCopy(language).someone;
+}
+
+/** Somebody who did something in the team: by name, or by what the record says they are. */
+export function teamActorName(content: TeamContent, accountId: string, language: string): string {
+  const words = yuyuTeamCopy(language);
+  const role = content.people.find((one: TeamPerson): boolean => one.accountId === accountId)?.role;
+  return content.names[accountId] ??
+    (role === 'owner' ? words.teamOwner : role === 'admin' ? words.anAdmin : words.someone);
+}
+
+function startOfSentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function deviceText(device: TeamWaitingDevice, me: string, isStart: boolean, language: string): string {
+  const words = yuyuTeamCopy(language);
+  const isPhone = device.kind === 'phone';
+  const start = (text: string): string => isStart ? startOfSentence(text) : text;
+  if (device.accountId === me) {
+    return start(isPhone ? words.yourNewPhone : words.yourNewComputer);
+  }
+  const person = device.name.length > 0 ? device.name : start(words.newMember);
+  return formatInstanceTemplate(isPhone ? words.theirPhone : words.theirComputer, 'person', person);
+}
+
+export interface TeamWaitingRow {
+  requestId: string;
+  kind: 'computer' | 'phone';
+  isMine: boolean;
+  /** Whose it is, or '' when nobody told. */
+  person: string;
+  title: string;
+  detail: string;
+}
+
+/** The devices that wait for whoever holds this phone. One that is not approved itself can approve none. */
+export function teamWaitingRows(team: TeamSnapshot, me: string, now: number, language: string): TeamWaitingRow[] {
+  if (team.approval !== 'approved' || team.content === null) {
+    return [];
+  }
+  const words = yuyuTeamCopy(language);
+  return team.content.waiting.map((device: TeamWaitingDevice): TeamWaitingRow => {
+    const ago = formatRelativeConnectedAgo(device.askedAt, now, language);
+    return {
+      requestId: device.requestId, kind: device.kind, isMine: device.accountId === me, person: device.name,
+      title: deviceText(device, me, true, language),
+      detail: device.isByLink ? `${words.joinedByLink} · ${ago}` : formatInstanceTemplate(words.requested, 'ago', ago),
+    };
+  });
+}
+
+export interface TeamProjectRow {
+  id: string;
+  title: string;
+  detail: string;
+  /** Without its key there is nothing to open yet, only an explanation. */
+  isLocked: boolean;
+}
+
+function leadText(project: TeamProject, content: TeamContent, me: string, language: string): string {
+  const words = yuyuTeamCopy(language);
+  const leads = project.people.filter(({ isLead }: TeamProjectPerson): boolean => isLead);
+  if (leads.length === 0) {
+    return '';
+  }
+  return leads.some(({ accountId }: TeamProjectPerson): boolean => accountId === me) ? words.youLead :
+    formatInstanceTemplate(words.ledBy, 'person', teamActorName(content, leads[0].accountId, language));
+}
+
+function projectDetail(team: TeamSnapshot, project: TeamProject, me: string, language: string): string {
+  const words = yuyuTeamCopy(language);
+  if (team.pauses.has(project.id)) {
+    return words.rowPaused;
+  }
+  if (project.keyState !== 'open') {
+    return project.keyState === 'broken' ? words.keyBrokenTitle : words.waitingForKey;
+  }
+  if (project.updatingSince > 0) {
+    return words.updateTitle;
+  }
+  const lead = leadText(project, team.content as TeamContent, me, language);
+  const people = teamCount(project.people.length, 'people', language);
+  return lead.length > 0 ? `${lead} · ${people}` : people;
+}
+
+/** The projects by name. Those whose names cannot be read yet share the last row. */
+export function teamProjectRows(team: TeamSnapshot, me: string, language: string): TeamProjectRow[] {
+  const { content, approval } = team;
+  if (content === null || approval !== 'approved') {
+    return [];
+  }
+  const isNameless = ({ name, keyState }: TeamProject): boolean => name.length === 0 && keyState === 'waiting';
+  const rows = content.projects.filter((project: TeamProject): boolean => !isNameless(project))
+    .map((project: TeamProject): TeamProjectRow => ({
+      id: project.id, title: teamProjectName(project), detail: projectDetail(team, project, me, language),
+      isLocked: false,
+    }));
+  const nameless = content.projects.filter(isNameless);
+  if (nameless.length > 0) {
+    rows.push({
+      id: nameless[0].id, title: yuyuTeamCopy(language).waitingForKey,
+      detail: teamCount(nameless.length, 'projects', language), isLocked: true,
+    });
+  }
+  return rows;
+}
+
+export function teamProjectName(project: TeamProject): string {
+  return project.name.length > 0 ? project.name : project.code;
+}
+
+/** The line under a project's name on its own page. */
+export function teamProjectSubtitle(
+  team: TeamSnapshot, project: TeamProject, me: string, language: string,
+): string {
+  const lead = leadText(project, team.content as TeamContent, me, language);
+  return lead.length > 0 ? `${team.name} · ${lead}` : team.name;
+}
+
+/** Says that project names show after the approval, or '' when there is nothing to say. */
+export function teamNamesLater(team: TeamSnapshot, language: string): string {
+  const count = team.content?.projects.length ?? 0;
+  if (team.approval === 'approved' || count === 0) {
+    return '';
+  }
+  const words = yuyuTeamCopy(language);
+  return count === 1 ? words.oneNameAfterApproval :
+    formatInstanceTemplate(words.namesAfterApproval, 'count', String(count));
+}
+
+/** Something about a team that takes no answer. */
+export interface TeamLine {
+  icon: 'clock' | 'key' | 'alert' | 'refresh';
+  title: string;
+  body: string;
+}
+
+const HOUR = 60 * 60 * 1000;
+
+function updateLine(since: number, canHelp: boolean, now: number, language: string): TeamLine[] {
+  const words = yuyuTeamCopy(language);
+  if (since === 0) {
+    return [];
+  }
+  return [canHelp && now - since >= HOUR
+    ? { icon: 'refresh', title: words.updateLateTitle, body: words.updateLateBody }
+    : { icon: 'refresh', title: words.updateTitle, body: words.updateBody }];
+}
+
+/** What goes on in a team by itself. */
+export function teamLines(team: TeamSnapshot, me: string, now: number, language: string): TeamLine[] {
+  const { content, approval } = team;
+  if (content === null || approval !== 'approved') {
+    return [];
+  }
+  const words = yuyuTeamCopy(language);
+  const isOwner = content.people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
+  const lines = updateLine(content.updatingSince, isOwner, now, language);
+  if (content.isFilling) {
+    lines.push({ icon: 'clock', title: words.fillingTitle, body: words.fillingBody });
+  }
+  if (content.rejected > 0) {
+    const title = content.rejected === 1 ? words.oneRejected :
+      formatInstanceTemplate(words.manyRejected, 'count', String(content.rejected));
+    lines.push({ icon: 'alert', title, body: words.rejectedBody });
+  }
+  return lines;
+}
+
+/** Why a project cannot be read or changed as usual right now. */
+export function teamProjectLines(
+  team: TeamSnapshot, project: TeamProject, me: string, now: number, language: string,
+): TeamLine[] {
+  const content = team.content as TeamContent;
+  const words = yuyuTeamCopy(language);
+  const { keyState, people } = project;
+  const lines: TeamLine[] = [];
+  if (keyState === 'broken') {
+    lines.push({ icon: 'key', title: words.keyBrokenTitle, body: words.keyBrokenBody });
+  } else if (keyState === 'waiting') {
+    const hasComputer = content.devices.some(({ id, kind }: TeamDeviceEntry): boolean =>
+      kind === 'computer' && id !== team.deviceId);
+    lines.push({
+      icon: 'key', title: words.keyMissingTitle, body: hasComputer ? words.keyFromYourComputer : words.keyFromOthers,
+    });
+  }
+  const isOwner = content.people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
+  const isLead = people.some((person: TeamProjectPerson): boolean => person.accountId === me && person.isLead);
+  // A project waits for the team's own keys too.
+  const since = [project.updatingSince, content.updatingSince].filter((at: number): boolean => at > 0);
+  lines.push(...updateLine(since.length > 0 ? Math.min(...since) : 0, isOwner || isLead, now, language));
+  if (!people.some((person: TeamProjectPerson): boolean => person.isLead)) {
+    lines.push({ icon: 'alert', title: words.noLead, body: '' });
+  }
+  return lines;
+}
+
+/** What has to be seen first on the page of a team. */
+export interface TeamCard {
+  kind: 'paused' | 'still-wrong' | 'restoring' | 'notice' | 'approve';
+  title: string;
+  body: string;
+  /** Of a notice. */
+  noticeId: string;
+}
+
+/** Why everything stopped, in a page of its own that comes before the team's: its record is not the one from before. */
+export function isTeamStopped(team: TeamSnapshot): boolean {
+  const reason = team.pauses.get('')?.reason ?? '';
+  return team.farewell === null && (reason === 'chain_conflict' || reason === 'team_missing');
+}
+
+export function teamPauseCard(hasTriedAgain: boolean, language: string): TeamCard {
+  const words = yuyuTeamCopy(language);
+  return hasTriedAgain
+    ? { kind: 'still-wrong', title: words.stillWrongTitle, body: words.stillWrongBody, noticeId: '' }
+    : { kind: 'paused', title: words.pausedTitle, body: words.pausedBody, noticeId: '' };
+}
+
+export function teamNoticeCard(notice: TeamContentNotice, content: TeamContent, language: string): TeamCard {
+  const words = yuyuTeamCopy(language);
+  const person = teamPersonName(content, notice.accountId, language);
+  if (notice.kind === 'devices-replaced') {
+    return {
+      kind: 'notice', title: formatInstanceTemplate(words.replacedTitle, 'person', person), body: words.replacedBody,
+      noticeId: notice.id,
+    };
+  }
+  const from = formatInstanceTemplate(words.recoveredBody, 'from', teamPersonName(content, notice.fromId, language));
+  return {
+    kind: 'notice', title: words.recoveredTitle, body: formatInstanceTemplate(from, 'to', person), noticeId: notice.id,
+  };
+}
+
+/** The cards on top of a team's page, the most important one first. */
+export function teamCards(team: TeamSnapshot, hasTriedAgain: boolean, language: string): TeamCard[] {
+  const words = yuyuTeamCopy(language);
+  const { content, approval } = team;
+  const cards: TeamCard[] = [];
+  if (team.pauses.has('')) {
+    cards.push(teamPauseCard(hasTriedAgain, language));
+  }
+  if (team.isRestoring) {
+    cards.push({ kind: 'restoring', title: words.restoringTitle, body: words.restoringBody, noticeId: '' });
+  }
+  if (content !== null) {
+    content.notices.filter(({ isNew }: TeamContentNotice): boolean => isNew)
+      .forEach((notice: TeamContentNotice): void => {
+        cards.push(teamNoticeCard(notice, content, language));
+      });
+  }
+  if (approval === 'lost') {
+    cards.push({ kind: 'approve', title: words.newPhoneTitle, body: words.newPhoneBody, noticeId: '' });
+  } else if (approval === 'none' && team.farewell === null) {
+    const devices = content?.devices ?? [];
+    const body = devices.some(({ kind }: TeamDeviceEntry): boolean => kind === 'phone') ? words.approveWithPhone :
+      devices.length > 0 ? words.approveWithComputer : '';
+    cards.push({ kind: 'approve', title: words.approveTitle, body, noticeId: '' });
+  }
+  return cards;
+}
+
+/** What to send to IT about a pause: when, which team and why, and nothing else. */
+export function teamPauseDetails(teamId: string, pause: TeamPause): string {
+  return [new Date(pause.at).toISOString(), teamId, pause.reason].join('\n');
+}
+
+export interface TeamPersonRow {
+  accountId: string;
+  name: string;
+  detail: string;
+  /** '' for a member. */
+  badge: string;
+}
+
+export function teamPersonRows(content: TeamContent, language: string): TeamPersonRow[] {
+  const words = yuyuTeamCopy(language);
+  return content.people.map(({ accountId, role, status, devices }: TeamPerson): TeamPersonRow => ({
+    accountId, name: teamPersonName(content, accountId, language),
+    detail: status === 'suspended' ? words.suspended : status === 'waiting' ? words.needsCheck :
+      teamCount(devices, 'devices', language),
+    badge: role === 'owner' ? words.owner : role === 'admin' ? words.admin : '',
+  }));
+}
+
+export function teamProjectPersonRows(
+  project: TeamProject, content: TeamContent, me: string, language: string,
+): TeamPersonRow[] {
+  const words = yuyuTeamCopy(language);
+  return project.people.map(({ accountId, isLead }: TeamProjectPerson): TeamPersonRow => ({
+    accountId, name: teamPersonName(content, accountId, language), detail: accountId === me ? words.you : '',
+    badge: isLead ? words.lead : '',
+  }));
+}
+
+/** `owner / repository` of an address, or what the project calls it. */
+export function teamRepositoryName(name: string, url: string): string {
+  if (name.length > 0) {
+    return name;
+  }
+  const parts = url.replace(/^[a-z]+:\/\/[^/]+/i, '').replace(/\.git$/, '').split('/')
+    .filter((part: string): boolean => part.length > 0);
+  return parts.length > 0 ? parts.slice(-2).join(' / ') : url;
+}
+
+export interface TeamResourceRow {
+  key: string;
+  kind: 'skill' | 'prompt';
+  title: string;
+  detail: string;
+}
+
+function resourceRow(resource: TeamResource, notes: string[], language: string): TeamResourceRow {
+  const words = yuyuTeamCopy(language);
+  return {
+    key: resource.key, kind: resource.kind, title: resource.name,
+    detail: [resource.kind === 'skill' ? words.skill : words.prompt, `v${resource.version}`, ...notes].join(' · '),
+  };
+}
+
+/** What was published in the team and is not withdrawn, each in its newest version. */
+export function teamResourceRows(content: TeamContent, language: string): TeamResourceRow[] {
+  const { projectOnly } = yuyuTeamCopy(language);
+  return content.resources
+    .filter(({ isNewest, isWithdrawn }: TeamResource): boolean => isNewest && !isWithdrawn)
+    .map((resource: TeamResource): TeamResourceRow =>
+      resourceRow(resource, resource.projectId.length > 0 ? [projectOnly] : [], language));
+}
+
+/** The skills and prompts in use in a project. */
+export function teamActiveRows(project: TeamProject, content: TeamContent, language: string): TeamResourceRow[] {
+  const rows: TeamResourceRow[] = [];
+  for (const key of project.active) {
+    const resource = content.resources.find((one: TeamResource): boolean => one.key === key);
+    if (resource !== undefined) {
+      rows.push(resourceRow(resource, [], language));
+    }
+  }
+  return rows;
+}
+
+export interface TeamDeviceRow {
+  id: string;
+  kind: 'computer' | 'phone';
+  title: string;
+  detail: string;
+  approver: string;
+  fingerprint: string;
+}
+
+/** The approved devices of whoever holds this phone, with this phone first when it is one of them. */
+export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, language: string): TeamDeviceRow[] {
+  const { content, deviceId } = team;
+  if (content === null) {
+    return [];
+  }
+  const words = yuyuTeamCopy(language);
+  const isThis = ({ id }: TeamDeviceEntry): boolean => id === deviceId;
+  const devices = [...content.devices.filter(isThis), ...content.devices.filter((one) => !isThis(one))];
+  return devices.map((device: TeamDeviceEntry): TeamDeviceRow => {
+    const approved = formatInstanceTemplate(words.approvedOn, 'day', teamDay(device.approvedAt * 1000, now, language));
+    const model = device.model.length > 0 ? device.model : device.name;
+    return {
+      id: device.id, kind: device.kind, fingerprint: device.fingerprint,
+      title: isThis(device) ? words.thisPhone : device.kind === 'phone' ? words.phone : words.computer,
+      detail: isThis(device) || model.length === 0 ? approved : `${model} · ${approved}`,
+      approver: device.approvedBy.length === 0 ? '' : formatInstanceTemplate(words.approvedBy, 'person',
+        device.approvedBy === me ? words.you.toLowerCase() : teamActorName(content, device.approvedBy, language)),
+    };
+  });
+}
+
+/** Whether this phone has every key there is now. */
+export function areTeamKeysFresh(team: TeamSnapshot): boolean {
+  const { content } = team;
+  return content !== null && team.approval === 'approved' && team.pauses.size === 0 &&
+    content.keyState === 'open' && content.updatingSince === 0 && content.projects.every(
+      ({ keyState, updatingSince }: TeamProject): boolean => keyState === 'open' && updatingSince === 0);
+}
+
+/** Something about a team that waits for an answer in the overview. */
+export interface TeamOverviewRow {
+  teamId: string;
+  requestId: string;
+  kind: 'computer' | 'phone';
+  person: string;
+  isMine: boolean;
+  title: string;
+  detail: string;
+  askedAt: number;
+}
+
+/** The devices that wait in every team on the server in use, the oldest request first. */
+export function teamOverviewRows(state: TeamDeskState | null, language: string): TeamOverviewRow[] {
+  const words = yuyuTeamCopy(language);
+  const rows: TeamOverviewRow[] = [];
+  for (const { isInUse, accountId, teams } of state?.servers ?? []) {
+    for (const team of teams.filter((one: TeamSnapshot): boolean => isInUse && one.approval === 'approved')) {
+      for (const device of team.content?.waiting ?? []) {
+        const isMine = device.accountId === accountId;
+        rows.push({
+          teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name, isMine,
+          title: formatInstanceTemplate(words.overviewApprove, 'device', deviceText(device, accountId, false, language)),
+          detail: `${team.name} · ${isMine ? words.overviewScan : words.overviewCheck}`, askedAt: device.askedAt,
+        });
+      }
+    }
+  }
+  return rows.sort((a: TeamOverviewRow, b: TeamOverviewRow): number => a.askedAt - b.askedAt);
+}

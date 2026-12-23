@@ -200,7 +200,7 @@ export class TeamPass {
     this.lists = { ...(work.content?.lists ?? emptyTeamLists()) };
     this.lists.active = { ...this.lists.active };
     this.lists.withdrawn = { ...this.lists.withdrawn };
-    this.names = { ...work.content?.names };
+    this.names = { ...work.content?.view.names };
     this.opened = { ...work.content?.opened };
   }
 
@@ -257,16 +257,18 @@ export class TeamPass {
       this.releaseWhatPassed();
     }
     this.prune();
+    const devices = await teamDevicesOf(team, this.place.accountId, this.lists.devices);
     return this.end({
       view: {
         savedAt: this.isWhole() ? this.options.now : this.before?.savedAt ?? this.options.now,
         name: this.options.listing?.name ?? this.before?.name ?? '',
         isRecoverable: team.state.recovery === COMPANY,
         people: teamPeople(team, this.lists.people, this.names),
+        names: this.names,
         projects: projects.map(({ project }): TeamProject => project),
         resources: this.arrange(resources),
-        devices: teamDevicesOf(team, this.place.accountId, this.lists.devices),
-        waiting: teamWaitingDevices(this.lists.requests, this.names),
+        devices,
+        waiting: teamWaitingDevices(team, this.place.accountId, this.lists.requests, this.names),
         notices: teamNoticesOf(team, this.place.accountId, this.work.content?.dismissed ?? []),
         keyState,
         updatingSince: this.updatingSince(''),
@@ -274,7 +276,6 @@ export class TeamPass {
         rejected: this.rejected.size,
       },
       lists: this.lists,
-      names: this.names,
       opened: this.opened,
       dismissed: this.work.content?.dismissed ?? [],
     }, null);

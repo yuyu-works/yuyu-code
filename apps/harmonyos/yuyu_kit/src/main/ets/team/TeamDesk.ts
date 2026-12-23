@@ -51,6 +51,8 @@ export interface TeamDeskOptions {
 export interface TeamServerTeams {
   serverId: string;
   isInUse: boolean;
+  /** Whose teams they are. */
+  accountId: string;
   teams: TeamSnapshot[];
 }
 
@@ -59,6 +61,24 @@ export interface TeamDeskState {
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
   openTeam: string;
+}
+
+/** The team whose pages are open, with the server it is on. */
+export interface OpenTeam {
+  server: TeamServerTeams;
+  team: TeamSnapshot;
+}
+
+export function openTeamOf(state: TeamDeskState | null): OpenTeam | null {
+  if (state !== null && state.openTeam.length > 0) {
+    for (const server of state.servers) {
+      const team = server.teams.find(({ teamId }: TeamSnapshot): boolean => teamId === state.openTeam);
+      if (server.isInUse && team !== undefined) {
+        return { server, team };
+      }
+    }
+  }
+  return null;
 }
 
 /** The teams of one account on one server. */
@@ -94,9 +114,11 @@ export class TeamDesk {
   state(): TeamDeskState {
     const servers: TeamServerTeams[] = [];
     for (const server of this.servers) {
-      const teams = this.held.get(server.scope)?.sync.teams() ?? [];
-      if (teams.length > 0) {
-        servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, teams });
+      const held = this.held.get(server.scope);
+      const teams = held?.sync.teams() ?? [];
+      if (held !== undefined && teams.length > 0) {
+        const { accountId } = held;
+        servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, accountId, teams });
       }
     }
     const chosen = this.chosen.get(this.seat?.scope ?? '') ?? '';

@@ -3,6 +3,7 @@
 import { encodeHex } from '../crypto/BaseEncoding';
 import type { TeamDevice, TeamMember } from '../crypto/TeamChain';
 import { isActiveTeamMember, isProjectLead } from '../crypto/TeamChain';
+import { teamFingerprint } from '../crypto/TeamHpke';
 import type { TeamDeviceRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow, TeamRequestRow } from './TeamHttp';
 import type { TeamListEntry, TeamOpenedObject, TeamRepository } from './TeamObjects';
 import type { TeamNotice, TeamRecord } from './TeamRecord';
@@ -72,8 +73,8 @@ export interface TeamDeviceEntry {
   approvedAt: number;
   /** Whose device approved it. */
   approvedBy: string;
-  sign: string;
-  kem: string;
+  /** Six groups of digits that stand for its keys. */
+  fingerprint: string;
 }
 
 /** A device that asks to get into the team. */
@@ -108,6 +109,8 @@ export interface TeamContent {
   /** Whether the company can get back in without a member, which says who can read the team. */
   isRecoverable: boolean;
   people: TeamPerson[];
+  /** The names of everybody the server ever told of here, by account, also when they are no longer in the team. */
+  names: Record<string, string>;
   projects: TeamProject[];
   resources: TeamResource[];
   /** The approved devices of this account. */
@@ -137,8 +140,6 @@ export interface TeamLists {
 export interface TeamSavedContent {
   view: TeamContent;
   lists: TeamLists;
-  /** The names of everybody who ever was in one of the lists. */
-  names: Record<string, string>;
   /** What was published and opened, by scope and digest. */
   opened: Record<string, TeamOpenedObject>;
   /** The notices somebody has read here. */
@@ -165,15 +166,21 @@ function idOf(hex: string): string {
     .join('-');
 }
 
-/** Everybody in the record and in the server's list. Who is only in the list has no approved device yet. */
-export function teamPeople(record: TeamRecord, rows: TeamPersonRow[], names: Record<string, string>): TeamPerson[] {
-  const { state } = record;
+/** How many devices of each account are approved. */
+function countDevices(record: TeamRecord): Map<string, number> {
   const devices = new Map<string, number>();
-  state.devices.forEach((device: TeamDevice): void => {
+  record.state.devices.forEach((device: TeamDevice): void => {
     if (!device.revoked && device.kind <= 2) {
       devices.set(device.account, (devices.get(device.account) ?? 0) + 1);
     }
   });
+  return devices;
+}
+
+/** Everybody in the record and in the server's list. Who is only in the list has no approved device yet. */
+export function teamPeople(record: TeamRecord, rows: TeamPersonRow[], names: Record<string, string>): TeamPerson[] {
+  const { state } = record;
+  const devices = countDevices(record);
   const people: TeamPerson[] = [];
   const add = (accountId: string, isSuspended: boolean): void => {
     const hex = teamHex(accountId);
@@ -208,7 +215,9 @@ export function teamProjectPeople(project: TeamRecord, team: TeamRecord): TeamPr
 }
 
 /** The approved devices of an account, the newest first. */
-export function teamDevicesOf(record: TeamRecord, accountId: string, rows: TeamDeviceRow[]): TeamDeviceEntry[] {
+export async function teamDevicesOf(
+  record: TeamRecord, accountId: string, rows: TeamDeviceRow[],
+): Promise<TeamDeviceEntry[]> {
   const mine: TeamDevice[] = [];
   record.state.devices.forEach((device: TeamDevice): void => {
     if (!device.revoked && device.kind <= 2 && device.account === teamHex(accountId)) {
@@ -216,7 +225,7 @@ export function teamDevicesOf(record: TeamRecord, accountId: string, rows: TeamD
     }
   });
   mine.sort((a: TeamDevice, b: TeamDevice): number => b.added - a.added);
-  return mine.map((device: TeamDevice): TeamDeviceEntry => {
+  return Promise.all(mine.map(async (device: TeamDevice): Promise<TeamDeviceEntry> => {
     const id = teamIdText(device.id);
     const row = rows.find(({ deviceId }): boolean => deviceId === id);
     const { commit } = record.commits[device.added];
@@ -224,14 +233,26 @@ export function teamDevicesOf(record: TeamRecord, accountId: string, rows: TeamD
     return {
       id, kind: kindOf(device.kind), name: row?.name ?? '', model: row?.model ?? '', approvedAt: commit.time,
       approvedBy: signer === undefined || signer.account.length === 0 ? '' : idOf(signer.account),
-      sign: encodeHex(device.sign), kem: encodeHex(device.kem),
+      fingerprint: await teamFingerprint(device.sign, device.kem),
     };
-  });
+  }));
 }
 
-/** Who asks to get in, the oldest request first. */
-export function teamWaitingDevices(rows: TeamRequestRow[], names: Record<string, string>): TeamWaitingDevice[] {
-  return rows.map((row: TeamRequestRow): TeamWaitingDevice => ({
+/**
+ * The devices that an account may let in, the oldest request first: its own, and for the owner and admins those of
+ * people who have none in the team. Only the recovery code brings back an owner without devices.
+ */
+export function teamWaitingDevices(
+  record: TeamRecord, accountId: string, rows: TeamRequestRow[], names: Record<string, string>,
+): TeamWaitingDevice[] {
+  const { owner, members } = record.state;
+  const devices = countDevices(record);
+  const me = teamHex(accountId);
+  const isManager = owner === me || members.get(me)?.role === 1;
+  return rows.filter((row: TeamRequestRow): boolean => {
+    const whose = teamHex(row.accountId);
+    return whose === me || (isManager && whose !== owner && !devices.has(whose));
+  }).map((row: TeamRequestRow): TeamWaitingDevice => ({
     requestId: row.requestId, accountId: row.accountId, kind: kindOf(row.kind),
     name: row.personName.length > 0 ? row.personName : names[row.accountId] ?? '',
     deviceName: row.deviceName, model: row.deviceModel, isByLink: row.inviteId.length > 0,

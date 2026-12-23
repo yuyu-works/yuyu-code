@@ -30,6 +30,8 @@ export interface TeamSnapshot {
    * `unknown` while its files cannot be read.
    */
   approval: 'approved' | 'none' | 'lost' | 'unknown';
+  /** What the record calls this device, or '' as long as it is not approved. */
+  deviceId: string;
   /** The company brings its server back from a backup. */
   isRestoring: boolean;
   /** Everything is being checked again from the start. */
@@ -149,8 +151,8 @@ export class TeamSync {
   /** Every team there is something to say about, by name. */
   teams(): TeamSnapshot[] {
     const unread = [...this.unreadable].map(([teamId, name]): TeamSnapshot => ({
-      teamId, name, connection: 'waiting', farewell: null, approval: 'unknown', isRestoring: false, isChecking: false,
-      pauses: new Map<string, TeamPause>(), content: null,
+      teamId, name, connection: 'waiting', farewell: null, approval: 'unknown', deviceId: '', isRestoring: false,
+      isChecking: false, pauses: new Map<string, TeamPause>(), content: null,
     }));
     return [...this.entries.values()].map((entry: Entry): TeamSnapshot => this.snapshot(entry)).concat(unread)
       .sort((a: TeamSnapshot, b: TeamSnapshot): number =>
@@ -449,6 +451,7 @@ export class TeamSync {
     return {
       teamId, name: this.nameOf(entry), connection: entry.connection, farewell: saved.farewell,
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
+      deviceId: saved.keys.device?.id ?? '',
       isRestoring: entry.listing?.isRestoring === true, isChecking: entry.isChecking, pauses,
       content: content?.view ?? null,
     };

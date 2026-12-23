@@ -4,10 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { AccountError, generateTeamDevice, signTeamEnrollment, teamNonceCommit } from '../main/ets/index.ts';
 import {
-  fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
+  AccountError, generateTeamDevice, signTeamEnrollment, teamFingerprint, teamNonceCommit,
+} from '../main/ets/index.ts';
+import {
+  ADMIN, fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
+import { reply } from './company-server.mjs';
 import { cut, Phone } from './team-phone.mjs';
 
 /** 陈默 with a phone that is approved, in two projects with something in them. */
@@ -25,11 +28,11 @@ async function chensPhone() {
 }
 
 test('an approved phone shows who and what is in the team', async () => {
-  const { phone, world, lin, chen, settlement, checkout } = await chensPhone();
+  const { phone, world, lin, chen, chenComputer, settlement, checkout, device } = await chensPhone();
   await phone.sync.refresh();
   const { team, content } = phone;
-  assert.deepEqual([team.name, team.connection, team.approval, team.isRestoring, team.pauses.size],
-    ['支付组', 'online', 'approved', false, 0]);
+  assert.deepEqual([team.name, team.connection, team.approval, team.deviceId, team.isRestoring, team.pauses.size],
+    ['支付组', 'online', 'approved', device.id, false, 0]);
   assert.deepEqual(content.people, [
     { accountId: lin.id, name: '林晓', role: 'owner', status: 'active', devices: 1 },
     { accountId: chen.id, name: '陈默', role: 'member', status: 'active', devices: 2 },
@@ -51,7 +54,10 @@ test('an approved phone shows who and what is in the team', async () => {
   ]);
   assert.deepEqual([content.savedAt, content.rejected, content.isFilling, content.keyState, content.isRecoverable],
     [phone.now, 0, false, 'open', false]);
-  assert.deepEqual(content.devices.map(({ kind }) => kind), ['phone', 'computer']);
+  assert.deepEqual(content.devices.map(({ id, kind, fingerprint }) => [id, kind, fingerprint]), [
+    [device.id, 'phone', await teamFingerprint(device.sign, device.kem)],
+    [chenComputer.id, 'computer', await teamFingerprint(chenComputer.sign, chenComputer.kem)],
+  ]);
   assert.deepEqual(world.alarms, []);
 });
 
@@ -60,7 +66,7 @@ test('a phone that is not approved sees who is in the team and nothing from insi
   const phone = new Phone(world, chen);
   await phone.sync.refresh();
   const { team, content } = phone;
-  assert.deepEqual([team.approval, team.connection, content.keyState], ['none', 'online', 'waiting']);
+  assert.deepEqual([team.approval, team.deviceId, team.connection, content.keyState], ['none', '', 'online', 'waiting']);
   assert.deepEqual(content.people.map(({ name }) => name), ['林晓', '陈默']);
   assert.deepEqual(content.projects.map(({ name, people, keyState }) => [name, people.length, keyState]),
     [['', 2, 'waiting'], ['', 2, 'waiting']]);
@@ -760,6 +766,44 @@ test('devices that wait are shown once their request holds', async () => {
   world.requests.length = 0;
   await phone.sync.refresh();
   assert.deepEqual([phone.content.waiting, phone.content.rejected], [[], 0]);
+});
+
+test('a phone shows the devices that its account may approve', async () => {
+  const { world, lin, chen, tang, chenComputer } = await paymentsTeam();
+  const he = person('何佳');
+  const heComputer = await world.join(he, { role: ADMIN });
+  for (const who of [lin, chen, he, tang]) await request(world, who);
+  // The server is not relied on to leave out what somebody has no say in.
+  world.answer = async ({ path }) => path.endsWith('/devices/requests') ? reply(200, { requests: world.requests }) : null;
+  const phones = new Map();
+  const seenBy = async (who, computer) => {
+    const phone = phones.get(who) ?? new Phone(world, who);
+    if (!phones.has(who)) await phone.holds(await world.addDevice(who, computer));
+    phones.set(who, phone);
+    await phone.sync.refresh();
+    return phone.content.waiting.map(({ name }) => name).join();
+  };
+  assert.deepEqual([await seenBy(lin, world.computer), await seenBy(chen, chenComputer), await seenBy(he, heComputer)],
+    ['林晓,唐棠', '陈默', '何佳,唐棠']);
+  // Whoever has lost every device asks like a newcomer, except the owner.
+  const devicesOf = (who) => world.devices.filter(({ owner }) => owner === who);
+  for (const device of devicesOf(chen)) await world.revoke(device);
+  assert.equal(await seenBy(he, heComputer), '陈默,何佳,唐棠');
+  for (const device of devicesOf(lin).filter(({ id }) => id !== world.computer.id)) await world.revoke(device);
+  await world.revoke(world.computer);
+  assert.equal(await seenBy(he, heComputer), '陈默,何佳,唐棠');
+});
+
+test('somebody who left is still known by name', async () => {
+  const { phone, world } = await chensPhone();
+  const he = person('何佳');
+  await world.join(he);
+  await phone.sync.refresh();
+  await world.remove(he);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content.people.some(({ accountId }) => accountId === he.id), phone.content.names[he.id]],
+    [false, '何佳']);
 });
 
 test('a change of keys that is still to be made says since when', async () => {

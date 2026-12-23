@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AccountError, TeamDesk } from '../main/ets/index.ts';
+import { AccountError, openTeamOf, TeamDesk } from '../main/ets/index.ts';
 import { reply } from './company-server.mjs';
 import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { Phone } from './team-phone.mjs';
@@ -148,6 +148,7 @@ test('a sign-in that ended leaves its teams to read, also after a start', async 
   await app.desk.setInFront(true);
   await app.use(SHANQUE, null);
   assert.deepEqual([app.teams, app.team().content.projects.length], [{ shanque: ['支付组 signed-out'] }, 2]);
+  assert.equal(app.desk.state().servers[0].accountId, chen.id);
   await app.use(SHANQUE, chen);
   assert.deepEqual([app.teams, app.team().approval], [{ shanque: ['支付组 online'] }, 'approved']);
 });
@@ -329,8 +330,14 @@ test('only a refresh that the user asked for may say that the server is out of r
 
 test('the team that was open is open again after a start, and on a server once that is in use', async () => {
   const { app, chen, world } = await chensApp();
-  const open = () => app.desk.state().openTeam;
-  assert.equal(open(), '');
+  const open = () => {
+    const state = app.desk.state();
+    const opened = openTeamOf(state);
+    assert.deepEqual([opened?.team.teamId ?? '', opened?.server.serverId ?? ''],
+      [state.openTeam, state.openTeam === '' ? '' : SHANQUE.id]);
+    return state.openTeam;
+  };
+  assert.deepEqual([open(), openTeamOf(null)], ['', null]);
   await app.desk.choose(SHANQUE.id, world.teamId);
   assert.equal(open(), world.teamId);
   app.start();
