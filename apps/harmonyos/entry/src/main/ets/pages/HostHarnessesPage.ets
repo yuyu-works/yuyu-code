@@ -186,8 +186,6 @@ export struct HostHarnessesPage {
           // Harnesses list
           ForEach(this.agents(), (agent: RichAgentStatus) => {
             Column({ space: 8 }) {
-              this.InstallMethods(agent);
-
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
                   Text(agent.name).fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
