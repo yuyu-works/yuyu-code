@@ -765,6 +765,48 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       .toBe(true)
   })
 
+  it('tells an official node of the community group from a sponsor node', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = {
+      ...signedRegionsList([
+        {
+          id: 'com-1',
+          url: COMMUNITY_NODE,
+          group: 'community',
+          name: 'Community 1',
+          country: 'US',
+          state: 'active',
+        },
+      ]),
+      sponsors: signedSponsors([{ id: 's-1', url: SPONSOR_NODE }]),
+    }
+    const relayToken = makeRelayToken(['community'])
+    const tokens = { 'com-1': makeNodeToken('com-1'), 's-1': makeNodeToken('s-1') }
+    const changed = vi.spyOn(RemoteServer.prototype, 'regionsChanged')
+    cleanups.push(() => changed.mockRestore())
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        for (const { token } of Object.values(tokens)) relays.accounts.set(token, 'acct-1')
+        relays.accounts.set(relayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        for (const url of [COMMUNITY_NODE, SPONSOR_NODE]) {
+          relays.relay(url).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+        }
+      },
+      relayInit: { officialEnabled: false, communityEnabled: true },
+    })
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: relayToken, nodes: tokens })
+    for (const url of [COMMUNITY_NODE, SPONSOR_NODE]) {
+      await expect
+        .poll(() => harness.relays.relay(url).hosts.has(harness.relayId), { timeout: 10_000 })
+        .toBe(true)
+    }
+    const server = changed.mock.contexts[0] as InstanceType<typeof RemoteServer>
+    const { regions } = server.options
+    expect(regions?.isOfficialNode?.(COMMUNITY_NODE)).toBe(true)
+    expect(regions?.isOfficialNode?.(SPONSOR_NODE)).toBe(false)
+  })
+
   it('gives a sponsor node its own token and nothing else, and leaves it at once on request', async () => {
     vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
     mockState.signedList = {

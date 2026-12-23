@@ -404,6 +404,12 @@ export class RemoteRegions {
     return this.source.regionByUrl(url)?.operator === 'sponsor'
   }
 
+  /** Whether a verified list names the node at `url`, and not as a sponsor's. */
+  isOfficialNode(url: string): boolean {
+    const listed = this.source.regionByUrl(url)
+    return listed !== null && listed.operator !== 'sponsor'
+  }
+
   /** Whether `url` is a sponsor node while Use official nodes only is on. */
   barred(url: string): boolean {
     return this.isSponsor(url) && !this.sponsorsOn

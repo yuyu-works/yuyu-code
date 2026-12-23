@@ -77,6 +77,7 @@ const frame = (bytes: number): number =>
 
 interface ConnectOptions {
   route?: DataLaneRouteKind
+  officialNode?: boolean
   /** The protocol of both ends. */
   protocol?: number
   extraMs?: () => number
@@ -94,7 +95,7 @@ interface Connection {
 const cleanups: (() => void)[] = []
 
 function connect(relay: Relay, options: ConnectOptions = {}): Connection {
-  const route = options.route ?? 'official-relay'
+  const route = options.route ?? 'community-relay'
   const relayed = route.endsWith('-relay')
   const protocol = options.protocol ?? PROTOCOL_VERSION
   const up = line(relay, options.extraMs)
@@ -121,6 +122,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     },
     via: relayed ? 'relay' : 'direct',
     acceptVia: route,
+    officialNode: options.officialNode,
     version: protocol,
     channel: {
       send: async (message: ChannelMessage) => {
@@ -161,6 +163,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     } satisfies DeviceChannel,
     via: relayed ? { relay: 'wss://relay.test' } : { address: { host: '127.0.0.1', port: 47821 } },
     routeKind: route,
+    officialNode: options.officialNode,
     welcome: {
       type: 'welcome',
       protocol,
@@ -376,32 +379,46 @@ describe('files through a relay that serves all alike', () => {
   })
 })
 
-describe('what the pace leaves alone', () => {
-  /** What the sending end of a file hands over before it hears that any of it arrived. */
-  const handedAtOnce = async (way: 'pull' | 'push', options: ConnectOptions) => {
+describe.each([
+  ['a computer', 'pull'],
+  ['a device', 'push'],
+] as const)('%s that sends a file', (_sender, way) => {
+  /** What it hands over before it hears that any of it arrived. */
+  const handedAtOnce = async (options: ConnectOptions) => {
     const { connection } = transfer(new Relay(1_000), way, options)
     await run(80)
     return connection.handed[way === 'pull' ? 'host' : 'client']
   }
+  const all = { bytes: WINDOW, pings: 0 }
 
-  it.each(['lan-direct', 'direct', 'ssh', 'p2p', 'rd-relay'] as const)(
-    'sends all it may at once over %s',
-    async (route) => {
-      for (const way of ['pull', 'push'] as const) {
-        expect(await handedAtOnce(way, { route })).toEqual({ bytes: WINDOW, pings: 0 })
-        const paced = await handedAtOnce(way, { route: 'community-relay' })
-        expect(paced.bytes).toBeLessThan(WINDOW / 4)
-        expect(paced.pings).toBeGreaterThan(0)
-      }
-    },
-  )
-
-  it('sends all it may at once to a version that answers no pings', async () => {
-    for (const way of ['pull', 'push'] as const) {
-      expect(await handedAtOnce(way, { protocol: 2 })).toEqual({ bytes: WINDOW, pings: 0 })
-    }
+  it.each(['community-relay', 'own-relay'] as const)('gives way on %s', async (route) => {
+    const { bytes, pings } = await handedAtOnce({ route })
+    expect(bytes).toBeLessThan(WINDOW / 4)
+    expect(pings).toBeGreaterThan(0)
   })
 
+  it.each([
+    'main-relay',
+    'official-relay',
+    'rd-relay',
+    'lan-direct',
+    'direct',
+    'ssh',
+    'p2p',
+  ] as const)('sends all it may at once over %s', async (route) => {
+    expect(await handedAtOnce({ route })).toEqual(all)
+  })
+
+  it('sends all it may at once over an official node of the community group', async () => {
+    expect(await handedAtOnce({ route: 'community-relay', officialNode: true })).toEqual(all)
+  })
+
+  it('sends all it may at once to a version that answers no pings', async () => {
+    expect(await handedAtOnce({ protocol: 2 })).toEqual(all)
+  })
+})
+
+describe('what the pace leaves alone', () => {
   it('keeps to the limit of a donated relay as well', async () => {
     const bytesPerSecond = 200 * 1024
     const relay = new Relay(30)

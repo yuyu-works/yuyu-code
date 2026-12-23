@@ -263,6 +263,14 @@ function pluginRouteKey(pluginId: string, channel: string): string {
   return `${pluginId}\0${channel}`
 }
 
+/**
+ * Whether what goes this way gives way to others: on a sponsor's node and on the user's own relay.
+ * The main relay has no queue to keep short, and official nodes let those who send take turns.
+ */
+function givesWay(route: AcceptVia | DataLaneRouteKind, officialNode = false): boolean {
+  return route === 'own-relay' || (route === 'community-relay' && !officialNode)
+}
+
 export interface HostDataLaneOptions {
   computerLive?: boolean
   device: PairedDevice
@@ -271,6 +279,8 @@ export interface HostDataLaneOptions {
   viaOfficialRelay?: boolean
   viaCommunityRelay?: boolean
   viaMainRelay?: boolean
+  /** An official node, which is a `community-relay` as much as a sponsor's. */
+  officialNode?: boolean
   version: number
   channel: Channel
   transport: Transport
@@ -303,7 +313,7 @@ export class HostDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
-  /** Gives way to others on a relay; null elsewhere, and on one a remote desktop has for itself. */
+  /** Gives way to others where `givesWay` says so, null elsewhere. */
   private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
@@ -338,7 +348,7 @@ export class HostDataLane {
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onEnded = options.onEnded
     this.pace =
-      this.via === 'relay' && this.acceptVia !== 'rd-relay' && options.version >= KEEPALIVE_VERSION
+      givesWay(this.acceptVia, options.officialNode) && options.version >= KEEPALIVE_VERSION
         ? new RelayPace({ ping: () => this.ping() })
         : null
 
@@ -509,6 +519,7 @@ export interface ClientDataLaneOptions {
   viaCommunityRelay?: boolean
   viaMainRelay?: boolean
   routeKind?: DataLaneRouteKind
+  officialNode?: boolean
   welcome: Welcome
   rateLimited: boolean
   rateLimiter: StreamRateLimiter | null
@@ -537,7 +548,7 @@ export class ClientDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
-  /** Gives way to others on a relay; null elsewhere, and on one a remote desktop has for itself. */
+  /** Gives way to others where `givesWay` says so, null elsewhere. */
   private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
@@ -575,7 +586,7 @@ export class ClientDataLane {
     this.onEnded = options.onEnded
     const answersPings = options.welcome.protocol >= KEEPALIVE_VERSION
     this.pace =
-      'relay' in options.via && this.routeKind !== 'rd-relay' && answersPings
+      givesWay(this.routeKind, options.officialNode) && answersPings
         ? new RelayPace({ ping: () => this.ping(), limiter: options.rateLimiter })
         : null
 
@@ -785,6 +796,8 @@ export interface DialedDataLane {
   viaMainRelay?: boolean
   /** Effective route classification for viewer telemetry and diagnostics. */
   routeKind?: DataLaneRouteKind
+  /** An official node, which is a `community-relay` as much as a sponsor's. */
+  officialNode?: boolean
   welcome: Welcome
   /** 是否经由非 `bulk` 官方中继节点回落连接；为 true 时自动启用保守发送限速。 */
   rateLimited: boolean
@@ -1047,6 +1060,7 @@ export class ClientDataLanePool {
       viaCommunityRelay,
       viaMainRelay,
       ...(dialed.routeKind ? { routeKind: dialed.routeKind } : {}),
+      officialNode: dialed.officialNode,
       welcome: dialed.welcome,
       rateLimited: dialed.rateLimited,
       rateLimiter,

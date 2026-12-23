@@ -399,6 +399,8 @@ export interface ClientRegions {
   }[]
   /** Whether `url` is a node someone shares. */
   isSponsor?(url: string): boolean
+  /** Whether `url` is an official node, which may be in the community group too. */
+  isOfficialNode?(url: string): boolean
   proPool?(url: string): ListedRegion['proPool']
   /** Whether `url` is such a node while Use official nodes only is on: none is dialed or kept. */
   barred?(url: string): boolean
@@ -7873,6 +7875,8 @@ export class HostClient {
         viaCommunityRelay,
         viaMainRelay,
         routeKind,
+        officialNode:
+          'relay' in via && this.options.relay?.regions?.isOfficialNode?.(via.relay) === true,
         welcome,
         rateLimited,
         alreadyDrained,

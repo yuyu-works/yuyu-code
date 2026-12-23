@@ -1291,6 +1291,7 @@ export function startRemoteHost(
         preferred: (deviceId: string, value: unknown) => {
           if (anyCloudEnabled()) void regions?.preferred(deviceId, value)
         },
+        isOfficialNode: (url) => regions?.isOfficialNode(url) === true,
         ...(SPONSOR_NODES
           ? {
               sponsorsMessage: () =>

@@ -677,6 +677,18 @@ describe('a device dialing a node someone shares', () => {
   const state = { relayToken: 'relay-token' as string | null, officialOnly: false }
   afterEach(() => Object.assign(state, { relayToken: 'relay-token', officialOnly: false }))
 
+  it('is told from an official node, which the lists have in the community group as well', async () => {
+    const { loaded } = await dialer()
+    const list = await loaded.source.verify(nodes.lists.response)
+    const official = list!.regions.map(({ url }) => url)
+    expect(official).toHaveLength(2)
+    for (const url of [...official, NODE]) expect(loaded.regionGroup(url)).toBe('community')
+    for (const url of official) expect(loaded.isOfficialNode(url)).toBe(true)
+    expect(loaded.isOfficialNode(NODE)).toBe(false)
+    // Of one that no list names, nobody knows whose it is.
+    expect(loaded.isOfficialNode('https://203.0.113.99:24443')).toBe(false)
+  })
+
   it('is not dialed once the relay token went between choosing the path and taking it', async () => {
     const t = await dialer()
     const route = t.route(NODE)
