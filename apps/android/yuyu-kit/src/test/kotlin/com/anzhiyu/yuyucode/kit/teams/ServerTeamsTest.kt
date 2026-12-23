@@ -11,10 +11,12 @@ import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -30,6 +32,7 @@ import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Whose teams a phone shows while people sign in and out, and servers are left and come back to. */
 class ServerTeamsTest {
@@ -127,12 +130,12 @@ class ServerTeamsTest {
 
     private val teams by lazy { start() }
 
-    private fun start() = ServerTeams(
+    private fun start(disk: CoroutineDispatcher = Dispatchers.Unconfined) = ServerTeams(
         server = server,
         directory = File(folder, "teams"),
         secrets = secrets,
         nowMs = { world.now },
-        dispatcher = Dispatchers.Unconfined,
+        dispatcher = disk,
     )
 
     private fun CoroutineScope.follow(line: ServerTeams.Line): Job =
@@ -158,6 +161,7 @@ class ServerTeamsTest {
         val following = follow(line)
         // Nobody was ever signed in.
         assertNull(teams.directory.value)
+        assertTrue(teams.isKnown.value)
 
         line.account.signInAs(tang)
         assertEquals(listOf("Payments", "Studio"), teams.names())
@@ -180,6 +184,30 @@ class ServerTeamsTest {
         assertEquals(lin.account, restarted.directory.value?.account)
         assertEquals(3, restarted.names()?.size)
         assertNotNull(store.keys(tang.account, team.id))
+    }
+
+    @Test
+    fun `whoever is signed in is shown, however long the last one's teams take to read`() = runTest {
+        settle()
+        store.keepLastAccount(tang.account)
+        // Does the newest read first, so that one from before ends last.
+        val reads = ArrayDeque<Runnable>()
+        val disk = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = reads.addLast(block)
+        }
+        val teams = start(disk)
+        val reading = launch(Dispatchers.Unconfined) { teams.load() }
+        reads.removeLast().run()
+        assertFalse(teams.isKnown.value)
+
+        val line = line()
+        line.account.signInAs(lin)
+        val following = launch(Dispatchers.Unconfined) { teams.follow(line) }
+        while (reads.isNotEmpty()) reads.removeLast().run()
+        assertTrue(reading.isCompleted)
+        assertTrue(teams.isKnown.value)
+        assertEquals(lin.account, teams.directory.value?.account)
+        following.cancel()
     }
 
     @Test

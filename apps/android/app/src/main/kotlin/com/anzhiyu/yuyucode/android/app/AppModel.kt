@@ -388,6 +388,8 @@ class AppModel(val context: Context) {
     @Volatile
     private var activeScope: InstanceScope = instanceManager.createScope(instanceManager.initialActiveInstance())
 
+    internal val teams = AppTeams(scope = scope, prefs = prefs, inUse = { activeScope.teams })
+
     val secureStore: AndroidSecureStore get() = activeScope.secureStore
     /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
     val voiceSecrets: VoiceInputSecretStore get() = activeScope.voiceSecrets
@@ -911,6 +913,16 @@ class AppModel(val context: Context) {
                     if (activeScope === targetScope && !publishingPairing) rebuildVisibleHosts()
                 }
             }
+            launch { targetScope.followTeams() }
+            // On a company server they are read whenever it answers, see [onCompanyServerAnswered].
+            if (targetScope.teams != null && targetScope.instance.isOfficial) {
+                launch {
+                    while (true) {
+                        delay(TEAMS_PAUSE_MS)
+                        if (foregroundState.isInForeground()) teams.read()
+                    }
+                }
+            }
         }
     }
 
@@ -1033,6 +1045,7 @@ class AppModel(val context: Context) {
         val wasActive = activeScope.instance.key == instanceKey
         val removed = instanceManager.registry.remove(instanceKey) ?: return false
         if (_companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
+        teams.forgetServer(instanceKey)
         if (wasActive) {
             // Its data goes once the outgoing scope has let go of the sign-in, before the server is told.
             activateInstance(
@@ -1142,6 +1155,7 @@ class AppModel(val context: Context) {
         applyCurrentPolicy()
         if (activeScope !== answering) return null
         val signedIn = answering.account.check() as? AccountStatus.SignedIn
+        teams.readSoon()
         return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
     }
 
@@ -1510,6 +1524,8 @@ class AppModel(val context: Context) {
     }
 
     fun setSection(section: AppSection) {
+        // The other tabs are about the computers, so a team is not open beside them.
+        if (section != AppSection.Sessions) teams.open(activeScope.instance.key, AppTeams.COMPUTERS)
         _state.update { it.copy(section = section, computerMenuOpen = false) }
     }
 
@@ -1527,11 +1543,32 @@ class AppModel(val context: Context) {
      * requires a Kettu desktop update.
      */
     fun pickComputer(hostId: String?) {
+        teams.open(activeScope.instance.key, AppTeams.COMPUTERS)
         setHostFilter(hostId)
         val picked = hostId?.let { hostModels[it] } ?: return
         if (picked.state.value.needsYuyuUpdate) {
             navigateTo(AppRoute.Host(picked.id))
         }
+    }
+
+    /** Opens a team of any saved server, and takes that server into use when another one is. */
+    internal fun openTeam(serverKey: String, team: String): Boolean {
+        if (activeScope.instance.key != serverKey && !switchInstance(serverKey)) return false
+        teams.open(serverKey, team)
+        setSection(AppSection.Sessions)
+        return true
+    }
+
+    /** Reads the teams because the user asked for it, and looks whether their server answers again. */
+    internal suspend fun readTeams() {
+        if (activeScope.instance.isSelfHosted) recheckActiveCompanyServer()
+        teams.read()
+    }
+
+    /** Goes back to the user's own computers, or to those on this server where the company allows no other. */
+    internal fun backToMyComputers() {
+        if (!activeScope.instance.isOfficial) switchInstance(ServerInstance.OFFICIAL_KEY)
+        teams.open(activeScope.instance.key, AppTeams.COMPUTERS)
     }
 
     /** Persists this device's own order for Home's horizontal Bots strip. */
@@ -3448,6 +3485,7 @@ class AppModel(val context: Context) {
         lock.onEnterForeground()
         refreshManagedPolicy()
         companyServerMonitor.setInFront(true)
+        if (activeScope.instance.isOfficial) teams.readSoon()
         pairingRequests.expire()
         refreshOwnRelayDiscoveries()
         syncOwnRelays()
@@ -4185,6 +4223,7 @@ class AppModel(val context: Context) {
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
         private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
+        private const val TEAMS_PAUSE_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L

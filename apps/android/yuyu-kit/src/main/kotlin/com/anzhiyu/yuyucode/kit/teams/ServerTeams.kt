@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -39,13 +41,21 @@ class ServerTeams(
 
     private val store = TeamStore(directory, secrets)
     private val directories = ConcurrentHashMap<String, TeamDirectory>()
+    private val showing = Mutex()
     private val shown = MutableStateFlow<TeamDirectory?>(null)
+    private val known = MutableStateFlow(false)
 
     @Volatile
     private var line: Line? = null
 
-    /** The teams of the account that is or was signed in. Null when there never was one that can have any. */
+    /**
+     * The teams of the account that is or was signed in. Null when there never was one that can have
+     * any, and until [isKnown].
+     */
     val directory: StateFlow<TeamDirectory?> = shown.asStateFlow()
+
+    /** Whether it was found out yet whose teams to show. */
+    val isKnown: StateFlow<Boolean> = known.asStateFlow()
 
     /** Takes the server into use over [line], and keeps to whoever is signed in there until it is cancelled. */
     suspend fun follow(line: Line) {
@@ -56,7 +66,7 @@ class ServerTeams(
                 .map { it.accountId }
                 .distinctUntilChanged()
                 .collectLatest { account ->
-                    show(account)
+                    showing.withLock { show(account) }
                     shown.value?.refresh()
                 }
         } finally {
@@ -65,8 +75,8 @@ class ServerTeams(
     }
 
     /** Shows what is kept, for a server that is not in use. */
-    suspend fun load() {
-        if (shown.value == null) show(null)
+    suspend fun load() = showing.withLock {
+        if (line == null && shown.value == null) show(null)
     }
 
     /** Leaves the disk alone from now on, for when the server was removed from this phone. */
@@ -88,6 +98,7 @@ class ServerTeams(
         val next = account?.takeIf(TeamIds::isCanonical)?.let { directories.getOrPut(it) { directoryOf(it) } }
         next?.load()
         shown.value = next
+        known.value = true
     }
 
     private fun directoryOf(account: String) = TeamDirectory(

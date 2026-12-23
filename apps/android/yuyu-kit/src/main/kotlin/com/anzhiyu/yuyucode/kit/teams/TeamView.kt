@@ -188,6 +188,14 @@ data class TeamView(
     val savedAtMs: Long? = null,
 ) {
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
+
+    /** Whether this phone may sign anything for the team as things are. */
+    val canSign: Boolean
+        get() = standing == TeamStanding.APPROVED && ending == null && stop == null && !isRestoring
+
+    /** The devices that this phone can let in at [nowMs]. */
+    fun devicesToApprove(nowMs: Long): List<WaitingDevice> =
+        if (canSign) waiting.filter { it.expiresAtMs > nowMs } else emptyList()
 }
 
 /** Whether the team service of a server answers. */

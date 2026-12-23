@@ -567,9 +567,12 @@ class TeamDirectoryTest {
     fun `something else than what was announced is not shown`() = runTest {
         val project = settle()
         val address = project.records.items.keys.single { it.startsWith("repositories/") }
-        val item = project.records.items.getValue(address)
-        val other = TeamCbor.fields(CborUint(1), CborText("https://git.example.com/else/where"))
-        item.sealed = project.records.seal(desk, 2, item.context.id, 1, other).sealed
+        val id = project.records.items.getValue(address).context.id
+        fun at(place: String) = TeamCbor.fields(CborUint(1), CborText("https://git.example.com/$place"))
+        // The same device signed both from the same records, and announced one of them.
+        val other = project.records.seal(desk, 2, id, 2, at("else/where"))
+        project.records.publish(desk, 2, id, at("pay/settlement"))
+        project.records.items.getValue(address.removeSuffix("1") + "2").sealed = other.sealed
         phone.app.refresh()
         assertEquals("invalid_object", view.stop?.reason)
         assertTrue(view.projects.none { it.repository != null })
@@ -950,5 +953,20 @@ class TeamDirectoryTest {
         assertEquals(TeamRowState.WAITING_FOR_ME, approved.rowState(answered))
         assertEquals(TeamRowState.ORDINARY, approved.copy(waiting = emptyList()).rowState(answered))
         assertEquals(TeamRowState.NOT_APPROVED, approved.copy(ending = TeamEnding.REVOKED).rowState(answered))
+    }
+
+    @Test
+    fun `a device is offered for approval only while nothing is in the way`() {
+        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, askedAtMs = 0, expiresAtMs = 10)
+        val well = TeamView("t", "Payments", standing = TeamStanding.APPROVED, waiting = listOf(waiting))
+        assertEquals(listOf(waiting), well.devicesToApprove(nowMs = 9))
+        assertTrue(well.devicesToApprove(nowMs = 10).isEmpty())
+        val held = listOf(
+            well.copy(standing = TeamStanding.NOT_APPROVED),
+            well.copy(stop = TeamStop("chain_conflict", atMs = 0)),
+            well.copy(ending = TeamEnding.REVOKED),
+            well.copy(isRestoring = true),
+        )
+        assertTrue(held.none { it.canSign || it.devicesToApprove(nowMs = 9).isNotEmpty() })
     }
 }
