@@ -975,7 +975,7 @@ export function buildBeforeYouInstallFacts(
 // ---------------------------------------------------------------------------
 
 /** Keeps only the translated long descriptions, so the names and lines the lists show are picked as before. */
-function parseAboutLocales(raw: Object | null | undefined): Record<string, string> {
+function parseAboutLocales(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   const locales = recOf(raw);
   if (locales === null) return out;
