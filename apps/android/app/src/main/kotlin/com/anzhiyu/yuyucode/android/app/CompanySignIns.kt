@@ -89,10 +89,14 @@ internal class CompanySignIns(
 
     /** Ends a sign-in to [target] whose page is gone, as after Android ended the app behind the browser. */
     suspend fun resume(target: InstanceScope, callbackUrl: String, onBegin: () -> Unit) {
+        // One begun since then goes first, and the same callback can come twice.
+        if (attempt != null) return
+        val own = Attempt(target.account)
+        attempt = own
         _latest.value = CompanySignIn(target.instance.key)
         onBegin()
-        val status = target.account.completeSignIn(callbackUrl)
-        if (status == null) _latest.value = null else finish(target, status)
+        val status = target.account.completeSignIn(callbackUrl, isWanted = { attempt === own })
+        if (attempt === own) finish(target, status)
     }
 
     /** Ends the sign-in under way without a word, or puts away how the last one failed. */
@@ -104,7 +108,7 @@ internal class CompanySignIns(
         scope.launch { own.account.cancelSignIn() }
     }
 
-    private suspend fun finish(target: InstanceScope, status: AccountStatus, timedOut: Boolean = false) {
+    private suspend fun finish(target: InstanceScope, status: AccountStatus?, timedOut: Boolean = false) {
         attempt = null
         val key = target.instance.key
         if (status is AccountStatus.SignedIn) {
