@@ -155,6 +155,7 @@ class KeyStore {
     const cipher = (seals ? createCipheriv : createDecipheriv)('aes-256-gcm', key, tags.get('NONCE'));
     cipher.setAAD(tags.get('ASSOCIATED_DATA'));
     if (!seals) cipher.setAuthTag(tags.get('AE_TAG'));
+    if (this.sessions.size === 15) throw failure(12000010);
     this.sessions.set(++this.#last, { cipher, seals });
     return { handle: this.#last };
   }
@@ -382,3 +383,14 @@ test('nothing here says which phone, person or team it is for', async (t) => {
   assert.ok(!name.includes(account.slice(0, 8)) && !name.includes(team.slice(-12)));
 });
 
+test('many teams are opened and saved at once, though the store has few sessions', async (t) => {
+  const { store, safe } = await newPhone(t);
+  const teams = Array.from({ length: 40 }, (_, i) => `team-${i}`);
+  const sealed = await Promise.all(teams.map((name) => safe.seal(name, bytes(name), bytes('keys'))));
+  // One that fails holds up none of the others.
+  const opened = await Promise.allSettled([
+    safe.open(teams[0], sealed[1], bytes('keys')), ...teams.map((name, i) => safe.open(name, sealed[i], bytes('keys'))),
+  ]);
+  assert.deepEqual(opened.map(({ value }) => text(value)), [null, ...teams]);
+  assert.equal(store.sessions.size, 0);
+});

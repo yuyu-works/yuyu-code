@@ -144,6 +144,9 @@ function aesGcm(purpose: number): huks.HuksParam[] {
 
 /** What it seals is the nonce, the ciphertext and the tag. */
 export class SystemTeamSafe implements TeamSafe {
+  /** The store works for one at a time: it only has a few sessions for an app. */
+  private tail: Promise<void> = Promise.resolve();
+
   async seal(name: string, plain: Uint8Array, bound: Uint8Array): Promise<Uint8Array> {
     if (!(await this.has(name))) {
       const both = huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT | huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT;
@@ -205,7 +208,13 @@ export class SystemTeamSafe implements TeamSafe {
     return encodeHex(again) === encodeHex(text);
   }
 
-  private async run(name: string, params: huks.HuksParam[], data: Uint8Array): Promise<Uint8Array> {
+  private run(name: string, params: huks.HuksParam[], data: Uint8Array): Promise<Uint8Array> {
+    const turn = this.tail.then((): Promise<Uint8Array> => this.runNow(name, params, data));
+    this.tail = turn.then((): void => {}, (): void => {});
+    return turn;
+  }
+
+  private async runNow(name: string, params: huks.HuksParam[], data: Uint8Array): Promise<Uint8Array> {
     const session = await huks.initSession(name, { properties: params });
     try {
       const parts: Uint8Array[] = [];

@@ -8,7 +8,7 @@ import type { TeamSender } from './TeamHttp';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
 import { TeamSync } from './TeamSync';
-import type { TeamSnapshot } from './TeamSync';
+import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
 
 export interface TeamServer {
   /** This app's own ID for it. */
@@ -61,6 +61,8 @@ export interface TeamDeskState {
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
   openTeam: string;
+  /** Whether the server in use has said which teams there are. */
+  answer: TeamListAnswer;
 }
 
 /** The team whose pages are open, with the server it is on. */
@@ -85,6 +87,8 @@ export function openTeamOf(state: TeamDeskState | null): OpenTeam | null {
 interface Held {
   accountId: string;
   sync: TeamSync;
+  /** Whether all that was saved is there. */
+  isOpen: boolean;
 }
 
 const REFRESH_MS = 60 * 1000;
@@ -114,17 +118,20 @@ export class TeamDesk {
   state(): TeamDeskState {
     const servers: TeamServerTeams[] = [];
     for (const server of this.servers) {
-      const held = this.held.get(server.scope);
+      const held = this.shown(server.scope);
       const teams = held?.sync.teams() ?? [];
       if (held !== undefined && teams.length > 0) {
         const { accountId } = held;
         servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, accountId, teams });
       }
     }
-    const chosen = this.chosen.get(this.seat?.scope ?? '') ?? '';
+    const scope = this.seat?.scope ?? '';
+    const chosen = this.chosen.get(scope) ?? '';
     const isThere = servers.some(({ isInUse, teams }: TeamServerTeams): boolean =>
       isInUse && teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen));
-    return { servers, openTeam: isThere ? chosen : '' };
+    const mayHaveTeams = this.seat === null || isTeamUuid(this.seat.accountId);
+    const answer = this.shown(scope)?.sync.listAnswer() ?? (mayHaveTeams ? 'waiting' : 'told');
+    return { servers, openTeam: isThere ? chosen : '', answer };
   }
 
   /** The servers, or who is signed in, may be different now. */
@@ -161,7 +168,7 @@ export class TeamDesk {
     return this.update(false);
   }
 
-  /** Opens the pages of a team, or with '' those of the server itself, as soon as the server is in use. */
+  /** Opens the pages of a team as soon as its server is in use, or with '' none, so that computers show there. */
   choose(serverId: string, teamId: string): Promise<void> {
     const server = this.servers.find(({ id }: TeamServer): boolean => id === serverId);
     if (server === undefined) {
@@ -253,8 +260,13 @@ export class TeamDesk {
       now,
       changed: (): void => this.tell(),
     });
-    this.held.set(scope, { accountId, sync });
-    await sync.open();
+    const held: Held = { accountId, sync, isOpen: false };
+    this.held.set(scope, held);
+    try {
+      await sync.open();
+    } finally {
+      held.isOpen = true;
+    }
   }
 
   /**
@@ -327,14 +339,39 @@ export class TeamDesk {
       return;
     }
     await this.attempt('a refresh', held.sync.refresh(isQuiet));
-    if (held.sync.teams().length > 0 && this.stopTimer === null) {
+    const isWorthAsking = held.sync.teams().length > 0 || held.sync.listAnswer() === 'failed';
+    if (isWorthAsking && this.stopTimer === null) {
       this.stopTimer = this.options.after(REFRESH_MS, (): void => {
         void this.update(true);
       });
     }
   }
 
+  /** What may be seen on a server. Whoever signs in there does not see the teams of the one before. */
+  private shown(scope: string): Held | undefined {
+    const held = this.held.get(scope);
+    const accountId = this.seat?.scope === scope ? this.seat.accountId : '';
+    return accountId.length > 0 && held?.accountId !== accountId ? undefined : held;
+  }
+
+  /** A company server has nothing to show but teams, so one is open there until the user picks another. */
+  private openFirst(): void {
+    const server = this.servers.find(({ scope }: TeamServer): boolean => scope === this.seat?.scope);
+    const held = this.shown(server?.scope ?? '');
+    if (server === undefined || server.isHosted || held === undefined || !held.isOpen) {
+      return;
+    }
+    const teams = held.sync.teams();
+    const chosen = this.chosen.get(server.scope) ?? '';
+    // A team that nothing was saved of yet is only there again once the server has told.
+    const mayStillCome = chosen.length > 0 && held.sync.listAnswer() === 'waiting';
+    if (teams.length > 0 && !mayStillCome && !teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen)) {
+      this.chosen.set(server.scope, teams[0].teamId);
+    }
+  }
+
   private tell(): void {
+    this.openFirst();
     if (!this.isTelling) {
       this.isTelling = true;
       this.options.after(0, (): void => {

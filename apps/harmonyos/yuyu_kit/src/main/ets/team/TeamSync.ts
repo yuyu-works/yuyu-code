@@ -41,6 +41,9 @@ export interface TeamSnapshot {
   content: TeamContent | null;
 }
 
+/** What came of asking a server which teams there are. */
+export type TeamListAnswer = 'waiting' | 'told' | 'failed';
+
 export interface TeamSyncOptions {
   place: TeamPlace;
   store: TeamStore;
@@ -96,6 +99,15 @@ function inTurn(sender: TeamSender, most: number): TeamSender {
   };
 }
 
+/** Waits for all of it, and only then fails if any of it did. */
+async function allDone<T>(work: Promise<T>[]): Promise<void> {
+  for (const end of await Promise.allSettled(work)) {
+    if (end.status === 'rejected') {
+      throw end.reason as Error;
+    }
+  }
+}
+
 function readContent(text: string | null): TeamSavedContent | null {
   if (text === null) {
     return null;
@@ -133,6 +145,7 @@ export class TeamSync {
   /** A refresh that has not begun yet. */
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
+  private answer: TeamListAnswer = 'waiting';
   /** Ends each wait for an answer. */
   private readonly asking = new Set<() => void>();
   private isClosed = false;
@@ -159,12 +172,16 @@ export class TeamSync {
         a.name.localeCompare(b.name) || a.teamId.localeCompare(b.teamId));
   }
 
+  /** Whether the server has said which teams there are. Without teams that is all there is to know. */
+  listAnswer(): TeamListAnswer {
+    return this.answer;
+  }
+
   /** Shows what was saved, before anybody is asked. */
   open(): Promise<void> {
     return this.inOrder(async (): Promise<void> => {
-      for (const teamId of await this.store.teams()) {
-        await this.entry(teamId, '');
-      }
+      const teams = await this.store.teams();
+      await allDone(teams.map((teamId: string): Promise<Entry | null> => this.entry(teamId, '')));
       this.show();
     });
   }
@@ -273,6 +290,12 @@ export class TeamSync {
       return await api.teams();
     } catch (error) {
       const { trouble } = asTeamRequestError(error);
+      if (trouble === 'refused') {
+        // A server that has no teams refuses the list itself.
+        this.answer = 'told';
+      } else if (this.answer === 'waiting') {
+        this.answer = 'failed';
+      }
       this.entries.forEach((entry: Entry): void => {
         entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
       });
@@ -287,21 +310,14 @@ export class TeamSync {
     if (listings === null) {
       return;
     }
+    // They show up together. One that cannot be opened is tried again below, where that counts.
+    await Promise.allSettled(listings.map(({ id, name }: TeamListing): Promise<Entry | null> => this.entry(id, name)));
+    this.answer = 'told';
+    this.show();
     const ids = new Set([
       ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
     ]);
-    const failures: Error[] = [];
-    await Promise.all([...ids].map(async (teamId: string): Promise<void> => {
-      try {
-        await this.bring(teamId, api, listings, false);
-      } catch (error) {
-        // The other teams are not to wait for this one.
-        failures.push(error as Error);
-      }
-    }));
-    if (failures.length > 0) {
-      throw failures[0];
-    }
+    await allDone([...ids].map((teamId: string): Promise<void> => this.bring(teamId, api, listings, false)));
   }
 
   /** Brings one team up to date. */

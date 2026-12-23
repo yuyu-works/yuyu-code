@@ -590,9 +590,9 @@ export class TeamWorld {
 }
 
 /** The team the walkthrough tells about: 林晓 owns it, 陈默 has been in it for long, 唐棠 is new. */
-export async function paymentsTeam() {
+export async function paymentsTeam(options = {}) {
   const [lin, chen, tang] = ['林晓', '陈默', '唐棠'].map(person);
-  const world = await TeamWorld.start(lin);
+  const world = await TeamWorld.start(lin, options);
   const chenComputer = await world.join(chen);
   const settlement = await world.addProject('结算服务', { about: '每天的结算和对账。' });
   await world.grant(settlement, chen, LEAD);

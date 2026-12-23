@@ -6,6 +6,7 @@ import { MemoryFiles, MemorySafe } from './team-files.mjs';
 export class Phone {
   files = new MemoryFiles();
   safe = new MemorySafe();
+  scope = 'self-hosted:shanque';
   /** Wednesday, 9:12 in Shanghai. */
   now = Date.UTC(2026, 11, 23, 1, 12);
   changes = 0;
@@ -19,7 +20,7 @@ export class Phone {
 
   /** Begins as after a start of the app, with nothing but the files. */
   start() {
-    this.store = new TeamStore(this.files, this.safe, 'self-hosted:shanque', this.who.id);
+    this.store = new TeamStore(this.files, this.safe, this.scope, this.who.id);
     this.sync = new TeamSync({
       place: { isHosted: this.world.mode === 'hosted', accountId: this.who.id },
       store: this.store, sender: this.world.sender(this.who), signer: () => this.signer(),

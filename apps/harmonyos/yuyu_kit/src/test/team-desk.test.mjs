@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AccountError, openTeamOf, TeamDesk } from '../main/ets/index.ts';
+import { AccountError, openTeamOf, TeamDesk, TeamStore } from '../main/ets/index.ts';
 import { reply } from './company-server.mjs';
 import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { Phone } from './team-phone.mjs';
@@ -37,6 +37,10 @@ class App {
   states = [];
   /** Holds an answer back until the promise it gives is done. */
   delay = null;
+  /** Teams that are listed as well and of which nothing else is told. */
+  others = [];
+  /** Gives what comes instead of an answer. */
+  broken = null;
 
   /** As after a start of the app: only the files are left. */
   start() {
@@ -57,11 +61,16 @@ class App {
     const { scope, accountId } = this.seat;
     if (accountId === '') throw new AccountError('expired');
     this.asked.push(`${scope} ${request.path}`);
+    const instead = this.broken?.();
+    if (instead instanceof Error) throw instead;
+    if (instead) return instead;
     const world = this.worlds.get(scope);
-    const empty = request.path === '/api/v1/teams' ? reply(200, { teams: [] }) : reply(404, { error: 'not_found' });
+    const isList = request.path === '/api/v1/teams';
+    const empty = isList ? reply(200, { teams: [] }) : reply(404, { error: 'not_found' });
     const answer = world === undefined ? empty : await world.sender({ id: accountId })(request);
     await this.delay?.(request);
-    return answer;
+    if (!isList || this.others.length === 0) return answer;
+    return reply(200, { teams: [...JSON.parse(answer.body).teams, ...this.others] });
   }
 
   async sign() {
@@ -96,26 +105,28 @@ class App {
   }
 }
 
-/** 陈默 signed in to 山雀内网 on a phone that is approved there, with the app in front. */
-async function chensApp() {
-  const team = await paymentsTeam();
+/** 陈默 signed in to 山雀内网, or another server, on a phone that is approved there, with the app in front. */
+async function chensApp(server = SHANQUE) {
+  const team = await paymentsTeam({ mode: server.isHosted ? 'hosted' : 'self-hosted' });
   const { world, chen, chenComputer } = team;
   const app = new App();
-  app.worlds.set(SHANQUE.scope, world);
+  app.worlds.set(server.scope, world);
   const device = await world.addDevice(chen, chenComputer, { kind: PHONE });
-  const phone = Object.assign(new Phone(world, chen), { files: app.files, safe: app.safe });
+  const phone = Object.assign(new Phone(world, chen), { files: app.files, safe: app.safe, scope: server.scope });
   phone.start();
   await phone.holds(device);
   app.start();
   await app.desk.setInFront(true);
-  await app.use(SHANQUE, chen);
+  await app.use(server, chen);
   return { ...team, app };
 }
 
 test('whoever signs in sees the teams of that account, and nobody else does', async () => {
   const { app, tang } = await chensApp();
   assert.deepEqual([app.teams, app.team().approval], [{ shanque: ['支付组 online'] }, 'approved']);
-  await app.use(SHANQUE, tang);
+  const used = app.use(SHANQUE, tang);
+  assert.deepEqual(app.teams, {});
+  await used;
   assert.deepEqual(app.teams, {});
   assert.deepEqual(app.logged, []);
 });
@@ -329,55 +340,164 @@ test('only a refresh that the user asked for may say that the server is out of r
 });
 
 test('the team that was open is open again after a start, and on a server once that is in use', async () => {
-  const { app, chen, world } = await chensApp();
+  const { app, chen, world } = await chensApp(OFFICIAL);
   const open = () => {
     const state = app.desk.state();
     const opened = openTeamOf(state);
     assert.deepEqual([opened?.team.teamId ?? '', opened?.server.serverId ?? ''],
-      [state.openTeam, state.openTeam === '' ? '' : SHANQUE.id]);
+      [state.openTeam, state.openTeam === '' ? '' : OFFICIAL.id]);
     return state.openTeam;
   };
+  // The user's own computers are there too, and show until a team is chosen.
   assert.deepEqual([open(), openTeamOf(null)], ['', null]);
-  await app.desk.choose(SHANQUE.id, world.teamId);
+  await app.desk.choose(OFFICIAL.id, world.teamId);
   assert.equal(open(), world.teamId);
   app.start();
-  await app.use(SHANQUE, chen);
+  await app.use(OFFICIAL, chen);
   assert.equal(open(), world.teamId);
-  await app.use(OFFICIAL, null);
+  await app.use(SHANQUE, null);
   assert.equal(open(), '');
-  await app.use(SHANQUE, chen);
+  await app.use(OFFICIAL, chen);
   assert.equal(open(), world.teamId);
-  await app.desk.choose(SHANQUE.id, '');
+  await app.desk.choose(OFFICIAL.id, '');
   assert.equal(open(), '');
   app.start();
-  await app.use(OFFICIAL, null);
+  await app.use(SHANQUE, null);
   // Another server's team is chosen first and opens when that server is in use.
-  await app.desk.choose(SHANQUE.id, world.teamId);
+  await app.desk.choose(OFFICIAL.id, world.teamId);
   assert.equal(open(), '');
-  await app.use(SHANQUE, chen);
+  await app.use(OFFICIAL, chen);
   assert.equal(open(), world.teamId);
 });
 
-test('what the user chose while the app still starts counts, not what was saved', async () => {
+test('a company server has nothing to show but teams, so one of them is open by itself', async () => {
   const { app, chen, world } = await chensApp();
+  const open = () => app.desk.state().openTeam;
+  const others = [{ id: '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701', name: '会员组', role: 'member' }];
+  app.others = others;
+  assert.equal(open(), world.teamId);
+  // It stays the same one when another gets in front of it.
+  await app.desk.refresh();
+  assert.deepEqual([app.teams.shanque.map((line) => line.split(' ')[0]), open()], [['会员组', '支付组'], world.teamId]);
+  await app.desk.choose(SHANQUE.id, others[0].id);
+  assert.equal(open(), others[0].id);
+  // Nothing is saved of it but that it was chosen, so after a start it is there once the server has answered.
   app.start();
-  const followed = app.use(SHANQUE, chen);
-  const chosen = app.desk.choose(SHANQUE.id, world.teamId);
+  await app.desk.setInFront(true);
+  app.states = [];
+  app.delay = () => app.pass(0);
+  await app.use(SHANQUE, chen);
+  app.delay = null;
+  assert.equal(open(), others[0].id);
+  assert.deepEqual([...new Set(app.states.map(({ openTeam }) => openTeam))], ['', others[0].id]);
+  app.others = [];
+  await app.desk.refresh();
+  assert.equal(open(), world.teamId);
+});
+
+test('the team that opens by itself does not hang on which was read first', async () => {
+  const { app, chen, world } = await chensApp();
+  const second = await TeamWorld.start(chen);
+  second.name = '会员组';
+  const other = Object.assign(new Phone(second, chen), { files: app.files, safe: app.safe });
+  other.start();
+  await other.sync.refresh();
+  app.start();
+  let read;
+  app.files.waits = (step) => step.startsWith('read') && step.includes(second.teamId) && read === undefined
+    ? new Promise((resolve) => { read = resolve; }) : null;
+  const used = app.use(SHANQUE, chen);
+  await until(() => read !== undefined && app.desk.held.get(SHANQUE.scope).sync.teams().length === 1);
+  const followed = app.desk.follow();
+  assert.equal(app.desk.state().openTeam, '');
+  read();
+  await Promise.all([used, followed]);
+  assert.deepEqual([app.teams, app.desk.state().openTeam],
+    [{ shanque: ['会员组 waiting', '支付组 waiting'] }, second.teamId]);
+  assert.notEqual(second.teamId, world.teamId);
+});
+
+test('a team that cannot be cleared away holds no other team up', async () => {
+  const { app, chen, world } = await chensApp();
+  const gone = '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701';
+  await new TeamStore(app.files, app.safe, SHANQUE.scope, chen.id)
+    .sayFarewell(gone, { reason: 'removed', name: '会员组', at: app.now });
+  app.others = [{ id: gone, name: '会员组', role: 'member' }];
+  app.start();
+  app.files.fails = (step) => step.startsWith('list') && step.includes(gone);
+  await app.use(SHANQUE, chen);
+  assert.deepEqual([app.teams, app.desk.state().openTeam], [{ shanque: ['支付组 waiting'] }, world.teamId]);
+  await app.desk.setInFront(true);
+  assert.deepEqual(app.teams, { shanque: ['支付组 online'] });
+  assert.ok(app.logged.length > 0);
+});
+
+test('a company server without teams is told apart from one that has not answered', async () => {
+  const { app, tang } = await chensApp();
+  const answer = () => app.desk.state().answer;
+  assert.equal(answer(), 'told');
+  let go;
+  app.delay = () => new Promise((resolve) => { go = resolve; });
+  const used = app.use(SHANQUE, tang);
+  assert.equal(answer(), 'waiting');
+  await until(() => go !== undefined);
+  assert.equal(answer(), 'waiting');
+  app.delay = null;
+  go();
+  app.states = [];
+  await used;
+  await app.pass(0);
+  assert.deepEqual([answer(), app.states.at(-1)?.answer, app.teams], ['told', 'told', {}]);
+  // Without an answer nothing is known, so it asks again.
+  app.start();
+  await app.desk.setInFront(true);
+  app.broken = () => new AccountError('network');
+  await app.use(SHANQUE, tang);
+  assert.equal(answer(), 'failed');
+  app.broken = null;
+  await app.pass(MINUTE);
+  await until(() => answer() === 'told');
+  app.broken = () => new AccountError('network');
+  await app.desk.refresh();
+  assert.equal(answer(), 'told');
+  // One that has no teams at all refuses the list itself.
+  app.start();
+  await app.desk.setInFront(true);
+  app.broken = () => reply(404, { error: 'not_found' });
+  await app.use(SHANQUE, tang);
+  assert.equal(answer(), 'told');
+  app.start();
+  await app.desk.setInFront(true);
+  app.broken = () => reply(404, 'Not Found');
+  await app.use(SHANQUE, tang);
+  assert.equal(answer(), 'failed');
+  // Whoever is signed in without an ID that teams know has none.
+  await app.use(SHANQUE, { id: 'somebody' });
+  assert.equal(answer(), 'told');
+  app.start();
+  assert.equal(answer(), 'waiting');
+});
+
+test('what the user chose while the app still starts counts, not what was saved', async () => {
+  const { app, chen, world } = await chensApp(OFFICIAL);
+  app.start();
+  const followed = app.use(OFFICIAL, chen);
+  const chosen = app.desk.choose(OFFICIAL.id, world.teamId);
   await Promise.all([followed, chosen]);
   assert.equal(app.desk.state().openTeam, world.teamId);
 });
 
 test('a team is not open any more when nobody is signed in to it, or it is off the list', async () => {
-  const { app, world, chen } = await chensApp();
-  await app.desk.choose(SHANQUE.id, world.teamId);
-  await app.use(SHANQUE, null, true);
+  const { app, world, chen } = await chensApp(OFFICIAL);
+  await app.desk.choose(OFFICIAL.id, world.teamId);
+  await app.use(OFFICIAL, null, true);
   assert.equal(app.desk.state().openTeam, '');
-  await app.use(SHANQUE, chen);
+  await app.use(OFFICIAL, chen);
   assert.equal(app.desk.state().openTeam, '');
-  await app.desk.choose(SHANQUE.id, world.teamId);
+  await app.desk.choose(OFFICIAL.id, world.teamId);
   await world.remove(chen);
   await app.desk.refresh();
-  assert.equal(app.team().farewell.reason, 'removed');
+  assert.equal(app.team(OFFICIAL).farewell.reason, 'removed');
   await app.desk.remove(world.teamId);
   assert.deepEqual([app.desk.state().openTeam, app.teams], ['', {}]);
 });
