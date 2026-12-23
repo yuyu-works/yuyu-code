@@ -57,6 +57,8 @@ interface Known {
   store: TaskStore
   /** Null for one of an earlier run of the app, and until the server gave this one to it. */
   live: TaskRun | null
+  /** The member was taken out, so it never begins if it has not yet. */
+  left?: boolean
 }
 
 /** What was shown, by the ID that starts it. */
@@ -223,21 +225,27 @@ export class TeamTaskRunner {
    * once. What the runs left can be looked at and deleted, but not worked on.
    */
   async left(teamId: string, projectId?: string): Promise<void> {
-    const isOfThem = ({ stored }: Known) =>
-      stored.teamId === teamId && (!projectId || stored.projectId === projectId)
+    const theirs = () =>
+      [...this.known.values()].filter(
+        ({ stored }) => stored.teamId === teamId && (!projectId || stored.projectId === projectId),
+      )
+    // This needs no file, so none can be in its way.
+    for (const run of theirs()) {
+      run.left = true
+      void run.live?.stop('member_revoked')
+    }
     // When the app starts, this can be known before the agent host is there.
     for (const pause of [0, 2_000, 10_000, 30_000]) {
       if (pause) await this.wait(pause)
       if (this.closed) return
-      try {
-        await this.load()
-        const open = [...this.known.values()].filter(
-          (run) => isOfThem(run) && run.stored.launched && !run.stored.locked,
-        )
-        await Promise.all(open.map((run) => this.lock(run)))
-        return
-      } catch (error) {
-        this.options.log.warn('What a run left could not be locked', error)
+      // The others are known all the same when one team's folder cannot be read.
+      const [read] = await Promise.allSettled([this.load()])
+      const open = theirs().filter(({ stored }) => stored.launched && !stored.locked)
+      const locked = await Promise.allSettled(open.map((run) => this.lock(run)))
+      const failed = [read, ...locked].filter((result) => result.status === 'rejected')
+      if (!failed.length) return
+      for (const { reason } of failed) {
+        this.options.log.warn('What a run left could not be locked', reason)
       }
     }
   }
@@ -361,7 +369,8 @@ export class TeamTaskRunner {
       await this.wait(pause)
       answer = await http.startAttempt(write)
     }
-    if (answer.ok && !this.closed && answer.data.attemptNo === stored.attemptNo) {
+    const wanted = !this.closed && !known.left
+    if (answer.ok && wanted && answer.data.attemptNo === stored.attemptNo) {
       const { teamId, projectId } = ref
       const { resources, latest } = loads
       const run = new TaskRun({
@@ -377,6 +386,7 @@ export class TeamTaskRunner {
     }
     if (answer.ok || isUnanswered(answer)) {
       void this.takeBack(known, client).finally(release)
+      if (known.left) return fail('no_access')
       return answer.ok
         ? fail('service', 'The server began another attempt than the one shown')
         : fail('unconfirmed', answer.message)

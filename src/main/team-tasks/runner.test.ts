@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,9 +93,11 @@ function desk(
       repo: { repoId, canonicalUrl, hostType: 'generic', version: 1 },
       localBinding: { projectId: world.projectId, repoId, localPath: folder },
     } as Record<string, unknown>,
+    /** One for each team. */
+    folders: [dir],
   }
   const ctx = () => (state.signedIn ? world.scope(name, dir).ctx : null)
-  const teams = world.teams(name, dir, state)
+  const teams = { ...world.teams(name, dir, state), teamDirs: () => state.folders }
   const log = { warn: () => {}, error: () => {} }
   const shared = { resolveTransport: async () => ctx(), log, now: () => world.now }
   const tasks = new TeamTasks({
@@ -863,6 +873,10 @@ describe('somebody who was taken out', () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
     const { teamId, projectId, clock } = world
+    // Until then its worktree cannot be locked.
+    ann.host.before = async (method) => {
+      if (method === 'teamIsolation.revoke') await clock.wait(SECOND)
+    }
     await clock.during(ann.runner.left(teamId, generateUuidV4()))
     expect(last(ann).phase).toBe('running')
     await clock.during(ann.runner.left(teamId, projectId))
@@ -872,6 +886,38 @@ describe('somebody who was taken out', () => {
     const later = desk('ann', ann.dir)
     await clock.during(later.runner.left(teamId))
     expect([...ann.host.did('lockWorktree'), ...later.host.did('lockWorktree')]).toHaveLength(1)
+  })
+
+  it('has their run ended although what another team left cannot be read', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    const other = mkdtempSync(join(tmpdir(), 'yuyu-runs-'))
+    dirs.push(other)
+    mkdirSync(join(other, 'task-runs'))
+    // As a later version of the app would write it.
+    writeFileSync(join(other, 'task-runs', `${generateUuidV4()}.json`), '{"version":2}')
+    ann.state.folders.push(other)
+    const leaving = ann.runner.left(world.teamId)
+    // By now no file was read.
+    await Promise.resolve().then(() => {})
+    expect(last(ann).phase).toBe('stopping')
+    await world.clock.during(leaving)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
+    expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
+  })
+
+  it('never begins a run that the server was still being asked for', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    // The server has said yes, and its answer is on the way.
+    world.after = async (request) => {
+      if (request.endsWith('/attempts')) await ann.runner.left(world.teamId, world.projectId)
+    }
+    expect(failed(await starting(ann, task, preview)).code).toBe('no_access')
+    await world.clock.until(() => turns.size === 0)
+    expect([ann.host.did('startRun'), journal(ann)]).toEqual([[], []])
+    expect(attempt(task).status).toBe('stopped')
   })
 
   it('has their run ended too when the team was taken off this computer', async () => {
