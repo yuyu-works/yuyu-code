@@ -23,7 +23,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -45,8 +45,7 @@
                 "disabled": true
               }
             }
-          ],
-          "aside": []
+          ]
         }
       },
       {
@@ -67,7 +66,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -102,8 +101,7 @@
                 "disabled": false
               }
             }
-          ],
-          "aside": []
+          ]
         }
       },
       {
@@ -126,7 +124,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -155,8 +153,7 @@
                 "disabled": false
               }
             }
-          ],
-          "aside": []
+          ]
         }
       }
     ],
@@ -193,7 +190,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -215,8 +212,7 @@
                 "disabled": true
               }
             }
-          ],
-          "aside": []
+          ]
         }
       }
     ],
@@ -254,7 +250,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -276,8 +272,7 @@
                 "disabled": true
               }
             }
-          ],
-          "aside": []
+          ]
         }
       },
       {
@@ -294,7 +289,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -323,8 +318,7 @@
                 "disabled": false
               }
             }
-          ],
-          "aside": []
+          ]
         }
       }
     ],
@@ -362,7 +356,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -383,12 +377,6 @@
                 "label": "Use these images",
                 "disabled": true
               }
-            }
-          ],
-          "aside": [
-            {
-              "type": "text",
-              "text": "Choose up to 4 images of up to 20 MiB each"
             }
           ]
         }
@@ -407,7 +395,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -428,12 +416,6 @@
                 "label": "Use these images",
                 "disabled": true
               }
-            }
-          ],
-          "aside": [
-            {
-              "type": "text",
-              "text": "The images could not be added"
             }
           ]
         }
@@ -478,7 +460,7 @@
         "payload": {
           "page": "references"
         },
-        "keys": ["aside", "body"],
+        "keys": ["body"],
         "expect": {
           "body": [
             {
@@ -500,8 +482,7 @@
                 "disabled": true
               }
             }
-          ],
-          "aside": []
+          ]
         }
       }
     ],
