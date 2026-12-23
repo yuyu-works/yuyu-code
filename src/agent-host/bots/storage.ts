@@ -31,6 +31,7 @@ import {
   BOT_HANDOFF_TITLE_CHARS,
   BOT_ID_RE,
   BOT_MAX_AUTHORIZED_ROOTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -1440,6 +1441,11 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
+  const joinedDedupKeys = Array.isArray(o.joinedDedupKeys)
+    ? o.joinedDedupKeys
+        .filter((key): key is string => typeof key === 'string')
+        .slice(-BOT_MAX_JOINED_DEDUP_KEYS)
+    : []
   const deliverables = normalizeBotDeliverables(o.deliverables)
   const routingReason = cleanBotRoutingReason(o.routingReason)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
@@ -1525,6 +1531,7 @@ function parseRequest(raw: unknown): BotRequest | null {
         }
       : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
+    ...(joinedDedupKeys.length > 0 ? { joinedDedupKeys } : {}),
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
