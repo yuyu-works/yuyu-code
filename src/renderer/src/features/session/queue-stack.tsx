@@ -58,6 +58,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { sentTime } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -1382,6 +1383,11 @@ function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): stri
 /** Attachments, comments and where the message came from, as the tags under it. */
 function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
   const tags: QueueTag[] = []
+  const event = item.from?.event
+  if (event?.kind === 'inbox_answer' && event.answeredAt !== undefined) {
+    const time = sentTime(event.answeredAt)
+    tags.push({ key: 'answered-at', label: time, short: time })
+  }
   const attachments = queuedAttachments(item).length
   if (attachments > 0) {
     tags.push({

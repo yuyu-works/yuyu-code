@@ -3,6 +3,7 @@
 
 import { GENUI_LIMITS, validateGenUiHtml } from './genui'
 import { isAgentId, type AgentId } from './agents'
+import { formatRetryAtIso } from './session-failure'
 
 export const AGENT_INBOX_FORMAT = 1
 
@@ -837,6 +838,65 @@ export function defaultAgentInboxAnswerLabel(
   if (answer.option !== undefined) return answer.option
   const text = answer.text?.trim() ?? ''
   return text.length > 80 ? `${text.slice(0, 79)}…` : text || 'Replied'
+}
+
+/** How long an answer may wait for its session before the agent is told that it did. */
+export const AGENT_INBOX_LATE_ANSWER_MS = 5 * 60_000
+
+/** The most newer cards the note on an answer names; it counts the rest. */
+const ANSWER_NOTE_MAX_CARDS = 10
+
+const ANSWER_NOTE_START = 'Reply timing: '
+
+/** An inbox card as the note on an answer names it. */
+export type AgentInboxCardRef = Pick<AgentInboxItem, 'id' | 'title'>
+
+function waitedFor(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`
+  return hours % 24 === 0
+    ? `${Math.floor(hours / 24)} d`
+    : `${Math.floor(hours / 24)} d ${hours % 24} h`
+}
+
+/**
+ * Tells the agent when the user answered, how long the answer waited, and which cards its session
+ * posted since, oldest first. Written as the answer goes out, since only then are they known.
+ */
+export function formatAgentInboxAnswerNote(params: {
+  answeredAt: number
+  deliveredAt: number
+  newer: readonly AgentInboxCardRef[]
+  timeZone?: string
+}): string {
+  const { answeredAt, deliveredAt, newer, timeZone } = params
+  const time = formatRetryAtIso(answeredAt, timeZone) ?? new Date(answeredAt).toISOString()
+  const lines = [`${ANSWER_NOTE_START}the user answered at ${time}.`]
+  const waited = deliveredAt - answeredAt
+  if (waited >= AGENT_INBOX_LATE_ANSWER_MS) {
+    lines.push(
+      `This answer waited ${waitedFor(waited)} before it reached you. ` +
+        'Check it against the current state before you act on it.',
+    )
+  }
+  if (newer.length > 0) {
+    const named = newer.slice(-ANSWER_NOTE_MAX_CARDS)
+    const rest = newer.length - named.length
+    lines.push(
+      `This session posted newer Overview cards after the user answered: ${named
+        .map((card) => `"${card.title}" (${card.id})`)
+        .join(', ')}${rest > 0 ? `, and ${rest} earlier` : ''}. ` +
+        'The user had not seen them yet, so do not take this as an answer to them.',
+    )
+  }
+  return lines.join('\n')
+}
+
+/** Whether `text` is the note `formatAgentInboxAnswerNote` writes. */
+export function isAgentInboxAnswerNote(text: string): boolean {
+  return text.trimStart().startsWith(ANSWER_NOTE_START)
 }
 
 /** Formats the Kettu follow-up message injected into the session when an inbox answer wakes it. */

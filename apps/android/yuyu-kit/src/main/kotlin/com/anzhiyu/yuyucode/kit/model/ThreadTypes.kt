@@ -439,6 +439,7 @@ sealed class FromYuyuEvent {
         val title: String? = null,
         val label: String? = null,
         val note: String? = null,
+        val answeredAt: Double? = null,
     ) : FromYuyuEvent()
 
     data class Other(val kind: String) : FromYuyuEvent()
@@ -484,6 +485,7 @@ sealed class FromYuyuEvent {
                     title = obj.str("title"),
                     label = obj.str("label"),
                     note = obj.str("note"),
+                    answeredAt = obj.double("answeredAt"),
                 )
                 else -> Other(kind = kind)
             }
