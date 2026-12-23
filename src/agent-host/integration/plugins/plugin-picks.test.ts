@@ -88,7 +88,10 @@ async function probe(name: string): Promise<string> {
         await run(call, call, input)
         setTimeout(() => run('in a timer', 'yuyu.files.pick'), 0)
       })
-      kettu.on('yuyu.page.result', (result) => heard('result', result))
+      kettu.on('yuyu.page.result', async (result) => {
+        await new Promise((done) => setTimeout(done, 50))
+        heard('result', result)
+      })
     `,
   )
   return folder
@@ -158,6 +161,9 @@ async function start(isDesktopApp = true) {
         press('run', { call: JSON.stringify([call, input, late]) }),
       shown: (ref: string, port = window) =>
         port.request('plugins.pageMedia', { pluginId, instance, ref }),
+      /** The user takes images off the page. */
+      remove: (refs: string[], port = window) =>
+        port.request('plugins.pageMediaRelease', { pluginId, instance, refs }),
       close: () => window.request('plugins.pageClose', { pluginId, instance }),
     }
   }
@@ -204,6 +210,8 @@ async function start(isDesktopApp = true) {
     host,
     window,
     images,
+    /** From here on main's decoder answers nothing, so an import does not get to its end. */
+    hold: () => clearInterval(decoder),
     connect,
     sent,
     install,
@@ -231,6 +239,7 @@ it('puts the images the user chose on the page of the sample plugin', async () =
 
   const host = await start()
   const { window, images } = host
+  const elsewhere = host.connect(8)
   const page = await host.open(await host.install(folder), 'references')
   const strip = (result: PluginPageResult): PageMediaPicker => {
     const [form] = result.ok ? result.data.body : []
@@ -245,7 +254,17 @@ it('puts the images the user chose on the page of the sample plugin', async () =
   const picker = await host.picker()
   expect(await adding).toEqual({ ok: true, value: {} })
   picker.choose(images[0]!, images[1]!)
-  await window.until(() => window.events.some((e) => e.type === 'plugins.pageInvalidated'))
+  // The page is told once its script can name the images, and only then has to be read.
+  const progress = (port = window) =>
+    port.events.filter((event) => event.type === 'plugins.pagePick')
+  await window.until(() => progress().length === 2)
+  const { instance } = page
+  const from = { type: 'plugins.pagePick', pluginId: expect.any(String), instance, action: 'add' }
+  expect(progress()).toEqual([
+    { ...from, state: 'importing', count: 2 },
+    { ...from, state: 'done' },
+  ])
+  expect(progress(elsewhere)).toEqual([])
   const { items } = strip(await page.read())
   expect(items).toMatchObject([
     { width: 1, height: 1, alt: 'Reference 1' },
@@ -254,17 +273,19 @@ it('puts the images the user chose on the page of the sample plugin', async () =
   expect(await page.shown(items[0]!.ref)).toEqual({
     dataUrl: `data:image/webp;base64,${THUMBNAIL.toString('base64')}`,
   })
+  // One the user takes off the page goes at once, and the script draws the page without it.
+  expect(await page.remove([items[0]!.ref, 'pm_0123456789abcdef'])).toEqual({ released: 1 })
+  expect(await page.shown(items[0]!.ref)).toBeNull()
+  expect(strip(await page.read()).items).toEqual([{ ...items[1], alt: 'Reference 1' }])
   expect(await page.press('use', { images: [items[1]!.ref] })).toMatchObject({
     ok: true,
     value: { notice: `Images: 1, bytes: ${PIXEL.length}` },
   })
-  // The one the user took off the page went at once.
-  expect(await page.shown(items[0]!.ref)).toBeNull()
-  expect(await page.shown(items[1]!.ref)).not.toBeNull()
 })
 
 it('asks only for a press on a page, and tells the script no path, name or image', async () => {
-  const { images, install, open, asks, decide, pickers, picker, heard, next } = await start()
+  const { window, images, install, open, asks, decide, pickers, picker, heard, next } =
+    await start()
   const plugin = await install(await probe('one'))
   const page = await open(plugin)
   expect(heard(plugin, 'capabilities')).toEqual([
@@ -295,6 +316,11 @@ it('asks only for a press on a page, and tells the script no path, name or image
   // Allowed by now, and still not outside a press.
   expect(await next(plugin, 'in a timer', 2)).toBe('permission_denied')
   first.choose(images[0]!)
+  // The window hears that it is over once the script is done with the images, and not before.
+  await window.until(() =>
+    window.events.some((event) => event.type === 'plugins.pagePick' && event.state === 'done'),
+  )
+  expect(heard(plugin, 'result')).toHaveLength(1)
   const { instance } = page
   expect(await next(plugin, 'result', 1)).toEqual({
     instance,
@@ -347,8 +373,11 @@ it('gives images to no other plugin, page or window, and to no one once the page
   expect(heard(two, 'yuyu.media.release')).toEqual([{ released: 0 }])
   await beside.run('yuyu.media.describe', { refs: [ref] })
   expect(heard(one, 'yuyu.media.describe')).toEqual([{ items: [] }])
-  for (const shown of [other.shown(ref), beside.shown(ref), page.shown(ref, connect(8))])
+  const elsewhere = connect(8)
+  for (const shown of [other.shown(ref), beside.shown(ref), page.shown(ref, elsewhere)])
     expect(await shown).toBeNull()
+  for (const removed of [other.remove([ref]), beside.remove([ref]), page.remove([ref], elsewhere)])
+    expect(await removed).toEqual({ released: 0 })
   await page.run('yuyu.media.describe', { refs: [ref] })
   expect(heard(one, 'yuyu.media.describe').at(-1)).toMatchObject({ items: [{ ref }] })
 
@@ -417,6 +446,22 @@ it('lets go of all images when a plugin is loaded again', async () => {
   const again = await choose(2)
   await again.page.run('yuyu.media.describe', { refs })
   expect(await next<Items>(plugin, 'yuyu.media.describe', 1)).toEqual({ items: [] })
+})
+
+it('tells a window of no failure when it turns a plugin off with images on their way', async () => {
+  const { window, images, hold, sent, install, open, decide, picker } = await start()
+  const plugin = await install(await probe('one'))
+  const page = await open(plugin)
+  const states = () =>
+    window.events.flatMap((event) => (event.type === 'plugins.pagePick' ? [event.state] : []))
+  hold()
+  void page.run('yuyu.files.pick')
+  await decide(true)
+  ;(await picker()).choose(images[0]!)
+  await vi.waitFor(() => expect(sent('host:plugin-media-parse')).toHaveLength(1), 5_000)
+  await window.request('plugins.setEnabled', { pluginId: plugin, enabled: false })
+  await window.until(() => states().includes('done'))
+  expect(states()).toEqual(['importing', 'done'])
 })
 
 it('names no capability and asks nothing on a host without the desktop app', async () => {

@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   PluginPageResultEvent,
   PluginPickAnswer,
+  PluginPickProgress,
   PluginPickRequest,
 } from '@shared/plugin-files'
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
 import type { PluginCallContext, PluginInvocationContext } from './call'
 import { PluginFilePicks } from './file-picks'
-import { PluginMedia, sameOrigin, type MediaOrigin } from './media'
+import { covers, PluginMedia, type MediaOrigin } from './media'
 
 const pixel = new Uint8Array(
   Buffer.from(
@@ -48,7 +49,13 @@ function press(more: Partial<PluginInvocationContext> = {}): PluginCallContext {
 function fixture() {
   const opened: PluginPickRequest[] = []
   const told: { pluginId: string; result: PluginPageResultEvent }[] = []
-  const state = { image: png as ProcessedImage | null, granted: true, closed: [] as MediaOrigin[] }
+  const shown: PluginPickProgress[] = []
+  const state = {
+    image: png as ProcessedImage | null,
+    granted: true,
+    listening: Promise.resolve(),
+    closed: [] as MediaOrigin[],
+  }
   const media = new PluginMedia({
     device: (portId) => (portId === 'phone' ? 'phone' : null),
     generation: () => (state.granted ? 1 : null),
@@ -61,7 +68,7 @@ function fixture() {
   })
   const picks = new PluginFilePicks({
     window: (portId) => (portId === 'phone' ? null : 7),
-    pageOpen: (page) => !state.closed.some((closed) => sameOrigin(closed, page)),
+    pageOpen: (page) => !state.closed.some((closed) => covers(closed, page)),
     title: (pluginId) => `The ${pluginId} plugin`,
     open: (request) => {
       opened.push(request)
@@ -69,6 +76,10 @@ function fixture() {
     media,
     tell: (pluginId, result) => {
       told.push({ pluginId, result })
+      return state.listening
+    },
+    show: (_page, _action, progress) => {
+      shown.push(progress)
     },
   })
   const last = () => opened.at(-1)!.id
@@ -85,7 +96,7 @@ function fixture() {
     await vi.waitFor(() => expect(told).toHaveLength(before + 1))
     return told.at(-1)!.result
   }
-  return { picks, media, read, opened, told, state, answer, open, choose }
+  return { picks, media, read, opened, told, shown, state, answer, open, choose }
 }
 
 beforeEach(() => {
@@ -129,6 +140,18 @@ describe('images a user chooses for a page', () => {
       { pluginId: 'photo', result: { instance: 'pg_1', pending, outcome: 'declined' } },
     ])
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('tells the window at once why none came, and of the end when the script is done', async () => {
+    const { shown, state, answer, open } = fixture()
+    const script = Promise.withResolvers<void>()
+    state.listening = script.promise
+    await open()
+    answer({ state: 'refused', code: 'unavailable' })
+    expect(shown).toEqual([{ state: 'failed', problem: 'unavailable' }])
+    script.resolve()
+    await vi.waitFor(() => expect(shown).toHaveLength(2))
+    expect(shown.at(-1)).toEqual({ state: 'done' })
   })
 
   it('answers no tool, no background work and no device', async () => {
@@ -239,14 +262,15 @@ describe('images a user chooses for a page', () => {
     expect(told).toEqual([])
   })
 
-  it('tells no one of an import the page closed under', async () => {
-    const { picks, media, told, read, answer, open } = fixture()
+  it('tells no script of an import the page closed under, and its window that it is over', async () => {
+    const { picks, media, told, shown, read, answer, open } = fixture()
     await open()
     answer({ state: 'chosen', paths: ['/chosen/0'] })
     picks.close(origin)
     media.close(origin)
     await expect(read.mock.results[0]!.value).rejects.toMatchObject(denied)
     expect(told).toEqual([])
+    expect(shown).toEqual([{ state: 'importing', count: 1 }, { state: 'done' }])
     expect(media.full('photo')).toBe(false)
   })
 

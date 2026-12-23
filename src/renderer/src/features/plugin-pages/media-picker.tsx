@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import type { PageMedia, PageMediaPicker } from '@shared/plugin-pages'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { Button } from '@renderer/components/ui/button'
+import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useActionState, usePage } from './page-context'
 import { MediaThumb } from './page-media'
@@ -78,7 +79,7 @@ function Thumb({
           }
         }}
       >
-        <MediaThumb media={item} />
+        <MediaThumb media={item} missing={null} />
         <span className="kpp-pick__place" aria-hidden>
           {place}
         </span>
@@ -124,12 +125,17 @@ export function MediaStrip({ picker, compact }: { picker: Picker; compact?: bool
   const page = usePage()
   const items = pickedItems(picker, page.values[picker.id])
   const over = Math.max(0, items.length - picker.maxItems)
+  const incoming = picker.add && page.picking?.action === picker.add ? page.picking.count : 0
   const add = useActionState(picker.add ?? '', !picker.add || items.length >= picker.maxItems)
   const set = (next: PageMedia[]) =>
     page.setValue(
       picker.id,
       next.map((item) => item.ref),
     )
+  const remove = (gone: PageMedia[]) => {
+    set(items.filter((item) => !gone.includes(item)))
+    page.release(gone.map((item) => item.ref))
+  }
   const move = (from: number, to: number) =>
     set(items.toSpliced(from, 1).toSpliced(to, 0, items[from]!))
   const dragEnded = (event: DragEndEvent) => {
@@ -140,7 +146,7 @@ export function MediaStrip({ picker, compact }: { picker: Picker; compact?: bool
   if (items.length === 0 && !picker.add) return null
   return (
     <div className="kpp-strip" data-compact={compact || undefined}>
-      {items.length > 0 && (
+      {items.length + incoming > 0 && (
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
           <ol className="kpp-strip__list" aria-label={t('media.list', { count: items.length })}>
             {items.map((item, i) => (
@@ -153,11 +159,21 @@ export function MediaStrip({ picker, compact }: { picker: Picker; compact?: bool
                 reorderable={picker.reorderable === true}
                 narrow={page.widthClass === 'narrow'}
                 onMove={(to) => move(i, to)}
-                onRemove={() => set(items.toSpliced(i, 1))}
+                onRemove={() => remove([item])}
               />
+            ))}
+            {Array.from({ length: incoming }, (_, i) => (
+              <li key={`incoming-${i}`} className="kpp-pick" aria-hidden>
+                <Skeleton className="kpp-pick__incoming" />
+              </li>
             ))}
           </ol>
         </DragDropProvider>
+      )}
+      {picker.add && (
+        <span className="sr-only" role="status">
+          {incoming > 0 && t('media.adding', { count: incoming })}
+        </span>
       )}
       {!compact && picker.add && (
         <Button variant="outline" size="sm" disabled={add.disabled} onClick={add.press}>
@@ -168,7 +184,7 @@ export function MediaStrip({ picker, compact }: { picker: Picker; compact?: bool
       {over > 0 && (
         <p className="kpp-strip__over" role="status">
           <span>{t('media.over', { max: picker.maxItems, count: over })}</span>
-          <Button variant="quiet" size="xs" onClick={() => set(items.slice(0, picker.maxItems))}>
+          <Button variant="quiet" size="xs" onClick={() => remove(items.slice(picker.maxItems))}>
             {t('media.removeExtra', { count: over })}
           </Button>
         </p>

@@ -466,7 +466,7 @@ export interface PageMediaPicker {
   items: PageMedia[]
   maxItems: number
   reorderable?: boolean
-  /** The action of Add, which the host answers with its own picker in a later version. */
+  /** The action of Add, in which the plugin's script calls `yuyu.files.pick`. */
   add?: string
 }
 

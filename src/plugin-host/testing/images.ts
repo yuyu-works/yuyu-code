@@ -71,7 +71,13 @@ export class TestImages {
         full: (pluginId) => this.media.full(pluginId),
         pick: (origin, _, accept) => this.take(origin, accept),
       },
-      tell: (_, result) => this.told.resolve(deps.deliver('yuyu.page.result', result)),
+      tell: async (_, result) => {
+        const heard = deps.deliver('yuyu.page.result', result)
+        this.told.resolve(heard)
+        await heard
+      },
+      // No window shows the page.
+      show: () => {},
     })
     this.calls = { available: () => true, picks: this.picks, media: this.media }
   }

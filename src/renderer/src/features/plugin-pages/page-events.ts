@@ -1,27 +1,37 @@
-// The windows' word that a plugin's page should be read again, from the host it is on.
+// What a host tells the windows about its plugins' pages: that one should be read again, and what
+// came of the images a page asked its user for.
 
-type Listener = (pluginId?: string, page?: string) => void
+import type { HostEvent } from '@shared/agent-host'
 
-const listeners = new Map<string, Set<Listener>>()
+export type PluginPagePick = Extract<HostEvent, { type: 'plugins.pagePick' }>
 
-const keyOf = (hostId: string | null) => hostId ?? ''
-
-/** One page has to be read again, or without `page` all of a plugin's, or without either all. */
-export function pluginPageInvalidated(
-  hostId: string | null,
-  pluginId?: string,
-  page?: string,
-): void {
-  for (const listener of listeners.get(keyOf(hostId)) ?? []) listener(pluginId, page)
-}
-
-export function onPluginPageInvalidated(hostId: string | null, listener: Listener): () => void {
-  const key = keyOf(hostId)
-  const set = listeners.get(key) ?? new Set<Listener>()
-  set.add(listener)
-  listeners.set(key, set)
-  return () => {
-    set.delete(listener)
-    if (set.size === 0) listeners.delete(key)
+/** The listeners of one kind of word, by the host it is from. */
+function channel<Args extends unknown[]>() {
+  const listeners = new Map<string, Set<(...args: Args) => void>>()
+  return {
+    tell(hostId: string | null, ...args: Args): void {
+      for (const listener of listeners.get(hostId ?? '') ?? []) listener(...args)
+    },
+    listen(hostId: string | null, listener: (...args: Args) => void): () => void {
+      const key = hostId ?? ''
+      const set = listeners.get(key) ?? new Set()
+      set.add(listener)
+      listeners.set(key, set)
+      return () => {
+        set.delete(listener)
+        if (set.size === 0) listeners.delete(key)
+      }
+    },
   }
 }
+
+const invalidated = channel<[pluginId?: string, page?: string]>()
+const picked = channel<[pick: PluginPagePick]>()
+
+/** One page has to be read again, or without `page` all of a plugin's, or without either all. */
+export const pluginPageInvalidated = invalidated.tell
+export const onPluginPageInvalidated = invalidated.listen
+
+/** Images the user chose for a page are on their way, or that is over. */
+export const pluginPagePicked = picked.tell
+export const onPluginPagePick = picked.listen

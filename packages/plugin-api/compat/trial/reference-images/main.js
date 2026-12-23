@@ -1,28 +1,22 @@
 // @ts-check
-const PAGE = 'references'
 const MOST = 4
 
 /**
  * The images of each open page, since a reference works only on the page it was chosen on. The
  * script knows of an image what the app says: its reference, type and size, and when it ends.
- * @type {Map<string, { images: import('../../../v2').PluginMediaRef[], note: string }>}
+ * @type {Map<string, { images: import('../../../v2').PluginMediaRef[] }>}
  */
 const pages = new Map()
 
 /** @param {string} instance */
 async function pageOf(instance) {
-  const page = pages.get(instance) ?? { images: [], note: '' }
+  const page = pages.get(instance) ?? { images: [] }
   pages.set(instance, page)
   // The user may have taken some off the page, and each ends after a while.
   const refs = page.images.map(({ ref }) => ref)
   if (refs.length) page.images = (await kettu.call('yuyu.media.describe', { refs })).items
   return page
 }
-
-const REASONS = new Map([
-  ['unsupported_type', 'Choose still PNG, JPEG or WebP images'],
-  ['too_large', `Choose up to ${MOST} images of up to 20 MiB and 32 million pixels each`],
-])
 
 async function canChoose() {
   const info = await kettu.call('yuyu.api.info').catch(() => null)
@@ -62,7 +56,6 @@ kettu.on('yuyu.page.data', async ({ instance }) => {
         },
       },
     ],
-    aside: page.note ? [{ type: 'text', text: page.note }] : [],
   }
 })
 
@@ -90,14 +83,12 @@ kettu.on('yuyu.page.action', async ({ instance, action, values }) => {
 })
 
 kettu.on('yuyu.page.result', async (result) => {
+  // A user who closed the picker wants nothing added, and one whose images the app could not take
+  // hears from the app why.
+  if (result.outcome !== 'accepted') return
   const page = await pageOf(result.instance)
-  page.note = ''
-  if (result.outcome === 'accepted') page.images.push(...result.value.items)
-  // A user who closes the picker wants nothing added, which needs no message.
-  if (result.outcome === 'failed') {
-    page.note = REASONS.get(result.failureCode) ?? 'The images could not be added'
-  }
-  await kettu.call('yuyu.pages.invalidate', { page: PAGE })
+  page.images.push(...result.value.items)
+  // The app reads the page again after this.
 })
 
 kettu.on('yuyu.page.closed', ({ instance }) => {

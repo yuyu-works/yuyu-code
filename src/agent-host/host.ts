@@ -1376,7 +1376,14 @@ export class AgentHost {
     open: (request) => this.options.send({ type: 'host:plugin-files-pick', ...request }),
     media: this.pluginMedia,
     tell: (id, result) =>
-      void this.pluginHost.deliverEvent(id, 'yuyu.page.result', result).catch(() => {}),
+      this.pluginHost.hookReply(id, 'yuyu.page.result', result, 'call').then(
+        () => {},
+        () => {},
+      ),
+    show: ({ pluginId, portId, instance }, action, progress) => {
+      const event = { type: 'plugins.pagePick' as const, pluginId, instance, action, ...progress }
+      this.hub.send([portId], event)
+    },
   })
 
   async requestMediaAccess(pluginId: string): Promise<boolean> {
@@ -8791,6 +8798,8 @@ export class AgentHost {
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
+        // First, or the end of its images looks like an import that failed, which the user is told.
+        this.pluginFilePicks.close({ pluginId: prevId })
         this.pluginMedia.clear(prevId)
         void this.pluginJobs.pluginChanged(prevId, null)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
@@ -12936,6 +12945,10 @@ export class AgentHost {
         } catch {
           return null
         }
+      },
+      'plugins.pageMediaRelease': ({ pluginId, instance, refs }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        return { released: origin ? this.pluginMedia.release(origin, refs) : 0 }
       },
       'plugins.pendingJobConsents': (_params, { portId }) => ({
         asks: this.pluginJobs.pendingConsents(portId),

@@ -244,10 +244,8 @@ kettu.on('yuyu.page.action', async ({ action }) => {
   if (action === 'add') await kettu.call('yuyu.files.pick', { multiple: true, maxItems: 4 })
 })
 
-kettu.on('yuyu.page.result', async (result) => {
-  if (result.outcome !== 'accepted') return
-  images.set(result.instance, result.value.items)
-  await kettu.call('yuyu.pages.invalidate', { page: 'studio' })
+kettu.on('yuyu.page.result', (result) => {
+  if (result.outcome === 'accepted') images.set(result.instance, result.value.items)
 })
 ```
 
@@ -261,9 +259,10 @@ kettu.on('yuyu.page.result', async (result) => {
 - **Answer**: the call returns `{ pending }` as soon as the picker is open. The page hears how it ended
   in `yuyu.page.result` (`{ instance, pending, outcome, value?, failureCode? }`). `accepted` brings
   `value.items`. `declined` means the user closed the picker, which is no error, and `expired` that 15
-  minutes went by. `failed` means none of the images was taken, with the reason in `failureCode`:
-  `unsupported_type`, `too_large`, `busy`, `unavailable` or `failed`. Images chosen before stay. A page
-  that closed meanwhile is told nothing.
+  minutes went by. `failed` means none of the images was taken: the app tells the user why, and
+  `failureCode` tells the script (`unsupported_type`, `too_large`, `busy`, `unavailable` or `failed`).
+  Images chosen before stay. The app reads the page again when the listener is done, or after 30
+  seconds, unless the picker was closed. A page that closed meanwhile is told nothing.
 - **References**: an item has `ref`, `mime`, `width`, `height`, `bytes` and `expiresAt`. The type and
   size are what the file really holds, whatever its name says, and an animated image is refused. Put
   `ref` in a component that shows images, such as `mediaPicker`, or in the `refs` of
@@ -585,7 +584,7 @@ A platform 2 plugin can declare full-window pages under `extensions["com.anzhiyu
 - **Hooks and calls**: handle `yuyu.page.data` (30 s deadline) to return `{ body, aside?, actions?, next? }`, and `yuyu.page.action` to handle enabled actions drawn in the current revision, optionally returning `{ refresh?, open?: { page, params? }, notice? }`. Call `yuyu.pages.invalidate` (`{ page }`) to request a refresh of open windows showing that page, coalesced to at most 2 refreshes per second per page.
 - **Action values**: a form submit, dialog action or composer submit receives only its own fields in `values`. Nested forms, dialogs and composers are separate. A tab action receives just the newly selected tab. Other actions receive an empty object. Give each field-bearing action a distinct ID, including across the header and body. Closing a dialog without submitting discards its edits.
 - **Pagination**: when a media grid's `next` action triggers a refresh, the next `yuyu.page.data` request includes the page's `next` string as `cursor`. Other refreshes omit it.
-- **Images from the user**: the `add` action of a `mediaPicker`, or of the `media` in an `imageComposer`, is where to call [`yuyu.files.pick`](#images-the-user-chooses-yuyufiles1-and-yuyumedia1-permission-yuyufilespick). What the user chose arrives with `yuyu.page.result`.
+- **Images from the user**: the `add` action of a `mediaPicker`, or of the `media` in an `imageComposer`, is where to call [`yuyu.files.pick`](#images-the-user-chooses-yuyufiles1-and-yuyumedia1-permission-yuyufilespick). What the user chose arrives with `yuyu.page.result`. Until then the app shows a place for each new image, and the page's actions wait. An image the user removes ends at once, and the page is read again. In a list the user has put in order, new images go to the end.
 - **Host components**: pages compose only the host's declarative components: `text`, `icon`, `badge`, `button`, `empty`, `error`, `skeleton`, `section`, `stack`, `toolbar`, `tabs`, `form`, `fieldRow`, `list`, `detail`, `menu`, `dialog`, `textInput`, `textArea`, `numberField`, `select`, `switch`, `segmented`, `mediaPicker`, `optionsPopover`, `profilePicker`, `submitSummary`, `imageComposer`, `ideaCards`, `mediaGrid`, `mediaViewer`, `batchRow`, and `progress`.
 - **Responsive layout**: `widthClass` (`wide` or `narrow`) lets wide views display `aside` beside `body` and narrow views stack `aside` above `body` without clearing typed inputs or losing focus.
 - **Provenance and boundaries**: the host always displays the plugin's name and source badge on sidebar entries, page headers and ordinary plugin dialogs, refuses system-impersonating names or icons (`settings`, `user`, `lock`, `check`), disallows password input fields, warns locally on text that looks like an API key, and rejects raw CSS, HTML, SVG, inline styles, coordinates or external image URLs. Plugin display names, page titles and sidebar labels in every language are limited to 40 characters and must not contain repeated spaces or invisible padding. Each answer is bounded to 256 KiB UTF-8, 300 nodes, depth 8, 30 form fields, 50 thumbnails and 8,000 prompt characters.

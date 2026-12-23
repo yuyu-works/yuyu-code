@@ -26,6 +26,14 @@ export type PluginPageResultEvent = { instance: string; pending: string } & (
   | { outcome: 'failed'; failureCode: PluginPickFailureCode }
 )
 
+/** What the page's window hears of the images its user chose. */
+export type PluginPickProgress =
+  | { state: 'importing'; count: number }
+  // None came, which the window tells the user.
+  | { state: 'failed'; problem: PluginPickFailureCode | 'expired' }
+  // The script is done with what came, or has stopped, so the page can be read again.
+  | { state: 'done' }
+
 /** The picker the agent host asks main for, over the window whose page the user acted on. */
 export interface PluginPickRequest {
   id: string
