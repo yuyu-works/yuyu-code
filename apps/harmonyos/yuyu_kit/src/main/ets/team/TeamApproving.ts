@@ -17,7 +17,7 @@ import type { TeamCommitSigner, TeamDraft, TeamSealedKey } from '../crypto/TeamW
 import { latestHandled, teamHex, teamInviteOf, teamNeedsLead, teamSignerOf, teamWaitingDevices } from './TeamContent';
 import type { TeamSavedContent, TeamWaitingDevice } from './TeamContent';
 import { pauseTeamScope } from './TeamFault';
-import { asTeamRequestError, MOST_TEAM_KEYS } from './TeamHttp';
+import { askTwiceIfBusy, asTeamRequestError, MOST_TEAM_KEYS } from './TeamHttp';
 import type { TeamApi, TeamChallengeRow, TeamInviteRow, TeamRequestError, TeamRequestState } from './TeamHttp';
 import { teamIdBytes, teamIdText, teamScopeKeys } from './TeamKeys';
 import type { TeamGivenCheck, TeamOwnDevice } from './TeamKeys';
@@ -127,7 +127,6 @@ interface Admission {
 const NONCE_BYTES = 16;
 const KEY_BYTES = 32;
 const MEMBER = 2;
-const BUSY_MS = 1000;
 
 function random(length: number): Uint8Array {
   return currentCryptoPrimitives().randomBytes(length);
@@ -414,11 +413,9 @@ export class TeamApprover {
     const admission = await this.admissionOf(asked, isByCode, record, seen);
     await this.foresee(asked, admission, record, seen);
     try {
-      if (invite !== null) {
-        await this.api.confirm(this.work.teamId, invite.id, row.accountId, admission.team, admission.project);
-      } else {
-        await this.api.approve(this.work.teamId, row.requestId, admission.team, admission.older);
-      }
+      await askTwiceIfBusy(this.wait, (): Promise<void> => invite !== null
+        ? this.api.confirm(this.work.teamId, invite.id, row.accountId, admission.team, admission.project)
+        : this.api.approve(this.work.teamId, row.requestId, admission.team, admission.older));
     } catch (error) {
       return this.passing(asTeamRequestError(error), isByCode, invite);
     }
@@ -625,13 +622,7 @@ export class TeamApprover {
   }
 
   /** What the server had against an approval, as far as that may be different the next time. */
-  private async passing(
-    failure: TeamRequestError, isByCode: boolean, invite: TeamInviteRow | null
-  ): Promise<TeamObstacle> {
-    if (failure.isBusy) {
-      await this.wait(BUSY_MS);
-      return new TeamObstacle('too-often');
-    }
+  private passing(failure: TeamRequestError, isByCode: boolean, invite: TeamInviteRow | null): TeamObstacle {
     if (failure.code === 'chain_conflict') {
       return new TeamObstacle('overtaken');
     }

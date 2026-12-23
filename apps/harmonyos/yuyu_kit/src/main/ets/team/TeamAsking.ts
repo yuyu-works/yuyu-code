@@ -8,8 +8,10 @@ import type { TeamChainState, TeamDevice } from '../crypto/TeamChain';
 import { isTeamManager } from '../crypto/TeamChain';
 import { teamDeviceId, teamFingerprint } from '../crypto/TeamHpke';
 import {
-  encodeTeamScanCode, parseTeamEnrollment, signTeamEnrollment, teamNonceCommit, teamSafetyCode, teamScanAnswer,
+  encodeTeamScanCode, parseTeamEnrollment, signTeamEnrollment, teamEnrollMac, teamNonceCommit, teamSafetyCode,
+  teamScanAnswer,
 } from '../crypto/TeamIdentity';
+import type { TeamApplicant } from '../crypto/TeamIdentity';
 import { generateTeamDevice } from '../crypto/TeamSuite';
 import type { TeamDeviceKeys } from '../crypto/TeamSuite';
 import { generateComputerLiveUuid } from '../remote-desktop/ComputerLive';
@@ -58,6 +60,14 @@ export interface TeamAsking {
   expiresAt: number;
   /** Whether another phone of the account can read the code. */
   isScannable: boolean;
+  /**
+   * Whether one tap is enough for whoever sent the link, on the computer that they sent it from. Where neither of these
+   * holds, digits have to be compared.
+   */
+  isByLink: boolean;
+  /** The account that sent the invitation which this one came by, and its name, or ''. */
+  inviterId: string;
+  inviterName: string;
   checkers: TeamChecker[];
   digits: TeamDigits | null;
   facts: TeamFacts | null;
@@ -106,12 +116,13 @@ export async function prepareTeamAsking(work: TeamWork): Promise<void> {
     return;
   }
   const { check, device } = request;
+  const enrollment = parseTeamEnrollment(request.body);
   const fingerprint = await teamFingerprint(device.sign, device.kem);
   const checkFingerprint = check === null ? '' : await teamFingerprint(check.sign, check.kem);
   const digits = check === null ? null : new TeamDigits(await teamSafetyCode(
-    parseTeamEnrollment(request.body), request.nonce.bytes(), { sign: check.sign, kem: check.kem }, check.nonce,
-    check.nonce));
+    enrollment, request.nonce.bytes(), { sign: check.sign, kem: check.kem }, check.nonce, check.nonce));
   if (work.saved.keys.request === request && request.check === check) {
+    work.asking.isByLink = enrollment.mac !== undefined;
     work.asking.fingerprint = fingerprint;
     work.asking.checkFingerprint = checkFingerprint;
     work.asking.digits = digits;
@@ -130,12 +141,12 @@ export function teamScanCodeOf(work: TeamWork): string {
 /** How this device's request stands, or null when there is nothing to say about one. */
 export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | null {
   const { farewell, keys, marks } = work.saved;
-  const { request } = keys;
+  const { invite, request } = keys;
   const { end } = marks;
   if (keys.device !== null || farewell !== null || (request === null && end === null)) {
     return null;
   }
-  const { checkFingerprint, digits, fingerprint, offers } = work.asking;
+  const { checkFingerprint, digits, fingerprint, isByLink, offers } = work.asking;
   const checkerOf = (check: TeamOwnCheck, itsFingerprint: string): TeamChecker => ({
     deviceId: check.deviceId, accountId: check.accountId, isMine: check.accountId === accountId,
     kind: check.kind === PHONE ? 'phone' : 'computer', fingerprint: itsFingerprint, expiresAt: check.expiresAt,
@@ -150,12 +161,17 @@ export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | nu
   } else if (check !== null) {
     step = check.isRevealed && digits !== null ? 'comparing' : 'revealing';
   }
+  const expiresAt = request?.expiresAt ?? 0;
+  const isBoundToInvite = invite?.isOpen === true && invite.expiresAt > 0;
   return {
     step,
     requestId: request?.id ?? '',
     fingerprint,
-    expiresAt: request?.expiresAt ?? 0,
+    expiresAt: isBoundToInvite ? Math.min(expiresAt, invite.expiresAt) : expiresAt,
     isScannable: request !== null && request.scan !== null,
+    isByLink,
+    inviterId: invite?.inviterId ?? '',
+    inviterName: invite?.inviterName ?? '',
     checkers: check !== null
       ? [checkerOf(check, checkFingerprint)]
       : offers.map((offer: TeamOffer): TeamChecker => checkerOf(offer.check, offer.fingerprint)),
@@ -190,21 +206,31 @@ export class TeamAsker {
   async begin(instance: Uint8Array, model: string): Promise<void> {
     const { saved, teamId } = this.work;
     const { keys, marks } = saved;
+    const { invite } = keys;
     const made = await generateTeamDevice();
     const id = generateComputerLiveUuid();
     const nonce = random();
-    const { body, signature } = await signTeamEnrollment({
+    const applicant: TeamApplicant = {
       instance, team: teamIdBytes(teamId), account: teamIdBytes(this.accountId), sign: made.sign, kem: made.kem,
-      kind: PHONE, commitment: await teamNonceCommit(nonce), request: teamIdBytes(id),
+      kind: PHONE,
+    };
+    const inviteId = invite === null || invite.id.length === 0 ? undefined : teamIdBytes(invite.id);
+    const secret = invite?.secret ?? null;
+    const mac = inviteId === undefined || secret === null
+      ? undefined : await teamEnrollMac(applicant, inviteId, secret.bytes());
+    const { body, signature } = await signTeamEnrollment({
+      ...applicant, commitment: await teamNonceCommit(nonce), request: teamIdBytes(id), invite: inviteId, mac,
     }, made.seed);
     marks.needsDigits = marks.needsDigits || saved.hasLostKeys;
+    // Nothing that was read before joining proves which team this is, so digits do.
+    const isScannable = !marks.needsDigits && (invite === null || invite.preview === null);
     const request: TeamOwnRequest = {
       id,
       device: {
         id: teamIdText(await teamDeviceId(made.sign, made.kem)), sign: made.sign, kem: made.kem,
         signSeed: new TeamSecret(made.seed), kemSecret: new TeamSecret(made.secret),
       },
-      nonce: new TeamSecret(nonce), scan: marks.needsDigits ? null : new TeamSecret(random()), body, signature, model,
+      nonce: new TeamSecret(nonce), scan: isScannable ? new TeamSecret(random()) : null, body, signature, model,
       expiresAt: 0, check: null, facts: null, isReviewed: false,
     };
     const { end } = marks;
@@ -230,6 +256,7 @@ export class TeamAsker {
     if (request === null) {
       return;
     }
+    const { model } = request;
     try {
       const expiresAt = await this.sendIt(request);
       if (this.request === request) {
@@ -244,6 +271,14 @@ export class TeamAsker {
       }
       if (this.request === request) {
         this.finish(null, false);
+        const { instance, invite } = parseTeamEnrollment(request.body);
+        if (failure.status === 400 && invite !== undefined) {
+          // An invitation runs out long before the account's place in the team does.
+          this.leaveLink();
+          await this.begin(instance, model);
+          await this.send();
+          return;
+        }
       }
       throw failure.code === 'rate_limited' ? await this.whyNotNow() : teamObstacleOf(failure);
     }
@@ -308,6 +343,46 @@ export class TeamAsker {
   }
 
   /**
+   * Takes down that the server shows the account the record of the team. `isMember` when its own list has the team, so
+   * that nobody has to say yes to it any more.
+   */
+  enter(isMember: boolean): void {
+    const { keys, marks } = this.work.saved;
+    const { invite } = keys;
+    if (invite !== null && (!invite.isTaken || (isMember && invite.isOpen))) {
+      invite.isTaken = true;
+      invite.isOpen = invite.isOpen && !isMember;
+      this.note();
+    }
+    if (marks.end?.reason === 'invite-gone') {
+      marks.end = null;
+      this.note(true);
+    }
+  }
+
+  /**
+   * Gives up an invitation that has not brought the account into the team, now that the server shows it nothing of
+   * that. False when there is none, so that it was in the team and is out of it.
+   */
+  loseInvite(): boolean {
+    const { keys, marks } = this.work.saved;
+    const { invite } = keys;
+    if (invite === null || (invite.isTaken && !invite.isOpen)) {
+      return false;
+    }
+    if (invite.isTaken) {
+      const end = endOf('invite-gone');
+      if (keys.request !== null) {
+        this.finish(end, false);
+      }
+      marks.end = end;
+    }
+    this.dropInvite();
+    this.note(true);
+    return true;
+  }
+
+  /**
    * Finds out what became of the request. Only the record lets this device in, and what the server says of the request
    * tells no more than how it goes on. True when the server knows of an approval that is not in the record yet.
    */
@@ -316,7 +391,8 @@ export class TeamAsker {
     if (request === null) {
       return false;
     }
-    const { facts, says, signer } = await judgeTeamApproval(record, request, this.accountId);
+    const { invite } = this.work.saved.keys;
+    const { facts, fault, says, signer } = await judgeTeamApproval(record, request, invite, this.accountId);
     if (this.request !== request) {
       return false;
     }
@@ -338,7 +414,10 @@ export class TeamAsker {
     if (says === 'revoked') {
       this.finish(endOf('expired'), false);
     } else if (says === 'refused') {
-      this.stop(endOf('unproven'), NOT_RIGHT);
+      this.stop(endOf('unproven'), fault);
+    } else if (says === 'changed') {
+      const before = invite?.preview ?? null;
+      this.stop({ reason: 'changed', by: '', before, now: facts?.recovery ?? null }, fault);
     } else if (says === 'good') {
       this.admit(request);
     } else if (says === 'scanned') {
@@ -675,6 +754,7 @@ export class TeamAsker {
     keys.request = null;
     request.nonce.bytes().fill(0);
     request.scan?.bytes().fill(0);
+    this.dropInvite();
     rows.deviceId = request.device.id;
     marks.end = null;
     this.work.asking = emptyTeamAskingNow();
@@ -682,14 +762,35 @@ export class TeamAsker {
     this.note(true);
   }
 
-  /** Gives the request up. From here on the user has to compare digits. */
+  /** Gives the request up. From here on the user has to compare digits, whatever the invitation says. */
   private stop(end: TeamRequestEnd | null, alarm: string): void {
-    const { marks } = this.work.saved;
+    const { keys, marks } = this.work.saved;
     marks.needsDigits = true;
     if (alarm.length > 0) {
       marks.alarms.push(alarm);
     }
+    this.leaveLink();
+    if (keys.invite !== null) {
+      keys.invite.anchor = null;
+      // Whoever saw that it changed knows what it is now.
+      keys.invite.preview = end?.reason === 'changed' ? null : keys.invite.preview;
+    }
     this.finish(end, true);
+  }
+
+  /** Requests go without the invitation from here on. */
+  private leaveLink(): void {
+    const { invite } = this.work.saved.keys;
+    if (invite !== null) {
+      invite.secret?.bytes().fill(0);
+      invite.secret = null;
+      invite.id = '';
+    }
+  }
+
+  private dropInvite(): void {
+    this.leaveLink();
+    this.work.saved.keys.invite = null;
   }
 
   /** Forgets the keys of the request, and keeps how it ended. */

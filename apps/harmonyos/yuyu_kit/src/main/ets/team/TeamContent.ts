@@ -1,7 +1,7 @@
 // What people read about a team: names, roles and texts, the way the last pass over it left them.
 
 import { encodeHex } from '../crypto/BaseEncoding';
-import type { TeamDevice, TeamMember } from '../crypto/TeamChain';
+import type { TeamChainState, TeamDevice, TeamMember } from '../crypto/TeamChain';
 import { isActiveTeamMember, isProjectLead, isTeamManager } from '../crypto/TeamChain';
 import { teamFingerprint } from '../crypto/TeamHpke';
 import type { TeamDeviceRow, TeamInviteRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow } from './TeamHttp';
@@ -218,6 +218,11 @@ export function teamIdOf(hex: string): string {
     .join('-');
 }
 
+/** The role of somebody who is in a record. */
+export function teamRoleOf({ members, owner }: TeamChainState, hex: string): TeamRole {
+  return owner === hex ? 'owner' : members.get(hex)?.role === 1 ? 'admin' : 'member';
+}
+
 /** How many devices of each account are approved, without `except`. */
 function countDevices(record: TeamRecord, except: string = ''): Map<string, number> {
   const devices = new Map<string, number>();
@@ -242,7 +247,7 @@ export function teamPeople(
   const add = (accountId: string, isSuspended: boolean): void => {
     const hex = teamHex(accountId);
     const count = devices.get(hex) ?? 0;
-    const role = state.owner === hex ? 'owner' : state.members.get(hex)?.role === 1 ? 'admin' : 'member';
+    const role = teamRoleOf(state, hex);
     const status = isSuspended ? 'suspended' : state.members.has(hex) && count > 0 ? 'active' : 'waiting';
     people.push({ accountId, name: names[accountId] ?? '', role, status, devices: count });
   };

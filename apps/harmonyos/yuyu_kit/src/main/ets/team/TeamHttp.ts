@@ -162,6 +162,27 @@ export interface TeamInviteRow {
   expiresAt: number;
 }
 
+/** What the server says an invitation is for, to whoever has the link. */
+export interface TeamLinkRow {
+  /** The server's own ID. */
+  instanceId: string;
+  teamId: string;
+  name: string;
+  inviterId: string;
+  inviterName: string;
+  /** Of the project that comes with it, or ''. */
+  projectCode: string;
+  /** It is for whoever has the link, and somebody who runs the team lets them in after that. */
+  isOpen: boolean;
+  expiresAt: number;
+}
+
+/** An invitation that was used. */
+export interface TeamLinkUse {
+  teamId: string;
+  inviteId: string;
+}
+
 /** A device that wants to compare digits, or the answer of one that has read a code: the server keeps both as one. */
 export interface TeamChallengeRow {
   accountId: string;
@@ -203,6 +224,9 @@ export const MOST_TEAM_WRAPS = 100;
 /** A chain or a long text can take megabytes. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_UNANSWERED = 2;
+/** After how long a server that was only busy is asked again. */
+const BUSY_MS = 1000;
+const LINKS = '/api/v1/team-invites';
 /** Servers name their errors like this. What stands in front of one answers in prose, HTML or not at all. */
 const SERVER_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -222,6 +246,21 @@ export function asTeamRequestError(error: unknown): TeamRequestError {
     return new TeamRequestError(SIGN_IN_OVER.includes(error.code) ? 'signed-out' : 'offline', error.code);
   }
   return new TeamRequestError('offline', 'network');
+}
+
+/** Asks once more when the server was only busy. */
+export async function askTwiceIfBusy<T>(
+  wait: (delayMs: number) => Promise<void>, ask: () => Promise<T>
+): Promise<T> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (!asTeamRequestError(error).isBusy) {
+      throw error;
+    }
+  }
+  await wait(BUSY_MS);
+  return ask();
 }
 
 /** Not what the server answers with, so somebody else did. */
@@ -317,13 +356,14 @@ function time(row: TeamJson, name: string): number {
   return parseServiceDate(optionalText(row, name)) ?? 0;
 }
 
-/** Control characters and direction marks could make a text read as something else. */
+/** Control characters and direction marks could make a text read as something else. Half a character is none. */
 function visible(value: string): string {
   let out = '';
   for (const char of value) {
     const code = char.codePointAt(0) as number;
     const isHidden = code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0x200b && code <= 0x200f) ||
-      (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f) || code === 0xfeff;
+      (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f) || code === 0xfeff ||
+      (code >= 0xd800 && code <= 0xdfff);
     out += isHidden ? ' ' : char;
   }
   return out;
@@ -546,6 +586,33 @@ export class TeamApi {
       projectId: optionalId(row, 'projectId'), claimedBy: optionalId(row, 'claimedBy'),
       expiresAt: time(row, 'expiresAt'),
     }));
+  }
+
+  /** What an invitation is for. `token` is what a link has for the server that made it, and only that one gets it. */
+  async previewLink(token: string): Promise<TeamLinkRow> {
+    const answer = await this.post(`${LINKS}/preview`, { token });
+    return {
+      instanceId: id(answer, 'instanceId'), teamId: id(answer, 'teamId'), name: cleanTeamName(text(answer, 'name')),
+      inviterId: id(answer, 'inviterId'), inviterName: cleanTeamName(optionalText(answer, 'inviterDisplayName')),
+      projectCode: cleanTeamName(optionalText(answer, 'projectCode')),
+      isOpen: answer['requiresConfirmation'] !== false, expiresAt: time(answer, 'expiresAt'),
+    };
+  }
+
+  /** The commits of the team that an invitation is for, from `seq` on. */
+  async linkChain(token: string, seq: number): Promise<TeamChainPage> {
+    return readChainPage(await this.post(`${LINKS}/chain`, { token, fromSeq: seq }));
+  }
+
+  /** Uses an invitation, which works once. */
+  async useLink(token: string): Promise<TeamLinkUse> {
+    const answer = await this.post(`${LINKS}/claim`, { token });
+    return { teamId: id(answer, 'teamId'), inviteId: id(answer, 'inviteId') };
+  }
+
+  /** Turns an invitation down, so that nobody can use it any more. */
+  async refuseLink(token: string): Promise<void> {
+    await this.post(`${LINKS}/decline`, { token });
   }
 
   /** Hands keys that a device of this account has over to others that may have them. */

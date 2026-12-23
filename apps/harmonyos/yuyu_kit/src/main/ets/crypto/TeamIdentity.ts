@@ -309,8 +309,12 @@ export function parseTeamInvite(
 ): TeamParsedInvite {
   teamCryptoCheck(UUID_V4_RE.test(instance), 'invalid_format');
   const prefix = `yuyu://team/invite/${instance}#`;
-  const payload = input.startsWith(prefix) ? input.slice(prefix.length) : input;
-  const parts = payload.split('.');
+  return parseTeamInviteCode(input.startsWith(prefix) ? input.slice(prefix.length) : input, directed);
+}
+
+/** Parses a 1-part / 4-part invite code, which does not say for which instance it is. */
+export function parseTeamInviteCode(code: string, directed: boolean): TeamParsedInvite {
+  const parts = code.split('.');
   const token = decodeCanonicalBase64Url(parts[0], 32);
   if (parts.length === 1) {
     return { token, method: 4 };

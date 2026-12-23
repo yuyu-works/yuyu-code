@@ -20,7 +20,7 @@ const FIELDS = [
 
 const refuse = (status, error, more = {}) => reply(status, { error, ...more });
 const iso = (time) => new Date(time).toISOString();
-const view = (row) => Object.fromEntries(FIELDS.filter((name) => row[name] !== undefined).map((name) => [name, row[name]]));
+const view = (row) => Object.fromEntries(FIELDS.filter((name) => (row[name] ?? '') !== '').map((name) => [name, row[name]]));
 
 export class Gate {
   constructor(world) {

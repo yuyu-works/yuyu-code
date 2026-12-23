@@ -24,6 +24,7 @@ function knownServers(): TeamServer[] {
     .map((record: SavedInstanceRecord): TeamServer => {
       const server: TeamServer = {
         id: record.id, scope: storageScopeKeyForInstance(record), isHosted: record.mode === 'hosted',
+        origin: record.origin,
       };
       return server;
     });

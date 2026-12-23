@@ -10,6 +10,7 @@ import { hexOf, idBytes } from './team-ids.mjs';
 import { fields, MEMBER, newDevice, paymentsTeam, person, TeamWorld } from './team-world.mjs';
 
 const empty = (scope) => emptyTeamRecord(scope.ids, 2);
+const chainOf = (api, { teamId }, projectId = '') => (seq) => api.chain(teamId, projectId, seq);
 
 /** What a device makes of rows it has not seen. */
 async function check(world, scope, { rows = scope.rows, team = null, keys = [world.receiptKey] } = {}) {
@@ -28,10 +29,10 @@ test('a record is read in pages and checked to its end', async () => {
   for (let i = 0; i < 4; i++) await world.publish(settlement, 1, settlement.project, fields(`结算服务 ${i}`));
   world.pageSize = 2;
   const api = new TeamApi(world.sender(chen));
-  const pull = await pullTeamChain(api, world.teamId, '', []);
+  const pull = await pullTeamChain(chainOf(api, world), []);
   const team = await check(world, world.team, { rows: pull.rows });
   assert.deepEqual([pull.found, team.state.head.seq], ['whole', world.team.rows.length - 1]);
-  const { rows } = await pullTeamChain(api, world.teamId, settlement.project, []);
+  const { rows } = await pullTeamChain(chainOf(api, world, settlement.project), []);
   const project = await check(world, settlement, { rows, team });
   assert.deepEqual([project.state.head.seq, project.states.length], [settlement.rows.length - 1, settlement.rows.length]);
   assert.equal(world.count(`${settlement.project}/chain/from/`), Math.ceil(settlement.rows.length / 2));
@@ -41,7 +42,7 @@ test('what was checked before is neither asked for nor checked again', async () 
   const { world, chen } = await paymentsTeam();
   const first = await check(world, world.team);
   await world.join(person('何佳'));
-  const { rows } = await pullTeamChain(new TeamApi(world.sender(chen)), world.teamId, '', first.rows);
+  const { rows } = await pullTeamChain(chainOf(new TeamApi(world.sender(chen)), world), first.rows);
   assert.deepEqual(rows.map(({ seq }) => seq), [first.rows.length]);
   assert.ok(world.seen.at(-1).path.endsWith(`/chain/from/${first.rows.length}`));
   const { record, fault } = await extendTeamRecord(first, rows, [world.receiptKey]);
@@ -104,7 +105,7 @@ test('a server that no longer has what was checked is noticed', async () => {
   await world.join(person('何佳'));
   const known = await check(world, world.team);
   const api = new TeamApi(world.sender(chen));
-  const pull = () => pullTeamChain(api, world.teamId, '', known.rows);
+  const pull = () => pullTeamChain(chainOf(api, world), known.rows);
   assert.deepEqual(await pull(), { found: 'whole', rows: [] });
   // Back from a backup, the server has fewer commits.
   world.team.rows.length = 2;
@@ -129,7 +130,7 @@ test('a server that says there is more and sends nothing is not asked for ever',
     const answer = JSON.parse(world.route(request, who).body);
     return { status: 200, headers: new Map(), body: JSON.stringify({ ...answer, commits: [], hasMore: true }) };
   };
-  const pull = await pullTeamChain(new TeamApi(world.sender(chen)), world.teamId, '', []);
+  const pull = await pullTeamChain(chainOf(new TeamApi(world.sender(chen)), world), []);
   assert.deepEqual([pull, world.count('/chain/')], [{ found: 'more', rows: [] }, 1]);
 });
 

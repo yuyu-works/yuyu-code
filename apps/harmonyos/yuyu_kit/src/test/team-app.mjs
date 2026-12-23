@@ -7,8 +7,10 @@ import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { Phone } from './team-phone.mjs';
 import { paymentsTeam, PHONE } from './team-world.mjs';
 
-export const OFFICIAL = { id: 'official', scope: 'official', isHosted: true };
-export const SHANQUE = { id: 'shanque', scope: 'self-hosted:shanque', isHosted: false };
+export const OFFICIAL = { id: 'official', scope: 'official', isHosted: true, origin: 'https://code.anzhiyu.com' };
+export const SHANQUE = {
+  id: 'shanque', scope: 'self-hosted:shanque', isHosted: false, origin: 'https://yuyu.shanque.example',
+};
 export const soon = () => new Promise((resolve) => setImmediate(resolve));
 
 export async function until(check) {

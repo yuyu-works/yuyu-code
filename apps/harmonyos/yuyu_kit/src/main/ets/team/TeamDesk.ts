@@ -7,6 +7,7 @@ import { isTeamUuid } from './TeamHttp';
 import type { TeamProof, TeamScan } from './TeamApproving';
 import type { TeamWaitingDevice } from './TeamContent';
 import type { TeamSender } from './TeamHttp';
+import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
@@ -20,6 +21,8 @@ export interface TeamServer {
   scope: string;
   /** Whether it is the official service. */
   isHosted: boolean;
+  /** Where its pages are. */
+  origin: string;
 }
 
 /** Who requests go out as. */
@@ -211,6 +214,31 @@ export class TeamDesk {
     return this.tryTo((sync: TeamSync): Promise<void> => sync.ask(teamId, model));
   }
 
+  /** Whether an invitation is for the server in use, which gets to see nothing of it by that. */
+  isFor(invitation: TeamInvitation): Promise<boolean | TeamObstacle> {
+    return this.trying((sync: TeamSync): Promise<boolean> => sync.isFor(invitation));
+  }
+
+  /** What an invitation is for. It is not used by that. */
+  preview(invitation: TeamInvitation): Promise<TeamPreview | TeamObstacle> {
+    return this.trying((sync: TeamSync): Promise<TeamPreview> => sync.preview(invitation));
+  }
+
+  /** Uses an invitation that the user has looked at, and asks for this device to be let into the team. */
+  async join(
+    invitation: TeamInvitation, preview: TeamPreview, model: string = ''
+  ): Promise<TeamObstacle | null> {
+    const obstacle = await this.tryTo((sync: TeamSync): Promise<void> => sync.join(invitation, preview, model));
+    // This may be the first team here, and then nothing was asked about any until now.
+    void this.update(true);
+    return obstacle;
+  }
+
+  /** Turns an invitation down, so that nobody can use it any more. */
+  declineInvite(invitation: TeamInvitation): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.declineInvite(invitation));
+  }
+
   /** Takes this device's request back. */
   withdraw(teamId: string): Promise<TeamObstacle | null> {
     return this.tryTo((sync: TeamSync): Promise<void> => sync.withdraw(teamId));
@@ -338,7 +366,7 @@ export class TeamDesk {
     await this.ending.get(scope);
     const { after, files, safe, now } = this.options;
     const sync = new TeamSync({
-      place: { isHosted: server.isHosted, accountId },
+      place: { isHosted: server.isHosted, origin: server.origin, accountId },
       store: new TeamStore(files, safe, scope, accountId),
       sender: (request: AccountRequest): Promise<AccountResponse> =>
         this.as(scope, accountId, (): Promise<AccountResponse> => this.options.sender(request)),

@@ -3,6 +3,7 @@
 import { TeamCryptoError } from '../crypto/TeamCbor';
 import { confirmTeamSafetyCode } from '../crypto/TeamIdentity';
 import type { TeamSavedContent } from './TeamContent';
+import type { TeamListing } from './TeamHttp';
 import type { TeamOwnCheck } from './TeamKeys';
 import type { TeamRecord } from './TeamRecord';
 import type { TeamSaved } from './TeamStore';
@@ -81,6 +82,8 @@ export interface TeamAskingNow {
   /** The same for the device to compare digits with. */
   checkFingerprint: string;
   digits: TeamDigits | null;
+  /** Whether the request shows that this device has the link that its account came by. */
+  isByLink: boolean;
   offers: TeamOffer[];
   /** The record has the approval, and only the user's word is missing. */
   awaitsWord: boolean;
@@ -105,6 +108,15 @@ export interface TeamWork {
   expected: Map<string, TeamExpectedDigits>;
 }
 
+/**
+ * Whether the account has used an invitation that was for whoever has the link, and somebody who runs the team still has
+ * to say yes to it. It may read the record then, and what becomes of its own requests.
+ */
+export function isTeamGuest(work: TeamWork, listing: TeamListing | null): boolean {
+  const { device, invite } = work.saved.keys;
+  return listing === null && device === null && invite?.isOpen === true;
+}
+
 /** Forgets how far comparing digits with a device was. */
 export function forgetTeamCheck(work: TeamWork, requestId: string): void {
   work.expected.delete(requestId);
@@ -113,7 +125,8 @@ export function forgetTeamCheck(work: TeamWork, requestId: string): void {
 
 export function emptyTeamAskingNow(): TeamAskingNow {
   return {
-    fingerprint: '', checkFingerprint: '', digits: null, offers: [], awaitsWord: false, strangers: new Set<string>(),
+    fingerprint: '', checkFingerprint: '', digits: null, isByLink: false, offers: [], awaitsWord: false,
+    strangers: new Set<string>(),
   };
 }
 

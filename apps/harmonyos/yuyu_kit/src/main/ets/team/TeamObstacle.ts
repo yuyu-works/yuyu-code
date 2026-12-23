@@ -25,13 +25,16 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
  * - `check-started`: that device compares digits already, so its code lets it in no more.
  * - `answered-code`: this device has answered the code of that one, so it compares no digits with it.
  * - `check-over`: there is nothing more to compare here. Another device still can.
+ * - `another-team`: the record that the server has for an invitation is not the one that the link names, or it does not
+ *   pass its check.
  * - `mismatch`: these are not the digits that the other device has to show.
  * - `refused`: the server says no, and nothing better can be said about why.
  */
 export type TeamObstacleReason =
   'unreached' | 'sign-in' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' | 'restoring' |
   'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
-  'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'mismatch' | 'refused';
+  'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'another-team' | 'mismatch' |
+  'refused';
 
 export class TeamObstacle extends Error {
   readonly reason: TeamObstacleReason;

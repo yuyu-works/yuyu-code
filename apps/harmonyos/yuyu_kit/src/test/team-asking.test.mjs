@@ -26,8 +26,8 @@ test('a phone asks once, with keys of its own, and goes on with them after a res
   const { sign, kem } = parseTeamEnrollment(bytesOf(row.body));
   assert.deepEqual(asking, {
     step: 'waiting', requestId: row.requestId, fingerprint: await teamFingerprint(sign, kem),
-    expiresAt: Date.parse(row.expiresAt), isScannable: true, checkers: [], digits: null, facts: null,
-    isConfirmed: false, end: null,
+    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, inviterId: '', inviterName: '',
+    checkers: [], digits: null, facts: null, isConfirmed: false, end: null,
   });
   await phone.ask(MODEL);
   await phone.restart();

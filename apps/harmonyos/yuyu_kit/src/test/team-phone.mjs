@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import {
-  currentCryptoPrimitives, TeamObstacle, teamScopeKeys, TeamSecret, TeamStore, TeamSync,
+  currentCryptoPrimitives, readTeamInvitation, TeamObstacle, teamScopeKeys, TeamSecret, TeamStore, TeamSync,
 } from '../main/ets/index.ts';
 import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { paymentsTeam } from './team-world.mjs';
@@ -28,7 +28,7 @@ export class Phone {
   start() {
     this.store = new TeamStore(this.files, this.safe, this.scope, this.who.id);
     this.sync = new TeamSync({
-      place: { isHosted: this.world.mode === 'hosted', accountId: this.who.id },
+      place: { isHosted: this.world.mode === 'hosted', origin: this.world.origin, accountId: this.who.id },
       store: this.store, sender: this.world.sender(this.who), signer: () => this.signer(),
       now: () => this.now, changed: () => { this.changes++; },
       after: (delayMs, run) => {
@@ -78,6 +78,12 @@ export class Phone {
 
   ask(model) {
     return this.sync.ask(this.world.teamId, model);
+  }
+
+  /** Uses an invitation the way its page does, which shows first what it is for. */
+  async take(text, model = 'HUAWEI Mate 70') {
+    const invitation = readTeamInvitation(text);
+    await this.sync.join(invitation, await this.sync.preview(invitation), model);
   }
 
   /** The look at the request that a page takes every few seconds. */

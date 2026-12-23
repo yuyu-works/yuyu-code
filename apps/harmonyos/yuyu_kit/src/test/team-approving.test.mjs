@@ -110,6 +110,15 @@ test('other codes are told apart from those for a team that is here', async () =
   assert.deepEqual([result, device], ['not-in', null]);
 });
 
+test('a phone that is out of a team reads no codes for it', async () => {
+  const { world, phone, own, code } = await codeShown();
+  await world.revoke(own);
+  await phone.sync.refresh();
+  assert.equal(phone.team.farewell.reason, 'revoked');
+  world.seen.length = 0;
+  assert.deepEqual([(await phone.readCode(code)).result, world.seen], ['unknown', []]);
+});
+
 test('the code of somebody else lets nobody in', async () => {
   const { world, phone, tang, chen, chenComputer } = await ownersPhone();
   world.invite(tang);

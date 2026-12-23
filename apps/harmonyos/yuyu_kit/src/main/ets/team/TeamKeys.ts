@@ -1,6 +1,6 @@
 // What a device keeps of a team in the one file that the system's key store seals: its own keys, those of the team and
-// its projects, the last commits it checked, its own request for as long as somebody may still approve it, and how far
-// it is with the devices that it compares digits with.
+// its projects, the last commits it checked, the invitation that its account came by, its own request for as long as
+// somebody may still approve it, and how far it is with the devices that it compares digits with.
 
 import { decodeHex, encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
@@ -95,6 +95,31 @@ export interface TeamOwnRequest {
   isReviewed: boolean;
 }
 
+/**
+ * The invitation that the account came by. It is here from before the server was asked to take it until this device is
+ * let in.
+ */
+export interface TeamOwnInvite {
+  /** The server's ID for it, or '' when requests go without it. */
+  id: string;
+  /** What only the link has. It shows whoever made that this device has it. Null for a link on the web. */
+  secret: TeamSecret | null;
+  /** The commit that the link names, which the team's record has to have, or null. */
+  anchor: TeamChainHead | null;
+  /** Who can open the team by what the user was told before that could be checked, or null when it was checked. */
+  preview: TeamRecovery | null;
+  inviterId: string;
+  inviterName: string;
+  /** What the server called the team. */
+  teamName: string;
+  /** Whether somebody who runs the team still has to say yes to the account. Until then its list has no such team. */
+  isOpen: boolean;
+  /** Until when, in milliseconds, or 0 when the server did not say. */
+  expiresAt: number;
+  /** Whether it is known that the server took it. */
+  isTaken: boolean;
+}
+
 /** What this device keeps of comparing digits with one that wants to be let in. It does so once for a request. */
 export interface TeamGivenCheck {
   /** All that the other device signed. It is let in for this and for nothing that came later under the same name. */
@@ -128,6 +153,7 @@ export interface TeamKeys {
   /** The projects by ID, and the team itself as ''. */
   scopes: Map<string, TeamScopeKeys>;
   request: TeamOwnRequest | null;
+  invite: TeamOwnInvite | null;
   /** By request. */
   checks: Map<string, TeamGivenCheck>;
 }
@@ -150,6 +176,7 @@ export function newTeamKeys(): TeamKeys {
     device: null,
     scopes: new Map<string, TeamScopeKeys>(),
     request: null,
+    invite: null,
     checks: new Map<string, TeamGivenCheck>(),
   };
 }
@@ -191,6 +218,7 @@ export function wipeTeamKeys(keys: TeamKeys): void {
   if (keys.request !== null) {
     wipeTeamRequest(keys.request);
   }
+  keys.invite?.secret?.bytes().fill(0);
   keys.scopes.forEach((scope: TeamScopeKeys): void => {
     scope.keys.forEach((key: TeamSecret): void => {
       key.bytes().fill(0);
@@ -247,6 +275,19 @@ function encodeRequest(request: TeamOwnRequest): TeamCborValue {
   ]);
 }
 
+function encodeInvite(invite: TeamOwnInvite): TeamCborValue {
+  const { anchor, preview, secret } = invite;
+  return TeamCborValue.fields([
+    invite.id.length > 0 ? encodeId(invite.id) : undefined,
+    secret !== null ? TeamCborValue.bytes(secret.bytes()) : undefined,
+    anchor !== null ? encodeTeamHead(anchor) : undefined,
+    preview !== null ? encodeFlag(preview.isByCompany) : undefined,
+    preview !== null ? TeamCborValue.text(preview.fingerprint) : undefined,
+    encodeId(invite.inviterId), TeamCborValue.text(invite.inviterName), TeamCborValue.text(invite.teamName),
+    encodeFlag(invite.isOpen), TeamCborValue.uint(invite.expiresAt), encodeFlag(invite.isTaken),
+  ]);
+}
+
 function encodeGivenCheck(requestId: string, check: TeamGivenCheck): TeamCborValue {
   return TeamCborValue.fields([
     encodeId(requestId), TeamCborValue.bytes(check.body), TeamCborValue.bytes(check.signature),
@@ -293,6 +334,7 @@ export function encodeTeamKeys(keys: TeamKeys): Uint8Array {
     TeamCborValue.array(scopes),
     keys.request !== null ? encodeRequest(keys.request) : undefined,
     TeamCborValue.array(checks),
+    keys.invite !== null ? encodeInvite(keys.invite) : undefined,
   ]), true);
 }
 
@@ -357,6 +399,19 @@ function readRequest(request: Fields): TeamOwnRequest {
   };
 }
 
+function readInvite(invite: Fields): TeamOwnInvite {
+  const secret = invite.get(1);
+  const anchor = invite.get(2);
+  return {
+    id: invite.has(0) ? readId(invite, 0) : '',
+    secret: secret === undefined ? null : new TeamSecret(secret.asBytes(16)),
+    anchor: anchor === undefined ? null : parseTeamHead(anchor),
+    preview: invite.has(3) ? { isByCompany: readFlag(invite, 3), fingerprint: field(invite, 4).asText() } : null,
+    inviterId: readId(invite, 5), inviterName: field(invite, 6).asText(), teamName: field(invite, 7).asText(),
+    isOpen: readFlag(invite, 8), expiresAt: field(invite, 9).asUint(), isTaken: readFlag(invite, 10),
+  };
+}
+
 function readGivenCheck(check: Fields): TeamGivenCheck {
   return {
     body: field(check, 1).asBytes(), signature: field(check, 2).asBytes(64), nonce: field(check, 3).asBytes(16),
@@ -407,11 +462,13 @@ export function decodeTeamKeys(plain: Uint8Array): TeamKeys | null {
   }
   const device = map.get(2);
   const request = map.get(4);
+  const invite = map.get(6);
   return {
     content: new TeamSecret(field(map, 1).asBytes(32)),
     device: device === undefined ? null : readDevice(device.asMap()),
     scopes,
     request: request === undefined ? null : readRequest(request.asMap()),
+    invite: invite === undefined ? null : readInvite(invite.asMap()),
     checks,
   };
 }

@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AccountError, openTeamOf, TeamStore } from '../main/ets/index.ts';
+import { AccountError, openTeamOf, readTeamInvitation, TeamStore } from '../main/ets/index.ts';
 import { appOf, chensApp, OFFICIAL, SHANQUE, soon, until } from './team-app.mjs';
 import { reply } from './company-server.mjs';
 import { newcomer, Phone } from './team-phone.mjs';
@@ -426,6 +426,62 @@ test('what the user asks for goes to the server in use, and says what stood in t
   app.start();
   assert.deepEqual([(await app.desk.ask(teamId)).reason, app.desk.scanCode(teamId), world.requests.length],
     ['unreached', '', length]);
+});
+
+for (const server of [OFFICIAL, SHANQUE]) {
+  test(`the first team on ${server.id} is there as soon as somebody joins it`, async () => {
+    const { app, world, tang } = await chensApp(server);
+    world.origin = server.origin;
+    await app.use(server, tang);
+    await app.pass(0);
+    assert.deepEqual([app.teams, app.timers.size], [{}, 0]);
+    const { desk } = app;
+    const invitation = readTeamInvitation(world.invitations.make({ who: tang }).app);
+    const foreign = readTeamInvitation(world.invitations.make({ who: tang }).web.replace('https://', 'https://a.'));
+    assert.deepEqual([await desk.isFor(invitation), await desk.isFor(foreign)], [true, false]);
+    assert.equal((await desk.preview(foreign)).reason, 'refused');
+    const preview = await desk.preview(invitation);
+    assert.deepEqual([preview.name, preview.isChecked], ['支付组', true]);
+    assert.equal(await desk.join(invitation, preview, 'HUAWEI Mate 70'), null);
+    const { asking, isGuest } = app.team(server);
+    assert.deepEqual([app.teams[server.id], asking.step, isGuest], [['支付组 online'], 'waiting', false]);
+    assert.equal(world.requests[0].deviceModel, 'HUAWEI Mate 70');
+    // From here on it is asked about like any other team.
+    await until(() => app.timers.size > 0);
+    await world.approve(asking.requestId, world.computer, 3);
+    await app.pass(MINUTE);
+    await until(() => app.team(server).approval === 'approved');
+    assert.deepEqual([app.logged, app.desk.state().openTeam], [[], server === SHANQUE ? world.teamId : '']);
+  });
+}
+
+test('an invitation that cannot be used says why, and one that nobody wants is turned down', async () => {
+  const { app, world, chen, tang } = await chensApp();
+  await app.use(SHANQUE, tang);
+  const { desk } = app;
+  const { row, app: link } = world.invitations.make({ who: tang });
+  const invitation = readTeamInvitation(link);
+  const preview = await desk.preview(invitation);
+  app.broken = () => new AccountError('network');
+  const reasons = async () => {
+    const obstacles = await Promise.all([
+      app.desk.preview(invitation), app.desk.join(invitation, preview), app.desk.declineInvite(invitation),
+    ]);
+    return obstacles.map((obstacle) => obstacle?.reason);
+  };
+  assert.deepEqual([await reasons(), app.teams], [['unreached', 'unreached', 'unreached'], {}]);
+  app.broken = null;
+  assert.equal(await desk.declineInvite(invitation), null);
+  assert.deepEqual([row.isRevoked, (await desk.preview(invitation)).reason, app.logged], [true, 'gone', []]);
+  // Whoever is on another server asks nobody for anything.
+  app.worlds.set(OFFICIAL.scope, await TeamWorld.start(chen, { mode: 'hosted' }));
+  await app.use(OFFICIAL, chen);
+  world.seen.length = 0;
+  assert.equal(await desk.isFor(invitation), false);
+  assert.deepEqual([await reasons(), world.seen], [['refused', 'refused', 'refused'], []]);
+  app.start();
+  assert.equal((await app.desk.isFor(invitation)).reason, 'unreached');
+  assert.deepEqual(await reasons(), ['unreached', 'unreached', 'unreached']);
 });
 
 test('a device that the user lets in gets the rest of its keys without anybody asking', async () => {

@@ -12,7 +12,6 @@ import { openTeamEnvelope } from '../crypto/TeamHpke';
 import type { TeamEnvelopeContext, TeamScope } from '../crypto/TeamHpke';
 import { checkTeamVersion, evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
 import type { TeamEffectiveState, TeamVersionRef } from '../crypto/TeamLocal';
-import type { ServerSigner } from '../protocol/AccountClient';
 import { TeamAsker } from './TeamAsking';
 import {
   emptyTeamLists, isInTeamList, teamDevicesOf, teamHandledDevices, teamHex, teamInviteOf, teamNoticesOf, teamPeople,
@@ -25,7 +24,7 @@ import type {
 import { pauseTeamScope, reportTeamFault, TEAM_BEHIND, TEAM_DEVICE_MISSING, TEAM_MISSING } from './TeamFault';
 import { cleanTeamName, cleanTeamText, TeamRequestError } from './TeamHttp';
 import type {
-  TeamApi, TeamChainRow, TeamInviteRow, TeamListing, TeamObjectRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow,
+  TeamApi, TeamChainPage, TeamInviteRow, TeamListing, TeamObjectRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow,
   TeamResourceRow,
 } from './TeamHttp';
 import { teamIdBytes, teamIdText, teamScopeKeys, TeamSecret } from './TeamKeys';
@@ -35,18 +34,21 @@ import {
   TEAM_WITHDRAWALS, teamVersionOf,
 } from './TeamObjects';
 import type { TeamListEntry, TeamObjectScope, TeamOpenedObject, TeamRepository } from './TeamObjects';
-import { emptyTeamRecord, extendTeamRecord, holdsTeamHead, pullTeamChain, reopenTeamRecord } from './TeamRecord';
-import type { TeamRecord, TeamRecordCheck } from './TeamRecord';
+import { emptyTeamRecord, holdsTeamHead, pullTeamChain, reopenTeamRecord } from './TeamRecord';
+import type { TeamRecord } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
 import type { TeamCheckedRequest } from './TeamRequests';
+import type { TeamSigner } from './TeamSigner';
 import type { TeamFarewellReason } from './TeamStore';
-import { forgetTeamCheck } from './TeamWork';
+import { forgetTeamCheck, isTeamGuest } from './TeamWork';
 import type { TeamWork } from './TeamWork';
 
 /** An account on a server. */
 export interface TeamPlace {
   /** Whether that is the official service, which has rules of its own. */
   isHosted: boolean;
+  /** Where the pages of the server are. */
+  origin: string;
   accountId: string;
 }
 
@@ -81,51 +83,6 @@ export interface TeamPassOptions {
   now: number;
   /** Writes down what is new of the team, and says whether that worked. */
   keep: () => Promise<boolean>;
-}
-
-/** Who signs the receipts of a server, asked as seldom as that goes. */
-export class TeamSigner {
-  private readonly read: () => Promise<ServerSigner>;
-  private signer: ServerSigner | null = null;
-  private reading: Promise<boolean> | null = null;
-
-  constructor(read: () => Promise<ServerSigner>) {
-    this.read = read;
-  }
-
-  /** Null when the server could not be asked, so that nothing it says can be checked now. */
-  async current(): Promise<ServerSigner | null> {
-    if (this.signer === null) {
-      await this.renew();
-    }
-    return this.signer;
-  }
-
-  /** The keys after `used`, which were not enough: `used` again when the server has no others, null if it is silent. */
-  async after(used: ServerSigner): Promise<ServerSigner | null> {
-    return this.signer !== used || await this.renew() ? this.signer : null;
-  }
-
-  /** Whether the server answered. Everybody who asks meanwhile shares the answer. */
-  private renew(): Promise<boolean> {
-    this.reading = this.reading ?? this.readAgain();
-    return this.reading;
-  }
-
-  private async readAgain(): Promise<boolean> {
-    try {
-      const signer = await this.read();
-      const known = new Set((this.signer?.receiptKeys ?? []).map(encodeHex));
-      if (signer.receiptKeys.some((key: Uint8Array): boolean => !known.has(encodeHex(key)))) {
-        this.signer = signer;
-      }
-      return signer.receiptKeys.length > 0;
-    } catch {
-      return false;
-    } finally {
-      this.reading = null;
-    }
-  }
 }
 
 /** A scope whose record was read, on the way to what lies in it. */
@@ -251,7 +208,14 @@ export class TeamPass {
       return this.end(null, null);
     }
     const asker = this.asker();
+    asker.enter(this.options.listing !== null);
+    const { invite } = saved.keys;
+    this.meet(invite?.inviterId ?? '', invite?.inviterName ?? '');
+    const name = this.options.listing?.name ?? this.before?.name ?? invite?.teamName ?? '';
     await this.followRequest(asker, team);
+    if (isTeamGuest(this.work, this.options.listing)) {
+      return this.lookAsGuest(team, asker, name);
+    }
     if (this.options.isBrief && this.before !== null) {
       return this.lookBriefly(team, this.before, asker);
     }
@@ -289,8 +253,8 @@ export class TeamPass {
     }
     this.prune();
     return this.end(await this.contentOf(team, {
-      savedAt: this.isWhole() ? this.options.now : this.before?.savedAt ?? this.options.now,
-      name: this.options.listing?.name ?? this.before?.name ?? '',
+      savedAt: this.savedAt(),
+      name,
       projects: projects.map(({ project }): TeamProject => project),
       resources: this.arrange(resources),
       keyState,
@@ -298,6 +262,15 @@ export class TeamPass {
       updatingSince: this.updatingSince(''),
       isFilling: this.isFilling,
       rejected: this.rejected.size,
+    }), null);
+  }
+
+  /** The rest for an account that somebody still has to say yes to. The server tells it nothing else. */
+  private async lookAsGuest(team: TeamRecord, asker: TeamAsker, name: string): Promise<TeamPassEnd> {
+    await asker.tidy();
+    return this.end(await this.contentOf(team, {
+      savedAt: this.savedAt(), name, projects: [], resources: [], keyState: 'unknown', isPartial: true,
+      updatingSince: 0, isFilling: false, rejected: 0,
     }), null);
   }
 
@@ -372,6 +345,11 @@ export class TeamPass {
     };
   }
 
+  /** Since when what this pass leaves is known to hold. */
+  private savedAt(): number {
+    return this.isWhole() ? this.options.now : this.before?.savedAt ?? this.options.now;
+  }
+
   private isWhole(): boolean {
     return this.troubles.length === 0 && this.unread.size === 0 && this.found.size === 0 && this.behind.size === 0;
   }
@@ -443,14 +421,15 @@ export class TeamPass {
 
   /**
    * Whether this account is no longer in the team: the server itself refused its record, and the account's own list
-   * was read without it. A refusal alone says nothing, since much else can stand in front of a server.
+   * was read without it. A refusal alone says nothing, since much else can stand in front of a server. Whoever has not
+   * come in by their invitation yet only loses that.
    */
   private async isOut(): Promise<boolean> {
     if (!this.wasRefused || this.options.listing !== null) {
       return false;
     }
     if (this.work.saved.keys.device === null) {
-      return true;
+      return !this.asker().loseInvite();
     }
     const record = await this.knownRecord('', null);
     if (record !== null && record.state.owner !== this.me) {
@@ -477,7 +456,7 @@ export class TeamPass {
     let record = head === null ? null : await reopenTeamRecord(this.idsOf(scope), this.mode, rows, head, team);
     if (record === null) {
       // Nothing proves that these were checked, so they are now.
-      const check = await this.extend(emptyTeamRecord(this.idsOf(scope), this.mode), rows, team);
+      const check = await this.signer.extend(emptyTeamRecord(this.idsOf(scope), this.mode), rows, team);
       record = check !== null && check.fault.length === 0 ? check.record : null;
     }
     if (record !== null) {
@@ -491,7 +470,8 @@ export class TeamPass {
     const { records, saved, teamId } = this.work;
     const known = this.options.isChecking ? null : await this.knownRecord(scope, team);
     const before = known ?? emptyTeamRecord(this.idsOf(scope), this.mode);
-    const pull = await this.attempt(() => pullTeamChain(this.api, teamId, scope, before.rows));
+    const pull = await this.attempt(() => pullTeamChain((seq: number): Promise<TeamChainPage> =>
+      this.api.chain(teamId, scope, seq), before.rows));
     if (pull instanceof TeamRequestError) {
       if (pull.code === 'not_initialized' && before.rows.length > 0) {
         return this.differs(scope, team, true);
@@ -517,7 +497,7 @@ export class TeamPass {
     if (pull.found === 'shorter' || pull.found === 'other') {
       return this.differs(scope, team, pull.found === 'shorter');
     }
-    const check = await this.extend(before, pull.rows, team);
+    const check = await this.signer.extend(before, pull.rows, team);
     if (check === null) {
       this.miss(scope, new TeamRequestError('offline', 'network'));
       return null;
@@ -552,23 +532,6 @@ export class TeamPass {
     }
     this.whole.add(scope);
     return record;
-  }
-
-  /** Null when the server may have another key by now and cannot be asked for it. */
-  private async extend(
-    before: TeamRecord, rows: TeamChainRow[], team: TeamRecord | null
-  ): Promise<TeamRecordCheck | null> {
-    const signer = await this.signer.current() as ServerSigner;
-    const check = await extendTeamRecord(before, rows, signer.receiptKeys, team);
-    if (check.fault !== 'invalid_receipt') {
-      return check;
-    }
-    const next = await this.signer.after(signer);
-    if (next === null || next === signer) {
-      return next === null ? null : check;
-    }
-    const rest = rows.slice(check.record.rows.length - before.rows.length);
-    return extendTeamRecord(check.record, rest, next.receiptKeys, team);
   }
 
   /** The server has fewer commits than it should, or another one in the place of one that was checked. */
