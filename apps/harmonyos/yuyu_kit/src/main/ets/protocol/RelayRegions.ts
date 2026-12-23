@@ -1080,6 +1080,46 @@ export interface RankedEndpointsInput {
   proRelay?: boolean;
 }
 
+/** What this device and the host each take to reach a relay in milliseconds, null while unknown. */
+interface RelayLegs {
+  device: number | null;
+  host: number | null;
+}
+
+function relayLegs(input: RankedEndpointsInput, origin: string, isOwn: boolean): RelayLegs {
+  if (isOwn) {
+    const isOnly = input.own?.url === origin;
+    return {
+      device: input.ownDeviceRttOf !== undefined
+        ? input.ownDeviceRttOf(origin) : (isOnly ? (input.ownDeviceRtt ?? null) : null),
+      host: input.ownHostRttOf !== undefined
+        ? input.ownHostRttOf(origin) : (isOnly ? (input.ownHostRtt ?? null) : null),
+    };
+  }
+  let host: number | null = null;
+  if (input.hostRegions !== null) {
+    for (const leg of input.hostRegions) {
+      if (leg.region.origin === origin) {
+        host = leg.hostRtt;
+        break;
+      }
+    }
+  }
+  return { device: input.deviceRtt(origin), host };
+}
+
+/**
+ * What a round trip through a relay to the host takes in milliseconds; null before both legs are
+ * known, and for a relay being drained.
+ */
+export function relayRoundTrip(input: RankedEndpointsInput, origin: string, isOwn: boolean): number | null {
+  if (input.isDrained(origin)) {
+    return null;
+  }
+  const legs = relayLegs(input, origin, isOwn);
+  return legs.device !== null && legs.host !== null ? legs.device + legs.host : null;
+}
+
 /**
  * The official relay endpoints to try for a host in priority order: the host's regions
  * ranked by the whole path, the host's own urls as fallbacks, draining regions last,
@@ -1332,21 +1372,9 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   };
   const scored: ScoredEndpointEntry[] = official.map((origin: string, order: number): ScoredEndpointEntry => {
     const isOwn = ownSet.has(origin);
-    const device = isOwn
-      ? (input.ownDeviceRttOf !== undefined ? input.ownDeviceRttOf(origin) : (input.own?.url === origin ? (input.ownDeviceRtt ?? null) : null))
-      : input.deviceRtt(origin);
-    let hostLeg: number | null = isOwn
-      ? (input.ownHostRttOf !== undefined ? input.ownHostRttOf(origin) : (input.own?.url === origin ? (input.ownHostRtt ?? null) : null))
-      : null;
-    if (!isOwn && input.hostRegions !== null) {
-      for (const leg of input.hostRegions) {
-        if (leg.region.origin === origin) {
-          hostLeg = leg.hostRtt;
-          break;
-        }
-      }
-    }
-    const full = device !== null && hostLeg !== null ? device + hostLeg : null;
+    const legs = relayLegs(input, origin, isOwn);
+    const device = legs.device;
+    const full = device !== null && legs.host !== null ? device + legs.host : null;
     const penalty = penaltyOf(origin, isOwn);
     const failPenalty = input.recentFailures !== undefined ? failurePenalty(input.recentFailures(origin)) : 0;
     const handicap = isSponsorOf(origin, isOwn) && proPoolOf(origin, isOwn) !== 'premium' ? SPONSOR_HANDICAP_MS : 0;

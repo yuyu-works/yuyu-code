@@ -443,8 +443,12 @@ test('own endpoints rank by full path, respect draining and preserve manual choi
   await f.store.adoptHostRegions('host', f.message(f.answer, [{ id: 'primary', rtt: 30 }]));
   await f.store.adoptHostOwn('host', { type: 'relay.own', own: { ...own, rtt: 1 } });
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
+  // What each takes from this device to the host.
+  const roundTrips = () => f.store.resolveTargets(relay).map(target => [target.origin, target.rttMs]);
+  assert.deepEqual(roundTrips(), [[own.url, 8], [main, 33]]);
   await f.store.adoptHostOwn('host', { type: 'relay.own', own: { ...own, rtt: 100 } });
   assert.equal(f.store.resolveEndpoints(relay)[0], main);
+  assert.deepEqual(roundTrips(), [[main, 33], [own.url, 107]]);
   f.store.setPreference({ kind: 'own', origin: own.url });
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
   assert.equal(f.store.resolveEndpoints({ id: 'other', urls: [main] }).includes(own.url), false);
@@ -453,6 +457,7 @@ test('own endpoints rank by full path, respect draining and preserve manual choi
   f.store.setPreference({ kind: 'auto' });
   f.store.noteDrain(main);
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
+  assert.deepEqual(roundTrips(), [[own.url, 107], [main, undefined]]);
 });
 
 test('withdrawing or unpairing a pushed own endpoint removes its row and timing', async () => {

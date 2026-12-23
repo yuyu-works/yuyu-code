@@ -1,0 +1,461 @@
+// When a session leaves the relay it is on for another one, while its host keeps sending and while
+// somebody looks at the computer. The numbers are those of the hosts' `paths.test.ts`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, randomBytes,
+} from 'node:crypto';
+import {
+  currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, NoiseHandshake, RELAY_URL, setCryptoPrimitives,
+} from '../main/ets/index.ts';
+
+const HK = 'https://hk.yuyu-code-relay.anzhiyu.com';
+const OWN = 'https://own.example.com';
+const DIRECT = 'direct';
+const NEVER = Infinity;
+/** What a frame of a long message, which more of it follows, takes to come. */
+const PART_MS = 1500;
+const LONG_FRAME = 32768;
+
+const bytes = data => new Uint8Array(data);
+const secret = raw => createPrivateKey({
+  key: Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), raw]), format: 'der', type: 'pkcs8',
+});
+const open = raw => createPublicKey({
+  key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), raw]), format: 'der', type: 'spki',
+});
+
+// Done at once, so whatever a timer sets off is over before the test's clock goes on.
+setCryptoPrimitives({
+  name: 'node',
+  randomBytes: length => bytes(randomBytes(length)),
+  sha256: async data => bytes(createHash('sha256').update(data).digest()),
+  hmacSha256: async (key, data) => bytes(createHmac('sha256', key).update(data).digest()),
+  aesGcm: async key => ({
+    async seal(nonce, plaintext, aad) {
+      const cipher = createCipheriv('aes-256-gcm', key, nonce).setAAD(aad);
+      return bytes(Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]));
+    },
+    async open(nonce, sealed, aad) {
+      const cipher = createDecipheriv('aes-256-gcm', key, nonce).setAAD(aad).setAuthTag(sealed.subarray(-16));
+      return bytes(Buffer.concat([cipher.update(sealed.subarray(0, -16)), cipher.final()]));
+    },
+  }),
+  importX25519KeyPair: async privateKey => ({
+    privateKey, publicKey: bytes(createPublicKey(secret(privateKey)).export({ format: 'der', type: 'spki' }).subarray(-32)),
+  }),
+  generateX25519KeyPair() { return this.importX25519KeyPair(this.randomBytes(32)); },
+  x25519: async (mine, theirs) => bytes(diffieHellman({ privateKey: secret(mine), publicKey: open(theirs) })),
+});
+
+/** Has time pass only as the test lets it: what is due goes in its order. */
+function testClock(t) {
+  let now = 1000000;
+  let due = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, ms = 0) => {
+    const timer = { at: now + Math.max(0, ms), run };
+    due.push(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => { due = due.filter(item => item !== timer); });
+  const settled = () => new Promise(setImmediate);
+  const clock = {
+    /** Lets what is due next go, unless that is after `end`. */
+    async step(end) {
+      await settled();
+      const next = due.reduce((first, timer) => first === null || timer.at < first.at ? timer : first, null);
+      if (next === null || next.at > end) return false;
+      due.splice(due.indexOf(next), 1);
+      now = next.at;
+      next.run();
+      return true;
+    },
+    async pass(ms) {
+      const end = now + ms;
+      while (await clock.step(end));
+      now = end;
+    },
+    /** Until `done`, which takes less than a minute. */
+    async until(done) {
+      const end = now + 60000;
+      for (await settled(); !done(); await settled()) assert.ok(await clock.step(end), 'It takes too long');
+    },
+    every(ms, run) {
+      const again = () => { run(); setTimeout(again, ms); };
+      setTimeout(again, ms);
+    },
+  };
+  return clock;
+}
+
+/**
+ * A session that began on the first of `lines`, which name the relays to the host, or that it is on
+ * this network, and how long it takes to answer a handshake or a ping there. Whatever else it sends
+ * comes at once, behind what it sent before; with `everyMs` it sends something that often.
+ */
+async function session(t, lines, { everyMs = 0, relay, linkOptions } = {}) {
+  const clock = testClock(t);
+  const hostKey = await currentCryptoPrimitives().generateX25519KeyPair();
+  const key = await currentCryptoPrimitives().generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const origins = Object.keys(lines).filter(path => path !== DIRECT);
+  const addresses = DIRECT in lines ? [{ host: '192.168.1.2', port: 1234 }] : [];
+  const named = relay ?? { id: 'a'.repeat(26), urls: origins };
+  const f = {
+    lines, id, current: null, standby: null, states: [], answers: false, dials: {}, pinged: [],
+    // What the next pings take longer than that.
+    late: [], pass: clock.pass, until: clock.until,
+  };
+
+  async function dial(path, onDrain) {
+    f.dials[path] = (f.dials[path] ?? 0) + 1;
+    const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+    // Nothing of the host comes any more once it `hangs`.
+    const round = { path, closed: false, hangs: false, drain: () => onDrain(path) };
+    let frameHandler;
+    let closeHandler;
+    let channel;
+    const after = (ms, run) => {
+      if (ms < NEVER) setTimeout(() => { if (!round.closed) run(); }, ms);
+    };
+    round.say = message => { if (!round.hangs && !round.closed) void channel.send(message).catch(() => {}); };
+    round.send = value => round.say({ kind: 'json', value });
+    round.drop = () => { round.closed = true; closeHandler(1006); };
+    function handle(message) {
+      if (message.type === 'hello' && message.standby === 'join') {
+        f.standby = round;
+        round.send({ type: 'standby' });
+      } else if (message.type === 'hello') {
+        const previous = f.current;
+        f.current = round;
+        if (previous !== null && !previous.closed) previous.drop();
+        round.send({
+          type: 'welcome', protocol: 4, features: ['bytes', 'standby'],
+          host: { name: 'Desktop', platform: 'linux', version: '1' },
+          device: { id: 'phone' }, addresses, relay: named, resume: 'session',
+          ...(message.resume ? { resumed: { request: 0 } } : {}),
+        });
+      } else if (message.type === 'ping') {
+        f.pinged.push(Date.now());
+        after(f.lines[path] + (f.late.shift() ?? 0), () => round.send({ type: 'pong' }));
+      } else if (message.type === 'request' && f.answers) {
+        after(f.lines[path], () => round.send({ type: 'response', id: message.id, result: null }));
+      }
+    }
+    return {
+      onFrame(handler) { frameHandler = handler; },
+      onClose(handler) { closeHandler = handler; },
+      close() { round.closed = true; },
+      async send(frame) {
+        if (round.closed) throw new Error('Transport closed');
+        if (channel !== undefined) return channel.receive(frame);
+        await handshake.readMessage(frame);
+        const reply = await handshake.writeMessage();
+        channel = new EncryptedChannel(await handshake.split(), {
+          write(sealed) {
+            if (round.closed) return;
+            frameHandler(sealed);
+            if (sealed.length > LONG_FRAME) return new Promise(resolve => setTimeout(resolve, PART_MS));
+          },
+          message(message) { handle(message.value); },
+          end() {},
+        });
+        after(f.lines[path], () => frameHandler(reply));
+      },
+    };
+  }
+
+  f.link = new HostLink({
+    dialDirect: () => DIRECT in lines ? dial(DIRECT) : Promise.reject(new Error('Not on this network')),
+    dialRelay: (origin, _id, _token, onDrain) => dial(origin, onDrain),
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    resolveRelayEndpoints: () => origins, onRelayDrain: origin => f.link.relayDrained(origin), ...linkOptions,
+  }, { onState: state => f.states.push(state), onConnected() {}, onReceive() {} });
+  t.after(() => f.link.close());
+  f.link.start({
+    id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay', addresses, relay: named,
+  }, key);
+  await clock.until(() => f.link.welcomed);
+  f.began = Date.now();
+  if (everyMs > 0) clock.every(everyMs, () => f.current.send({ type: 'event', event: { type: 'session.summary' } }));
+  f.every = clock.every;
+  f.request = request => {
+    void f.link.send(JSON.stringify({ type: 'request', id: request, method: 'sessions.list', params: {} })).catch(() => {});
+  };
+  /** Opens a desktop, which counts how often it was cut off. */
+  f.desktop = () => {
+    const desktop = { cut: 0 };
+    const binding = f.link.desktopConnection(id, () => {}, () => { desktop.cut++; });
+    desktop.close = () => binding.dispose();
+    return desktop;
+  };
+  assert.equal(f.current.path, Object.keys(lines)[0]);
+  return f;
+}
+
+/**
+ * The most seconds until a session leaves its relay once that takes `to` instead of `from`, beside
+ * one that takes `beside`, whenever that is between two pings.
+ */
+async function slowestMove(t, from, to, beside, everyMs) {
+  let slowest = 0;
+  for (let second = 0; second < 12; second++) await t.test(`${second} s`, async t => {
+    const f = await session(t, { [RELAY_URL]: from, [HK]: beside }, { everyMs });
+    await f.pass(60000);
+    // Those of the comparison that follows connecting.
+    const tries = f.dials[HK];
+    await f.pass(240000 + second * 1000);
+    assert.deepEqual([f.dials[HK], f.current.path], [tries, RELAY_URL]);
+    f.lines[RELAY_URL] = to;
+    let waited = 0;
+    while (f.current.path === RELAY_URL && waited < 300) {
+      await f.pass(1000);
+      waited++;
+    }
+    slowest = Math.max(slowest, waited);
+  });
+  return slowest;
+}
+
+for (const everyMs of [0, 2000, 8000]) {
+  test(`a session leaves a relay within 15 s once it slows, hearing something every ${everyMs} ms`, async t => {
+    const seconds = await slowestMove(t, 60, 400, 90, everyMs);
+    assert.ok(seconds <= 15, `${seconds} s`);
+  });
+
+  test(`a session leaves a relay within 40 s once it takes less than twice as long, hearing something every ${everyMs} ms`, async t => {
+    const seconds = await slowestMove(t, 150, 290, 120, everyMs);
+    assert.ok(seconds <= 40, `${seconds} s`);
+  });
+}
+
+test('a session tries another relay once when its own gets slower for good, and that is still the best', async t => {
+  const f = await session(t, { [RELAY_URL]: 100, [HK]: 160 }, { everyMs: 2000 });
+  await f.pass(60000);
+  const tries = f.dials[HK];
+  f.lines[RELAY_URL] = 170;
+  await f.pass(1200000);
+  assert.deepEqual([f.dials[HK], f.current.path], [tries + 1, RELAY_URL]);
+});
+
+test('a session stays on a relay for a slow ping now and then, whatever the host sends', async t => {
+  for (const everyMs of [0, 2000]) await t.test(`${everyMs} ms`, async t => {
+    const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs });
+    await f.pass(60000);
+    for (let i = 0; i < 60; i++) {
+      f.late.push(500);
+      await f.pass(30000);
+    }
+    assert.deepEqual([f.late.length, f.dials[HK], f.current.path], [0, 1, RELAY_URL]);
+  });
+});
+
+test('a session stays on a relay while its pings wait behind something long', async t => {
+  const event = { type: 'event', event: { type: 'text', text: 'a'.repeat(8 * 65516) } };
+  const traffic = {
+    // Each part comes before the one before it is long past.
+    'a long message': f => f.every(10000, () => f.current.send(event)),
+    'a picture': f => f.every(500, () => f.current.say({ kind: 'bytes', stream: 2, data: new Uint8Array(9) })),
+    'an upload, for which the host pings': f => f.every(1500, () => f.current.send({ type: 'ping' })),
+  };
+  for (const [name, begin] of Object.entries(traffic)) for (let second = 0; second < 12; second++) {
+    await t.test(`${name}, after ${second} s`, async t => {
+      const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs: 2000 });
+      await f.pass(60000 + second * 1000);
+      begin(f);
+      if (name !== 'a long message') f.lines[RELAY_URL] = 1200;
+      await f.pass(60000);
+      assert.deepEqual([f.dials[HK], f.current.path], [1, RELAY_URL]);
+    });
+  }
+});
+
+test('a host that keeps sending is pinged every ten seconds', async t => {
+  await t.test('on its own', async t => {
+    const f = await session(t, { [RELAY_URL]: 50 }, { everyMs: 100 });
+    await f.pass(61000);
+    assert.equal(f.pinged.filter(at => at > f.began).length, 6);
+  });
+  await t.test('for one request after another', async t => {
+    const f = await session(t, { [RELAY_URL]: 50 });
+    f.answers = true;
+    let sent = 0;
+    f.every(1000, () => f.request(++sent));
+    await f.pass(61000);
+    assert.equal(sent, 61);
+    assert.equal(f.pinged.filter(at => at > f.began).length, 6);
+  });
+});
+
+test('an idle host is pinged no more often than for a sign of life', async t => {
+  // Also when an answer comes a moment after the host was quiet for long enough to be asked.
+  for (const ms of [50, 60]) await t.test(`${ms} ms`, async t => {
+    const f = await session(t, { [RELAY_URL]: 50 });
+    await f.pass(1000);
+    f.lines[RELAY_URL] = ms;
+    await f.pass(599000);
+    // Each goes ten seconds after the answer to the one before.
+    const expected = Array.from({ length: 59 }, (_, i) => 10000 + i * (10000 + ms));
+    assert.deepEqual(f.pinged.filter(at => at > f.began).map(at => at - f.began), expected);
+  });
+});
+
+test('a connection kept beside that of the session is pinged only for a sign of life', async t => {
+  const f = await session(t, { [DIRECT]: 5, [RELAY_URL]: 60 });
+  await f.until(() => f.link.standby?.isStandby);
+  // Something comes that the host sent there before, sooner after that than an answer would.
+  await f.pass(30);
+  f.standby.send({ type: 'event', event: { type: 'session.summary' } });
+  await f.pass(10060);
+  assert.deepEqual(f.link.times.samples.get(`relay ${RELAY_URL}`), [60, 60]);
+});
+
+test('a host that stops while it sends is given up as soon as any other', async t => {
+  for (let second = 0; second < 12; second++) await t.test(`${second} s`, async t => {
+    const f = await session(t, { [RELAY_URL]: 50 }, { everyMs: 500 });
+    await f.pass(60000 + second * 1000);
+    const left = f.current;
+    left.hangs = true;
+    await f.pass(14999);
+    assert.equal(left.closed, false);
+    await f.pass(1);
+    assert.equal(left.closed, true);
+  });
+});
+
+test('slow pings wait two minutes after a comparison that they asked for, not after any other', async t => {
+  const f = await session(t, { [RELAY_URL]: 60, [HK]: 600 });
+  await f.pass(300000);
+  f.link.compareSoon(0);
+  await f.pass(1000);
+  const tries = f.dials[HK];
+  f.late.push(440, 440);
+  await f.until(() => f.dials[HK] > tries);
+
+  // Neither does one meanwhile make that longer.
+  await f.pass(60000);
+  f.link.compareSoon(0);
+  await f.pass(1000);
+  assert.equal(f.dials[HK], tries + 2);
+  f.late.push(440, 440);
+  await f.pass(57000);
+  assert.deepEqual([f.late.length, f.dials[HK]], [0, tries + 2]);
+  await f.pass(3000);
+  assert.deepEqual([f.dials[HK], f.current.path], [tries + 3, RELAY_URL]);
+});
+
+test('a session leaves its relay for the node worth moving to, though another ranks first', async t => {
+  const [premium, ordinary] = ['https://192.0.2.1:24443', 'https://192.0.2.2:24443'];
+  const node = (origin, rttMs, proPool) => ({
+    origin, pin: 'pin', sendsToken: true, penaltyMs: 0, isSponsor: proPool !== undefined, proPool, rttMs,
+  });
+  for (const mode of ['auto', 'priority']) await t.test(mode, async t => {
+    const f = await session(t, { [RELAY_URL]: 120, [premium]: 60, [ordinary]: 40 }, {
+      relay: { id: 'a'.repeat(26), urls: [RELAY_URL], policy: { mode, order: ['community'] } },
+      linkOptions: {
+        getRelayToken: async () => 'token', getRelayPin: origin => origin === RELAY_URL ? null : 'pin',
+        // For Pro the premium node ranks first, though it would save too little to move for. The
+        // ordinary one would save enough. Neither is known before the session is on the main relay.
+        resolveRelayTargets: (_relay, { excluding }) => excluding === RELAY_URL
+          ? [node(premium, 60, 'premium'), node(ordinary, 40, 'sponsor')] : [node(RELAY_URL, 120)],
+      },
+    });
+    await f.pass(5000);
+    assert.deepEqual([f.current.path, f.dials[premium], f.dials[ordinary]], [ordinary, undefined, 1]);
+  });
+});
+
+test('a session stays on its relay while a desktop is open, and leaves it once that closes', async t => {
+  const f = await session(t, { [RELAY_URL]: 250, [HK]: 20 });
+  const desktop = f.desktop();
+  const states = f.states.length;
+  for (let i = 0; i < 20; i++) {
+    f.link.compareSoon(0);
+    await f.pass(1000);
+  }
+  await f.pass(600000);
+  assert.deepEqual([f.dials[HK], f.current.path, desktop.cut], [undefined, RELAY_URL, 0]);
+
+  desktop.close();
+  await f.pass(2000);
+  assert.deepEqual([f.dials[HK], f.current.path], [1, HK]);
+  // By a move, with no drop for the screens to see.
+  assert.deepEqual(f.states.slice(states).filter(state => state !== 'connected'), []);
+});
+
+test('a session tries the other relay once a desktop closed, and stays where that is no faster', async t => {
+  const f = await session(t, { [RELAY_URL]: 250, [HK]: 250 });
+  const desktop = f.desktop();
+  // The comparison that follows connecting is put off as well.
+  await f.pass(60000);
+  assert.equal(f.dials[HK], undefined);
+
+  desktop.close();
+  await f.pass(60000);
+  // Once, and again as its first handshake may only have been held up.
+  assert.deepEqual([f.dials[HK], f.current.path], [2, RELAY_URL]);
+});
+
+test('a session stays on its relay while a window is shown, and leaves it once that is not', async t => {
+  const f = await session(t, { [RELAY_URL]: 250, [HK]: 20 });
+  const live = f.link.computerLiveConnection(f.id, 'window', 'session', () => {}, () => {});
+  await f.pass(60000);
+  assert.deepEqual([f.dials[HK], f.current.path], [undefined, RELAY_URL]);
+
+  live.dispose();
+  await f.pass(2000);
+  assert.equal(f.current.path, HK);
+});
+
+test('a session leaves its relay at once, though a desktop is open, for a cause that cannot wait', async t => {
+  // What the session leaves for, and how many milliseconds it may take.
+  const causes = {
+    drop: [2000, f => f.current.drop()],
+    drain: [2000, f => f.current.drain()],
+    pick: [2000, f => f.link.setRelayPreference('own')],
+    unanswered: [7000, f => {
+      f.current.hangs = true;
+      f.request(1);
+    }],
+    'network change': [2500, f => {
+      f.current.hangs = true;
+      f.link.networkChanged(false);
+    }],
+    // The comparison asked for is put off, though not until the ping that is out is given up.
+    'silence while a comparison waits': [2500, async f => {
+      f.current.hangs = true;
+      const sent = f.pinged.length;
+      await f.until(() => f.pinged.length > sent);
+      await f.pass(1000);
+      // However often it is asked for.
+      f.link.relayChanged();
+      f.every(500, () => f.link.relayChanged());
+    }],
+  };
+  for (const [name, [ms, happens]] of Object.entries(causes)) await t.test(name, async t => {
+    const relay = { id: 'a'.repeat(26), urls: [RELAY_URL], own: { url: OWN } };
+    const f = await session(t, { [RELAY_URL]: 250, [OWN]: 20 }, { relay });
+    const desktop = f.desktop();
+    // One is put off already, which none of these waits for.
+    await f.pass(5000);
+    assert.equal(f.dials[OWN], undefined);
+
+    await happens(f);
+    await f.pass(ms);
+    assert.deepEqual([f.current.path, desktop.cut], [OWN, 1]);
+  });
+});
+
+test('a session waits for a desktop that opens while it tries the other relay', async t => {
+  const f = await session(t, { [RELAY_URL]: 250, [HK]: 100 });
+  await f.until(() => f.dials[HK] === 1);
+  const desktop = f.desktop();
+  await f.pass(5000);
+  assert.deepEqual([f.current.path, desktop.cut], [RELAY_URL, 0]);
+
+  desktop.close();
+  await f.pass(2000);
+  assert.equal(f.current.path, HK);
+});
