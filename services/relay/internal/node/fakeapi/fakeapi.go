@@ -4,6 +4,7 @@ package fakeapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -74,6 +75,16 @@ type Node struct {
 	RDPolicy      RDPolicy
 	RDReport
 	rdUntil time.Time
+	// Update and Tuning go into the answers to heartbeats as they are; nil for neither.
+	Update, Tuning any
+	// HeartbeatSeconds is the interval a node is told when it joins, 0 for 60.
+	HeartbeatSeconds int64
+	// Refused is a version that no heartbeat is taken from, "" for none.
+	Refused string
+	// Version and Updater are what the last heartbeat said, Updater nil for one that says nothing
+	// about updates.
+	Version string
+	Updater json.RawMessage
 
 	code    string
 	expires time.Time
@@ -311,7 +322,7 @@ func (s *Server) join(w http.ResponseWriter, req *http.Request, body []byte) {
 	}
 	answer(w, 200, map[string]any{
 		"node": n.ID, "regionId": n.Region, "operator": n.Operator, "address": source, "tokenKeys": s.tokenKeys(),
-		"limitMbps": n.LimitMbps, "heartbeatSeconds": 60, "serverTime": s.now().UnixMilli(),
+		"limitMbps": n.LimitMbps, "heartbeatSeconds": cmp.Or(n.HeartbeatSeconds, 60), "serverTime": s.now().UnixMilli(),
 	})
 }
 
@@ -448,11 +459,17 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		BootID             string
 		BytesOut, BytesIn  int64
 		Computers, Devices int
+		Version            string
+		Updater            json.RawMessage
 		RDReport
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if decoder.Decode(&in) != nil {
 		refuse(w, 400, "invalid_request")
+		return
+	}
+	if n.Refused != "" && in.Version == n.Refused {
+		refuse(w, 503, "unavailable")
 		return
 	}
 	n.LastTime, _ = strconv.ParseInt(at, 10, 64)
@@ -463,6 +480,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 	n.BootBytes = in.BytesOut
 	n.Computers, n.Devices, n.Status = in.Computers, in.Devices, "online"
 	n.RDReport = in.RDReport
+	n.Version, n.Updater = in.Version, in.Updater
 	n.LastHeartbeat = string(body)
 	n.Beats++
 	response := map[string]any{
@@ -472,6 +490,12 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 	}
 	if n.STUNAllowed {
 		response["stunAllowed"] = true
+	}
+	if n.Update != nil {
+		response["update"] = n.Update
+	}
+	if n.Tuning != nil {
+		response["tuning"] = n.Tuning
 	}
 	if p := n.RDPolicy; p.V != 0 && in.RDVersion == 1 {
 		if p.Lifetime == 0 {

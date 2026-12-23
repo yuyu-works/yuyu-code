@@ -103,6 +103,8 @@ type Config struct {
 	// a relay on its own; NodePort is the port it listens on. See parseNode.
 	Node     string
 	NodePort int
+	// AutoUpdate lets a node that was set up for it update itself (KETTU_RELAY_AUTO_UPDATE).
+	AutoUpdate bool
 	// Warnings are settings that work but deserve the operator's attention, for the log.
 	Warnings []string
 
