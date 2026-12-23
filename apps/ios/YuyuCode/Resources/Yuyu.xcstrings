@@ -9797,6 +9797,17 @@
         }
       }
     },
+    "Artifact": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "产物"
+          }
+        }
+      }
+    },
     "Invalid artifact link.": {
       "extractionState": "manual",
       "localizations": {

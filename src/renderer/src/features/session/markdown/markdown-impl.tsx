@@ -1,4 +1,5 @@
 import { parseArtifactLink } from '@shared/artifact-links'
+import { isBareArtifactLabel } from '@shared/bare-artifact-links'
 import 'streamdown/styles.css'
 import {
   createContext,
@@ -229,7 +230,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   if (artifact) {
     return (
       <ArtifactLink location={artifact} {...gap}>
-        {props.children}
+        {isBareArtifactLabel(labelText) ? undefined : props.children}
       </ArtifactLink>
     )
   }

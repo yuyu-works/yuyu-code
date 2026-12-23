@@ -121,8 +121,36 @@ describe('createDeepLinkDispatcher', () => {
     })
     dispatcher.markReady()
 
-    expect(dispatcher.handle('yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
+    expect(dispatcher.handle('yuyu://unknown/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
     expect(commands).toEqual([])
+  })
+
+  it('opens an artifact at the place its link names, once the window is ready', () => {
+    const commands: AppCommand[] = []
+    const logs: unknown[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: { info: (m, meta) => logs.push({ m, meta }), warn: (m, meta) => logs.push({ m, meta }) },
+    })
+    const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+
+    expect(dispatcher.handle(`yuyu://artifact/${artifactId}/frame/p_ab12`)).toBe(true)
+    expect(dispatcher.handle(`yuyu://artifact/${artifactId}/section/layoffs`)).toBe(true)
+    expect(dispatcher.handle(`yuyu://artifact/${artifactId}`)).toBe(true)
+    expect(dispatcher.handle(`yuyu://artifact/${artifactId}?prompt=run`)).toBe(false)
+    expect(dispatcher.handle(`yuyu://artifact/${artifactId}/run/layoffs`)).toBe(false)
+    expect(commands).toEqual([])
+    // A section is named by its heading, which is the user's own text.
+    expect(JSON.stringify(logs)).not.toContain('layoffs')
+
+    dispatcher.markReady()
+    expect(commands).toEqual([
+      { kind: 'open-artifact', artifactId, place: { kind: 'frame', id: 'p_ab12' } },
+      { kind: 'open-artifact', artifactId, place: { kind: 'section', slug: 'layoffs' } },
+      { kind: 'open-artifact', artifactId, place: null },
+    ])
   })
 
   it('routes valid session and project navigation deep links without logging sensitive paths', () => {

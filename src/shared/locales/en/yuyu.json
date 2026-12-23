@@ -2753,5 +2753,9 @@
     "unsureNote": "This is how much {{agent}} can load. With some models it sends these MCP tools with every request.",
     "turnOff": "Turn off tools you don’t use",
     "pageNote": "With a model Codex does not know, each request carries more. The session’s context usage shows how much."
+  },
+  "artifactLink": {
+    "unknown": "Artifact",
+    "elsewhere": "Not found. It may be on a computer that can’t be reached now: {{names}}."
   }
 }

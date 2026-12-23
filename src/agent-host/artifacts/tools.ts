@@ -272,7 +272,9 @@ const PAGES: Schema = {
 
 const LINK: Schema = {
   type: 'string',
-  description: 'The link to the artifact, to write in a reply as a Markdown link.',
+  description:
+    'The artifact as a whole Markdown link, its title and address: copy it into a reply as it is, ' +
+    'never the address alone.',
 }
 const PLACE_LIST: Schema = {
   type: 'array',
@@ -286,8 +288,8 @@ const PLACE_LIST: Schema = {
     required: ['kind', 'name', 'link'],
   },
   description:
-    "A canvas's frames, a document's sections or a deck's slides, each with the link to write in " +
-    'a reply as [name](link) to point the user at it.',
+    "A canvas's frames, a document's sections or a deck's slides, each with the whole Markdown " +
+    'link to copy into a reply as it is to point the user at it.',
 }
 const PLACES_MORE: Schema = {
   type: 'integer',
@@ -1662,11 +1664,12 @@ export class ArtifactTools {
         pages: draft.pages,
         ...(editor ? { editor } : {}),
       })
-      const places = await placesOf(this.deps.store, await this.deps.store.get(id, { project }))
+      const made = await this.deps.store.get(id, { project })
+      const places = await placesOf(this.deps.store, made)
       return result(
         `Created ${id} version ${version}, ${pagesText(draft.pages, draft.canvas)}${filesText(draft.files)}.` +
-          placesText(id, places, 'Its places'),
-        { id, version, pages: draft.pages, ...placeFields(id, places) },
+          placesText(made.artifact, places, 'Its places'),
+        { id, version, pages: draft.pages, ...placeFields(made.artifact, places) },
       )
     })
   }
@@ -1764,7 +1767,7 @@ export class ArtifactTools {
     const summary =
       `${artifactId}, "${artifact.title}", version ${n} of ${artifact.head}, ` +
       `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
-      placesText(artifactId, places, 'Its places')
+      placesText(artifact, places, 'Its places')
     const header = `${summary}\n${metaLines.join('\n')}`
     const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
     return result(contentText, {
@@ -1782,7 +1785,7 @@ export class ArtifactTools {
       next_offset: nextOffset,
       type: found.type?.name ?? null,
       format: found.type?.format ?? null,
-      ...placeFields(artifactId, places),
+      ...placeFields(artifact, places),
     })
   }
 
@@ -1972,7 +1975,7 @@ export class ArtifactTools {
           id: artifactId,
           version: version.version,
           pages: version.pages,
-          ...placeFields(artifactId, []),
+          ...placeFields({ id: artifactId, title: newTitle }, []),
         },
       )
     }
@@ -2090,8 +2093,8 @@ export class ArtifactTools {
       return result(
         `Updated ${artifactId} to version ${version}, ${pagesText(draft.pages, draft.canvas)}` +
           `${filesText(draft.files)}.` +
-          placesText(artifactId, changed, 'The places it changed'),
-        { id: artifactId, version, pages: draft.pages, ...placeFields(artifactId, changed) },
+          placesText(written.artifact, changed, 'The places it changed'),
+        { id: artifactId, version, pages: draft.pages, ...placeFields(written.artifact, changed) },
       )
     }
   }
@@ -2526,14 +2529,15 @@ export class ArtifactTools {
         type,
         ...(editor ? { editor } : {}),
       })
-      const places = await placesOf(this.deps.store, await this.deps.store.get(id, { project }))
+      const made = await this.deps.store.get(id, { project })
+      const places = await placesOf(this.deps.store, made)
       const projectFile =
         name === 'document' ? ((await this.deps.documentCreated?.(id)) ?? null) : null
       return result(
         `Created ${id} version ${version} from the ${name} type` +
           `${template ? ` and the template ${template.id} of the plugin ${template.plugin}` : ''}` +
           `${filesText(draft.files)}. ${PRODUCT_NAME} shows it with its viewer; change it with ` +
-          `update_artifact.${placesText(id, places, 'Its places')}` +
+          `update_artifact.${placesText(made.artifact, places, 'Its places')}` +
           (projectFile
             ? ` ${PRODUCT_NAME} also saved it in the project as ${projectFile}, with its pictures under ` +
               `images/ beside it, and writes every new version of the artifact there; change ` +
@@ -2544,7 +2548,7 @@ export class ArtifactTools {
           version,
           type: name,
           format: type.format,
-          ...placeFields(id, places),
+          ...placeFields(made.artifact, places),
           ...(projectFile ? { project_file: projectFile } : {}),
         },
       )

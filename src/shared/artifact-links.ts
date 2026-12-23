@@ -7,11 +7,14 @@
 // by their first words as well as their place and a range by its sheet's name, so a link written against one version still
 // finds its place in a later one. Everything needed to tell where a link goes is in it, so a
 // thread resolves it without asking the host.
+// yuyu: a link for people to copy has our own scheme, which the system opens the app for; agents
+// keep writing upstream's, the only one a reply opens in older apps. Both are read everywhere.
 
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
 import { isSheetName, parseRange } from './artifact-sheet'
 
 export const ARTIFACT_LINK_PREFIX = 'kettu://artifact/'
+const COPIED_LINK_PREFIX = 'yuyu://artifact/'
 
 export type ArtifactPlace =
   | { kind: 'page'; id: string }
@@ -82,7 +85,7 @@ function readNumbered(value: string, max: number): { number: number; slug: strin
   return { number, slug }
 }
 
-/** The link to an artifact, or to a place in it. */
+/** The link to an artifact, or to a place in it, as agents are given it. */
 export function artifactLink(artifactId: string, place: ArtifactPlace | null = null): string {
   const base = `${ARTIFACT_LINK_PREFIX}${artifactId}`
   if (!place) return base
@@ -104,6 +107,28 @@ export function artifactLink(artifactId: string, place: ArtifactPlace | null = n
   }
 }
 
+/** The same link for a person to copy. */
+export function copiedArtifactLink(artifactId: string, place: ArtifactPlace | null = null): string {
+  return COPIED_LINK_PREFIX + artifactLink(artifactId, place).slice(ARTIFACT_LINK_PREFIX.length)
+}
+
+/** A title as a Markdown link's text: on one line, with what would end the text escaped. */
+export function escapeLinkLabel(title: string): string {
+  const singleLine = title.replace(/\s+/g, ' ').trim() || 'Untitled artifact'
+  return singleLine.replace(/([[\]\\])/g, '\\$1')
+}
+
+export function unescapeLinkLabel(label: string): string {
+  return label.replace(/\\([[\]\\])/g, '$1')
+}
+
+/** A whole Markdown link to `link`, for an agent to copy into a reply as it is. */
+export function markdownLink(title: string, link: string): string {
+  // A sheet's name may hold a parenthesis, which would end the address.
+  const address = link.replace(/\(/g, '%28').replace(/\)/g, '%29')
+  return `[${escapeLinkLabel(title)}](${address})`
+}
+
 /** A web page file's path from its escaped segments, or null when it is no HTML file's. */
 function filePath(segments: readonly string[]): string | null {
   let path: string
@@ -117,8 +142,9 @@ function filePath(segments: readonly string[]): string | null {
 
 /** Where a link goes, or null for anything that is not a link to an artifact. */
 export function parseArtifactLink(href: string): ArtifactLocation | null {
-  if (!href.startsWith(ARTIFACT_LINK_PREFIX)) return null
-  const parts = href.slice(ARTIFACT_LINK_PREFIX.length).split('/')
+  const prefix = [ARTIFACT_LINK_PREFIX, COPIED_LINK_PREFIX].find((p) => href.startsWith(p))
+  if (prefix === undefined) return null
+  const parts = href.slice(prefix.length).split('/')
   const artifactId = parts[0] ?? ''
   if (!ID.test(artifactId)) return null
   if (parts.length === 1) return { artifactId, place: null }

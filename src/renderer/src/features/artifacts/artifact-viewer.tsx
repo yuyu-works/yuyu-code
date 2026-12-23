@@ -117,7 +117,12 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { anchorOf, anchorsOfGroup } from './anchors'
-import { useArtifactHostConnected, useArtifactHostName, useArtifactShares } from './artifact-host'
+import {
+  useArtifactHostConnected,
+  useArtifactHostName,
+  useArtifactShares,
+  useUnreadHosts,
+} from './artifact-host'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useChangeWalk } from './use-change-walk'
 import {
@@ -224,7 +229,7 @@ function editorMode(mode: ViewerMode): EditorMode {
  */
 export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
-  const { t, i18n } = useTranslation(['artifacts', 'common'])
+  const { t, i18n } = useTranslation(['artifacts', 'common', 'yuyu'])
   const panel = place.where === 'panel' ? place : null
   const proxy = panel?.proxy ?? null
   const onErrorChange = panel?.onErrorChange
@@ -283,6 +288,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // Offline: the computer the artifact is kept on, another host or this one's agent host.
   const offline = !useArtifactHostConnected(id, proxy)
   const directHostName = useArtifactHostName(proxy ? null : id)
+  const unreadHosts = useUnreadHosts(id)
   const proxyViaHost = useOtherHost(proxy?.viaHostId ?? null)
   const hostName = proxy ? (proxyViaHost?.name ?? null) : directHostName
   const earlier = picked !== null && head !== null && picked < head ? picked : null
@@ -1461,7 +1467,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
     const shownNumber = picked ?? head
     const previous = shownNumber !== null && shownNumber > 1 ? shownNumber - 1 : null
     const errorKey = effectiveError === 'hostOffline' ? 'unavailable' : effectiveError
-    const reason = t(`viewer.error.${errorKey}`)
+    const reason =
+      effectiveError === 'notFound' && !proxy && unreadHosts
+        ? t('yuyu:artifactLink.elsewhere', { names: unreadHosts })
+        : errorKey === 'unavailable' && offline && hostName
+          ? t('viewer.offline.named', { host: hostName })
+          : t(`viewer.error.${errorKey}`)
     body = (
       <StageNote
         kind={kind}
