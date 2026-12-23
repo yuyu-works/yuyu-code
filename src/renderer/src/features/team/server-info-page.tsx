@@ -35,6 +35,7 @@ import {
   companyAccountDisplayName,
   formatShortDate,
   friendlyIssuerName,
+  isKeptSignIn,
 } from './team-status-format'
 
 export interface ServerInfoPageProps {
@@ -92,7 +93,8 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     )
   }
 
-  const signedIn = session?.state === 'signed-in'
+  // One the app keeps going is signed in even while it waits, so signing out has to be here.
+  const signedIn = session?.state === 'signed-in' || isKeptSignIn(session)
   const accountName = companyAccountDisplayName(session, t('teamInstances.account.companyAccount'))
   const oidc = instance.identityProviders.find((p) => p.type === 'oidc')
   const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : null
@@ -222,7 +224,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
               {t('teamInstances.account.signOut')}
             </Button>
           ) : !isWeb ? (
-            <Button size="md" variant="secondary" onClick={() => void signInInstance(instance.id)}>
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => void signInInstance(instance.id, { toast: true })}
+            >
               {t('teamInstances.common.signIn')}
             </Button>
           ) : (
@@ -231,7 +237,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             </span>
           )}
         </TeamLine>
-        {signedIn && session.account?.id && (
+        {signedIn && session?.account?.id && (
           <TeamLine
             title={t('teamInstances.info.accountId')}
             note={t('teamInstances.info.accountIdNote')}

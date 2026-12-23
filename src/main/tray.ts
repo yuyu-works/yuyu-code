@@ -247,7 +247,6 @@ export interface TrayDeps {
   checkForUpdates(): void
   /** Settings › Advanced, where a debug run lists its ports. */
   openDebugMode(): void
-  setRemoteEnabled(enabled: boolean): void
   /**
    * Opens or closes the menu bar panel under the icon, on macOS; false while it cannot open yet,
    * and the short menu opens instead.
@@ -430,13 +429,6 @@ export class YuyuTray {
       ...(this.deps.reloadWindow
         ? [{ label: t('tray.reloadWindow'), click: () => this.deps.reloadWindow?.() }]
         : []),
-      { type: 'separator' },
-      {
-        label: t('tray.remoteAccess'),
-        type: 'checkbox',
-        checked: remote !== null,
-        click: () => this.deps.setRemoteEnabled(remote === null),
-      },
       { type: 'separator' },
       ...(isDebugRun()
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]

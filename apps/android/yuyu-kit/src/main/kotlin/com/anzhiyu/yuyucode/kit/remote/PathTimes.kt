@@ -38,6 +38,8 @@ class PathTimes(
     private val times = HashMap<String, ArrayDeque<Double>>()
     /** Samples set aside until the path's next one, as they may have been held up. */
     private val doubted = HashMap<String, Double>()
+    /** What each path's median was when the session settled on it, from which it may rise. */
+    private val levels = HashMap<String, Double>()
     private val failures = HashMap<String, MutableList<Long>>()
     private val repeatedCooldownUntil = HashMap<String, Long>()
 
@@ -57,6 +59,34 @@ class PathTimes(
         val median = rtt(key) ?: return false
         return rttMs > median * SLOW_RATIO
     }
+
+    /** A session begins on the path, whose median may rise from what it is now. */
+    fun began(key: String) {
+        levels.remove(key)
+        settled(key)
+    }
+
+    /**
+     * A comparison left the session on the path, whose median may rise from what it is now. A lower
+     * one replaces what it could rise from only once every sample is far below that: where round
+     * trips jitter, the median dips by chance now and then, and would soon seem to have risen again.
+     */
+    fun settled(key: String) {
+        val slowest = times[key]?.maxOrNull() ?: return
+        val median = rtt(key) ?: return
+        val level = levels[key]
+        if (level != null && median < level && !isRise(slowest, level)) return
+        levels[key] = median
+    }
+
+    /** Whether the path has become far slower than when the session settled on it. */
+    fun hasRisen(key: String): Boolean {
+        val level = levels[key] ?: return false
+        return isRise(level, rtt(key) ?: return false)
+    }
+
+    /** Whether a round trip that went from [from] to [to] got far slower. */
+    private fun isRise(from: Double, to: Double): Boolean = to > from * RISE_RATIO && to - from > RISE_MS
 
     /** Records a path drop, failure, or timeout at [atMs], updating drop and repeated cooldowns. */
     fun failed(key: String, atMs: Long = nowMs()) {
@@ -182,6 +212,10 @@ class PathTimes(
         return isClearlyBetter(toScore, fromScore)
     }
 
+    /** Whether the session would leave a path that scores [current] for [path], if that took [rttMs]. */
+    fun isWorthMoving(path: PathRef, rttMs: Double, current: Double, atMs: Long = nowMs()): Boolean =
+        isClearlyBetter(scoreAt(path, rttMs, atMs), current)
+
     /** Whether a path's score beats the current one's by enough to move there. */
     private fun isClearlyBetter(score: Double, current: Double): Boolean =
         score <= current * MOVE_RATIO && current - score >= MIN_MOVE_GAIN
@@ -209,6 +243,13 @@ class PathTimes(
         const val MIN_MOVE_GAIN: Double = 25.0
         /** Two pings in a row over this many times the median make the device compare its paths. */
         const val SLOW_RATIO: Double = 2.0
+        /**
+         * So does a median over this many times what it was when the session settled on the path. No
+         * single ping shows a path that slows bit by bit, or to less than twice as long.
+         */
+        const val RISE_RATIO: Double = 1.5
+        /** How much more than it was that median has to be as well, or the jitter of a near path would do. */
+        const val RISE_MS: Double = 40.0
         /** Minimum cooldown between slow-ping path comparisons (2 minutes). */
         const val SLOW_COMPARE_GAP_MS: Long = 120_000L
         /** How long after a comparison the paths it left in doubt are tried again (10 s). */
@@ -247,7 +288,8 @@ class PathTimes(
 
         /**
          * Returns the cooldown delay (ms) before running a path compare triggered by a slow ping:
-         * waits until [gapMs] has elapsed since [lastCompareAtMs], or 0 ms when ready.
+         * waits until [gapMs] has elapsed since [lastCompareAtMs], the last one that slow pings asked
+         * for, or 0 ms when ready.
          */
         fun slowCompareDelayMs(
             lastCompareAtMs: Long?,
@@ -274,15 +316,18 @@ internal class PathPings(
     private val send: () -> Boolean,
     /** Does something after so many milliseconds. */
     private val later: (Long, () -> Unit) -> Unit,
-    /** Two in a row were slow, the first of which went at that time. */
+    /** Two in a row were slow, or the path has risen: the ping that showed it went at that time. */
     private val slow: (Long) -> Unit,
 ) {
-    private class RoundTrip(val sentAtMs: Long, val ms: Double) {
+    private class RoundTrip(val sentAtMs: Long, val ms: Double, val isHandshake: Boolean = false) {
         val checked = CompletableDeferred<Unit>()
     }
 
     /** When the ping went whose answer is awaited. */
     private var sentAtMs: Long? = null
+    /** Whether that answer may have waited behind something long, and until when others may. */
+    private var held = false
+    private var heldUntilMs = Long.MIN_VALUE
     /** The slow ping, or the handshake, that one checks. */
     private var first: RoundTrip? = null
 
@@ -292,13 +337,26 @@ internal class PathPings(
 
     /** The session begins, its handshake being the path's last sample. */
     fun begin() {
-        times.takeLast(key)?.let { check(RoundTrip(nowMs(), it)) }
+        times.takeLast(key)?.let { check(RoundTrip(nowMs(), it, isHandshake = true)) }
     }
 
     /** Sends a ping, whose answer comes after that to any still awaited. Returns what [send] does. */
     fun ping(): Boolean {
-        if (sentAtMs == null) sentAtMs = nowMs()
+        if (sentAtMs == null) {
+            val now = nowMs()
+            sentAtMs = now
+            held = now < heldUntilMs
+        }
         return send()
+    }
+
+    /**
+     * Something long goes over the path, either way: a part of it came, or the host pinged, as it does
+     * while it takes one. Pings and their answers wait behind it, so a slow one tells nothing.
+     */
+    fun hold() {
+        held = true
+        heldUntilMs = nowMs() + HOLD_MS
     }
 
     /** An answer came. */
@@ -308,7 +366,10 @@ internal class PathPings(
         val checked = first
         if (checked != null) return settle(checked, ms)
         stop()
-        if (times.isSlow(key, ms)) check(RoundTrip(sentAt, ms)) else times.sample(key, ms)
+        if (held) return
+        if (times.isSlow(key, ms)) return check(RoundTrip(sentAt, ms))
+        times.sample(key, ms)
+        if (times.hasRisen(key)) slow(sentAt)
     }
 
     /** Lets a comparison that waits for the check go ahead, as the path may be failing. */
@@ -333,9 +394,21 @@ internal class PathPings(
 
     /** The ping that checks [trip] took [ms], or has gone as long without an answer. */
     private fun settle(trip: RoundTrip, ms: Double) {
-        val isSlow = times.isSlow(key, ms)
-        times.sample(key, minOf(ms, trip.ms))
+        val faster = minOf(ms, trip.ms)
+        val isSlow = times.isSlow(key, faster)
+        // Of two slow ones nothing is known when the second waited behind something long.
+        val isKnown = !isSlow || !held
+        if (isKnown) times.sample(key, faster)
+        if (trip.isHandshake) times.began(key)
         stop()
-        if (isSlow) slow(trip.sentAtMs)
+        if (isKnown && (isSlow || times.hasRisen(key))) slow(trip.sentAtMs)
+    }
+
+    companion object {
+        /**
+         * How long after something long went over a path a ping may still wait behind more of it:
+         * longer than a host that takes something long goes between the pings it sends meanwhile.
+         */
+        const val HOLD_MS: Long = 2_000L
     }
 }

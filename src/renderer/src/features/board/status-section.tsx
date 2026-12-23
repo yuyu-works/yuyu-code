@@ -82,7 +82,11 @@ export const BoardStatusRow = memo(function BoardStatusRow({
     [],
   )
 
-  const refNum = referenceNumberLabel(reference, tGit)
+  // A transferred issue has another number where it lives now.
+  const refNum = referenceNumberLabel(
+    issue ? { ...reference, number: issue.number } : reference,
+    tGit,
+  )
   const title =
     pr?.title || issue?.title || stack?.title || `${reference.owner}/${reference.repo} ${refNum}`
 

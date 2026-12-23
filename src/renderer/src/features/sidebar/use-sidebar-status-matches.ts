@@ -1,17 +1,9 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
-import { selectProjectRoutines } from '@shared/sidebar-project-routines'
-import {
-  hasMatchingSidebarRow,
-  matchesSidebarStatusFilters,
-  type SidebarStatusFilter,
-  type SidebarViewRow,
-} from '@shared/sidebar-view'
-import { routineHost } from '@renderer/lib/host'
+import { matchesSidebarStatusFilters, type SidebarStatusFilter } from '@shared/sidebar-view'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { ownedProjectFolders } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   projectSessionTree,
   sessionTree,
@@ -20,7 +12,6 @@ import {
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
-import { useShowsHost } from '@renderer/stores/window-host'
 
 const EMPTY_STRING_LIST: readonly string[] = []
 const LOCAL_SCRATCH_TOKEN = '__local__'
@@ -48,7 +39,8 @@ function anyNodeMatches(
  * Computes which projects and No-project groups have at least one row matching the active sidebar
  * status filters. Returns `null` when no status filters are active (incurring zero scanning cost),
  * and compares primitive path/host tokens shallowly so streaming ticks on already-matching rows
- * do not trigger container re-renders.
+ * do not trigger container re-renders. Pass `enabled: false` when the matches come from elsewhere:
+ * it then scans nothing and returns `null`.
  */
 export function useSidebarStatusMatches({
   projects,
@@ -56,20 +48,19 @@ export function useSidebarStatusMatches({
   hosts,
   away,
   shownBotIds,
+  enabled = true,
 }: {
   projects: readonly Project[]
   allProjects: readonly Project[]
   hosts: readonly (string | null)[]
   away?: readonly string[]
   shownBotIds: ReadonlySet<string> | undefined
+  enabled?: boolean
 }): SidebarStatusMatches | null {
   const filters = useViewStore((s) => s.sessionStatusFilters)
-  const active = filters.length > 0
+  const active = enabled && filters.length > 0
   const awaySet = useMemo(() => new Set(away ?? EMPTY_STRING_LIST), [away])
   const tasksById = useTasksStore((s) => (active ? s.summaries : null))
-  const showsHost = useShowsHost()
-  const routineOrder = useRoutinesStore((s) => (active ? s.order : EMPTY_STRING_LIST))
-  const routinesById = useRoutinesStore((s) => (active ? s.byId : null))
 
   const matchedProjectTokens = useSessionsStore(
     useShallow((s): string[] => {
@@ -92,23 +83,6 @@ export function useSidebarStatusMatches({
           )
         ) {
           out.push(project.path)
-          continue
-        }
-        if (routinesById) {
-          const routines = selectProjectRoutines(routineOrder, routinesById, project, allProjects, {
-            showsHost,
-            hostOfRoutine: routineHost,
-            hostOfPath,
-            hostId,
-          })
-          const routineRows: SidebarViewRow[] = routines.map((routine) => ({
-            kind: 'routine',
-            id: routine.id,
-            routine,
-          }))
-          if (hasMatchingSidebarRow(routineRows, filters)) {
-            out.push(project.path)
-          }
         }
       }
       return out

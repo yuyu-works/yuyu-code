@@ -464,7 +464,6 @@ export struct BotEditorSheet {
                         ground: this.palette.card,
                         attDotColor: this.palette.attDot,
                         successColor: this.palette.success,
-                        foxColor: this.palette.fox,
                         mutedInkColor: this.palette.ink3,
                         showMarks: false,
                         quiet: true,

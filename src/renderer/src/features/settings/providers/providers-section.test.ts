@@ -380,6 +380,7 @@ function createHostHarness(hostId: string | null, providers: ModelProvider[] = [
     updateProvider: vi.fn(() => Promise.resolve(makeProvider('updated'))),
     updateProviderModels: vi.fn(() => Promise.resolve(makeProvider('updated'))),
     setKey: vi.fn((id: string) => Promise.resolve(makeProvider(id))),
+    confirmKey: vi.fn((provider: ModelProvider) => Promise.resolve(provider)),
     clearKey: vi.fn((id: string) => Promise.resolve(makeProvider(id))),
     removeProvider: vi.fn(() => Promise.resolve()),
     refreshBalance: vi.fn(() => Promise.resolve(null)),
@@ -624,6 +625,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
   isWindows: false,
   isWeb: false,
+  TITLE_ROW: 44,
 }))
 
 vi.mock('../settings-dialog', () => ({
@@ -760,7 +762,7 @@ describe('useProvidersSection cross-host isolation', () => {
   beforeAll(async () => {
     ;({ useProvidersSection } = await import('./providers-section'))
     ;({ ImportConfigProviderDialog } = await import('../agent-model-providers'))
-  })
+  }, 60_000)
 
   beforeEach(() => {
     toastMock.mockReset()

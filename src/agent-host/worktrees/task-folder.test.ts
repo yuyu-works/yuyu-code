@@ -302,6 +302,51 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await readFile(path.join(wsReal, 'docs', 'guide.md'), 'utf8')).toBe('shared guide\n')
   })
 
+  it('starts single repositories where the request says, and never elsewhere', async () => {
+    const ws = path.join(dir, 'starts-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+    const start = git(repoB, 'rev-parse', 'main').trim()
+    git(repoB, 'commit', '-q', '--allow-empty', '-m', 'later')
+    const rootDir = path.join(dir, 'starts-root')
+    const manager = new WorktreeManager({
+      git: worktrees,
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      }),
+      root: () => rootDir,
+      projectRepositories: async () => ({ projectRoot: wsReal, repositories: [repoA, repoB] }),
+      env: async () => ({ PATH: process.env.PATH }),
+      log: () => {},
+    })
+    const create = (base: string, baseOid: string) =>
+      manager.create(wsReal, {
+        base: 'main',
+        branch: 'lane',
+        repositories: [repoA, repoB],
+        repositoryBases: [{ repo: repoB, base, baseOid }],
+        text: 'lane',
+      })
+
+    // The other repository having `main` must not hide that this start is gone.
+    await expect(create('gone', 'gone')).rejects.toMatchObject({
+      message: expect.stringContaining(repoB),
+    })
+    expect(git(repoA, 'branch', '--list', 'lane').trim()).toBe('')
+
+    const record = await create('fix/elsewhere', start)
+    expect(record.repositories).toMatchObject([
+      { repo: repoA, base: 'main', baseOid: git(repoA, 'rev-parse', 'main').trim() },
+      { repo: repoB, base: 'fix/elsewhere', baseOid: start },
+    ])
+    expect(git(record.repositories![1]!.path, 'rev-parse', 'HEAD').trim()).toBe(start)
+  })
+
   it('rolls back all created worktrees and the container when any repository fails', async () => {
     const ws = path.join(dir, 'rollback-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')
@@ -453,7 +498,7 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await exists(path.join(retried.path, 'd'))).toBe(false)
   })
 
-  it('preserves a concurrently created branch in a failing sub-repo while rolling back sibling repos (#7475)', async () => {
+  it('moves every repo on when a branch is created meanwhile in one, and never deletes it (#7475)', async () => {
     const ws = path.join(dir, 'concurrent-branch-rollback-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')
     const repoB = await initRepo(path.join(ws, 'b'), 'main')
@@ -461,14 +506,11 @@ describe('multi-repository task-folder worktrees', () => {
     const rootDir = path.join(dir, 'concurrent-branch-rollback-root')
     const wsReal = await realpath(ws)
 
+    let raced = false
     const racingGit = createWorktreeGit({
       exec: async (file, args, options) => {
-        if (
-          file === 'git' &&
-          options.cwd === repoB &&
-          args.includes('worktree') &&
-          args.includes('add')
-        ) {
+        if (!raced && options.cwd === repoB && args.includes('worktree') && args.includes('add')) {
+          raced = true
           git(repoB, 'branch', 'race-multi', preExistingOidB)
         }
         return exec(file, args, options)
@@ -477,27 +519,31 @@ describe('multi-repository task-folder worktrees', () => {
       homeDir: path.join(dir, 'home'),
     })
 
-    await expect(
-      racingGit.create({
-        projectPath: wsReal,
-        projectRoot: wsReal,
-        projectRepositories: [repoA, repoB],
-        root: rootDir,
-        base: 'main',
-        template: 'kettu/{slug}',
-        text: 'race multi',
-        branch: 'race-multi',
-      }),
-    ).rejects.toMatchObject({ code: 'git_error' })
+    const record = await racingGit.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: rootDir,
+      base: 'main',
+      template: 'kettu/{slug}',
+      text: 'race multi',
+      branch: 'race-multi',
+    })
+    expect(record.branch).toBe('race-multi-2')
+    for (const entry of record.repositories!) {
+      expect(git(entry.path, 'branch', '--show-current').trim()).toBe('race-multi-2')
+    }
 
-    // Sibling repo A was created by this attempt and must be rolled back completely.
+    // Sibling repo A took the first name before repo B failed, which must be rolled back completely.
     expect(git(repoA, 'branch', '--list', 'race-multi').trim()).toBe('')
-    expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain('race-multi')
-    // Failing repo B's pre-existing/concurrent branch must remain intact.
+    expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain(
+      'branch refs/heads/race-multi\n',
+    )
+    // The branch made meanwhile in repo B must remain intact.
     expect(git(repoB, 'rev-parse', '--verify', 'refs/heads/race-multi').trim()).toBe(
       preExistingOidB,
     )
-    expect(await readdir(rootDir)).toEqual([])
+    expect(await readdir(rootDir)).toEqual([path.basename(record.path)])
   })
 
   it('renames all repositories together only when every repository is untouched', async () => {

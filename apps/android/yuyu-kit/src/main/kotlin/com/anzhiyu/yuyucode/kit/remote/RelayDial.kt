@@ -370,9 +370,10 @@ object RelayDial {
 
     /**
      * Groups endpoints into priority tiers for [RelayRoutingMode.PRIORITY]:
-     * healthy endpoints grouped by ascending `tier` first, a picked one alone before the rest of
-     * its tier, followed by cooling-down/drained endpoints grouped by ascending `tier`, so
-     * unhealthy higher tiers never delay healthy failover.
+     * healthy endpoints grouped by ascending `tier` first, a picked one alone and then those worth
+     * moving to before the rest of its tier, followed by cooling-down/drained endpoints grouped by
+     * ascending `tier`, so unhealthy higher tiers never delay healthy failover. One worth moving to
+     * is so with its failures counted, so it need not wait for the others.
      */
     private fun buildPriorityTiers(
         relays: List<RelayEndpoint>,
@@ -381,8 +382,9 @@ object RelayDial {
         val healthy = LinkedHashMap<Int, MutableList<RelayEndpoint>>()
         val deferred = LinkedHashMap<Int, MutableList<RelayEndpoint>>()
         relays.forEachIndexed { idx, ep ->
-            val cooling = ep.coolingDown || isCoolingDown(ep.origin)
-            val tierKey = 2 * (ep.tier ?: idx) + if (ep.isPicked && !cooling) 0 else 1
+            val cooling = (ep.coolingDown || isCoolingDown(ep.origin)) && !ep.isWorthMoving
+            val order = if (ep.isPicked && !cooling) 0 else if (ep.isWorthMoving) 1 else 2
+            val tierKey = 3 * (ep.tier ?: idx) + order
             val target = if (cooling) deferred else healthy
             target.getOrPut(tierKey) { ArrayList() }.add(ep)
         }

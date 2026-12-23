@@ -197,7 +197,7 @@ export type UpdateState =
   | { kind: 'idle'; checkedAt: number | null } // up to date, or not checked yet
   | { kind: 'checking'; manual: boolean }
   | { kind: 'available'; version: string; mode: 'install' | 'link' } // found, not downloading
-  | { kind: 'moving'; version: string } // Update on a read-only volume, moving the app first
+  | { kind: 'moving'; version: string } // Update with readOnly set, moving the app first
   // manual: Update. replaces: the downloaded version a newer one replaces, whose notice stays up.
   | {
       kind: 'downloading'
@@ -345,7 +345,10 @@ export interface UpdateOutcome {
 export interface UpdateStatus {
   state: UpdateState
   mode: 'install' | 'link' // how this build updates, even while updates are off
-  readOnly: boolean // on a read-only volume, which only macOS Install mode tests
+  // Where the app is, updates are not installed, so Update moves it to Applications first: a
+  // read-only volume, or one other than the system's. Only macOS Install mode tests it.
+  readOnly: boolean
+  offSystemVolume?: true // readOnly is for a volume other than the system's
   current: string // the running version
   updatedFrom: string | null // set for the first launch after an update
   dismissed: string | null // the version whose notice was dismissed
@@ -387,12 +390,16 @@ export function isUpdateConfirmationAction(value: unknown): value is UpdateConfi
  * Timing choices allowed when running work blocks an immediate restart. `whenIdle` is offered
  * when at least one working session or foreground busy terminal can finish on its own, no unsaved
  * desktop files would be lost, no detached/background terminal processes would be killed, and
- * busy-work probes completed reliably.
+ * busy-work probes completed reliably. Moving the app to update (`moving`) cannot wait.
  */
-export function updateConfirmationChoices(busy: UpdateBusySummary): UpdateConfirmationAction[] {
+export function updateConfirmationChoices(
+  busy: UpdateBusySummary,
+  moving = false,
+): UpdateConfirmationAction[] {
   const backgroundTerminals = busy.backgroundTerminals ?? 0
   const foregroundTerminals = Math.max(0, busy.terminals - backgroundTerminals)
   const canWait =
+    !moving &&
     busy.unsavedFiles === 0 &&
     backgroundTerminals === 0 &&
     !busy.probeIncomplete &&

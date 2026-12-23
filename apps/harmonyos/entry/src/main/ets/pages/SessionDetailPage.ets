@@ -147,7 +147,6 @@ import {
 } from '../components/SessionSheets';
 import { SideChatSheet } from '../components/SideChatSheet';
 import { SubagentBar } from '../components/SubagentViews';
-import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
@@ -278,6 +277,8 @@ export struct SessionDetailPage {
   private searchTimer: number = -1;
   private findTimer: number = -1;
   private toastTimer: number = -1;
+  /** The artifact link this page last followed, by its number in the store. */
+  private artifactLink: number = 0;
   private mentionSearchTimer: number = -1;
   private mentionSearchGen: number = 0;
   private mentionFilesFolder: string = '';
@@ -408,6 +409,7 @@ export struct SessionDetailPage {
     clearTimeout(this.mentionSearchTimer);
     this.pending.dispose();
     this.releasePanelWatch();
+    this.store.dropArtifactLink(this.artifactLink);
   }
 
   private isPageActionPending(key: string): boolean {
@@ -2079,16 +2081,11 @@ export struct SessionDetailPage {
     this.openSheet('artifact');
   }
 
-  private async openArtifactLink(rawUrl: string): Promise<void> {
-    const res = await this.store.resolveArtifactLink(rawUrl, this.resolvedHostId());
-    if (res.kind === 'open' && res.artifact !== undefined) {
-      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
-        this.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings.language));
-      }
-      this.openArtifactViewer(res.artifact, res.placePath ?? '', res.inTrash === true, true);
-      return;
-    }
-    this.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings.language));
+  private openArtifactLink(rawUrl: string): void {
+    this.artifactLink = this.store.openArtifactLink(rawUrl, this.resolvedHostId(),
+      (art: ArtifactSummary, inTrash: boolean, placePath: string): void => {
+        this.openArtifactViewer(art, placePath, inTrash, true);
+      });
   }
 
   private handoffPromptToComposer(prompt: string): void {

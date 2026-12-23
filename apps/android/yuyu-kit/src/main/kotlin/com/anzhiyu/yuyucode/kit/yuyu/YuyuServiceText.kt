@@ -37,4 +37,6 @@ object YuyuServiceText {
 
     fun botReorderHint(chinese: Boolean): String =
         if (chinese) "也可以按住头像直接拖动" else "Or hold and drag the avatar"
+
+    fun englishOriginal(chinese: Boolean): String = if (chinese) "EN 原文" else "EN"
 }

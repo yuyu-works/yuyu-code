@@ -9,6 +9,8 @@ import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
+import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgress
@@ -37,16 +39,20 @@ import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -55,6 +61,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -78,6 +85,8 @@ class InstanceManagerTest {
 
         override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore =
             byName.getOrPut(layout.secureVaultName) { MemorySecretStore() }
+
+        override fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = secretStoreFor(layout)
 
         override fun destroyVault(layout: InstanceStorageLayout) {
             byName.remove(layout.secureVaultName)
@@ -347,6 +356,93 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `a renewal under way writes nothing for a removed server`(@TempDir root: File) = runBlocking {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 10_000
+            val context = DeviceContext(root)
+            val vaults = Vaults(context)
+            val manager = startApp(context, vaults)
+            val company = manager.save(company(InstancePolicyDocument(), "http://127.0.0.1:${server.localPort}"))
+            val vault = vaults.secretStoreFor(manager.layoutFor(company.key))
+            vault.write(renewedSignIn(company), AccountStore.ITEM_KEY)
+            val removed = manager.createScope(company)
+            assertTrue(removed.account.status.value is AccountStatus.SignedIn)
+            val request = async(Dispatchers.IO) { removed.account.accessToken() }
+
+            withContext(Dispatchers.IO) { server.accept() }.use { renewal ->
+                manager.registry.remove(company.key)
+                manager.destroyCompanyInstanceStorage(company.key)
+                // The real one is empty then, and a late write would bring it back.
+                vault.delete(AccountStore.ITEM_KEY)
+                renewal.answer(
+                    """{"access_token":"yca_2","token_type":"Bearer","expires_in":900,"refresh_token":"ycr_2","session_expires_in":604800}""",
+                )
+            }
+
+            assertNull(withTimeout(10_000) { request.await() })
+            assertNull(vault.read(AccountStore.ITEM_KEY))
+        }
+    }
+
+    @Test
+    fun `only the company server in use stays signed in over a restart`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val servers = listOf("one", "two").map {
+            manager.save(company(InstancePolicyDocument(), "https://$it.corp.example"))
+        }
+        val (inUse, left) = servers.map { vaults.secretStoreFor(manager.layoutFor(it.key)) }
+        for ((server, vault) in servers.zip(listOf(inUse, left))) {
+            vault.write(renewedSignIn(server), AccountStore.ITEM_KEY)
+            vault.write("{}".toByteArray(), AccountStore.PENDING_KEY)
+        }
+        manager.registry.select(servers.first().key)
+
+        // Which one is in use cannot be told from a list that is damaged there.
+        val list = File(context.filesDir, InstanceManager.REGISTRY_FILENAME)
+        val saved = list.readText()
+        list.writeText(saved.replace(""""activeKey":"${servers.first().key}"""", """"activeKey":"lost""""))
+        assertTrue(startApp(context, vaults).registry.currentState.recoveryBlocked)
+        assertNotNull(left.read(AccountStore.ITEM_KEY))
+
+        list.writeText(saved)
+        val restarted = startApp(context, vaults)
+        assertTrue(restarted.createScope(restarted.registry.activeInstance).account.status.value is AccountStatus.SignedIn)
+        assertNull(left.read(AccountStore.ITEM_KEY))
+        // Its browser may still be open, for a sign-in that makes this server the one in use.
+        assertNotNull(left.read(AccountStore.PENDING_KEY))
+    }
+
+    @Test
+    fun `a sign-in goes by what the company server says just then`(@TempDir root: File) = runBlocking {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(root)
+            val manager = startApp(context, Vaults(context))
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val account = manager.createScope(manager.save(company(InstancePolicyDocument(), origin))).account
+            /** How a sign-in ends when the server gives this answer first, and the address the browser got. */
+            suspend fun signInAfter(status: Int, body: String): Pair<AccountStatus, String?> {
+                thread(isDaemon = true) { server.accept().use { it.answer(body, status) } }
+                var address: String? = null
+                val outcome = account.signIn {
+                    address = it
+                    throw SignInCancelledException()
+                }
+                return outcome to address
+            }
+
+            val (_, renewed) = signInAfter(200, discovery(origin, """{"renewal":"idp"}"""))
+            assertTrue("bind_pk_sha256=" in checkNotNull(renewed))
+            val (_, plain) = signInAfter(200, discovery(origin, session = null))
+            assertFalse("bind_pk_sha256=" in checkNotNull(plain))
+            val (outcome, none) = signInAfter(503, """{"error":"server_error"}""")
+            assertEquals(AccountStatus.SignedOut(failure = SignInFailure.SERVER_ERROR), outcome)
+            assertNull(none)
+        }
+    }
+
+    @Test
     fun `a removal the app did not live to finish ends at the next start`(@TempDir root: File) {
         val context = DeviceContext(root)
         val vaults = Vaults(context)
@@ -407,10 +503,12 @@ class InstanceManagerTest {
     @Test
     fun `only a company sign-in that ran out leaves the account's shares waiting`() {
         val company = company(InstancePolicyDocument())
-        val ranOut = AccountStatus.SignedOut(SignedOutReason.EXPIRED)
-        assertTrue(isCompanySignInExpired(company, ranOut))
-        assertFalse(isCompanySignInExpired(ServerInstance.official(), ranOut))
-        assertFalse(isCompanySignInExpired(company, AccountStatus.SignedOut(SignedOutReason.ADMIN)))
+        val ranOut = setOf(SignedOutReason.EXPIRED, SignedOutReason.INVALID, SignedOutReason.REUSED)
+        for (reason in SignedOutReason.entries) {
+            val status = AccountStatus.SignedOut(reason)
+            assertEquals(reason in ranOut, isCompanySignInExpired(company, status), "$reason")
+            assertFalse(isCompanySignInExpired(ServerInstance.official(), status))
+        }
         assertFalse(isCompanySignInExpired(company, AccountStatus.SignedOut()))
     }
 
@@ -456,20 +554,59 @@ class InstanceManagerTest {
         return """{"account":$account,"accessToken":"access-1","accessExpiresAtMs":$expiresAt}""".toByteArray()
     }
 
+    /** One that its server renews, without access left. */
+    private fun renewedSignIn(server: ServerInstance): ByteArray {
+        val account = """{"profile":{"id":"user-1","email":""},"subscription":"none","instanceId":"${server.instanceId}"}"""
+        val session = """{"key":"${"A".repeat(43)}=","endsAtMs":${System.currentTimeMillis() + 604_800_000L}}"""
+        return """{"refreshToken":"ycr_1","account":$account,"session":$session}""".toByteArray()
+    }
+
+    /** What the server at [origin] says of itself. */
+    private fun discovery(origin: String, session: String?): String = """
+        {
+          "schemaVersion": 1,
+          "instanceId": "$COMPANY_ID",
+          "mode": "self-hosted",
+          "name": "Company",
+          "identityProviders": [{"type":"oidc","issuer":"https://sso.corp.example","start":"/api/auth/oidc/start"}],
+          "endpoints": {"account":"$origin","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+          "minimumClientVersion": "0.1.0",
+          "modules": ["account"],
+          "egress": "internal",
+          "recovery": "members-only"
+          ${session?.let { ""","session":$it""" }.orEmpty()}
+        }
+    """.trimIndent()
+
+    /** Reads the one request that comes in on this connection and answers it. */
+    private fun Socket.answer(body: String, status: Int = 200) {
+        val input = getInputStream().bufferedReader()
+        val headers = generateSequence { input.readLine()?.takeIf { it.isNotEmpty() } }.toList()
+        // Closing a connection with something left unread would take the answer back.
+        val length = headers.firstNotNullOfOrNull { it.lowercase().removePrefix("content-length:").trim().toIntOrNull() } ?: 0
+        repeat(length) { input.read() }
+        val head = listOf(
+            "HTTP/1.1 $status Answer",
+            "Content-Type: application/json",
+            "Content-Length: ${body.toByteArray().size}",
+            "Connection: close",
+        )
+        getOutputStream().write((head.joinToString("\r\n", postfix = "\r\n\r\n") + body).toByteArray())
+    }
+
     private fun company(
         policy: InstancePolicyDocument,
         origin: String = "https://yuyu.corp.example",
     ): ServerInstance {
-        val id = "00000000-0000-4000-8000-000000000001"
         return ServerInstance(
-            key = ServerInstance.deriveCompanyKey(origin, id),
-            instanceId = id,
+            key = ServerInstance.deriveCompanyKey(origin, COMPANY_ID),
+            instanceId = COMPANY_ID,
             origin = origin,
             mode = InstanceMode.SELF_HOSTED,
             name = "Company",
             discovery = InstanceDiscovery(
                 schemaVersion = 1,
-                instanceId = id,
+                instanceId = COMPANY_ID,
                 mode = InstanceMode.SELF_HOSTED,
                 name = "Company",
                 identityProviders = listOf(
@@ -483,5 +620,9 @@ class InstanceManagerTest {
                 policy = policy,
             ),
         )
+    }
+
+    private companion object {
+        const val COMPANY_ID = "00000000-0000-4000-8000-000000000001"
     }
 }

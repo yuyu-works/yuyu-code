@@ -39,6 +39,10 @@ import {
   type QuestionState,
 } from './question-state'
 import { useAnswering } from './use-answering'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const glideReview = rowGlide('.ks-question-review__row')
+const glideAnswers = rowGlide('.ui-xcc__row', '[aria-checked="true"], [data-picked]')
 
 const OWN = 'other'
 const REVIEW = 'review'
@@ -268,6 +272,7 @@ export function QuestionCard({
         }}
       >
         <ExperimentCard
+          rowsRef={glideAnswers}
           {...shared}
           {...switching}
           disabled={busy}
@@ -382,7 +387,12 @@ export function QuestionCard({
           }
         >
           {review ? (
-            <div className="ks-question-review" role="group" aria-label={t('question.reviewStep')}>
+            <div
+              ref={glideReview}
+              className="ks-question-review"
+              role="group"
+              aria-label={t('question.reviewStep')}
+            >
               {questions.map((asked, i) => {
                 const answer = answerOf(i)
                 const answered = answer !== null
@@ -492,6 +502,7 @@ export function OptionQuestionCard({
     >
       <div ref={root} className="min-w-0">
         <ExperimentCard
+          rowsRef={glideAnswers}
           {...shared}
           metrics={[]}
           disabled={busy}
