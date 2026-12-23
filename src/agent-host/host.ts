@@ -4934,6 +4934,8 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
+        botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
+        isChannelTurn: (sessionId) => this.sessions.isChannelTurn(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),

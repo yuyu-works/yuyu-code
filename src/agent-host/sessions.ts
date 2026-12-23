@@ -12058,6 +12058,15 @@ export class SessionManager {
     this.touch(live.id)
   }
 
+  /** The worktree a Bot's own work session has here, and the folder it works in; null without. */
+  botWorktreeOf(botId: string, sessionId: string): { path: string; dir: string } | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (record?.origin !== 'bot_work' || record.bot?.botId !== botId) return null
+    const { worktree } = record
+    if (!worktree || worktree.path === '' || worktree.removed !== undefined) return null
+    return { path: worktree.path, dir: workDir(record) }
+  }
+
   /**
    * Whether a local session currently owns an active Git worktree ('active'), previously owned
    * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist.

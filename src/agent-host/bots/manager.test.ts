@@ -2,7 +2,7 @@
 // anti-loop / anti-spam guardrails, brief seeding, work routing isolation, and
 // SessionManager.isUserBotMainTurn gating.
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -4240,6 +4240,54 @@ describe('What a Bot may do with the work it sent out itself', () => {
     await manager.update(bot.id, { grants: grantsAt('full') })
     routineFull = false
     expect(levelFor(RUN, sent.sessionId)).toBeNull()
+  })
+
+  it('reads the worktrees of its own work while the project is granted (#1098)', async () => {
+    const root = await realpath(tmpDir)
+    const tree = path.join(root, 'worktrees', 'fix-1')
+    const linked = path.join(root, 'worktrees', 'fix-2')
+    const outside = path.join(root, 'outside')
+    await mkdir(tree, { recursive: true })
+    await mkdir(outside)
+    await symlink(outside, linked)
+    const trees = new Map<string, { botId: string; path: string }>()
+    let channelTurn = false
+    const { manager, bot, other, work } = await setUp({
+      sessions: {
+        ...h.bridge,
+        botWorktreeOf: (botId, sessionId) => {
+          const found = trees.get(sessionId)
+          return found?.botId === botId ? { path: found.path, dir: found.path } : null
+        },
+        isChannelTurn: () => channelTurn,
+      },
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+    const writable = manager.writeRoots(bot.id, mainId)
+    const first = await work()
+    const second = await work({ title: 'Other', prompt: 'Do the other one' })
+    // The second waits for its turn, so it has no session of its own yet.
+    const stored = (manager as unknown as { requests: Map<string, BotRequest> }).requests
+    stored.get(second.id)!.sessionId = 'work-linked'
+    trees.set(first.sessionId!, { botId: bot.id, path: tree })
+    trees.set('work-linked', { botId: bot.id, path: linked })
+    trees.set('user-session', { botId: bot.id, path: path.join(root, 'mine') })
+
+    expect(manager.readRoots(bot.id, mainId)).toContain(tree)
+    expect(manager.readRoots(bot.id, mainId)).not.toContain(linked)
+    expect(manager.readRoots(bot.id, mainId)).not.toContain(outside)
+    expect(manager.readRoots(bot.id, mainId)).not.toContain(path.join(root, 'mine'))
+    expect(manager.writeRoots(bot.id, mainId)).toEqual(writable)
+    const otherMain = await manager.ensureMainSession(other.id)
+    expect(manager.readRoots(other.id, otherMain)).not.toContain(tree)
+
+    channelTurn = true
+    expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
+    channelTurn = false
+    addOwnerChannelChat(manager, bot.id)
+    expect(manager.readRoots(bot.id, OWNER_DM)).not.toContain(tree)
+    await manager.update(bot.id, { grants: [] })
+    expect(manager.readRoots(bot.id, mainId)).toEqual([])
   })
 })
 

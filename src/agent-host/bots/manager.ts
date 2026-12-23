@@ -1060,6 +1060,10 @@ export interface BotSessionBridge {
    * ('removed'), ran without a worktree ('none'), or does not exist.
    */
   worktreeState?(sessionId: string): 'active' | 'removed' | 'none' | null
+  /** The active worktree of a Bot's own work session here, and the folder in it the work runs in. */
+  botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
+  /** Whether a session's turn came through a chat channel, a webhook or work either handed on. */
+  isChannelTurn?(sessionId: string): boolean
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
@@ -4531,7 +4535,8 @@ export class BotManager {
 
   /**
    * Folders on this computer a Bot session may read outside its own folder: every granted local
-   * project and folder, and what the user allowed once in that session.
+   * project and folder, what the user allowed once in that session, and the worktrees of the
+   * Bot's own work in projects it is still granted.
    */
   readRoots(botId: string, sessionId: string): string[] {
     const bot = this.bots.get(botId)
@@ -4553,7 +4558,39 @@ export class BotManager {
       else roots.push(...once.projectPaths)
       if (once.folderPaths?.length) roots.push(...once.folderPaths)
     }
+    roots.push(...this.workWorktrees(bot, sessionId))
     return this.expandLocalRootPaths(roots)
+  }
+
+  /** The worktrees of the Bot's own work here that `sessionId` may read; none for a chat channel. */
+  private workWorktrees(bot: Bot, sessionId: string): string[] {
+    const caller = this.findRequestBySession(sessionId)
+    if (
+      botChatOfSession(bot, sessionId)?.kind === 'channel' ||
+      this.deps.sessions.isChannelTurn?.(sessionId) ||
+      (caller && this.isRequestFromChannel(caller))
+    ) {
+      return []
+    }
+    const temporary = this.getTemporaryGrants(bot.id, sessionId)
+    const dirs = new Set<string>()
+    for (const request of this.requests.values()) {
+      if (request.botId !== bot.id || request.targetHostId !== null || !request.sessionId) continue
+      const worktree = this.deps.sessions.botWorktreeOf?.(bot.id, request.sessionId)
+      if (!worktree || dirs.has(worktree.dir)) continue
+      const granted = grantLevelForTarget(
+        bot.grants,
+        temporary,
+        {
+          hostId: null,
+          path: request.projectPath,
+          source: request.extraFolder ? 'extra_folder' : 'project',
+        },
+        this.deps.platform,
+      )
+      if (granted !== null && staysInWorktree(worktree)) dirs.add(worktree.dir)
+    }
+    return [...dirs]
   }
 
   /**
@@ -26966,6 +27003,16 @@ function remoteWorkRequests(
   return {
     entries: entries as ThreadEntry[],
     fullAccess: new Set(Array.isArray(fullAccess) ? fullAccess : []),
+  }
+}
+
+/** Whether the folder is still where it was made, not a link the work put there to lead outside. */
+function staysInWorktree({ path: root, dir }: { path: string; dir: string }): boolean {
+  try {
+    const parent = path.dirname(root)
+    return realpathSync(dir) === path.join(realpathSync(parent), path.relative(parent, dir))
+  } catch {
+    return false
   }
 }
 
