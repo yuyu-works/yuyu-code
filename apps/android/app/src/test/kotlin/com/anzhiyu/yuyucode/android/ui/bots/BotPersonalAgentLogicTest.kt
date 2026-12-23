@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.kit.model.BotTargetMode
+import com.anzhiyu.yuyucode.kit.model.BotAuthorizedHost
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.artifacts.ArtifactExportFormat
@@ -582,5 +584,49 @@ class BotPersonalAgentLogicTest {
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.SLIDES))
         assertTrue(ArtifactExportFormat.EXCEL in forwardFormatsForKind(ArtifactKind.SHEET))
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.WEB))
+    }
+
+    @Test
+    fun interruptedWork_isNamedOnTheBotsPage() {
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser).copy(projectName = "api", targetHostName = "Studio")
+        val asking = interrupted.copy(waitingTitle = "Run pnpm test")
+        val label = YuyuStrings.t("Interrupted")
+        assertEquals("$label · api · Studio", waitingJobSubtitle(interrupted))
+        assertEquals("api · Studio", waitingJobSubtitle(asking))
+        assertEquals(label, waitingJobSubtitle(handedOffRequest(BotRequestStatus.WaitingUser)))
+        assertEquals("$label · Handoff", waitingHandoffSubtitle("Handoff", interrupted))
+        assertEquals("Handoff", waitingHandoffSubtitle("Handoff", asking))
+        assertEquals("Handoff", waitingHandoffSubtitle("Handoff", null))
+    }
+
+    @Test
+    fun todayOnTheTasksPage_countsTheJobsHandedOnToo() {
+        val now = System.currentTimeMillis().toDouble()
+        val assistant = bot(
+            "b-me",
+            "Assistant",
+            handoffs = (1..5).map {
+                BotHandoffView(id = "ho-$it", toBotId = "b-dev", status = BotHandoffStatus.COMPLETED, createdAt = now, endedAt = now)
+            },
+        )
+        val own = (1..4).map {
+            handedOffRequest(BotRequestStatus.Delivered, id = "req-$it", updatedAt = now)
+                .copy(botId = "b-me", createdAt = now, endedAt = now)
+        }
+        val handedOff = handedOffJobs(assistant, emptyList())
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff))
+        // Jobs still under way count as the computer counts them.
+        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), own, handedOff))
+        assertEquals(9, jobsToday(assistant, own, handedOff))
+    }
+
+    @Test
+    fun botWithNoProject_worksInItsOwnWorkspace() {
+        val own = YuyuStrings.tf("%@’s workspace", "Finance")
+        val finance = bot("b-finance", "Finance")
+        assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = emptyList())))
+        assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = listOf(BotAuthorizedHost(hostId = "h1")))))
+        assertEquals(own, botProjectsChipText(finance.copy(targetMode = BotTargetMode.Selected)))
+        assertEquals(YuyuStrings.t("This computer"), botProjectsChipText(finance.copy(targetMode = BotTargetMode.Local)))
     }
 }

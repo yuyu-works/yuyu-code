@@ -3122,7 +3122,10 @@ fun PersonalAgentHandoffResultCard(
 // 5. PendingBotSharesStrip (offline outbox and draft status inside BotChatScreen)
 // ============================================================================
 
-/** Strip displaying locally queued or failed shares targeting this Bot, and files that wait to join its draft. */
+/**
+ * Strip displaying locally queued or failed shares targeting this Bot, and files that wait to join its draft.
+ * [namesBot] tells whom each one is for, where the page does not.
+ */
 @Composable
 fun PendingBotSharesStrip(
     items: List<PendingBotShare>,
@@ -3130,6 +3133,7 @@ fun PendingBotSharesStrip(
     onRetry: (shareId: String) -> Unit,
     onCancel: (shareId: String) -> Unit,
     modifier: Modifier = Modifier,
+    namesBot: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val colors = Palette.colors
@@ -3196,7 +3200,7 @@ fun PendingBotSharesStrip(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = preview,
+                            text = if (namesBot) "${item.botName} · $preview" else preview,
                             style = YuyuType.tag,
                             color = colors.ink2,
                             maxLines = 1,

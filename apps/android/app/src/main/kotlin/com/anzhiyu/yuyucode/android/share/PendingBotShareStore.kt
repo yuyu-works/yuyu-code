@@ -8,7 +8,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import java.io.File
@@ -529,4 +531,19 @@ class PendingBotShareDispatcher(
             }
         }
     }
+}
+
+/**
+ * The shares Home lists by computer, for those of [hosts] a Bot can be handed work on. One that only waits to join
+ * a draft is listed while its computer is away or once that failed, since the Bot's chat takes it over otherwise.
+ */
+internal fun pendingSharesForHome(
+    shares: List<PendingBotShare>,
+    hosts: List<HostUiState>,
+    nowMs: Long = System.currentTimeMillis(),
+): List<Pair<String, List<PendingBotShare>>> = hosts.filter { it.supportsPersonalAgent }.mapNotNull { host ->
+    val online = host.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+    shares.filter {
+        it.hostId == host.id && (it.state != PendingBotShareState.DRAFT || !online || it.lastError != null)
+    }.takeIf { it.isNotEmpty() }?.let { host.id to it }
 }

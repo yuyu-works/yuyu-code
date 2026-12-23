@@ -232,7 +232,12 @@ internal fun HostPageTopBar(
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+                YuyuIconView(
+                    icon = YuyuIcon.Back,
+                    size = 18.dp,
+                    tint = colors.ink,
+                    contentDescription = YuyuStrings.t("Back"),
+                )
             }
             Column(
                 modifier = Modifier

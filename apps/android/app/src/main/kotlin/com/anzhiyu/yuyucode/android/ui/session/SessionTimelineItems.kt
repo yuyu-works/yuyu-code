@@ -2423,6 +2423,7 @@ internal fun TurnFooterRow(
                 icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
                 size = 15.dp,
                 tint = if (copied) colors.ok else colors.threadMuted,
+                contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
             )
         }
         if (onFork != null) {
@@ -2437,6 +2438,7 @@ internal fun TurnFooterRow(
                     icon = YuyuIcon.GitFork,
                     size = 15.dp,
                     tint = colors.threadMuted,
+                    contentDescription = YuyuStrings.t("Fork from here"),
                 )
             }
         }

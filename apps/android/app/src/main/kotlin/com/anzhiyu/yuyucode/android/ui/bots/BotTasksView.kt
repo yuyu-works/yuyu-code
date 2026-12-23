@@ -240,6 +240,7 @@ fun BotTasksView(
                     bot = bot,
                     activeCount = sections.running.size + sections.needsYou.count { it.status == BotRequestStatus.WaitingUser },
                     handedOffCount = handedOff.running.size,
+                    todayCount = remember(bot, allBotRequests, handedOff) { jobsToday(bot, allBotRequests, handedOff) },
                 )
             }
 
@@ -572,11 +573,19 @@ fun BotTasksView(
     }
 }
 
+/**
+ * How many jobs [bot] has had today, those done and those handed on among them, so that it is never fewer than
+ * the list below counts as done. The computer's own count is only of the jobs the Bot took on itself.
+ */
+internal fun jobsToday(bot: BotView, ownRequests: List<BotRequest>, handedOff: HandedOffJobs): Int =
+    maxOf(BotTaskSections.build(ownRequests).todayDone.size, bot.todayCount) + handedOff.todayDone.size
+
 @Composable
 private fun BotQuotaMeterCard(
     bot: BotView,
     activeCount: Int,
     handedOffCount: Int,
+    todayCount: Int,
 ) {
     val colors = Palette.colors
     // 仅在用户主动设置上限时展示「当前 / 上限」，默认无限制只展示计数
@@ -614,9 +623,14 @@ private fun BotQuotaMeterCard(
                     .background(colors.line),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = YuyuStrings.t("Today"), style = YuyuType.tag, color = colors.ink3)
                 Text(
-                    text = if (maxDaily != null) "${bot.todayCount} / $maxDaily" else "${bot.todayCount}",
+                    // Against a limit only the Bot's own jobs count, so that figure goes by another name.
+                    text = if (maxDaily != null) YuyuStrings.t("Daily limit") else YuyuStrings.t("Today"),
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                )
+                Text(
+                    text = if (maxDaily != null) "${bot.todayCount} / $maxDaily" else "$todayCount",
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = if (maxDaily != null && bot.todayCount >= maxDaily) colors.dangerStrong else colors.ink,
                 )

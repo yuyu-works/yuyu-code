@@ -215,4 +215,40 @@ class ShareActivityPersonalAgentTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `tells no assistant, no Bots and Bots not known yet apart`() {
+        val studio = HostUiState(id = "h1", name = "Studio", supportsPersonalAgent = true, linkVisual = HostLinkVisual.Online)
+        val quotes = BotView(id = "bot-quote", name = "Quotes")
+        assertEquals(ShareBotNote.NO_BOTS, shareBotNote(listOf(studio.copy(loaded = true, hasSyncedBots = true))))
+        assertEquals(ShareBotNote.NO_ASSISTANT, shareBotNote(listOf(studio.copy(bots = listOf(quotes)))))
+        assertEquals(null, shareBotNote(listOf(studio.copy(bots = listOf(quotes), personalBotId = "bot-quote"))))
+
+        assertEquals(ShareBotNote.LOADING, shareBotNote(listOf(studio.copy(loaded = true))))
+        assertEquals(ShareBotNote.LOADING, shareBotNote(listOf(studio.copy(loaded = true, linkVisual = HostLinkVisual.Connecting))))
+        // One that is away has the Bots it was last seen with.
+        assertEquals(ShareBotNote.NO_BOTS, shareBotNote(listOf(studio.copy(loaded = true, linkVisual = HostLinkVisual.Offline))))
+    }
+
+    @Test
+    fun `shares waiting on this phone are listed on Home by computer`() {
+        fun share(id: String, hostId: String, state: PendingBotShareState = PendingBotShareState.QUEUED, error: String? = null) =
+            PendingBotShare(id, null, hostId, hostId, "bot-me", "My Assistant", "Quote", emptyList(), 0L, state, error)
+        val online = HostUiState(id = "h1", name = "Studio", supportsPersonalAgent = true, linkVisual = HostLinkVisual.Online)
+        val away = online.copy(id = "h2", name = "Office", linkVisual = HostLinkVisual.Offline)
+        val hosts = listOf(online, away, away.copy(id = "h3", supportsPersonalAgent = false))
+        val shares = listOf(
+            share("failed", "h1", PendingBotShareState.FAILED, "Bot paused"),
+            share("moving", "h1", PendingBotShareState.DRAFT),
+            share("stuck", "h1", PendingBotShareState.DRAFT, "No space"),
+            share("queued", "h2"),
+            share("draft", "h2", PendingBotShareState.DRAFT),
+            share("old", "h3"),
+            share("gone", "h4"),
+        )
+        assertEquals(
+            listOf("h1" to listOf("failed", "stuck"), "h2" to listOf("queued", "draft")),
+            pendingSharesForHome(shares, hosts).map { (hostId, listed) -> hostId to listed.map { it.id } },
+        )
+    }
 }
