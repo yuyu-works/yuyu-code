@@ -59,7 +59,8 @@ Keep the saved preset IDs unchanged. Edit the 512-unit paths in
 with absolute `M`, `L`, `C` and `Z` commands. The eye center and radius also place the closed lids.
 A lone thin lid reads as a missing eye, so the one-eyed figures squint instead: their eye's
 `smile` is a cheek circle that cuts the open eye from below, and `pupilY` moves the pupil up when
-the cheek would hide it.
+the cheek would hide it. They do not squint at work, where a lid makes a lone eye look sleepy: the
+eye stays wide open and its whole pupil looks down to the left.
 
 The iPhone, Android and HarmonyOS apps draw what the desktop's figure components draw, in every
 set. `node tools/yuyu/bot-figures.mjs` renders those components for each set, preset, state and
