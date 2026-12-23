@@ -174,7 +174,9 @@ class TeamKeyChangesTest {
         for (lost in listOf(hers, laptop)) {
             settle()
             team.add(Gear(he, kind = 2), by = hers)
-            val project = project().also { it.place(he) }
+            team.promote(lost.person)
+            // It signed something in this one, whose last record goes along.
+            val project = project(lead = lost).also { if (lost.person !== he) it.place(he) }
             phone.app.refresh()
             val asked = team.shutOut(lost)
             phone.app.refresh()
@@ -183,6 +185,7 @@ class TeamKeyChangesTest {
             val left = last(records)
             assertEquals(listOf(TeamOperation.DeviceRevoke(lost.id, 1)), left.steps)
             assertEquals(listOf(asked.id), left.asked)
+            assertEquals(listOf(project.id), left.anchors.map { TeamIds.text(it.project) })
             assertTrue(last(project.records).steps.isEmpty())
             assertTrue((records.state.recipients + project.records.state.recipients).none { it.contentEquals(lost.id) })
             assertTrue(lost.person.hex in records.state.members && lost.person.hex in project.records.state.members)
@@ -284,6 +287,22 @@ class TeamKeyChangesTest {
             assertEquals(listOf(asked.id), last(records).asked)
             assertDone()
         }
+    }
+
+    @Test
+    fun `whom the records of a project let go already is not let go once more`() = runTest {
+        settle()
+        val project = project().also { it.place(he) }
+        phone.app.refresh()
+        project.remove(he)
+        team.letGo(he, project = project)
+        val asked = team.tasks.single()
+        phone.app.refresh()
+        phone.app.changeKeys()
+        assertArrayEquals(phone.gear.id, last(project.records).signer)
+        assertTrue(last(project.records).steps.isEmpty())
+        assertEquals(listOf(asked.id), last(project.records).asked)
+        assertDone()
     }
 
     @Test
@@ -545,6 +564,21 @@ class TeamKeyChangesTest {
         assertTrue(records.state.devices.getValue(second.hex).revoked)
         assertEquals(listOf(TeamOperation.ProjectRevokeMember(he.id, 1)), last(project.records).steps)
         assertEquals(1, last(project.records).events.size)
+        assertDone()
+
+        // It goes by the team as that is by then, also when nothing came first in the project itself.
+        team.demand("restore", project)
+        phone.app.refresh()
+        isInProject = true
+        world.waits = { method, path ->
+            if (method == "POST" && isInProject && path.endsWith("${project.id}/chain")) {
+                isInProject = false
+                team.promote(he)
+            }
+        }
+        phone.app.changeKeys()
+        assertFalse(isInProject)
+        assertEquals(records.state.head, last(project.records).teamHead)
         assertDone()
 
         // When nothing is left of it, nothing is signed.
