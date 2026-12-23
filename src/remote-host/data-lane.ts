@@ -301,6 +301,7 @@ export class HostDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
+  /** Gives way to others on a relay; null elsewhere, and on one a remote desktop has for itself. */
   private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
@@ -533,6 +534,7 @@ export class ClientDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
+  /** Gives way to others on a relay; null elsewhere, and on one a remote desktop has for itself. */
   private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
