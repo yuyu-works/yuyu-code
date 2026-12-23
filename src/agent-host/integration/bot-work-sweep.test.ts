@@ -148,7 +148,7 @@ function anotherComputer() {
         return { ok: true, data: { result: far.clean } }
       }
       if (call.kind === 'archive_session') {
-        far.asked.push('archive')
+        far.asked.push(call.ifUnused ? 'archive if unused' : 'archive')
         if (!far.archives) return { ok: false, code: 'failed', message: 'Turned off there.' }
       }
       return { ok: true, data: null }
@@ -283,7 +283,7 @@ async function startHost(
     events: new Proxy(events, {
       get: (target, key) => target[key as keyof typeof target] ?? (() => {}),
     }) as unknown as SessionEvents,
-    settings: () => ({ startModes: {} }) as never,
+    settings: () => ({ startModes: {}, autoArchiveFinishedBotWork: settings.archives }) as never,
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
     sessionInUse: () => seen.waited,
     terminalsOpen: async () => seen.terminal,
@@ -1055,6 +1055,35 @@ describe('finished work whose worktree is gone', () => {
     const h = await startHost(project)
     const work = await cleanedWork(h, project)
     h.sessions.watch(work.sessionId, 'port')
+    h.sessions.show([work.sessionId], 'port', true)
+    h.sessions.show([], 'port', true)
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+  })
+
+  it.each<[string, (h: Host, work: Work) => void, (h: Host) => void]>([
+    [
+      'is hidden or minimized',
+      ({ sessions }, { sessionId }) => {
+        sessions.show([sessionId], 'port', true)
+        sessions.show([], 'port', false)
+      },
+      ({ sessions }) => sessions.portClosed('port'),
+    ],
+    [
+      'has loaded it but shows nothing yet',
+      ({ sessions }, { sessionId }) => sessions.watch(sessionId, 'port'),
+      ({ sessions }) => sessions.show([], 'port', true),
+    ],
+  ])('stays while a window that has it open %s', async (_name, open, leave) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await cleanedWork(h, project)
+    open(h, work)
+    await h.round()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(CLEANED)
+    leave(h)
     await h.round()
     expect(h.left(work)).toEqual(GONE)
   })
@@ -1104,6 +1133,27 @@ describe('finished work whose worktree is gone', () => {
     await h.round()
     await h.round(2 * DAY)
     expect(h.left(work)).toEqual(CLEANED)
+  })
+
+  it('stays once the user put it back in the Tasks panel, until it is gone on with', async () => {
+    const project = await makeProject()
+    const before = await startHost(project)
+    const work = await cleanedWork(before, project)
+    before.pass(HOUR)
+    // Clearing it from there leaves its session where it is.
+    await before.bots.archiveRequests([work.id])
+    await before.bots.unarchiveRequests([work.id])
+    await before.round()
+    expect(before.left(work)).toEqual(CLEANED)
+    const h = await startHost(project, { clock: await before.stop() })
+    await h.round()
+    await h.round(2 * DAY)
+    expect(h.left(work)).toEqual(CLEANED)
+    expect((await h.request(work)).archivedAt).toBeNull()
+    await h.say(work)
+    await h.end()
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
   })
 
   it("stays when the session is the user's own by now", async () => {
@@ -1258,10 +1308,18 @@ describe('work on another computer', () => {
     expect(h.far.asked).toEqual([])
     await h.round(HOUR)
     const { lastTurnEndedAt } = h.far.state
-    expect(h.far.asked).toEqual([`clean after ${lastTurnEndedAt}`, 'archive'])
+    expect(h.far.asked).toEqual([`clean after ${lastTurnEndedAt}`, 'archive if unused'])
     expect((await h.request(work)).archivedAt).not.toBeNull()
     await h.round(DAY)
     expect(h.far.asked).toHaveLength(2)
+  })
+
+  it('is archived there without a look when the user asks for that', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await farWork(h, project)
+    await h.bots.archiveRequest(work.id)
+    expect(h.far.asked).toEqual(['archive'])
   })
 
   it.each<[string, (h: Host, on: boolean) => void]>([
@@ -1297,5 +1355,40 @@ describe('work on another computer', () => {
     refuse(h, false)
     await h.round(DAY)
     expect((await h.request(work)).archivedAt).not.toBeNull()
+  })
+})
+
+describe('work another computer sent here', () => {
+  /** Archives it as that computer asks: once its work is long over, or because the user said so. */
+  const archive = async (h: Host, { sessionId }: Work, ifUnused: boolean) => {
+    await h.sessions.archiveFromTool(sessionId, true, ifUnused)
+    return h.sessions.summary(sessionId).archivedAt !== null
+  }
+
+  it.each(HELD_OPEN)('is archived only on request while its session %s', async (_name, use) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const [asked, left] = [await workSentHere(h, project), await workSentHere(h, project)]
+    use(h, asked.work, true)
+    await expect(archive(h, asked.work, true)).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.sessions.summary(asked.work.sessionId).archivedAt).toBeNull()
+    expect(await archive(h, asked.work, false)).toBe(true)
+    use(h, left.work, true)
+    await expect(archive(h, left.work, true)).rejects.toMatchObject({ code: 'conflict' })
+    use(h, left.work, false)
+    expect(await archive(h, left.work, true)).toBe(true)
+  })
+
+  it('stays once the user took it back from the archive, until it is gone on with', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work } = await workSentHere(h, project)
+    h.pass(HOUR)
+    expect(await archive(h, work, true)).toBe(true)
+    await h.sessions.unarchive(work.sessionId)
+    h.pass(2 * DAY)
+    await expect(archive(h, work, true)).rejects.toMatchObject({ code: 'conflict' })
+    await h.wake(work)
+    expect(await archive(h, work, true)).toBe(true)
   })
 })

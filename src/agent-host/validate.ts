@@ -6155,7 +6155,12 @@ export function createValidators(
     'sessions.toolArchive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
-      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
+      const ifUnused = optionalFlag(o, 'ifUnused')
+      return {
+        sessionId: sessionId(o),
+        ...(subSessions === undefined ? {} : { subSessions }),
+        ...(ifUnused === undefined ? {} : { ifUnused }),
+      }
     },
     'sessions.toolRename': (params) => {
       const o = fields(params)

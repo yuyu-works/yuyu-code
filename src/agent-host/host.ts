@@ -12618,8 +12618,8 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
+        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),

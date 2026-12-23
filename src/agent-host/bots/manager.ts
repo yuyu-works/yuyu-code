@@ -18416,6 +18416,7 @@ export class BotManager {
       const req = this.requests.get(id)
       if (!req || req.archivedAt === null) continue
       req.archivedAt = null
+      req.restoredAt = now
       req.updatedAt = now
       updated.push(req)
       affectedBots.add(req.botId)
@@ -24103,7 +24104,11 @@ export class BotManager {
     const here = request.targetHostId === null
     if (here && (await this.deps.sessions.workHeldOpen?.(request.sessionId!))) return null
     const probe = await this.readWorkStateProbe(request)
-    return probe.kind === 'found' && !isWorkStateInUse(probe.state) ? probe.state : null
+    if (probe.kind !== 'found' || isWorkStateInUse(probe.state)) return null
+    // Clearing work from the Tasks panel does not archive its session, so only the record tells
+    // that the user took it back.
+    const restoredAt = Math.max(probe.state.restoredAt ?? 0, request.restoredAt ?? 0)
+    return { ...probe.state, restoredAt }
   }
 
   private canAutoArchiveFinishedWork(request: BotRequest): boolean {
@@ -24142,9 +24147,11 @@ export class BotManager {
 
   /**
    * Auto-archives a normally finished Bot work session once reporting and any worktree cleanup
-   * are complete when `general.autoArchiveFinishedBotWork` is turned on.
+   * are complete when `general.autoArchiveFinishedBotWork` is turned on. `late`: nobody waits for
+   * it any more, so another computer first looks whether its session is still used there, as
+   * `freeWorkState` does here.
    */
-  private async maybeAutoArchiveFinishedWork(request: BotRequest): Promise<boolean> {
+  private async maybeAutoArchiveFinishedWork(request: BotRequest, late = false): Promise<boolean> {
     if (!this.canAutoArchiveFinishedWork(request)) return false
     const sessionId = request.sessionId!
     const targetHostId = request.targetHostId
@@ -24157,6 +24164,7 @@ export class BotManager {
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
+          ...(late ? { ifUnused: true as const } : {}),
         })
         if (!res.ok) {
           this.deps.log(
@@ -24215,7 +24223,7 @@ export class BotManager {
       if (!state || (state.restoredAt ?? 0) > (state.lastTurnEndedAt ?? 0)) continue
       // Marks its delivery as cleaned up, then archives it.
       if (unmarked) await this.cleanUpDelivery(request)
-      else await this.maybeAutoArchiveFinishedWork(request)
+      else await this.maybeAutoArchiveFinishedWork(request, true)
     }
   }
 

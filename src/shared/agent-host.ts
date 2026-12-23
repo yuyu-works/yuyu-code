@@ -4184,9 +4184,12 @@ export interface HostContract {
     params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
-  /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
+  /**
+   * Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards.
+   * `ifUnused` refuses with `conflict` while someone may still go on with the session here.
+   */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean }
+    params: { sessionId: string; subSessions?: boolean; ifUnused?: boolean }
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */

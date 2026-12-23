@@ -4043,6 +4043,8 @@ export class SessionManager {
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
+  /** Port id to the sessions it has open: those it shows, or showed until it was hidden. */
+  private readonly openIn = new Map<string, ReadonlySet<string>>()
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
@@ -20920,6 +20922,8 @@ export class SessionManager {
     }
     const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
+    // A window that is hidden or minimized shows nothing and has no focus.
+    if (next.size > 0 || nextPortFocused) this.openIn.set(portId, next)
     if (next.size > 0 && !nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
@@ -21141,6 +21145,7 @@ export class SessionManager {
     const shown = this.shown.get(portId)
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
+    this.openIn.delete(portId)
     this.unfocusedPorts.delete(portId)
     const hasShown = this.shown.size > 0
     this.syncFollowTimer()
@@ -48737,8 +48742,18 @@ export class SessionManager {
   }
 
   /**
+   * Whether a window has the session open, though it is hidden now. One that has shown nothing yet
+   * may be about to, so what it loaded counts; later it keeps the last few sessions the user looked
+   * at loaded, which does not hold them.
+   */
+  private openInWindow(sessionId: string): boolean {
+    for (const open of this.openIn.values()) if (open.has(sessionId)) return true
+    const loaded = this.watchers.get(sessionId) ?? []
+    return [...loaded].some((portId) => !this.openIn.has(portId))
+  }
+
+  /**
    * yuyu: Whether someone may still go on with a Bot's work that ended, or with a session under it.
-   * A window keeps the last few sessions the user looked at loaded, which does not hold them.
    */
   async workHeldOpen(sessionId: string): Promise<boolean> {
     const root = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -48746,7 +48761,10 @@ export class SessionManager {
     const family = [root, ...this.inactiveFamily(sessionId)]
     const held = family.some(
       (item) =>
-        (item.draftedOn?.length ?? 0) > 0 || hasPendingState(item) || this.heldInUse(item, false),
+        (item.draftedOn?.length ?? 0) > 0 ||
+        hasPendingState(item) ||
+        this.openInWindow(item.id) ||
+        this.heldInUse(item, false),
     )
     return held || this.terminalOpenIn(family)
   }
@@ -49722,11 +49740,22 @@ export class SessionManager {
     await this.archive(sessionId)
   }
 
-  /** Tool/remote-initiated archive enforcing auto-archive settings. */
-  async archiveFromTool(sessionId: string, subSessions = true): Promise<void> {
+  /**
+   * Tool/remote-initiated archive enforcing auto-archive settings. With `ifUnused`, for work whose
+   * end is long past, it is refused while someone may still go on with the session, and once the
+   * user took it back from the archive.
+   */
+  async archiveFromTool(sessionId: string, subSessions = true, ifUnused = false): Promise<void> {
     const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
+    }
+    if (ifUnused) {
+      const { lastTurn } = this.recordOf(sessionId)
+      const takenBack = (this.restoredAt(sessionId) ?? 0) > (lastTurn?.endedAt ?? 0)
+      if (takenBack || (await this.workHeldOpen(sessionId))) {
+        throw new HostError('conflict', 'Someone may still go on with this session.')
+      }
     }
     await this.archive(sessionId, subSessions)
   }
