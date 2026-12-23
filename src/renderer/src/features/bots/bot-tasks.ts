@@ -24,6 +24,7 @@ import {
   groupBotAttempts,
   holdsBotSlot,
   isBotRequestAwaitingApproval,
+  isHeldInLine,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
@@ -59,7 +60,7 @@ export function isInterruptedWaitingRequest(request: BotRequest): boolean {
 /** Work that waits for the user with nothing left to answer, since a restart took its card. */
 export function isCutOffRequest(request: BotRequest): boolean {
   return (
-    isInterruptedWaitingRequest(request) ||
+    (isInterruptedWaitingRequest(request) && !isHeldInLine(request)) ||
     (request.status === 'approval_timeout' && !request.escalatedEntryId)
   )
 }
@@ -95,6 +96,8 @@ export function isMissingSessionFailure(request: BotRequest): boolean {
 
 /** 判断该任务是否具有可直接跳转的底层工作会话。 */
 export function hasUsableBotSession(request: BotRequest): boolean {
+  // One whose record did not read is kept with the job, but does not open.
+  if (request.errorCode === 'bot_session_damaged') return false
   return Boolean(request.sessionId) && !isMissingSessionFailure(request)
 }
 
@@ -265,6 +268,26 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   lists.notDone.sort(newestEnd)
   lists.today.sort(newestEnd)
   return lists
+}
+
+/**
+ * How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today. The
+ * host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+ */
+export function botTodayCount(lists: BotTaskLists, now: number): number {
+  const today = startOfDay(now)
+  const { you, running, queued, host, notDone, today: done } = lists
+  return [...you, ...running, ...queued, ...host, ...notDone, ...done].filter(
+    (request) => request.createdAt >= today || (ended(request) && endedAt(request) >= today),
+  ).length
+}
+
+/** How many jobs a Bot delivered today, those cleared from its Tasks view since too. */
+export function botDoneTodayCount(requests: readonly BotRequest[], now: number): number {
+  const today = startOfDay(now)
+  return groupBotAttempts(requests).rows.filter(
+    (request) => request.status === 'delivered' && endedAt(request) >= today,
+  ).length
 }
 
 /** The done list: what did not get done first, then what was delivered, day by day. */

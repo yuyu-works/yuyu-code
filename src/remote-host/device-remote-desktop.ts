@@ -21,6 +21,13 @@ import type { DataLaneRouter, IncomingLaneRequest } from './data-lane'
 
 const MAX_WAITING = 1024
 
+/**
+ * The longest a dedicated connection stays open for its viewer to hear why it ends. A viewer that
+ * hears closes it within a round trip; a busy node takes about this long to pass the goodbye on.
+ * The viewer's slot at the node stays taken meanwhile.
+ */
+export const FAREWELL_MS = 1_000
+
 const unavailable = (): PortError => ({
   code: 'unavailable',
   message: 'Remote desktop is unavailable on this host',
@@ -281,12 +288,26 @@ export function bridgeRemoteDesktopDataLane(
     rdSessionId: string
     signal: AbortSignal
     active(): void
+    /** This computer began to end the viewer, and `release` follows within FAREWELL_MS. */
+    leaving(): void
     /** A stream ended, by the device or by this computer's own side of the viewer. */
     release(by: 'device' | 'here'): void
     rejected(): void
   },
 ): () => void {
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
+  const leaving = new AbortController()
+  // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
+  // them. The picture and input stop here at once, but the connection stays until the device, having
+  // heard, closes it: releasing it drops what this computer has not encrypted yet and what the node
+  // still queues, and no write here tells when the node has passed the goodbye on. The device hears
+  // of no closed stream before it, since a viewer takes that for a lost connection.
+  const leave = (): void => {
+    if (!dedicated || leaving.signal.aborted) return
+    leaving.abort()
+    dedicated.leaving()
+    setTimeout(() => dedicated.release('here'), FAREWELL_MS).unref?.()
+  }
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
     if (dedicated) {
@@ -332,8 +353,18 @@ export function bridgeRemoteDesktopDataLane(
 
     await new Promise<void>((resolve) => {
       let settled = false
-      let by: 'device' | 'here' = 'device'
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
+      const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
+        const picture = dedicated && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+        void to
+          .write(data, picture ? { signal: leaving.signal } : undefined)
+          .then(() => reportBackpressure())
+          .catch(() => {})
+      }
+      const endHere = (error?: PortError): void => {
+        if (dedicated) leave()
+        else void stream?.cancel(error).catch(() => {})
+      }
       const pendingFromMain: Uint8Array[] = []
       let lastReportedBucket = 0
       const reportBackpressure = (): void => {
@@ -380,21 +411,20 @@ export function bridgeRemoteDesktopDataLane(
             else dedicated.active()
           }
           done()
-          for (const chunk of pendingFromMain.splice(0)) {
-            void stream.write(chunk).catch(() => {})
-          }
+          for (const chunk of pendingFromMain.splice(0)) write(stream, chunk)
           stream.onData((chunk) => {
+            if (leaving.signal.aborted) return
             stream?.consume(chunk.byteLength)
             port.send({ type: 'lane.data', data: chunk })
           })
           stream.onEnd(() => {
             port.send({ type: 'lane.end' })
-            dedicated?.release(by)
+            dedicated?.release('device')
           })
           stream.onClose((error) => {
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
-            dedicated?.release(by)
+            dedicated?.release('device')
           })
           return
         }
@@ -402,10 +432,7 @@ export function bridgeRemoteDesktopDataLane(
         if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
           if (stream) {
             reportBackpressure()
-            void stream
-              .write(msg.data)
-              .then(() => reportBackpressure())
-              .catch(() => {})
+            write(stream, msg.data)
           } else {
             pendingFromMain.push(msg.data)
           }
@@ -416,8 +443,7 @@ export function bridgeRemoteDesktopDataLane(
             request.reject(msg.error ?? unavailable())
             done()
           } else {
-            by = 'here'
-            void stream?.cancel(msg.error).catch(() => {})
+            endHere(msg.error)
           }
           port.close()
         }
@@ -428,8 +454,7 @@ export function bridgeRemoteDesktopDataLane(
           request.reject(unavailable())
           done()
         } else if (stream && !stream.closed) {
-          by = 'here'
-          void stream.cancel(unavailable()).catch(() => {})
+          endHere(unavailable())
         }
       })
     }).catch(() => {

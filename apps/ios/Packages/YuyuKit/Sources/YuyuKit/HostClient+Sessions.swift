@@ -384,7 +384,9 @@ extension HostClient {
     var params: JSONObject = ["sessionId": .string(sessionId)]
     if let entryId { params["entryId"] = .string(entryId) }
     if let worktree { params["worktree"] = .string(worktree.rawValue) }
-    return try await call("sessions.fork", .object(params))
+    let fork: SessionSummary = try await call("sessions.fork", .object(params))
+    pictures.copied(sessionId, to: fork.id)
+    return fork
   }
 
   /// Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`).
@@ -420,7 +422,9 @@ extension HostClient {
     if let mode { params["mode"] = .string(mode) }
     if let title { params["title"] = .string(title) }
     if let language { params["language"] = .string(language) }
-    return try await call("sessions.delegate", .object(params))
+    let session: SessionSummary = try await call("sessions.delegate", .object(params))
+    sent(content, to: session.id)
+    return session
   }
 
   /// Records a cross-host delegation notice or report in the origin session (`sessions.recordRemoteDelegation`).

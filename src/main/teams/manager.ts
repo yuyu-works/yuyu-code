@@ -146,7 +146,10 @@ import {
   type TeamRecoveryMode,
   type TeamResourceScope,
   type TeamResourceWithdrawalInfo,
+  type TeamRestoreReport,
   type TeamRole,
+  type TeamRolledBackItem,
+  type TeamSasChallengeView,
   type TeamScopeLockState,
   type TeamsSnapshot,
   type TeamSummary,
@@ -157,7 +160,7 @@ import {
 import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
-import { reportAlarm } from './alarm'
+import { reportAlarm, type RaisedAlarm } from './alarm'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -317,6 +320,8 @@ export interface TeamManagerOptions {
   now?: () => number
   /** Waits before another try. */
   wait?: (ms: number) => Promise<void>
+  /** Max commits in one request when records are brought back (default 25; fewer in tests). */
+  replayBatch?: number
 }
 
 interface RecoveryDraft {
@@ -325,6 +330,17 @@ interface RecoveryDraft {
   code: string
   verifyGroups: PreparedRecoveryCode['verifyGroups']
   createdAt: number
+}
+
+type ReplaySender = (
+  commits: Array<{ body: string; signature: string; receipt: string }>,
+) => Promise<TeamHttpResult<{ head: { seq: number }; applied: number }>>
+
+/** How bringing back one record went, with where it ends on the server now. */
+interface Replayed {
+  applied: number
+  failed: TeamHttpError | null
+  head?: number
 }
 
 type EnvelopePageReader = (
@@ -372,8 +388,16 @@ interface PassedTeam extends Passed<VerifiedReplay> {
 }
 
 const DRAFT_TTL_MS = 15 * 60_000
-const REPLAY_BATCH_MAX_COMMITS = 500
+/** Few enough for an answer in time: the server checks each one against the whole record. */
+const REPLAY_BATCH_MAX_COMMITS = 25
 const REPLAY_BATCH_MAX_BYTES = 1_800_000
+/**
+ * How long the server's word is not taken for a removal after it was being restored without this
+ * account in the team. Its teams come back one by one, and some wait days for a computer.
+ */
+const RESTORE_MS = 7 * 24 * 60 * 60_000
+/** The longest that the server asks to wait when there were too many requests. */
+const REPLAY_WAIT_MAX_S = 60
 const BACKFILL_BATCH_MAX = 500
 /** How long a safety code check may take, by the server's rule. */
 const CHECK_MS = 10 * 60_000
@@ -396,6 +420,14 @@ function isServerRefusal(err: TeamHttpError): boolean {
   return err.fromServer && (err.status === 403 || err.status === 404) && !computerRefusal(err)
 }
 
+/** Why the server does not take a record. Null when that is not about the record at all. */
+function whyLeft(err: TeamHttpError): TeamRestoreReport['left'][number]['reason'] | null {
+  if (!err.fromServer || computerRefusal(err)) return null
+  if (err.errorCode === 'chain_conflict') return 'conflict'
+  if (err.status === 404 || err.errorCode === 'not_initialized') return 'absent'
+  return err.status === 400 || err.status === 403 ? 'refused' : null
+}
+
 const isShutOut = (err: TeamHttpError) => computerRefusal(err) === 'device_not_allowed'
 const isSignInOver = (err: TeamHttpError) =>
   err.fromServer && (err.status === 401 || err.errorCode === 'reauth_required')
@@ -411,6 +443,7 @@ function mapHttpError(err: TeamHttpError): TeamFailure {
   }
   if (err.errorCode === 'chain_conflict')
     return { ok: false, code: 'chain_conflict', message: err.message }
+  if (err.errorCode === 'not_in_restore_mode') return { ok: false, code: 'restore_over' }
   if (err.errorCode === 'last_lead') {
     return { ok: false, code: 'last_lead', projectIds: err.projectIds, message: err.message }
   }
@@ -429,6 +462,21 @@ function mapDeviceError(err: TeamHttpError): TeamFailure {
   if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
   if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
   return mapHttpError(err)
+}
+
+/**
+ * For a list or a link that went back with a restored server. That numbers its versions on from
+ * the one it has, and the record from the newest one, so no next version suits both.
+ */
+function mapPublishError(
+  err: TeamHttpError,
+  { accepted }: PublishedRecords,
+  type: 2 | 4 | 5,
+  objectId: string,
+): TeamFailure {
+  const wentBack = accepted.has(objectKey(type, uuidToBytes(objectId)))
+  const refused = err.errorCode === 'version_conflict' || err.status === 404
+  return wentBack && refused ? { ok: false, code: 'list_rolled_back' } : mapHttpError(err)
 }
 
 /** The server says only that something is full. What was asked for tells what that is. */
@@ -604,17 +652,32 @@ interface Published<T> {
   value?: T
 }
 
-/** A team or project whose shared content is read: its chain, and the keys that open the content. */
-interface ContentScope {
-  projectId?: string
+/** What a team or project has published, as it counts on this computer. */
+interface PublishedRecords {
   state: State
-  projectStates?: Map<number, State>
-  publications: Map<string, Map<number, Publication>>
   /** Versions in force by record, for a project whose chain may leave some out. */
   versions?: Map<string, number[]>
+  /** By record, the older version that the user agreed to go on with after a restore. */
+  accepted: Map<string, number>
+}
+
+/** A team or project whose shared content is read: its chain, and the keys that open the content. */
+interface ContentScope extends PublishedRecords {
+  projectId?: string
+  projectStates?: Map<number, State>
+  publications: Map<string, Map<number, Publication>>
   keys: Record<string, string>
   readChain: () => Promise<TeamHttpResult<WireChainResponse>>
 }
+
+/** A pause that is checked again: that of the team, or of one project. */
+interface Recheck {
+  projectId: string | null
+  /** What went back and the user agreed to go on with. For the team that takes in its projects. */
+  accepted?: TeamRolledBackItem[]
+}
+
+type Checking = ReadonlySet<TeamScopeLockState>
 
 /** What one pass over a team has read so far. */
 interface SyncPass {
@@ -630,11 +693,15 @@ interface SyncPass {
   secrets: StoredTeamSecrets | null
   tasks: WireRekeyTask[] | null
   restoring: boolean
-  resync: string | undefined
-  /** The alarm that is being checked again. It stands, and nothing is signed, until that is done. */
-  checking: TeamScopeLockState | null
+  recheck: Recheck | undefined
+  /** The alarms being checked again. They stand, and nothing is signed, until that is done. */
+  checking: Checking
   /** The chains end where the server's do, and the keys held here could be used. */
   whole: boolean
+  /** A chain on the server ends before the one here, so the server has gone back in time. */
+  cutShort: boolean
+  /** What the server has only in an older version than was published or seen here. */
+  rolledBack: TeamRolledBackItem[]
   missing: TeamHttpError[]
   behind: boolean
   teamScope: ContentScope | null
@@ -649,25 +716,21 @@ function lockOf(state: StoredTeamState, projectId?: string | null): TeamScopeLoc
   return projectId ? (state.projectLockStates[projectId] ?? { level: 'none' }) : state.lockState
 }
 
-/** `checking`: a lock that is being checked again, which does not stand in the way of that. */
-function isLocked(
-  state: StoredTeamState,
-  projectId?: string | null,
-  checking?: TeamScopeLockState | null,
-): boolean {
+/** `checking`: locks that are being checked again, which do not stand in the way of that. */
+function isLocked(state: StoredTeamState, projectId?: string | null, checking?: Checking): boolean {
   return [state.lockState, lockOf(state, projectId)].some(
-    (lock) => lock.level !== 'none' && lock !== checking,
+    (lock) => lock.level !== 'none' && !checking?.has(lock),
   )
 }
 
 /**
- * Whether the alarm being checked again is this one and ends here: all that was read since came
- * and passed. Another alarm raised on the way takes its place, so it never ends that one.
+ * Whether this alarm is one being checked again and ends here: all that was read since came and
+ * passed. Another alarm raised on the way takes its place, so it never ends that one.
  */
 function hasPassedAgain(pass: SyncPass, projectId?: string): boolean {
   const { localState, checking, whole, behind, missing } = pass
   return (
-    lockOf(localState, projectId) === checking &&
+    checking.has(lockOf(localState, projectId)) &&
     !isLocked(localState, projectId, checking) &&
     whole &&
     !behind &&
@@ -709,22 +772,26 @@ interface Approval {
   method: number
   approverDeviceId: string
   signer: Keys
-  /** The device that signed has been revoked since. */
-  revoked: boolean
 }
 
 function approvalOf(deviceId: string, replay: VerifiedReplay): Approval | null {
   for (const { commit } of replay.verified) {
     for (const op of commit.ops) {
       if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== deviceId) continue
-      const id = bytesToHex(commit.signer)
-      const signer = replay.statesBySeq.get(commit.seq)?.devices.get(id)
+      const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
       if (!signer) return null
-      const revoked = Boolean(replay.state.devices.get(id)?.revoked)
-      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer, revoked }
+      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer }
     }
   }
   return null
+}
+
+/**
+ * Whether an approval goes by the safety code, which the user has to confirm on this computer too.
+ * An answered scan does not, nor does one for an invite that named an entry of the chain.
+ */
+function goesByCode({ inviteAnchor }: StoredPendingEnrollment, { method }: Approval): boolean {
+  return method !== 1 && !(method === 3 && inviteAnchor)
 }
 
 /** Whether `nonce` is the answer of the device with these keys to the code of this request. */
@@ -754,6 +821,25 @@ function safetyChecks(
       return true
     }
   })
+}
+
+/** The check that this computer has locked, from what it saved of it. */
+function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | null {
+  const { lockedApproverDeviceId, lockedApproverNonceB64, lockedCheck } = pe
+  const { lockedApproverSignB64, lockedApproverKemB64 } = pe
+  if (!lockedCheck || !lockedApproverDeviceId || !lockedApproverNonceB64) return null
+  if (!lockedApproverSignB64 || !lockedApproverKemB64) return null
+  return {
+    approverAccountId: lockedCheck.approverAccountId,
+    approverName: lockedCheck.approverName,
+    approverDeviceId: lockedApproverDeviceId,
+    approverFingerprint: fingerprint({
+      sign: fromBase64(lockedApproverSignB64),
+      kem: fromBase64(lockedApproverKemB64),
+    }),
+    nonceBase64: lockedApproverNonceB64,
+    expiresAt: lockedCheck.expiresAt,
+  }
 }
 
 /** A request's own signed words. The server only passes them on, so what it adds must agree. */
@@ -803,24 +889,55 @@ async function openEnvelopes(
 export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
   `${r.scope}:${r.resourceId}:${r.version}`
 
+/** What the records of each type hold, from type 1 on. */
+const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
+
+/** How this computer's notes on versions name a record. */
+const recordName = (projectId: string | null | undefined, type: number, id: string) =>
+  `${projectId ?? 'team'}:${type}:${id}`
+
+/**
+ * What a team or project has published. Where the user agreed to go on with an older version, the
+ * newer ones count as never published until another one follows them.
+ */
+function recordsOf(
+  { state, verified }: Pick<VerifiedReplay, 'state' | 'verified'>,
+  { acceptedVersions }: StoredTeamState,
+  project?: { team: VerifiedReplay; effective: ProjectReplay['effective'] },
+): PublishedRecords {
+  const accepted = new Map<string, number>()
+  const projectId = state.project && bytesToUuid(state.project)
+  for (const [key, { type, id, version }] of state.publications) {
+    const agreed = acceptedVersions?.[recordName(projectId, type, bytesToUuid(id))]
+    if (agreed?.known === version) accepted.set(key, agreed.found)
+  }
+  if (!project) return { state, accepted }
+  if (accepted.size === 0) return { state, accepted, versions: project.effective?.versions }
+  const rows = verified.map((row) => {
+    const ops = row.commit.ops.filter(
+      (op) =>
+        op.code !== 28 || op.version <= (accepted.get(objectKey(op.type, op.target)) ?? op.version),
+    )
+    return { ...row, commit: { ...row.commit, ops } }
+  })
+  return { state, accepted, versions: effective(rows, project.team.verified).versions }
+}
+
 /** A published record and its versions in force, with a name for exactly these. */
-function publishedAt(
-  scope: Pick<ContentScope, 'state' | 'versions'>,
-  type: 1 | 2 | 4 | 5,
-  objectId: string,
-) {
+function publishedAt(scope: PublishedRecords, type: 1 | 2 | 4 | 5, objectId: string) {
   const key = objectKey(type, uuidToBytes(objectId))
-  const latest = scope.state.publications.get(key)
-  if (!latest) return null
-  const inForce = scope.versions ? (scope.versions.get(key) ?? []) : [latest.version]
-  const source = [latest.version, bytesToHex(latest.digest), ...inForce].join(':')
-  return { key, latest, inForce, source }
+  const newest = scope.state.publications.get(key)
+  if (!newest) return null
+  const latest = scope.accepted.get(key) ?? newest.version
+  const inForce = scope.versions ? (scope.versions.get(key) ?? []) : latest ? [latest] : []
+  const source = [latest, bytesToHex(newest.digest), ...inForce].join(':')
+  return { key, newest, latest, inForce, source }
 }
 
 /** A scope's list as saved: empty when it never published one, null when a newer one is out. */
 function entriesInForce<T>(
   saved: StoredList<T> | undefined,
-  scope: Pick<ContentScope, 'state' | 'versions'>,
+  scope: PublishedRecords,
   type: 4 | 5,
   objectId: string,
 ): T[] | null {
@@ -851,6 +968,25 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
+/**
+ * A withdrawal list as read, or null for a scope without one. Where the user went on with an older
+ * one, what this computer knows to be withdrawn stays so: a restore must not bring it back.
+ */
+function withKnown(
+  read: Published<WithdrawalEntry[]> | null,
+  scope: PublishedRecords,
+  saved: StoredList<WithdrawalEntry> | undefined,
+  objectId: string,
+): Published<WithdrawalEntry[]> | null {
+  if (!read?.value || !scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  const known = new Map<string, WithdrawalEntry>()
+  for (const entry of [...(saved?.entries ?? []), ...read.value]) {
+    const key = resourceKey(entry)
+    if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
+  }
+  return { ...read, value: [...known.values()] }
+}
+
 /** Files a list just read. False when one is out that this computer has not read. */
 function keepList<T>(
   store: Record<string, StoredList<T>>,
@@ -865,14 +1001,137 @@ function keepList<T>(
   return store[key]?.source === read.source
 }
 
+/**
+ * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
+ * takes its place soon, and after a restore even its number, so what was noted once stays.
+ */
+function noteDigests(
+  lists: StoredOfflineTeamCache['withdrawals'],
+  before: StoredOfflineTeamCache | undefined,
+  resources: readonly DecryptedResourceVersion[] = [],
+): void {
+  for (const [from, list] of Object.entries(lists)) {
+    const noted = before?.withdrawals[from]?.entries ?? []
+    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
+    list.entries = list.entries.map((entry) => {
+      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
+      return known ? { ...entry, digestHex: known.digestHex } : entry
+    })
+  }
+}
+
+/**
+ * What a list withdrew of these versions before the user went on without them. Their digest covers
+ * the number as well as the content, so it fits no other version, even one with the same text.
+ */
+function withdrawnBefore(
+  secrets: StoredTeamSecrets | null,
+  from: string,
+  versions: readonly ActivationTableEntry[],
+): WithdrawalEntry[] {
+  return versions.flatMap(({ scope, resourceId, version, digestHex }) => {
+    const info = secrets?.withdrawnContent?.[`${from}:${digestHex}`]
+    return info ? [{ scope, resourceId, version, ...info }] : []
+  })
+}
+
 /** Notes what a scope's list withdraws. A stop replaces an entry that only blocks new use. */
-function addWithdrawn(pass: SyncPass, from: string): void {
-  for (const entry of pass.lists.withdrawals[from]?.entries ?? []) {
+function addWithdrawn(
+  pass: SyncPass,
+  from: string,
+  entries = pass.lists.withdrawals[from]?.entries ?? [],
+): void {
+  for (const entry of entries) {
     const key = resourceKey(entry)
     if (pass.withdrawn.has(key) && entry.mode !== 'security-stop') continue
     const { reason, mode } = entry
     pass.withdrawn.set(key, { reason, mode, fromScope: from === 'team' ? 'team' : 'project' })
   }
+}
+
+/** Whether a record that went back pauses its scope. A skill that is only gone does not. */
+const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
+
+/** Whether a version of a skill or prompt is not one of those that went back or are gone. */
+const isLeft =
+  (items: readonly TeamRolledBackItem[]) =>
+  (r: { scope: TeamResourceScope; resourceId: string; version: number }): boolean =>
+    !items.some(
+      ({ kind, id, projectId, found }) =>
+        kind === 'resource' &&
+        id === r.resourceId &&
+        (projectId ? 'project' : 'team') === r.scope &&
+        r.version > found,
+    )
+
+/** Notes what the user agreed to go on with, for the checks that follow. */
+function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
+  const accepted = (localState.acceptedVersions ??= {})
+  const lists = secrets?.offlineCache
+  for (const item of items) {
+    const { kind, id, projectId, known, found } = item
+    const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
+    if (pausesFor(item)) accepted[name] = { known, found }
+    else delete localState.highestVersions[name]
+    if (kind === 'activations') delete lists?.activations[id]
+  }
+  if (!secrets || !lists) return
+  // A withdrawn version that is gone must not count against the one that gets its number next, but
+  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
+  noteDigests(lists.withdrawals, lists)
+  const staysListed = isLeft(items)
+  const gone = (secrets.withdrawnContent ??= {})
+  for (const [from, list] of Object.entries(lists.withdrawals)) {
+    list.entries = list.entries.filter((entry) => {
+      const { reason, mode, digestHex } = entry
+      if (staysListed(entry) || !digestHex) return true
+      const name = `${from}:${digestHex}`
+      if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
+      return false
+    })
+  }
+}
+
+interface VersionPoint {
+  version: number
+  team: Head
+  project?: Head
+}
+
+/**
+ * Compares a record with the newest version of it seen here, and notes it as that. Returns the
+ * version seen when this one does not follow it, unless the user agreed to go on with it.
+ */
+function checkSeen(localState: StoredTeamState, name: string, point: VersionPoint): number | null {
+  const { highestVersions, acceptedVersions } = localState
+  const seen = highestVersions[name]
+  const agreed = acceptedVersions?.[name]
+  if (seen && agreed && seen.version <= agreed.known && agreed.found === point.version) {
+    // From here on the older one is the newest seen. A resource has no other use for the note.
+    if (name.split(':')[1] === '3') delete acceptedVersions![name]
+  } else if (seen) {
+    const { version, teamSeq, teamHashB64, projectSeq, projectHashB64 } = seen
+    const project: Head | undefined =
+      projectSeq !== undefined && projectHashB64
+        ? [projectSeq, fromBase64(projectHashB64)]
+        : undefined
+    try {
+      checkVersion(
+        { version, team: [teamSeq, fromBase64(teamHashB64)], ...(project ? { project } : {}) },
+        point,
+      )
+    } catch {
+      return version
+    }
+  }
+  const { version, team, project } = point
+  highestVersions[name] = {
+    version,
+    teamSeq: team[0],
+    teamHashB64: toBase64(team[1]),
+    ...(project ? { projectSeq: project[0], projectHashB64: toBase64(project[1]) } : {}),
+  }
+  return null
 }
 
 function addActive(pass: SyncPass, projectId: string): void {
@@ -1522,14 +1781,8 @@ export class TeamManager {
     version: number,
     latestVersion: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
-    const readType = (ver?: number) => {
-      if (type === 5 && !projectId) return http.getTeamWithdrawals(teamId, ver)
-      if (!projectId) return http.getTeamWithdrawals(teamId, ver)
-      if (type === 1) return http.getProjectMetadata(teamId, projectId, ver)
-      if (type === 2) return http.getProjectRepo(teamId, projectId, objectId, ver)
-      if (type === 4) return http.getProjectActivations(teamId, projectId, ver)
-      return http.getProjectWithdrawals(teamId, projectId, ver)
-    }
+    const readType = (ver?: number) =>
+      this.readControlObject(http, teamId, projectId, type, objectId, ver)
     if (version === latestVersion) {
       const latestRes = await readType(undefined)
       if (!latestRes.ok) return latestRes
@@ -1543,6 +1796,31 @@ export class TeamManager {
     return readType(version)
   }
 
+  /** Asks for a published record, its newest version unless one is named. */
+  private readControlObject(
+    http: TeamHttpClient,
+    teamId: string,
+    projectId: string | undefined,
+    type: 1 | 2 | 4 | 5,
+    objectId: string,
+    version?: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    if (!projectId) return http.getTeamWithdrawals(teamId, version)
+    if (type === 1) return http.getProjectMetadata(teamId, projectId, version)
+    if (type === 2) return http.getProjectRepo(teamId, projectId, objectId, version)
+    if (type === 4) return http.getProjectActivations(teamId, projectId, version)
+    return http.getProjectWithdrawals(teamId, projectId, version)
+  }
+
+  /** The newest version of a published record on the server, 0 without any. Null when not known. */
+  private async newestVersion(
+    ...record: Parameters<TeamManager['readControlObject']>
+  ): Promise<number | null> {
+    const res = await this.readControlObject(...record)
+    if (res.ok) return res.data.version
+    return isConfirmedServerNotFound(res) ? 0 : null
+  }
+
   private async raiseScopeAlarm(
     ctx: TeamTransportContext,
     teamId: string,
@@ -1551,12 +1829,38 @@ export class TeamManager {
     messageText: string,
     projectId?: string,
     head?: Head,
+    rolledBack?: TeamRolledBackItem[],
   ): Promise<void> {
+    const alarm = await this.lockForAlarm(
+      ctx,
+      teamId,
+      localState,
+      reasonCode,
+      messageText,
+      projectId,
+      head,
+      rolledBack,
+    )
+    if (alarm) reportAlarm(ctx, teamId, alarm)
+  }
+
+  /** Raises an alarm here alone. Gives what is left to tell the server, or null for nothing. */
+  private async lockForAlarm(
+    account: TeamAccountContext,
+    teamId: string,
+    localState: StoredTeamState,
+    reasonCode: string,
+    messageText: string,
+    projectId?: string,
+    head?: Head,
+    rolledBack?: TeamRolledBackItem[],
+  ): Promise<RaisedAlarm | null> {
     const lock: TeamScopeLockState = {
       level: 'alarm',
       reasonCode,
       message: messageText,
       detectedAt: this.now(),
+      ...(rolledBack ? { rolledBack } : {}),
     }
     const isNew = this.isNewAlarm(teamId, projectId, lockOf(localState, projectId), reasonCode)
     if (projectId) {
@@ -1564,7 +1868,7 @@ export class TeamManager {
     } else {
       localState.lockState = lock
     }
-    await this.saveState(ctx, teamId, localState)
+    await this.saveState(account, teamId, localState)
     const shown = this.details.get(teamId)
     if (shown) this.show(applyLocks(shown, localState))
     this.options.log.warn('Team security alarm triggered', {
@@ -1573,11 +1877,11 @@ export class TeamManager {
       reasonCode,
       headSeq: head?.[0],
     })
-    if (!isNew) return
+    if (!isNew) return null
     const chain = projectId ? localState.projectChains[projectId] : localState.teamChain
     const last = chain?.at(-1)
     const checked = last && { seq: last.seq, hash: last.hashB64 }
-    reportAlarm(ctx, teamId, { reason: reasonCode, projectId, head: checked })
+    return { reason: reasonCode, projectId, head: checked }
   }
 
   /** An alarm that stands is raised again by every sync, which is no news. */
@@ -1823,21 +2127,21 @@ export class TeamManager {
    * last the content they open. What cannot be read just now stays as it was last known.
    *
    * `listed` is the account's team list when the caller has read it, `null` when it did not come.
-   * `resync` names the team or project whose lock goes once its record has been checked again.
+   * `recheck` names the pause that goes once its record has been checked again.
    */
   async syncTeam(
     instanceId: string,
     teamId: string,
     listed?: readonly WireTeamSummary[] | null,
-    resync?: string,
+    recheck?: Recheck,
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
     const account = this.options.listAccounts().find((a) => a.instanceId === instanceId)
     if (!account) return { ok: false, code: 'unauthorized' }
     this.teamInstances.set(teamId, instanceId)
     try {
-      let outcome = await this.syncPass(account, teamId, listed, resync)
+      let outcome = await this.syncPass(account, teamId, listed, recheck)
       // A commit made between two reads leaves one chain referring to more than was read.
-      if (outcome.behind) outcome = await this.syncPass(account, teamId, listed, resync)
+      if (outcome.behind) outcome = await this.syncPass(account, teamId, listed, recheck)
       const { detail, failure } = outcome
       if (detail) this.show(detail)
       else this.forgetTeam(teamId)
@@ -1857,7 +2161,7 @@ export class TeamManager {
     account: TeamAccount,
     teamId: string,
     listed: readonly WireTeamSummary[] | null | undefined,
-    resync: string | undefined,
+    recheck: Recheck | undefined,
   ): Promise<SyncOutcome> {
     const local = await this.readLocal(account, teamId)
     const { localState } = local
@@ -1904,10 +2208,27 @@ export class TeamManager {
         () => null,
       )
       if (!this.isJoining(ctx, local, known)) {
+        if (localState.removedInfo) return this.leaveTeam(ctx, teamId)
         const me = bytesToHex(uuidToBytes(ctx.accountId))
-        if (localState.removedInfo || (known?.owner && known.owner !== me)) {
-          return this.leaveTeam(ctx, teamId)
+        const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
+        // A server that went back to a backup knows nobody who came after it, so its word counts
+        // for no removal until that is over. Without an answer to that it does not either.
+        const restoring = await this.isRestoring(http, teams)
+        if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
+        if (restoring) {
+          localState.missingInRestoreAt = this.now()
+          await this.saveState(ctx, teamId, localState)
         }
+        const lately = this.now() - (localState.missingInRestoreAt ?? -Infinity) < RESTORE_MS
+        if (restoring || (mayBeRemoved && lately)) {
+          const saved = this.savedDetail(account, teamId, local, 'partial')
+          const summary = { ...saved.summary, restoreReplayMode: true, missingInRestore: true }
+          return {
+            detail: { ...saved, summary },
+            failure: { ok: false, code: 'restore_replay_mode' },
+          }
+        }
+        if (mayBeRemoved) return this.leaveTeam(ctx, teamId)
         // Nobody can remove an owner. The team was dissolved, or the server went back to a time
         // before it, and then the keys held here may be the only ones left.
         if (localState.lockState.reasonCode !== 'team_missing') {
@@ -1918,7 +2239,10 @@ export class TeamManager {
           }
           await this.saveState(ctx, teamId, localState)
         }
-        return asSaved('online')
+        // The restore is over without the team, so it is not going to be back by itself.
+        const shown = this.savedDetail(account, teamId, local, 'online')
+        const summary = { ...shown.summary, restoreReplayMode: false, missingInRestore: false }
+        return { detail: { ...shown, summary } }
       }
     }
 
@@ -1926,10 +2250,17 @@ export class TeamManager {
     const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
     if (!replay) return asSaved('online')
     localState.removedInfo = null
-    const asked = resync ? lockOf(localState, resync === teamId ? null : resync) : null
-    const checking = asked?.level === 'alarm' ? asked : null
-    let whole = pulled.ok && endsAt(chain, pulled.head)
-    if (resync === teamId && localState.lockState.level === 'locked') {
+    delete localState.missingInRestoreAt
+    const checking = new Set(
+      recheck
+        ? [recheck.projectId, ...(recheck.accepted ?? []).map((item) => item.projectId)]
+            .map((projectId) => lockOf(localState, projectId))
+            .filter((lock) => lock.level === 'alarm')
+        : [],
+    )
+    const ended = pulled.ok && endsAt(chain, pulled.head)
+    let whole = ended
+    if (recheck?.projectId === null && localState.lockState.level === 'locked') {
       localState.lockState = { level: 'none' }
     } else if (localState.lockState.reasonCode === 'team_missing') {
       // The server has the team again, so there is no reason left to remove it from this computer.
@@ -1955,7 +2286,26 @@ export class TeamManager {
       whole &&= own !== undefined
     }
     await this.saveState(ctx, teamId, localState)
-    return this.readTeam({ ctx, http, teamId, local, replay, teams, resync, checking, whole })
+    if (recheck?.accepted) goOnWith(recheck.accepted, local)
+    const cutShort = pulled.ok && !ended
+    const read = { ctx, http, teamId, local, replay, teams, recheck, checking, whole, cutShort }
+    return this.readTeam(read)
+  }
+
+  /**
+   * Whether the server is being restored from a backup. It says so with a team of this account, or
+   * when it is asked to make one: without a name nothing comes of that either way. Null when its
+   * answer settles nothing.
+   */
+  private async isRestoring(
+    http: TeamHttpClient,
+    teams: readonly WireTeamSummary[] | null,
+  ): Promise<boolean | null> {
+    if (teams?.some((team) => team.restoreReplayMode)) return true
+    const res = await http.tryToWrite()
+    if (res.ok || !res.fromServer) return null
+    if (res.errorCode === 'restore_replay_mode') return true
+    return res.status === 400 ? false : null
   }
 
   /**
@@ -1985,18 +2335,20 @@ export class TeamManager {
 
   /**
    * Whether this account only asked to join and never was in, so that a refusal ends the request and
-   * is no removal. Without the keyring the request itself cannot be read; the chain still tells.
+   * is no removal. Without the keyring the request itself cannot be read, and one that was stopped
+   * here is gone; the chain still tells.
    */
   private isJoining(ctx: TeamTransportContext, local: LocalTeam, known: State | null): boolean {
     const asked = local.secrets
       ? Boolean(local.secrets.pendingEnrollment && !local.secrets.device)
-      : local.keysUnread
+      : local.keysUnread || Boolean(local.localState.safetyCodeOnly)
     if (!asked || local.localState.removedInfo) return false
     return !known?.members.has(bytesToHex(uuidToBytes(ctx.accountId)))
   }
 
   /**
-   * Takes this computer into the team once the device it asked for is on the checked chain.
+   * Takes this computer into the team once the device it asked for is on the checked chain. One
+   * that goes by a safety code stays as it is until the user has confirmed the code here.
    * `refused` when that approval cannot be trusted: its keys are gone then. A failure when the
    * answer to its code could not be read, which says nothing about the approval yet.
    */
@@ -2010,11 +2362,18 @@ export class TeamManager {
     const { secrets, localState } = local
     const pending = secrets?.pendingEnrollment
     if (!secrets || !pending || secrets.device) return 'settled'
+    pending.approvalWaits = false
     const entry = replay.state.devices.get(bytesToHex(uuidToBytes(pending.deviceId)))
     if (!entry || entry.revoked) return 'settled'
 
     const approval = approvalOf(pending.deviceId, replay)
     let fault: ApprovalFault | null = this.approvalFault(pending, replay, approval)
+    if (!fault && approval && goesByCode(pending, approval) && !pending.codeConfirmed) {
+      // The approver had the code, so it was revealed even if the answer to that got lost.
+      pending.revealed = true
+      pending.approvalWaits = true
+      return 'settled'
+    }
     if (!fault && approval?.method === 1) {
       const res = await http.getDeviceRequest(teamId, pending.requestId)
       // A request that the server no longer has is over, and this computer has to ask again.
@@ -2044,16 +2403,9 @@ export class TeamManager {
       if (mismatch) fault = 'preview_mismatch'
     }
     if (fault) {
-      // The server hides the answer of a revoked device, so a missing one says nothing.
-      if (fault !== 'approver_mismatch' || !approval?.revoked) {
-        const message = 'The approval of this computer does not match what was checked before.'
-        const { head } = replay.state
-        await this.raiseScopeAlarm(ctx, teamId, localState, fault, message, undefined, head)
-      }
-      await this.wipe(ctx, teamId, false)
-      local.secrets = null
-      localState.safetyCodeOnly = true
-      await this.saveState(ctx, teamId, localState)
+      const message = 'The approval of this computer does not match what was checked before.'
+      const alarm = await this.stopRequest(ctx, teamId, local, fault, message, replay.state.head)
+      if (alarm) reportAlarm(ctx, teamId, alarm)
       return 'refused'
     }
     const { deviceId, kind, seedB64, secretB64, signB64, kemB64 } = pending
@@ -2061,6 +2413,25 @@ export class TeamManager {
     secrets.pendingEnrollment = null
     await this.saveSecrets(ctx, teamId, secrets)
     return 'settled'
+  }
+
+  /**
+   * Ends this computer's request, its keys first, and raises the alarm about it here. The next one
+   * goes by a safety code only. Gives what is left to tell the server.
+   */
+  private async stopRequest(
+    account: TeamAccountContext,
+    teamId: string,
+    local: LocalTeam,
+    reason: string,
+    message: string,
+    head?: Head,
+  ): Promise<RaisedAlarm | null> {
+    const { localState } = local
+    await this.wipe(account, teamId, false)
+    local.secrets = null
+    localState.safetyCodeOnly = true
+    return this.lockForAlarm(account, teamId, localState, reason, message, undefined, head)
   }
 
   /**
@@ -2100,15 +2471,20 @@ export class TeamManager {
     local: LocalTeam
     replay: VerifiedReplay
     teams: readonly WireTeamSummary[] | null
-    resync: string | undefined
-    checking: TeamScopeLockState | null
+    recheck: Recheck | undefined
+    checking: Checking
     whole: boolean
+    cutShort: boolean
   }): Promise<SyncOutcome> {
-    const { ctx, http, teamId, local, teams, resync, checking, whole } = read
+    const { ctx, http, teamId, local, teams, recheck, checking, whole, cutShort } = read
     const { secrets, localState } = local
     let { replay } = read
     const meta = teams?.find((t) => t.id === teamId)
-    const last = this.lastDetail(ctx, teamId, secrets)
+    let last = this.lastDetail(ctx, teamId, secrets)
+    if (last && recheck?.accepted) {
+      // The older version may be one that does not open here. The newer one is no copy of it.
+      last = { ...last, resources: last.resources.filter(isLeft(recheck.accepted)) }
+    }
     const missing: TeamHttpError[] = []
     const restoring = teams
       ? Boolean(meta?.restoreReplayMode)
@@ -2194,9 +2570,11 @@ export class TeamManager {
       secrets: mayUse() ? secrets : null,
       tasks,
       restoring,
-      resync,
+      recheck,
       checking,
       whole: whole && !local.keysUnread && (!secrets?.device || mayUse()),
+      cutShort,
+      rolledBack: [],
       missing,
       behind: false,
       teamScope: null,
@@ -2209,9 +2587,14 @@ export class TeamManager {
       resources: [],
     }
 
-    const myPendingEnrollment = secrets?.pendingEnrollment
-      ? await this.readOwnRequest(pass, secrets, secrets.pendingEnrollment)
-      : null
+    const asked = secrets?.pendingEnrollment
+    let myPendingEnrollment: MyPendingEnrollmentView | null = null
+    if (secrets && asked) {
+      // An approved request is over for the server, but not here while the user has to answer.
+      myPendingEnrollment = asked.approvalWaits
+        ? this.pendingView(ctx, teamId, asked, last?.myPendingEnrollment)
+        : await this.readOwnRequest(pass, secrets, asked)
+    }
     const enrollmentRequests = requestRows
       ? await this.readRequests(pass, secrets, requestRows, inviteRows ?? [])
       : (last?.enrollmentRequests ?? [])
@@ -2234,23 +2617,34 @@ export class TeamManager {
       for (const row of rows) {
         projects.push(await this.syncProject(pass, row, bindings[row.id] ?? null))
       }
+      // A server that went back may lack a project, or not know yet that this account is in it.
+      const wentBack = restoring || pass.cutShort
+      for (const { projectId: id, code } of last?.projects ?? []) {
+        if (!wentBack || !secrets?.projectKeys[id] || rows.some((row) => row.id === id)) continue
+        projects.push(this.projectAsBefore(pass, { id, code }, bindings[id] ?? null))
+      }
     }
+    await this.pauseRolledBack(pass, replay.state)
     if (hasPassedAgain(pass)) localState.lockState = { level: 'none' }
-    const stands = resync && lockOf(localState, resync === teamId ? null : resync) === checking
-    if (stands) {
+    const locks = [localState.lockState, ...Object.values(localState.projectLockStates)]
+    if (locks.some((lock) => checking.has(lock))) {
+      const { cutShort: cut } = pass
       const failure: TeamFailure = local.keysUnread
         ? { ok: false, code: 'keyring_unavailable' }
         : missing[0]
           ? mapHttpError(missing[0])
-          : { ok: false, code: 'scope_locked' }
+          : { ok: false, code: recheck?.accepted && cut ? 'records_missing' : 'scope_locked' }
       const connection = missing.length > 0 ? 'partial' : 'online'
       const shutOut = missing.some(isShutOut)
-      const detail = this.savedDetail(ctx, teamId, local, connection, shutOut)
+      // Nothing of this pass is kept, so nothing of it may show either.
+      const saved = await this.readLocal(ctx, teamId)
+      const detail = this.savedDetail(ctx, teamId, saved, connection, shutOut)
       return { detail, failure, behind: pass.behind }
     }
     // The record of a project is closed to who was taken out of it, so only the list tells them.
-    // A server that is being restored may not have everything again, and `meta` says if it is.
-    if (projectsRes.ok && meta && !restoring && !isLocked(localState)) {
+    // A server that is being restored may not have everything again, and `meta` says if it is. One
+    // that went back without saying so gives itself away by a record that ends before the one here.
+    if (projectsRes.ok && meta && !restoring && !pass.cutShort && !isLocked(localState)) {
       const { userDataPath, leftProject } = this.options
       const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
       const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
@@ -2267,6 +2661,9 @@ export class TeamManager {
     }
     let resources = last?.resources ?? []
     if (pass.secrets && !isLocked(localState)) {
+      for (const from of ['team', ...projects.map((p) => p.projectId)]) {
+        addWithdrawn(pass, from, withdrawnBefore(pass.secrets, from, pass.resources))
+      }
       resources = pass.resources.map((r) => {
         const key = resourceKey(r)
         const withdrawn = pass.withdrawn.get(key) ?? null
@@ -2353,6 +2750,7 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
+        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
         secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
       }
       await this.saveSecrets(ctx, teamId, secrets)
@@ -2540,7 +2938,9 @@ export class TeamManager {
           connection,
           deviceNotAllowed: deviceNotAllowed || undefined,
         },
-        myPendingEnrollment: pending ? this.pendingView(pending, last.myPendingEnrollment) : null,
+        myPendingEnrollment: pending
+          ? this.pendingView(account, teamId, pending, last.myPendingEnrollment)
+          : null,
         postRemovalChecklists: localState.postRemovalChecklists,
       },
       localState,
@@ -2549,10 +2949,16 @@ export class TeamManager {
 
   /** This computer's request as saved, with what the server last said of it. */
   private pendingView(
+    { accountId }: TeamAccountContext,
+    teamId: string,
     pe: StoredPendingEnrollment,
     last?: MyPendingEnrollmentView | null,
   ): MyPendingEnrollmentView {
     const known = last?.requestId === pe.requestId ? last : null
+    const locked = lockedChallenge(pe)
+    const { lockedCheck } = pe
+    // An approval that is there came in time, however late the user confirms the code.
+    const mayRunOut = !pe.approvalWaits
     return {
       requestId: pe.requestId,
       deviceId: pe.deviceId,
@@ -2560,12 +2966,16 @@ export class TeamManager {
       qrPayload: pe.scanCode ?? null,
       inviteId: pe.inviteId ?? null,
       hasLinkMac: pe.hasLinkMac,
-      challenges: known?.challenges ?? [],
+      challenges: locked ? [locked] : (known?.challenges ?? []),
       lockedApproverDeviceId: pe.lockedApproverDeviceId ?? null,
       revealed: pe.revealed,
-      safetyCode: known?.safetyCode ?? null,
-      expired: Boolean(known?.expired) || Date.parse(pe.expiresAt) <= this.now(),
-      sasTimedOut: known?.sasTimedOut ?? false,
+      safetyCode:
+        pe.revealed && lockedCheck && locked
+          ? this.applicantCode({ ...lockedCheck, accountId }, teamId, pe, locked.nonceBase64)
+          : null,
+      codeConfirmed: Boolean(pe.codeConfirmed),
+      expired: mayRunOut && (Boolean(known?.expired) || Date.parse(pe.expiresAt) <= this.now()),
+      sasTimedOut: mayRunOut && (known?.sasTimedOut ?? false),
       expiresAt: pe.expiresAt,
     }
   }
@@ -2753,9 +3163,9 @@ export class TeamManager {
     const { ctx, http, teamId, localState, names } = pass
     const res = await http.getDeviceRequest(teamId, pe.requestId)
     if (!res.ok) {
-      if (isServerRefusal(res)) return { ...this.pendingView(pe), expired: true }
+      if (isServerRefusal(res)) return { ...this.pendingView(ctx, teamId, pe), expired: true }
       pass.missing.push(res)
-      return this.pendingView(pe, pass.last?.myPendingEnrollment)
+      return this.pendingView(ctx, teamId, pe, pass.last?.myPendingEnrollment)
     }
     const { status, revealedNonce } = res.data
     const challenges = safetyChecks(pe, res.data.challenges)
@@ -2788,7 +3198,7 @@ export class TeamManager {
       }
     }
     return {
-      ...this.pendingView(pe),
+      ...this.pendingView(ctx, teamId, pe),
       challenges: live.map((c) => ({
         approverAccountId: c.approverAccountId,
         approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
@@ -2808,7 +3218,7 @@ export class TeamManager {
 
   /** The code to compare with the locked approver. Throws when the server's nonce is another. */
   private applicantCode(
-    ctx: TeamTransportContext,
+    { instanceUuid, accountId }: Pick<TeamTransportContext, 'instanceUuid' | 'accountId'>,
     teamId: string,
     pe: StoredPendingEnrollment,
     serverNonce: string,
@@ -2816,9 +3226,9 @@ export class TeamManager {
     const nonce = fromBase64(pe.deviceNonceB64)
     return safetyCode(
       {
-        instance: uuidToBytes(ctx.instanceUuid),
+        instance: uuidToBytes(instanceUuid),
         team: uuidToBytes(teamId),
-        account: uuidToBytes(ctx.accountId),
+        account: uuidToBytes(accountId),
         sign: fromBase64(pe.signB64),
         kem: fromBase64(pe.kemB64),
         kind: pe.kind,
@@ -2967,8 +3377,10 @@ export class TeamManager {
         role:
           state.owner === hex
             ? 'owner'
-            : onChain?.role === 1
-              ? 'admin'
+            : onChain
+              ? onChain.role === 1
+                ? 'admin'
+                : 'member'
               : ((row ?? before)?.role ?? 'member'),
         status: suspended
           ? 'suspended'
@@ -3066,25 +3478,59 @@ export class TeamManager {
   private async readTeamContent(pass: SyncPass): Promise<boolean> {
     const { http, teamId, localState, team, lists, secrets } = pass
     if (!secrets) return false
+    await this.dropAccepted(pass)
     const scope: ContentScope = {
-      state: team.state,
+      ...recordsOf(team, localState),
       publications: team.publicationsByVersion,
       keys: secrets.teamKeys,
       readChain: () => http.getTeamChain(teamId, localState.teamChain.length),
     }
     pass.teamScope = scope
     const read = await this.readPublished(pass, scope, 5, teamId, withdrawalsIn)
-    const current = keepList(lists.withdrawals, 'team', read)
+    const current = keepList(
+      lists.withdrawals,
+      'team',
+      withKnown(read, scope, lists.withdrawals.team, teamId),
+    )
     addWithdrawn(pass, 'team')
     const kept = pass.last?.resources.filter((r) => r.scope === 'team') ?? []
     pass.resources.push(...(await this.readResources(pass, scope, kept)))
     return current
   }
 
+  /** Goes on with no older version once the server has a newer one again. */
+  private async dropAccepted({ http, teamId, localState }: SyncPass, projectId?: string) {
+    const { acceptedVersions } = localState
+    for (const [name, { found }] of Object.entries(acceptedVersions ?? {})) {
+      const [scope, type, id] = name.split(':') as [string, string, string]
+      if (scope !== (projectId ?? 'team') || type === '3') continue
+      const kind = Number(type) as 1 | 2 | 4 | 5
+      const newest = await this.newestVersion(http, teamId, projectId, kind, id)
+      if (newest !== null && newest > found) delete acceptedVersions![name]
+    }
+  }
+
+  /** Pauses a team or project of which the server has only older content, with all of it named. */
+  private async pauseRolledBack(pass: SyncPass, state: State, projectId?: string): Promise<void> {
+    const items = pass.rolledBack.filter((item) => item.projectId === (projectId ?? null))
+    if (!items.some(pausesFor) || isLocked(pass.localState, projectId, pass.checking)) return
+    await this.raiseScopeAlarm(
+      pass.ctx,
+      pass.teamId,
+      pass.localState,
+      'content_rolled_back',
+      'The server has older versions than were published or seen here.',
+      projectId,
+      state.head,
+      items,
+    )
+  }
+
   /**
    * Reads the versions of a published record that are in force, oldest first, and checks each
    * against the entry that published it. A version the server does not have, or one that fails its
    * check, pauses the scope. One that did not come, or whose key is not here yet, is only unread.
+   * So is one that the server went back from, which is noted for a pause of its own.
    */
   private async readPublished<T>(
     pass: SyncPass,
@@ -3097,8 +3543,8 @@ export class TeamManager {
     const { projectId } = scope
     const published = publishedAt(scope, type, objectId)
     if (!published) return null
-    const { key, latest, inForce, source } = published
-    const unread: Published<T> = { source, latest: latest.version }
+    const { key, newest, latest, inForce, source } = published
+    const unread: Published<T> = { source, latest }
     if (isLocked(localState, projectId, pass.checking)) return unread
     const alarm = async (reason: string, message: string) => {
       const { head } = scope.state
@@ -3107,8 +3553,9 @@ export class TeamManager {
     }
     const contents: Contents = []
     let complete = true
-    let before: { version: number; team: Head; project?: Head } | null = null
-    for (const version of requiredVersions(inForce, latest.version).sort((a, b) => a - b)) {
+    let before: VersionPoint | null = null
+    const versions = latest ? requiredVersions(inForce, latest).sort((a, b) => a - b) : []
+    for (const version of versions) {
       const res = await this.fetchControlObjectVersion(
         http,
         teamId,
@@ -3116,19 +3563,33 @@ export class TeamManager {
         type,
         objectId,
         version,
-        latest.version,
+        latest,
       )
       if (!res.ok) {
         // Someone who has just lost access is told "not found" too, and then for the chain as well.
         if (isConfirmedServerNotFound(res) && (await scope.readChain()).ok) {
-          return alarm('invalid_object', 'A published record is missing from the server.')
+          // Asked once more, since a cache on the way can answer with an old version once.
+          const found = await this.newestVersion(http, teamId, projectId, type, objectId)
+          if (found !== null && found >= latest) {
+            return alarm('invalid_object', 'A published record is missing from the server.')
+          }
+          if (found !== null) {
+            pass.rolledBack.push({
+              kind: RECORD_KINDS[type - 1]!,
+              id: objectId,
+              projectId: projectId ?? null,
+              known: newest.version,
+              found,
+            })
+            return unread
+          }
         }
         pass.missing.push(res)
         return unread
       }
       const publication =
         scope.publications.get(key)?.get(version) ??
-        (version === latest.version ? latest : undefined)
+        (version === newest.version ? newest : undefined)
       if (!publication) return alarm('invalid_object', 'A record in force was never published.')
       const object = this.verifyAndDecryptObject(
         pass.team.statesBySeq,
@@ -3138,7 +3599,7 @@ export class TeamManager {
         localState,
         projectId,
         publication,
-        version === latest.version,
+        version === latest,
       )
       if (!object.ok && object.reason === 'invalid') {
         return alarm('invalid_object', 'A published record failed verification.')
@@ -3177,6 +3638,14 @@ export class TeamManager {
       : await http.listTeamResources(teamId)
     const rows = itemsOf(res, (data) => data.resources, pass.missing)
     if (!rows) return kept
+    // Nothing deletes a resource, so one that was seen here and is not listed went with a restore.
+    const listed = new Set(res.ok ? rows.map(({ id }) => recordName(projectId, 3, id)) : [])
+    for (const [name, { version }] of res.ok ? Object.entries(localState.highestVersions) : []) {
+      if (!name.startsWith(recordName(projectId, 3, '')) || listed.has(name)) continue
+      const id = name.slice(name.lastIndexOf(':') + 1)
+      const item = { kind: 'resource', id, projectId: projectId ?? null } as const
+      pass.rolledBack.push({ ...item, known: version, found: 0 })
+    }
     const out: DecryptedResourceVersion[] = []
     for (const { id } of rows) {
       const read = await this.readResource(pass, scope, id)
@@ -3219,18 +3688,38 @@ export class TeamManager {
     // A cache on the way can answer with an old version once. A server that keeps doing so has
     // gone back.
     let resource = await read()
-    if (resource === 'rollback') resource = await read()
-    if (resource !== 'rollback') return resource
+    if (resource && 'seen' in resource) resource = await read()
+    if (!resource || !('seen' in resource)) return resource
+    const { seen: known, found } = resource
+    if (found < known) {
+      const item = { kind: 'resource', id: resourceId, projectId: projectId ?? null } as const
+      pass.rolledBack.push({ ...item, known, found })
+      return null
+    }
     await this.raiseScopeAlarm(
       ctx,
       teamId,
       localState,
       'chain_conflict',
-      'Resource version rollback detected.',
+      'A version of a resource refers to an older chain head than the one seen before.',
       projectId,
       scope.state.head,
     )
     return null
+  }
+
+  /** A project as it was last read, for one that cannot be read now. */
+  private projectAsBefore(
+    pass: SyncPass,
+    { id, code }: { id: string; code: string },
+    localBinding: LocalRepoBindingRecord | null,
+  ): TeamProjectSummary {
+    const { last, teamId } = pass
+    pass.resources.push(...(last?.resources.filter((r) => r.projectId === id) ?? []))
+    addWithdrawn(pass, id)
+    addActive(pass, id)
+    const before = last?.projects.find((p) => p.projectId === id) ?? unreadProject(teamId, id)
+    return { ...before, code, localBinding, writesPaused: true }
   }
 
   /** Brings one project up to date. One that cannot be read just now stays as last known. */
@@ -3243,13 +3732,7 @@ export class TeamManager {
     const projectId = row.id
     const before = pass.last?.projects.find((p) => p.projectId === projectId)
     const kept = pass.last?.resources.filter((r) => r.projectId === projectId) ?? []
-    const asBefore = (): TeamProjectSummary => {
-      pass.resources.push(...kept)
-      addWithdrawn(pass, projectId)
-      addActive(pass, projectId)
-      const last = before ?? unreadProject(teamId, projectId)
-      return { ...last, code: row.code, localBinding, writesPaused: true }
-    }
+    const asBefore = () => this.projectAsBefore(pass, row, localBinding)
     const pull = (stored: readonly StoredChainCommit[]) =>
       this.pullChain(stored, (seq) => http.getProjectChain(teamId, projectId, seq))
 
@@ -3260,16 +3743,22 @@ export class TeamManager {
     }
     let project = await this.acceptProjectChain(pass, projectId, pulled.chain)
     if (!project) return asBefore()
-    if ([localState.lockState, lockOf(localState, projectId)].includes(pass.checking!)) {
-      pass.whole &&= endsAt(pulled.chain, pulled.head)
+    const ended = endsAt(pulled.chain, pulled.head)
+    pass.cutShort ||= !ended
+    if ([localState.lockState, lockOf(localState, projectId)].some((l) => pass.checking.has(l))) {
+      pass.whole &&= ended
     }
-    if (pass.resync === projectId && localState.projectLockStates[projectId]?.level === 'locked') {
+    if (
+      pass.recheck?.projectId === projectId &&
+      localState.projectLockStates[projectId]?.level === 'locked'
+    ) {
       delete localState.projectLockStates[projectId]
     }
 
     let tasks = pass.tasks?.filter((t) => t.projectId === projectId)
     const device = isLocked(localState, projectId, pass.checking) ? null : secrets?.device
-    const maySign = !isLocked(localState, projectId) && !pass.restoring
+    const teamRolledBack = pass.rolledBack.some((item) => !item.projectId && pausesFor(item))
+    const maySign = !isLocked(localState, projectId) && !pass.restoring && !teamRolledBack
     if (secrets && device && tasks?.length && maySign && !project.state.recovering) {
       const rotated = await this.processProjectRekeyTasks(
         ctx,
@@ -3302,12 +3791,13 @@ export class TeamManager {
       await this.readKeys(device, project, keys, pass.missing, (fromEpoch) =>
         http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
       )
+      await this.dropAccepted(pass, projectId)
+      const { effective: counted } = project
       const scope: ContentScope = {
+        ...recordsOf(project, localState, { team, effective: counted }),
         projectId,
-        state: project.state,
         projectStates: project.statesBySeq,
         publications: project.publicationsByVersion,
-        versions: project.effective?.versions,
         keys,
         readChain: () =>
           http.getProjectChain(teamId, projectId, localState.projectChains[projectId]!.length),
@@ -3336,7 +3826,11 @@ export class TeamManager {
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
-      const withdrawalsRead = keepList(lists.withdrawals, projectId, withdrawals)
+      const withdrawalsRead = keepList(
+        lists.withdrawals,
+        projectId,
+        withKnown(withdrawals, scope, lists.withdrawals[projectId], projectId),
+      )
       addWithdrawn(pass, projectId)
       if (tableRead && withdrawalsRead) addActive(pass, projectId)
 
@@ -3355,6 +3849,12 @@ export class TeamManager {
     } else {
       pass.resources.push(...kept)
       addWithdrawn(pass, projectId)
+    }
+    await this.pauseRolledBack(pass, project.state, projectId)
+    if (lockOf(localState, projectId).reasonCode === 'content_rolled_back') {
+      // What is gone from the server stays to read, and to name, until the user has decided.
+      const read = new Set(pass.resources.map((r) => r.resourceId))
+      pass.resources.push(...kept.filter((r) => !read.has(r.resourceId)))
     }
     if (hasPassedAgain(pass, projectId)) delete localState.projectLockStates[projectId]
 
@@ -3765,14 +4265,10 @@ export class TeamManager {
     | {
         ok: true
         plain: Uint8Array
-        versionPoint: { version: number; team: Head; project?: Head }
+        versionPoint: VersionPoint
         verified: ReturnType<typeof verifyObject>
       }
-    | {
-        ok: false
-        reason: 'invalid' | 'no_key'
-        versionPoint?: { version: number; team: Head; project?: Head }
-      } {
+    | { ok: false; reason: 'invalid' | 'no_key'; versionPoint?: VersionPoint } {
     try {
       const header = fromBase64(record.header)
       const ciphertext = fromBase64(record.ciphertext)
@@ -3786,38 +4282,15 @@ export class TeamManager {
         ciphertext,
         pub,
       )
-      const versionPoint = {
+      const versionPoint: VersionPoint = {
         version: verified.ctx.version,
         team: resolved.teamHead,
         ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
       }
       if (enforceWatermark) {
-        const wmKey = `${projectId ?? 'team'}:${verified.ctx.type}:${bytesToUuid(verified.ctx.id)}`
-        const prev = localState.highestVersions[wmKey]
-        if (prev) {
-          checkVersion(
-            {
-              version: prev.version,
-              team: [prev.teamSeq, fromBase64(prev.teamHashB64)],
-              ...(prev.projectSeq !== undefined && prev.projectHashB64
-                ? { project: [prev.projectSeq, fromBase64(prev.projectHashB64)] }
-                : {}),
-            },
-            versionPoint,
-          )
-        }
-        if (!prev || verified.ctx.version >= prev.version) {
-          localState.highestVersions[wmKey] = {
-            version: verified.ctx.version,
-            teamSeq: resolved.teamHead[0],
-            teamHashB64: toBase64(resolved.teamHead[1]),
-            ...(resolved.projectHead
-              ? {
-                  projectSeq: resolved.projectHead[0],
-                  projectHashB64: toBase64(resolved.projectHead[1]),
-                }
-              : {}),
-          }
+        const name = recordName(projectId, verified.ctx.type, bytesToUuid(verified.ctx.id))
+        if (checkSeen(localState, name, versionPoint) !== null) {
+          return { ok: false, reason: 'invalid' }
         }
       }
       const dek = this.unwrapObjectDek(
@@ -3849,7 +4322,7 @@ export class TeamManager {
     scope: 'team' | 'project',
     projectId: string | null,
     enforceWatermark: boolean,
-  ): DecryptedResourceVersion | 'rollback' | null {
+  ): DecryptedResourceVersion | { seen: number; found: number } | null {
     try {
       const header = fromBase64(item.header)
       const ciphertext = fromBase64(item.ciphertext)
@@ -3864,42 +4337,13 @@ export class TeamManager {
       )
       if (verified.ctx.type !== 3 || bytesToUuid(verified.ctx.id) !== resourceId) return null
       if (enforceWatermark) {
-        const wmKey = `${projectId ?? 'team'}:3:${resourceId}`
-        const prev = localState.highestVersions[wmKey]
-        const after = {
-          version: verified.ctx.version,
+        const { version: found } = verified.ctx
+        const seen = checkSeen(localState, recordName(projectId, 3, resourceId), {
+          version: found,
           team: resolved.teamHead,
           ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
-        }
-        if (prev) {
-          try {
-            checkVersion(
-              {
-                version: prev.version,
-                team: [prev.teamSeq, fromBase64(prev.teamHashB64)],
-                ...(prev.projectSeq !== undefined && prev.projectHashB64
-                  ? { project: [prev.projectSeq, fromBase64(prev.projectHashB64)] }
-                  : {}),
-              },
-              after,
-            )
-          } catch {
-            return 'rollback'
-          }
-        }
-        if (!prev || verified.ctx.version >= prev.version) {
-          localState.highestVersions[wmKey] = {
-            version: verified.ctx.version,
-            teamSeq: resolved.teamHead[0],
-            teamHashB64: toBase64(resolved.teamHead[1]),
-            ...(resolved.projectHead
-              ? {
-                  projectSeq: resolved.projectHead[0],
-                  projectHashB64: toBase64(resolved.projectHead[1]),
-                }
-              : {}),
-          }
-        }
+        })
+        if (seen !== null) return { seen, found }
       }
       const dek = this.unwrapObjectDek(
         teamStatesBySeq,
@@ -3938,12 +4382,15 @@ export class TeamManager {
     }
   }
 
-  /** Sends once more after the second that the server asks for when it was only busy. */
-  private async unlessBusy<T>(send: () => Promise<TeamHttpResult<T>>): Promise<TeamHttpResult<T>> {
+  /** Sends once more after the seconds that the server asks for when it was only busy. */
+  private async unlessBusy<R extends { ok: true } | TeamHttpError>(
+    send: () => Promise<R>,
+    maxSeconds = 1,
+  ): Promise<R> {
     const res = await send()
-    const busy = !res.ok && res.errorCode === 'rate_limited' && res.body?.retryAfter === 1
-    if (!busy) return res
-    await (this.options.wait ?? sleep)(1_000)
+    const seconds = !res.ok && res.errorCode === 'rate_limited' ? Number(res.body?.retryAfter) : NaN
+    if (!(seconds >= 1 && seconds <= maxSeconds)) return res
+    await (this.options.wait ?? sleep)(seconds * 1_000)
     return send()
   }
 
@@ -4246,6 +4693,9 @@ export class TeamManager {
       const held = await this.takeStock(ctx, teamId)
       if (!held.ok) return held
       if (held.device) return { ok: true, data: { teamId, status: 'active', requestId: null } }
+      if (held.waiting) {
+        return { ok: true, data: { teamId, status: 'pending', requestId: held.waiting.requestId } }
+      }
 
       const claimRes = await http.claimInvite(token)
       if (!claimRes.ok) return mapHttpError(claimRes)
@@ -4284,7 +4734,8 @@ export class TeamManager {
     const { ctx, http } = resolved
     const held = await this.takeStock(ctx, teamId)
     if (!held.ok) return held
-    const { asked, device } = held
+    const { asked, device, waiting } = held
+    if (waiting) return { ok: true, data: { requestId: waiting.requestId } }
     if (device) {
       return asked?.deviceId === device.deviceId
         ? { ok: true, data: { requestId: asked.requestId } }
@@ -4305,24 +4756,32 @@ export class TeamManager {
   /**
    * What this computer holds of a team before it asks for approval. The server is asked first: a
    * request about to be replaced may just have been approved, and its keys are only here; a device
-   * from before may have been revoked since.
+   * from before may have been revoked since. `waiting`: that approval waits for the user's word on
+   * the code, so the request is not replaced.
    */
   private async takeStock(
     ctx: TeamTransportContext,
     teamId: string,
   ): Promise<
-    | { ok: true; device: StoredTeamDeviceKey | null; asked: StoredPendingEnrollment | null }
+    | {
+        ok: true
+        device: StoredTeamDeviceKey | null
+        asked: StoredPendingEnrollment | null
+        waiting: StoredPendingEnrollment | null
+      }
     | TeamFailure
   > {
     const before = (await this.readLocal(ctx, teamId)).secrets
     const asked = before?.pendingEnrollment ?? null
-    if (!asked && !before?.device) return { ok: true, device: null, asked }
+    if (!asked && !before?.device) return { ok: true, device: null, asked, waiting: null }
     const synced = await this.syncTeam(ctx.instanceId, teamId)
     if (!synced.ok) return synced
     const { secrets, localState } = await this.readLocal(ctx, teamId)
-    if (!secrets?.device) return { ok: true, device: null, asked }
+    const pending = secrets?.pendingEnrollment
+    const waiting = pending?.approvalWaits ? pending : null
+    if (!secrets?.device) return { ok: true, device: null, asked, waiting }
     if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
-    return { ok: true, device: secrets.device, asked }
+    return { ok: true, device: secrets.device, asked, waiting }
   }
 
   private async createDeviceEnrollmentInternal(params: {
@@ -4533,6 +4992,14 @@ export class TeamManager {
       pe.lockedApproverNonceB64 = chosen.nonce
       pe.lockedApproverSignB64 = chosen.signPk
       pe.lockedApproverKemB64 = chosen.kemPk
+      const { approverAccountId } = chosen
+      pe.lockedCheck = {
+        instanceUuid: ctx.instanceUuid,
+        approverAccountId,
+        approverName:
+          localState.cachedMemberNames?.[approverAccountId] ?? nameIn(chosen.approverDisplayName),
+        expiresAt: chosen.expiresAt,
+      }
       await this.saveSecrets(ctx, teamId, secrets)
     }
     let code: string
@@ -4568,6 +5035,43 @@ export class TeamManager {
     }
     await this.syncTeam(ctx.instanceId, teamId)
     return { ok: true, data: { safetyCode: code } }
+  }
+
+  /**
+   * Whether the approver has the code that this computer shows, in the user's words. An approval by
+   * that device counts only after a yes. A no ends the request. Both stand without the server.
+   */
+  async answerSafetyCode(
+    teamId: string,
+    requestId: string,
+    matches: boolean,
+  ): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    const local = await this.readLocal(account, teamId)
+    if (local.keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    const { secrets } = local
+    const pending = secrets?.pendingEnrollment
+    if (!secrets || pending?.requestId !== requestId || !pending.revealed) {
+      return { ok: false, code: 'not_found' }
+    }
+    let alarm: RaisedAlarm | null = null
+    if (matches) {
+      pending.codeConfirmed = true
+      await this.saveSecrets(account, teamId, secrets)
+    } else {
+      const message = 'The user said that the approver has another safety code.'
+      alarm = await this.stopRequest(account, teamId, local, 'code_mismatch', message)
+    }
+    // Shown before the server is asked, which may take long to give up on.
+    const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
+    this.show(this.savedDetail(account, teamId, local, connection))
+    if (alarm) {
+      const ctx = await this.options.resolveTransport(account.instanceId)
+      if (ctx?.accountId === account.accountId) reportAlarm(ctx, teamId, alarm)
+    }
+    await this.syncTeam(account.instanceId, teamId)
+    return { ok: true, data: undefined }
   }
 
   /**
@@ -5896,57 +6400,141 @@ export class TeamManager {
     }
   }
 
-  /** Uploads verified local chain commits and server receipts in <=2 MiB / <=500-commit batches. */
-  async replayRestoreHistory(
-    teamId: string,
-    projectId?: string | null,
-  ): Promise<TeamActionResult<{ applied: number }>> {
+  /**
+   * Compares the records of the team and of this account's projects with the server's after a
+   * restore from a backup, and brings back what the server lost of them, as far as this computer
+   * has it. The team goes first, since the commits of a project refer to those of the team.
+   */
+  async replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>> {
     const resolved = await this.resolveTeamContext(teamId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
     const { ctx, http } = resolved
-    const localState = await readTeamState(
-      this.options.userDataPath,
-      ctx.storageKey,
-      ctx.accountId,
-      teamId,
+    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    const report: TeamRestoreReport = { applied: 0, left: [] }
+    const replayed = this.replayAll(ctx, http, teamId, secrets, localState, report)
+    const failure = await replayed.catch(mapProtocolError)
+    // What went back is read again, now that the server lists every project it has again.
+    const rolledBack = localState.lockState.reasonCode === 'content_rolled_back'
+    const recheck = rolledBack ? { projectId: null } : undefined
+    await this.syncTeam(ctx.instanceId, teamId, undefined, recheck)
+    return failure ?? { ok: true, data: report }
+  }
+
+  /** Fills in `report`. Returns what broke this off, if anything did. */
+  private async replayAll(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    secrets: StoredTeamSecrets | null,
+    localState: StoredTeamState,
+    report: TeamRestoreReport,
+  ): Promise<TeamFailure | null> {
+    const patient = <R extends { ok: true } | TeamHttpError>(send: () => Promise<R>) =>
+      this.unlessBusy(send, REPLAY_WAIT_MAX_S)
+    /** A record that the server does not take is only noted, and the next one gets its turn. */
+    const compare = async <T>(
+      projectId: string | null,
+      readPage: (fromSeq: number) => Promise<TeamHttpResult<WireChainResponse>>,
+      accept: (chain: StoredChainCommit[]) => Promise<T | null>,
+      send: ReplaySender,
+    ): Promise<{ replay: T | null; stopped: TeamFailure | null }> => {
+      const own = () =>
+        projectId ? (localState.projectChains[projectId] ?? []) : localState.teamChain
+      const pulled = await patient(() => this.pullChain(own(), readPage))
+      const replay = pulled.ok ? await accept(pulled.chain) : null
+      const replayed: Replayed = pulled.ok
+        ? await this.replayChain(own(), pulled.head.seq, (commits) => patient(() => send(commits)))
+        : { applied: 0, failed: pulled }
+      const { applied, failed, head } = replayed
+      report.applied += applied
+      const reason = failed ? whyLeft(failed) : replay ? null : 'conflict'
+      if (reason) report.left.push({ projectId, reason })
+      else if (failed) return { replay, stopped: mapHttpError(failed) }
+      // Another computer has brought back more in the meantime, which this one has not seen yet.
+      const more = head !== undefined && head >= own().length
+      return { replay, stopped: more ? { ok: false, code: 'chain_conflict' } : null }
+    }
+
+    const { replay: team, stopped: teamStopped } = await compare(
+      null,
+      (seq) => http.getTeamChain(teamId, seq),
+      (chain) => this.acceptTeamChain(ctx, teamId, localState, chain),
+      (commits) => http.replayTeamChain(teamId, commits),
     )
-    const source = projectId ? (localState.projectChains[projectId] ?? []) : localState.teamChain
-    if (source.length === 0) return { ok: true, data: { applied: 0 } }
+    if (teamStopped || !team || report.left.length > 0) return teamStopped
 
-    let totalApplied = 0
-    let batch: Array<{ body: string; signature: string; receipt: string }> = []
-    let batchBytes = 0
-
-    const flush = async (): Promise<TeamActionResult<void>> => {
-      if (batch.length === 0) return { ok: true, data: undefined }
-      const res = projectId
-        ? await http.replayProjectChain(teamId, projectId, batch)
-        : await http.replayTeamChain(teamId, batch)
-      if (!res.ok) return mapHttpError(res)
-      totalApplied += res.data.applied
-      batch = []
-      batchBytes = 0
-      return { ok: true, data: undefined }
+    const listed = await patient(() => http.listProjects(teamId))
+    if (!listed.ok) return mapHttpError(listed)
+    const pass = { ctx, teamId, localState, team, behind: false }
+    const projectIds = listed.data.projects.map(({ id }) => id)
+    for (const projectId of projectIds) {
+      const { stopped } = await compare(
+        projectId,
+        (seq) => http.getProjectChain(teamId, projectId, seq),
+        (chain) => this.acceptProjectChain(pass, projectId, chain),
+        (commits) => http.replayProjectChain(teamId, projectId, commits),
+      )
+      if (stopped) return stopped
+      // Another computer has brought back more of the team in the meantime.
+      if (pass.behind) return { ok: false, code: 'chain_conflict' }
     }
 
-    for (const c of source) {
-      const entry = { body: c.bodyB64, signature: c.signatureB64, receipt: c.receiptB64 }
-      const approxSize = entry.body.length + entry.signature.length + entry.receipt.length + 64
-      if (
-        batch.length >= REPLAY_BATCH_MAX_COMMITS ||
-        (batch.length > 0 && batchBytes + approxSize > REPLAY_BATCH_MAX_BYTES)
-      ) {
-        const flushed = await flush()
-        if (!flushed.ok) return flushed
+    // The server does not have these, or does not know yet that this account is in them. One that
+    // is not shown any more was left earlier, even if its keys and an older record are still here.
+    const me = bytesToHex(uuidToBytes(ctx.accountId))
+    for (const { projectId } of this.lastDetail(ctx, teamId, secrets)?.projects ?? []) {
+      if (projectIds.includes(projectId) || !secrets?.projectKeys[projectId]) continue
+      const saved = await this.savedProject(ctx, teamId, projectId, localState)
+      if (saved.project && saved.team && active(saved.project.state, saved.team.state, me)) {
+        report.left.push({ projectId, reason: 'absent' })
       }
-      batch.push(entry)
-      batchBytes += approxSize
     }
-    const finalFlush = await flush()
-    if (!finalFlush.ok) return finalFlush
+    return null
+  }
 
-    await this.syncTeam(ctx.instanceId, teamId)
-    return { ok: true, data: { applied: totalApplied } }
+  /**
+   * Shows the server the end of a record, and then sends what it lacks, unless that was all. The
+   * end goes first and alone: the server notes how far the record went even when it cannot add
+   * that commit yet, so if the rest breaks off half-way nobody takes the record for whole.
+   * `known` is the last commit that the server has. It goes along to be compared, and as each one
+   * names the one before it, that is enough for all of them.
+   */
+  private async replayChain(
+    chain: readonly StoredChainCommit[],
+    known: number,
+    send: ReplaySender,
+  ): Promise<Replayed> {
+    const rows = chain.map((c) => ({
+      body: c.bodyB64,
+      signature: c.signatureB64,
+      receipt: c.receiptB64,
+    }))
+    if (rows.length === 0) return { applied: 0, failed: null }
+    const newest = await send(rows.slice(-1))
+    if (newest.ok) {
+      return { applied: newest.data.applied, failed: null, head: newest.data.head.seq }
+    }
+    if (newest.errorCode !== 'chain_conflict') return { applied: 0, failed: newest }
+    const most = this.options.replayBatch ?? REPLAY_BATCH_MAX_COMMITS
+    let applied = 0
+    let head: number | undefined
+    const start = chain.findIndex((c) => c.seq === known)
+    for (let from = Math.max(0, start); from < rows.length;) {
+      let to = from
+      let bytes = 0
+      while (to < rows.length && to - from < most) {
+        const { body, signature, receipt } = rows[to]!
+        bytes += body.length + signature.length + receipt.length + 64
+        if (to > from && bytes > REPLAY_BATCH_MAX_BYTES) break
+        to++
+      }
+      const res = await send(rows.slice(from, to))
+      if (!res.ok) return { applied, failed: res }
+      applied += res.data.applied
+      head = res.data.head.seq
+      from = to
+    }
+    return { applied, failed: null, head }
   }
 
   /** Creates a new project atomically (seq 0 genesis + seq 1 type 1 metadata + optional YPRK). */
@@ -6095,19 +6683,28 @@ export class TeamManager {
     const signing = toSigningDevice(secrets.device)
     const wraps: Array<{ record: string; signature: string }> = []
     try {
-      for (const pub of state.publications.values()) {
-        if (pub.type !== 1 && pub.type !== 2 && pub.type !== 4 && pub.type !== 5) continue
-        const objId = bytesToUuid(pub.id)
+      const records = recordsOf(
+        project ?? team,
+        localState,
+        project && { team, effective: project.effective },
+      )
+      for (const { type, id } of state.publications.values()) {
+        if (type !== 1 && type !== 2 && type !== 4 && type !== 5) continue
+        const objId = bytesToUuid(id)
+        const published = publishedAt(records, type, objId)
+        const latest = published?.latest
+        if (!latest) continue
+        const pub = (project ?? team).publicationsByVersion.get(published.key)?.get(latest)
         const objRes = await this.fetchControlObjectVersion(
           http,
           teamId,
           projectId,
-          pub.type,
+          type,
           objId,
-          pub.version,
-          pub.version,
+          latest,
+          latest,
         )
-        if (!objRes.ok) continue
+        if (!pub || !objRes.ok) continue
         const header = fromBase64(objRes.data.header)
         const ciphertext = fromBase64(objRes.data.ciphertext)
         const signature = fromBase64(objRes.data.signature)
@@ -6363,7 +6960,7 @@ export class TeamManager {
             signature: signatureB64,
             commit: commitWire,
           })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapPublishError(res, recordsOf(project, localState), 2, repoId)
       await this.syncTeam(ctx.instanceId, input.teamId)
       return { ok: true, data: { repoId } }
     } catch (err) {
@@ -6618,9 +7215,11 @@ export class TeamManager {
     )
     if (project.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
     const projState = project.state
+    const { effective: counted } = project
+    const records = recordsOf(project, localState, { team: teamReplay, effective: counted })
     const inUse = entriesInForce(
       secrets.offlineCache?.activations[params.projectId],
-      { state: projState, versions: project.effective?.versions },
+      records,
       4,
       params.projectId,
     )
@@ -6650,7 +7249,7 @@ export class TeamManager {
         signature: toBase64(built.object.signature),
         commit: encodeEnvelopeJson(built),
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapPublishError(res, records, 4, params.projectId)
       await this.syncTeam(ctx.instanceId, params.teamId)
       return { ok: true, data: undefined }
     } catch (err) {
@@ -6689,7 +7288,8 @@ export class TeamManager {
       const saved = secrets.offlineCache?.withdrawals
 
       if (input.scope === 'team') {
-        const entries = entriesInForce(saved?.team, teamReplay, 5, input.teamId)
+        const records = recordsOf(teamReplay, localState)
+        const entries = entriesInForce(saved?.team, records, 5, input.teamId)
         if (!entries) return { ok: false, code: 'network' }
         const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
         if (!tkB64) return { ok: false, code: 'unauthorized' }
@@ -6706,7 +7306,7 @@ export class TeamManager {
           signature: toBase64(built.object.signature),
           commit: encodeEnvelopeJson(built),
         })
-        if (!res.ok) return mapHttpError(res)
+        if (!res.ok) return mapPublishError(res, records, 5, input.teamId)
       } else {
         if (!input.projectId) return { ok: false, code: 'validation' }
         const project = this.replayProjectChain(
@@ -6716,13 +7316,9 @@ export class TeamManager {
           localState.projectChains[input.projectId] ?? [],
           teamReplay,
         )
-        const projState = project.state
-        const entries = entriesInForce(
-          saved?.[input.projectId],
-          { state: projState, versions: project.effective?.versions },
-          5,
-          input.projectId,
-        )
+        const { state: projState, effective: counted } = project
+        const records = recordsOf(project, localState, { team: teamReplay, effective: counted })
+        const entries = entriesInForce(saved?.[input.projectId], records, 5, input.projectId)
         if (!entries) return { ok: false, code: 'network' }
         const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
         if (!pkB64) return { ok: false, code: 'unauthorized' }
@@ -6742,7 +7338,7 @@ export class TeamManager {
           signature: toBase64(built.object.signature),
           commit: encodeEnvelopeJson(built),
         })
-        if (!res.ok) return mapHttpError(res)
+        if (!res.ok) return mapPublishError(res, records, 5, input.projectId)
       }
       await this.syncTeam(ctx.instanceId, input.teamId)
       return { ok: true, data: undefined }
@@ -6760,13 +7356,41 @@ export class TeamManager {
    * has passed, and an alarm only when all that the scope shares has come and passed as well. The
    * verified history held here stays, so a shorter or another one on the server still fails.
    */
-  async resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>> {
+  resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>> {
+    return this.checkAgain(teamId, { projectId: projectId ?? null })
+  }
+
+  /**
+   * Goes on with what the server has left of the shared content after a restore. The user has to
+   * have seen all that went back in the team or project, so another list than the one that stands
+   * now is not taken. The records have to be whole again first, or more could be missing.
+   */
+  async acceptRolledBack(
+    teamId: string,
+    shown: TeamRolledBackItem[],
+  ): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    const { localState } = await this.readLocal(account, teamId)
+    const scopes = [...new Set(shown.map((item) => item.projectId))]
+    const standing = scopes.flatMap((projectId) => lockOf(localState, projectId).rolledBack ?? [])
+    const lines = (items: readonly TeamRolledBackItem[]) =>
+      items.map((i) => [i.projectId, i.kind, i.id, i.known, i.found].join(' ')).sort()
+    if (scopes.length === 0 || lines(shown).join('\n') !== lines(standing).join('\n')) {
+      return { ok: false, code: 'rolled_back_changed' }
+    }
+    const projectId = scopes.includes(null) ? null : scopes[0]!
+    return this.checkAgain(teamId, { projectId, accepted: standing })
+  }
+
+  private async checkAgain(teamId: string, recheck: Recheck): Promise<TeamActionResult<void>> {
+    const { projectId } = recheck
     const account = this.accountOf(teamId)
     if (!account) return { ok: false, code: 'unauthorized' }
     const saved = async () => (await this.readLocal(account, teamId)).localState
     const wasAlarm = lockOf(await saved(), projectId).level === 'alarm'
     this.passed.delete(teamId)
-    const synced = await this.syncTeam(account.instanceId, teamId, undefined, projectId ?? teamId)
+    const synced = await this.syncTeam(account.instanceId, teamId, undefined, recheck)
     if (!synced.ok) return synced
     let paused = isLocked(await saved(), projectId)
     if (wasAlarm && !paused) {
@@ -6893,8 +7517,9 @@ export class TeamManager {
       const lists = secrets?.offlineCache
       const read = await this.pullProject(ctx, http, teamId, projectId, localState)
       if (!lists || !read.team || !read.project || isLocked(localState, projectId)) return null
-      const team = { state: read.team.state }
-      const project = { state: read.project.state, versions: read.project.effective?.versions }
+      const team = recordsOf(read.team, localState)
+      const { effective: counted } = read.project
+      const project = recordsOf(read.project, localState, { team: read.team, effective: counted })
       const active = entriesInForce(lists.activations[projectId], project, 4, projectId)
       const byTeam = entriesInForce(lists.withdrawals.team, team, 5, teamId)
       const byProject = entriesInForce(lists.withdrawals[projectId], project, 5, projectId)
@@ -6903,7 +7528,9 @@ export class TeamManager {
       const withdrawn = new Map<string, TeamResourceWithdrawalInfo>()
       for (const [entries, fromScope] of [
         [byTeam, 'team'],
+        [withdrawnBefore(secrets, 'team', active), 'team'],
         [byProject, 'project'],
+        [withdrawnBefore(secrets, projectId, active), 'project'],
       ] as const) {
         for (const { reason, mode, ...version } of entries) {
           const key = resourceKey(version)
@@ -6917,9 +7544,9 @@ export class TeamManager {
         modelOrigins: allowed.ok ? allowed.data.modelOrigins : null,
         table: Math.max(0, ...(table?.inForce ?? [])),
         latest: {
-          activations: table?.latest.version ?? 0,
-          teamWithdrawals: publishedAt(team, 5, teamId)?.latest.version ?? 0,
-          projectWithdrawals: publishedAt(project, 5, projectId)?.latest.version ?? 0,
+          activations: table?.latest ?? 0,
+          teamWithdrawals: publishedAt(team, 5, teamId)?.latest ?? 0,
+          projectWithdrawals: publishedAt(project, 5, projectId)?.latest ?? 0,
         },
         withdrawn,
         resources: active.map((entry) => {
@@ -7012,8 +7639,9 @@ export class TeamManager {
     if (!account) return { ok: false, code: 'unauthorized' }
     let { localState } = await this.readLocal(account, teamId)
     if (localState.lockState.reasonCode === 'team_missing') {
-      // The server may have it again by now.
-      await this.syncTeam(account.instanceId, teamId)
+      // The server may have it again by now, or is being restored and may get it back.
+      const synced = await this.syncTeam(account.instanceId, teamId)
+      if (!synced.ok && synced.code === 'restore_replay_mode') return synced
       localState = (await this.readLocal(account, teamId)).localState
     }
     if (!localState.removedInfo && localState.lockState.reasonCode !== 'team_missing') {

@@ -158,6 +158,7 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
+import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
   isComputerScreenToolName,
@@ -263,6 +264,7 @@ import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { DamagedRecords } from './damaged-records'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
@@ -512,6 +514,7 @@ import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
+import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { requestMarker, yuyuApiOrigins } from './letter/marker' // yuyu: ours
 import { letterFile, letterProviders, LetterService } from './letter/service' // yuyu: ours
@@ -553,6 +556,7 @@ import {
   workflowCompletionFromSession,
   type FinalStepOutcome,
 } from './workflow/completion-report'
+import { TASK_ID } from './workflow/model'
 import { deliveryOf } from './workflow/views'
 import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
@@ -1065,6 +1069,31 @@ export class AgentHost {
   private readonly media: MediaService
   private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
   private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
+  /** yuyu: The files of what waits for the user in a session's or task's own cards. */
+  private readonly cardFiles: Pick<JsonFile<unknown>, 'unread'>[] = []
+  /** yuyu: Some stored task could not be read, so what is still open is not known. */
+  private tasksUnread = false
+  /** Archives the sessions left without activity for as long as the user chose. */
+  private readonly idleArchiver = new IdleArchiver({
+    now: () => Date.now(),
+    days: () =>
+      effectiveIdleArchiveDays(
+        this.settings.archiveInactiveDays,
+        this.settings.archiveInactiveConfirmedDays,
+      ),
+    connected: () => this.hub.interactivePorts().length > 0,
+    candidates: (idleMs) => [
+      ...this.sessions.inactiveSessions(idleMs),
+      ...this.tasks.inactiveTasks(idleMs),
+    ],
+    archive: async (id, idleMs, wanted) => {
+      if (!TASK_ID.test(id)) return this.sessions.archiveInactive(id, idleMs, wanted)
+      const held = await this.tasks.archiveInactive(id, idleMs, wanted)
+      if (held === null) this.projects.refreshActivity()
+      return held
+    },
+    log: (level, message) => this.diagnostics.log(level, message),
+  })
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -1306,6 +1335,8 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Persistent non-blocking Agent inbox store (`post_inbox` and auto turn reports). */
   readonly agentInbox: AgentInboxStore
+  /** yuyu: what the host's files could not read, which no clean-up may take for deleted. */
+  private readonly damaged: DamagedRecords
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   private readonly inboxTools: InboxTools
   /** macOS file access (`request_file_access`) tool service. */
@@ -2025,8 +2056,11 @@ export class AgentHost {
       existingTitleAndContext: (sessionId, entryId) =>
         this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
+    this.damaged = new DamagedRecords(options.userDataPath, log)
+    const inboxFile = agentInboxFile(options.userDataPath, log)
+    this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
-      file: agentInboxFile(options.userDataPath, log),
+      file: inboxFile,
       onChanged: (event) => this.hub.broadcast(event),
     })
     this.inboxTools = new InboxTools({
@@ -3793,7 +3827,10 @@ export class AgentHost {
       },
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
-      file: sessionsFile(options.userDataPath, log),
+      file: sessionsFile(options.userDataPath, log, {
+        onDamaged: (damaged) => this.damaged.note('sessions', damaged),
+      }),
+      damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
@@ -4307,6 +4344,9 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
+      isBotSideChat: (sessionId) => this.bots?.isSideChat(sessionId) ?? false,
+      archiveBotSideChat: (sessionId) =>
+        this.bots?.archiveSideChat(sessionId) ?? Promise.resolve(false),
       onLeftBotChatRemoved: (botId) => {
         void this.bots?.onLeftChatRemoved(botId).catch((error: unknown) => {
           this.diagnostics.log(
@@ -4362,6 +4402,11 @@ export class AgentHost {
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
       botWorkPermission: (sessionId) =>
         this.bots?.workPermissionForSession(null, sessionId) ?? null,
+      sessionInUse: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId) || this.hasOpenWork(sessionId),
+      sessionHasOpenWork: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId, 'hand_off') || this.hasOpenWork(sessionId),
+      terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -4637,7 +4682,9 @@ export class AgentHost {
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         delete: (sessionId) => this.sessions.delete(sessionId),
+        mustStay: (sessionId) => this.sessions.mustStay(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
       },
@@ -4702,6 +4749,7 @@ export class AgentHost {
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      damaged: this.damaged,
       personalAgentV1: this.personalAgentV1,
       allowsFullRoutineDispatch: (sessionId, botId) =>
         this.routines.allowsFullBotDispatch(sessionId, botId),
@@ -4745,6 +4793,7 @@ export class AgentHost {
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
         sessionTitle: (sessionId) =>
@@ -5223,6 +5272,7 @@ export class AgentHost {
         pendingRequests: (sessionId) => this.sessions.pendingRequests(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         updateTaskMeta: (sessionId, patch) => this.sessions.updateTaskMeta(sessionId, patch),
       },
@@ -5343,6 +5393,16 @@ export class AgentHost {
           this.agentInbox.removeForTasks([taskId])
         },
       },
+      idle: {
+        taskHold: ({ id, projectPath }) => {
+          if (this.projects.find(projectPath)?.archivedAt !== undefined) return 'gone'
+          return this.openWorkUnread() || this.agentInbox.hasOpenFor(id) ? 'attention' : null
+        },
+        stepHold: (sessionId, idleMs) => this.sessions.inactiveStepHold(sessionId, idleMs),
+        stepWorkHold: (sessionId, seen) => this.sessions.inactiveWorkHold(sessionId, seen),
+        archiveStep: (sessionId) => this.sessions.archive(sessionId, true, { withoutAgent: true }),
+        restoreStep: (sessionId) => this.sessions.restoreStep(sessionId),
+      },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>
         this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
@@ -5434,8 +5494,10 @@ export class AgentHost {
       log,
     })
     const taskGit = createTaskGit(this.execRunner.exec)
+    const cardsFile = suggestionsFile(options.userDataPath, log)
+    this.cardFiles.push(cardsFile)
     this.workflowSuggestions = new WorkflowSuggestions({
-      file: suggestionsFile(options.userDataPath, log),
+      file: cardsFile,
       dir: path.join(options.userDataPath, 'workflow-cards'),
       library: this.workflowLibrary,
       market: {
@@ -5629,6 +5691,11 @@ export class AgentHost {
     })
   }
 
+  /** Whether a session that is not listed may be one whose record did not read. */
+  private mayBeDamaged(sessionId: string): boolean {
+    return !this.sessions.has(sessionId) && this.damaged.mayBe('sessions', sessionId)
+  }
+
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(options: HostOptions): Promise<AgentHost> {
     await moveHarnessInstalls(
@@ -5662,6 +5729,8 @@ export class AgentHost {
     )
     const host = new AgentHost(options)
     options.onCreated?.(host)
+    // Before the files it keeps count of, each of which may add to it.
+    await host.damaged.load()
     const [
       ,
       ,
@@ -5762,10 +5831,14 @@ export class AgentHost {
     const tasksById = new Map(host.tasks.list().map((task) => [task.id, task]))
     reconcileOpenAgentInbox(host.agentInbox, {
       hasSession: (sessionId) => host.sessions.has(sessionId),
+      mayBeDamaged: (sessionId) => host.mayBeDamaged(sessionId),
       sessionSummary: (sessionId) => host.sessions.summary(sessionId),
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
+    host.tasksUnread =
+      host.threads !== null &&
+      (storedTaskIds === null || storedTaskIds.some((id) => !tasksById.has(id)))
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -5867,6 +5940,7 @@ export class AgentHost {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
     host.startBotWorkRetentionMaintenance(worktreesChecked)
+    void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
 
@@ -6417,6 +6491,7 @@ export class AgentHost {
     this.bots.portClosed(portId)
     this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
+    this.tasks.portClosed(portId)
     this.gitRetains.dropPort(portId)
     this.git?.releaseAll(portId)
     this.fileWatches.dropPort(portId)
@@ -7088,6 +7163,11 @@ export class AgentHost {
   ): Promise<{ item: AgentInboxItem }> {
     const open = this.agentInbox.requireAnswerable(params.id, params.answer)
     const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
+    // It would be kept as sent, but a session that did not read does not get it. Not `not_found`,
+    // which iOS takes for an item that is done.
+    if (notify && this.mayBeDamaged(open.sessionId)) {
+      throw new HostError('conflict', t('session.recordDamaged'))
+    }
     const resolvedLabel = params.label?.trim() || defaultAgentInboxAnswerLabel(open, params.answer)
     const outcome = notify
       ? 'Sent follow-up to session'
@@ -10693,6 +10773,45 @@ export class AgentHost {
     })
   }
 
+  /**
+   * yuyu: Whether some record of what is still open, or waits for the user, could not be read. It
+   * may name any session or task, so none counts as left alone.
+   */
+  private openWorkUnread(): boolean {
+    return (
+      this.damaged.openWork ||
+      this.tasksUnread ||
+      this.dispatcher.unread ||
+      this.bots.workUnread ||
+      this.cardFiles.some((file) => file.unread)
+    )
+  }
+
+  /** Whether work a session handed on is still open, or some record of such work is not known. */
+  private hasOpenWork(sessionId: string): boolean {
+    return (
+      this.openWorkUnread() ||
+      this.dispatcher.hasOpenDispatchFrom(sessionId) ||
+      this.tasks.hasOpenTaskOf(sessionId) ||
+      this.bots.hasOpenWorkFrom(sessionId) ||
+      this.bots.hasActiveWorkForMainSession(sessionId)
+    )
+  }
+
+  /**
+   * Whether ending the session's terminals would take something: one that runs a command, waits for
+   * a password, or that the user opened. A host that cannot tell counts as holding one.
+   */
+  private async terminalsOpen(sessionId: string): Promise<boolean> {
+    const answer = await this.terminalCall({ kind: 'list', sessionId })
+    // Without a terminal host no terminal is open.
+    if ('error' in answer) return answer.error.code !== 'unavailable'
+    if (answer.result.kind !== 'list') return true
+    return answer.result.terminals.some(
+      (item) => item.exitCode === null && (item.busy || item.password || item.opener === 'user'),
+    )
+  }
+
   /** `terminal-result`: the terminal host's answer to a call this host forwarded. */
   terminalResult(callId: number, answer: TerminalCallAnswer): void {
     const resolve = this.terminalCalls.get(callId)
@@ -11099,6 +11218,7 @@ export class AgentHost {
       ['writing workflows', () => this.workflowLibrary.flush()],
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
       ['writing the agent inbox', () => this.agentInbox.flush()],
+      ['writing the damaged records', () => this.damaged.flush()], // yuyu: ours
       ['writing artifact positions', () => this.artifactPositions.flush()],
       ['writing artifact files', () => this.artifactProjectFiles.flush()],
     ]
@@ -11137,6 +11257,7 @@ export class AgentHost {
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
       this.attachments.sent.stop()
+      this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -12217,6 +12338,7 @@ export class AgentHost {
       'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
+      'host.takeDamagedRecords': () => this.damaged.take(), // yuyu: ours
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -12352,7 +12474,7 @@ export class AgentHost {
         return sessions.switchBranch(sessionId, branchId)
       },
       'worktrees.inspect': ({ sessionId }) =>
-        this.gitCall(() => sessions.inspectWorktree(sessionId)),
+        this.gitCall(() => sessions.inspectWorktreeToRemove(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
         sessions.assertUserWritable(sessionId)
         sessions.assertNotExternalWorktree(sessionId)
@@ -12689,6 +12811,13 @@ export class AgentHost {
         await sessions.delete(sessionId)
         await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
+      },
+      'sessions.reportDrafts': ({ sessionIds }, { device }) =>
+        sessions.noteDrafts(sessionIds, device?.id ?? null),
+      'sessions.countInactive': async ({ days }) => {
+        const idleMs = days * IDLE_DAY_MS
+        const count = await sessions.countInactive(idleMs)
+        return { count: count + (await this.tasks.countInactive(idleMs)) }
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
@@ -13148,7 +13277,11 @@ export class AgentHost {
         return this.workflowSettings()
       },
       'tasks.list': () => this.tasks.list(),
-      'tasks.get': ({ taskId }) => this.tasks.get(taskId),
+      'tasks.get': ({ taskId }, { device, portId }) => {
+        if (device) this.tasks.noteRead(taskId, portId) // yuyu: ours
+        return this.tasks.get(taskId)
+      },
+      'tasks.reportInUse': ({ taskIds }, { portId }) => this.tasks.noteInUse(taskIds, portId),
       'tasks.sessions': ({ taskId }) => {
         const ids = new Set(
           this.tasks

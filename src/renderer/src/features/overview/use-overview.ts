@@ -56,7 +56,7 @@ export interface PanoramaLiveJob {
   stepBadge: string | null
   shimmer: string
   startedAt: number
-  state: 'needs-you' | 'running' | 'paused'
+  state: 'needs-you' | 'running' | 'paused' | 'queued'
   canStop: boolean
   canCancel: boolean
   canResume: boolean
@@ -203,11 +203,12 @@ export function useTaskViews(rows: readonly OverviewRow[]): void {
 
 export { matchesOverviewHostFilter }
 
-/** Projects all currently running/paused jobs across workflows, Bots, sessions, and routines. */
+/** Projects all current jobs, at work or not, across workflows, Bots, sessions, and routines. */
 export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[] {
   const { t } = useTranslation('overview')
   const { t: tr } = useTranslation('routines')
   const { t: ts } = useTranslation('sidebar')
+  const { t: tb } = useTranslation('bots')
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const routinesById = useRoutinesStore((s) => s.byId)
@@ -269,9 +270,12 @@ export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[
         hostId,
         title: req.title,
         stepBadge: bot?.name ?? t('workbench.panorama.live.kind.bot'),
-        shimmer: modelWaitText(t, summary) ?? (liveText || t('now.working')),
+        shimmer:
+          req.status === 'queued'
+            ? tb('tasks.groups.queued')
+            : (modelWaitText(t, summary) ?? (liveText || t('now.working'))),
         startedAt: req.startedAt ?? req.updatedAt,
-        state: 'running',
+        state: req.status === 'queued' ? 'queued' : 'running',
         canStop: Boolean(req.sessionId),
         canCancel: false,
         canResume: false,
@@ -393,6 +397,7 @@ export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[
     t,
     tr,
     ts,
+    tb,
   ])
 }
 

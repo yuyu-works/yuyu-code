@@ -114,9 +114,10 @@ import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plu
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
+import type { DamagedKind } from '../damaged-records'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { DamagedOriginal, writeFileAtomic, type DamagedFile, type LogFn } from '../storage'
 
 /** Bot ID validation pattern preventing path traversal. */
 export { BOT_ID_RE }
@@ -662,6 +663,8 @@ export interface BotStorageOptions {
   now?: () => number
   /** Optional directory reader override for deterministic concurrency tests. */
   readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
+  /** Told what of a ledger did not read; the ledger is written again once this gives true. */
+  onDamaged?: (kind: DamagedKind, damaged: DamagedFile) => Promise<boolean>
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -1243,6 +1246,30 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
+/** A ledger, or null when the file does not hold the list it is for. */
+function parseLedger(text: string, list: string): Record<string, unknown> | null {
+  try {
+    const raw: unknown = JSON.parse(text)
+    return isRecord(raw) && Array.isArray(raw[list]) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/** The records of a saved list that read; what does not goes to `damaged`. */
+function readRecords<T>(list: unknown, parse: (raw: unknown) => T | null, damaged: unknown[]): T[] {
+  if (!Array.isArray(list)) {
+    damaged.push(list)
+    return []
+  }
+  return list.flatMap((raw: unknown) => {
+    const record = parse(raw)
+    if (record !== null) return [record]
+    damaged.push(raw)
+    return []
+  })
+}
+
 /**
  * Grants for a Bot saved before grants existed: each selected project, every project of a whole
  * computer and each extra folder at the old scope (read-only extra folders stay read-only).
@@ -1701,17 +1728,14 @@ function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
   }
 }
 
-function parseChildHandoffOutcomes(raw: unknown): BotChildHandoffOutcome[] {
-  if (!Array.isArray(raw)) return []
+function parseChildHandoffOutcomes(
+  raw: unknown,
+  damaged: unknown[] = [],
+): BotChildHandoffOutcome[] {
   const seen = new Set<string>()
-  const out: BotChildHandoffOutcome[] = []
-  for (const item of raw) {
-    const parsed = parseChildHandoffOutcome(item)
-    if (!parsed || seen.has(parsed.id)) continue
-    seen.add(parsed.id)
-    out.push(parsed)
-  }
-  return out
+  return readRecords(raw, parseChildHandoffOutcome, damaged).filter(
+    ({ id }) => !seen.has(id) && seen.add(id),
+  )
 }
 
 function parseHandoff(raw: unknown): BotHandoffRecord | null {
@@ -1912,6 +1936,8 @@ export class BotStorage {
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
+  private readonly requestsOriginal: DamagedOriginal
+  private readonly handoffsOriginal: DamagedOriginal
 
   constructor(
     userDataPath: string,
@@ -1930,6 +1956,15 @@ export class BotStorage {
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
     this.readWorkspaceDir = options?.readWorkspaceDir ?? defaultReadWorkspaceDir
+    const originalOf = (file: string, kind: DamagedKind): DamagedOriginal =>
+      new DamagedOriginal({
+        file,
+        log,
+        now: this.now,
+        onDamaged: async (damaged) => options?.onDamaged?.(kind, damaged) ?? true,
+      })
+    this.requestsOriginal = originalOf(this.requestsFile, 'bot-requests')
+    this.handoffsOriginal = originalOf(this.handoffsFile, 'bot-handoffs')
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -2583,6 +2618,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2864,15 +2902,30 @@ export class BotStorage {
   /** Loads the Home Host local dispatch ledger and offline pending queue. */
   async loadRequests(): Promise<BotRequest[]> {
     const text = await readText(this.requestsFile)
-    if (!text) return []
-    try {
-      const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
-    } catch (error) {
-      this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
-      return []
+    if (text === null) return []
+    const ledger = parseLedger(text, 'requests')
+    const damaged: unknown[] = []
+    const requests = readRecords(ledger?.requests ?? [], parseRequest, damaged)
+    if (!ledger || damaged.length > 0) {
+      const all = new Set(requests.map((request) => request.id))
+      await this.leaveOut(this.requestsOriginal, ledger && damaged, () =>
+        this.saveRequests(requests, all),
+      )
     }
+    return requests
+  }
+
+  /** Writes a ledger with only what read, so that the next start finds one that does. */
+  private async leaveOut(
+    original: DamagedOriginal,
+    damaged: readonly unknown[] | null,
+    save: () => Promise<void>,
+  ): Promise<void> {
+    this.workUnread = true
+    await original.found(damaged)
+    await save().catch((error: Error) =>
+      this.log('error', `Could not write a Bot ledger without its damage: ${error.message}`),
+    )
   }
 
   /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
@@ -2899,6 +2952,7 @@ export class BotStorage {
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((r) => compactRequestForStorage(r, pinnedIds?.has(r.id) === true))
     const payload: RequestsEnvelope = { version: 1, requests: kept }
+    await this.requestsOriginal.keep()
     await writeFileAtomic(this.requestsFile, `${JSON.stringify(payload)}\n`)
   }
 
@@ -2914,34 +2968,27 @@ export class BotStorage {
     requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
-    try {
-      const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
-      const handoffs = Array.isArray(parsed.handoffs)
-        ? parsed.handoffs
-            .map(parseHandoff)
-            .filter((item): item is BotHandoffRecord => item !== null)
-        : []
-      const history = Array.isArray(parsed.history)
-        ? parsed.history
-            .map(parseHandoffView)
-            .filter((item): item is BotHandoffView => item !== null)
-            .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
-            .slice(0, MAX_HANDOFF_HISTORY)
-        : []
-      const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
-      if (isRecord(parsed.requestChildHandoffs)) {
-        for (const [reqId, rawOutcomes] of Object.entries(parsed.requestChildHandoffs)) {
-          if (!reqId) continue
-          const outcomes = parseChildHandoffOutcomes(rawOutcomes)
-          if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
-        }
-      }
-      return { handoffs, history, requestChildHandoffs }
-    } catch (error) {
-      this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return { handoffs: [], history: [], requestChildHandoffs: {} }
+    if (text === null) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    const ledger = parseLedger(text, 'handoffs')
+    const damaged: unknown[] = []
+    const handoffs = readRecords(ledger?.handoffs ?? [], parseHandoff, damaged)
+    const history = readRecords(ledger?.history ?? [], parseHandoffView, damaged)
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
+    const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
+    const children = ledger?.requestChildHandoffs ?? {}
+    if (!isRecord(children)) damaged.push(children)
+    for (const [reqId, rawOutcomes] of Object.entries(isRecord(children) ? children : {})) {
+      if (!reqId) continue
+      const outcomes = parseChildHandoffOutcomes(rawOutcomes, damaged)
+      if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
     }
+    if (!ledger || damaged.length > 0) {
+      await this.leaveOut(this.handoffsOriginal, ledger && damaged, () =>
+        this.saveHandoffs(handoffs, history, requestChildHandoffs),
+      )
+    }
+    return { handoffs, history, requestChildHandoffs }
   }
 
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
@@ -2962,6 +3009,7 @@ export class BotStorage {
       history: ended,
       ...(hasChildOutcomes ? { requestChildHandoffs } : {}),
     }
+    await this.handoffsOriginal.keep()
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 

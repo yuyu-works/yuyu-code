@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.model
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -106,6 +107,20 @@ sealed class YuyuLink {
     companion object {
         const val SCHEME_PREFIX = "kettu://"
 
+        private const val OWN_SCHEME_PREFIX = "${YuyuBrand.URL_SCHEME}://"
+
+        /**
+         * yuyu: links that people copy have the app's own scheme. In a reply only those to content
+         * count, since `yuyu://pairing` and sign-in links are for the system alone to hand over.
+         */
+        private val OWN_CONTENT_PREFIXES = listOf("${OWN_SCHEME_PREFIX}artifact/", "${OWN_SCHEME_PREFIX}session/")
+
+        /** An artifact's address in running text, which the marks after it are no part of. */
+        private val ARTIFACT_ADDRESS_REGEX = Regex(
+            """(?:kettu|${YuyuBrand.URL_SCHEME})://artifact/[A-Za-z0-9\-._~!*'():%/]*[A-Za-z0-9_-]""",
+            RegexOption.IGNORE_CASE,
+        )
+
         private val ARTIFACT_ID_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$""")
         private val SESSION_ID_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$""")
         private val FRAME_ID_REGEX = Regex("""^[A-Za-z0-9_-]{1,64}$""")
@@ -137,23 +152,45 @@ sealed class YuyuLink {
             RegexOption.IGNORE_CASE,
         )
 
-        /** Returns true when [raw] begins with the `kettu://` scheme and has no control characters. */
+        /**
+         * The length of the scheme of a link the app follows itself, one that begins at [start] in
+         * [text], or 0 for any other text.
+         */
+        fun schemeLength(text: String, start: Int = 0): Int = when {
+            text.startsWith(SCHEME_PREFIX, start, ignoreCase = true) -> SCHEME_PREFIX.length
+            OWN_CONTENT_PREFIXES.any { text.startsWith(it, start, ignoreCase = true) } -> OWN_SCHEME_PREFIX.length
+            else -> 0
+        }
+
+        /** Returns true when [raw] begins with a scheme the app follows and has no control characters. */
         fun isYuyuUri(raw: String): Boolean {
             val trimmed = raw.trim()
-            if (trimmed.length < SCHEME_PREFIX.length) return false
             if (trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
-            return trimmed.regionMatches(0, SCHEME_PREFIX, 0, SCHEME_PREFIX.length, ignoreCase = true)
+            return schemeLength(trimmed) > 0
         }
 
         /**
-         * Parses a `kettu://` URI into a [YuyuLink].
-         * Returns `null` when [raw] does not use the `kettu://` scheme.
+         * Finds where the artifact's address that begins at [start] in [text] ends, exclusive, or
+         * null when none begins there. A malformed one is none.
+         */
+        fun artifactAddressEnd(text: String, start: Int): Int? {
+            if (schemeLength(text, start) == 0) return null
+            val address = ARTIFACT_ADDRESS_REGEX.matchAt(text, start)?.value ?: return null
+            return if (parse(address) is Artifact) start + address.length else null
+        }
+
+        /** Returns true when [text] holds what looks like an artifact's address. */
+        fun mentionsArtifact(text: String): Boolean = ARTIFACT_ADDRESS_REGEX.containsMatchIn(text)
+
+        /**
+         * Parses a `kettu://` URI, or one to content in the app's own scheme, into a [YuyuLink].
+         * Returns `null` when [raw] uses neither.
          */
         fun parse(raw: String): YuyuLink? {
             val trimmed = raw.trim()
             if (!isYuyuUri(trimmed)) return null
 
-            val afterScheme = trimmed.substring(SCHEME_PREFIX.length)
+            val afterScheme = trimmed.substring(schemeLength(trimmed))
             val hashIdx = afterScheme.indexOf('#')
             val beforeFragment = if (hashIdx >= 0) afterScheme.substring(0, hashIdx) else afterScheme
             val rawFragment = if (hashIdx >= 0) afterScheme.substring(hashIdx + 1) else null

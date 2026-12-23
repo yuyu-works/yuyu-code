@@ -236,6 +236,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'host.shortage.watch': HOST_MS, // yuyu: ours
   'host.shortage.unwatch': HOST_MS, // yuyu: ours
   'host.shortage.stop': STOP_MS, // yuyu: ours
+  'host.takeDamagedRecords': HOST_MS, // yuyu: ours
   'sessions.stopTask': AGENT_MS,
   'sessions.taskOutput': AGENT_MS,
   'sessions.taskLog': AGENT_MS,
@@ -315,6 +316,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.markUnread': HOST_MS,
   'sessions.dismissReference': HOST_MS,
   'sessions.delete': AGENT_MS,
+  'sessions.reportDrafts': HOST_MS,
+  'sessions.countInactive': AGENT_MS,
   'sessions.removeEmpty': AGENT_MS,
   'sessions.takeReturned': HOST_MS,
   'sessions.removeAll': NONE,
@@ -477,6 +480,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.list': HOST_MS,
   'tasks.get': HOST_MS,
   'tasks.sessions': HOST_MS,
+  'tasks.reportInUse': HOST_MS,
   'tasks.start': AGENT_MS,
   'tasks.review': AGENT_MS,
   'tasks.answer': AGENT_MS,

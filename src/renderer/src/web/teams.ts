@@ -555,6 +555,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   startOwnDeviceEnrollment: TeamsApi['startOwnDeviceEnrollment'] = () => desktopOnly()
   startSasChallenge: TeamsApi['startSasChallenge'] = () => desktopOnly()
   lockAndRevealSas: TeamsApi['lockAndRevealSas'] = () => desktopOnly()
+  answerSafetyCode: TeamsApi['answerSafetyCode'] = () => desktopOnly()
   approveDeviceRequest: TeamsApi['approveDeviceRequest'] = () => desktopOnly()
   confirmMethod4Join: TeamsApi['confirmMethod4Join'] = () => desktopOnly()
   changeMemberRole: TeamsApi['changeMemberRole'] = () => desktopOnly()
@@ -577,4 +578,5 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   activateProjectResources: TeamsApi['activateProjectResources'] = () => desktopOnly()
   withdrawResourceVersion: TeamsApi['withdrawResourceVersion'] = () => desktopOnly()
   resyncScope: TeamsApi['resyncScope'] = () => desktopOnly()
+  acceptRolledBack: TeamsApi['acceptRolledBack'] = () => desktopOnly()
 }

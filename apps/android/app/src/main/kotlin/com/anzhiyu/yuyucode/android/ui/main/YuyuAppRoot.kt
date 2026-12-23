@@ -138,6 +138,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToastBar
+import com.anzhiyu.yuyucode.android.ui.common.LocalArtifactHosts
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
@@ -456,6 +457,7 @@ fun YuyuAppRoot(
     CompositionLocalProvider(
         LocalDustCoordinator provides dustCoordinator,
         LocalSessionActionBridge provides sessionActionBridge,
+        LocalArtifactHosts provides ui.hosts,
     ) {
     Box(
         modifier = Modifier

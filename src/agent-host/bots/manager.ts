@@ -17,6 +17,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import {
   ALREADY_ANSWERED,
+  isRecordDamaged,
   type AgentOptions,
   type AgentStatus,
   type HostEvent,
@@ -135,6 +136,7 @@ import {
   isBotRequestAwaitingApproval,
   isBotSyncMode,
   isBotWorkVisibility,
+  isHeldInLine,
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
   normalizeBotChannels,
@@ -343,6 +345,7 @@ import {
 } from '@shared/thread'
 import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
+import type { DamagedRecords } from '../damaged-records'
 import type {
   BotWorkActivitySnapshot,
   BotWorkPermissionReason,
@@ -639,6 +642,17 @@ function continuesOnlyByUser(interrupted: SessionInterrupted | null | undefined)
   )
 }
 
+/** Work that failed only because the record of its session did not read, and still points at it. */
+function isUnreadWork(request: BotRequest): boolean {
+  return (
+    request.status === 'failed' &&
+    request.errorCode === 'bot_session_damaged' &&
+    request.sessionId !== null &&
+    request.archivedAt === null &&
+    !request.supersededBy
+  )
+}
+
 /** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
 function isQueuedResume(request: BotRequest): boolean {
   return (
@@ -797,6 +811,8 @@ export interface BotSessionBridge {
   }[]
   /** Whether a chat's session is open, archived or gone. */
   chatSessionState?(sessionId: string, botId: string): 'active' | 'archived' | 'missing'
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   /** Brings an archived chat session back as a chat, never as a user's own session. */
   restoreBotChat?(sessionId: string): Promise<void>
   /** Puts a chat session at another level: what it answers itself and the agent's mode. */
@@ -1131,6 +1147,8 @@ export interface BotWebhookDeps {
 
 export interface BotManagerDeps {
   userDataPath: string
+  /** Keeps count of the requests and hand-offs that did not read. */
+  damaged?: Pick<DamagedRecords, 'note' | 'mayBe' | 'mayUse' | 'names'>
   allowsFullRoutineDispatch?(sessionId: string, botId: string): boolean
   allowsFullRoutineWork?(routineId: string, botId: string, child: boolean): boolean
   platform: Platform
@@ -2221,7 +2239,9 @@ export class BotManager {
   readonly avatarPacks: AvatarPackStore
 
   constructor(private readonly deps: BotManagerDeps) {
-    this.storage = new BotStorage(deps.userDataPath, deps.log)
+    this.storage = new BotStorage(deps.userDataPath, deps.log, {
+      onDamaged: async (kind, damaged) => deps.damaged?.note(kind, damaged) ?? true,
+    })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
@@ -2354,6 +2374,8 @@ export class BotManager {
     if (this.disposed) return
     await this.settleSupersededInLine()
     if (this.disposed) return
+    await this.sortUnreadInLine()
+    if (this.disposed) return
     this.markCutAtStart()
     for (const request of this.requests.values()) {
       this.syncClock(request)
@@ -2399,14 +2421,15 @@ export class BotManager {
   /**
    * Clears stale mainSessionId pointers whose sessions were deleted, archived, or detached, and
    * brings the other chats in line with their sessions: one archived elsewhere reads archived,
-   * one whose session is gone leaves the list.
+   * one whose session is gone leaves the list, and one whose session did not read starts over.
    */
   private async reconcileMainSessions(): Promise<void> {
     const hasActive = this.deps.sessions.hasActiveMainSession
     const stateOf = this.deps.sessions.chatSessionState
     const staleIds = new Set<string>()
     for (const original of this.bots.values()) {
-      let bot = original
+      let bot = this.startDamagedChatsOver(original)
+      if (bot !== original) staleIds.add(bot.id)
       if (hasActive && bot.mainSessionId && !hasActive(bot.mainSessionId, bot.id)) {
         this.deps.log(
           'warn',
@@ -2428,6 +2451,7 @@ export class BotManager {
           if (!chat.sessionId) continue
           const state = stateOf(chat.sessionId, bot.id)
           if (state === 'missing') {
+            if (this.deps.sessions.mayBeDamaged?.(chat.sessionId)) continue
             bot = this.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
           } else if (state === 'archived' && !chat.archived) {
@@ -2447,6 +2471,38 @@ export class BotManager {
     if (staleIds.size > 0) {
       await Promise.all([...staleIds].map((id) => this.persistBot(id)))
     }
+  }
+
+  /**
+   * `bot` with every open chat whose session did not read started over under its own name and
+   * level; an archived chat keeps the link to that session.
+   */
+  private startDamagedChatsOver(bot: Bot): Bot {
+    const before = botChats(bot)
+    const chats = before.flatMap((chat): BotChat[] =>
+      chat.archived || !chat.sessionId || !this.deps.sessions.mayBeDamaged?.(chat.sessionId)
+        ? [chat]
+        : [
+            { ...chat, sessionId: null },
+            {
+              ...chat,
+              id: makeId('chat'),
+              kind: chat.kind === 'main' ? 'user' : chat.kind,
+              archived: true,
+            },
+          ],
+    )
+    if (chats.length === before.length) return bot
+    const defaultChatId = botDefaultChat(bot)?.id
+    return this.capChats(
+      this.syncDefaultChat({
+        ...bot,
+        chats,
+        ...(defaultChatId ? { defaultChatId } : {}),
+        mainSessionId: null,
+        updatedAt: this.now(),
+      }),
+    )
   }
 
   /**
@@ -3829,6 +3885,7 @@ export class BotManager {
       seen.add(request.id)
       const bot = this.bots.get(request.botId)
       if (bot && this.outsideChatOf(bot, request.source.sessionId)) return true
+      if (this.unreadRequest(request.parentRequestId)) return true
       request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
     }
     return false
@@ -4036,6 +4093,54 @@ export class BotManager {
   }
 
   /**
+   * yuyu: Whether a session is an open chat of the user's beside its Bot's main one, with something
+   * in it. The main chat always stays, one bound to an outside chat still gets that chat's messages,
+   * and archiving an empty one would delete it.
+   */
+  isSideChat(sessionId: string): boolean {
+    const found = this.loaded && !this.disposed ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    const { bot, chat } = found
+    return (
+      chat.kind === 'user' &&
+      !chat.archived &&
+      !bot.relocatedTo &&
+      bot.mainSessionId !== sessionId &&
+      !isBotDefaultChat(bot, chat) &&
+      this.deps.sessions.isBotMainNonEmpty?.(sessionId) === true
+    )
+  }
+
+  /** yuyu: Archives such a chat, in the Bot's list and with its session; false when it is not one. */
+  async archiveSideChat(sessionId: string): Promise<boolean> {
+    const found = this.isSideChat(sessionId) ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    await this.archiveChat(found.bot.id, found.chat.id)
+    return true
+  }
+
+  /** yuyu: Whether what the Bots still have to do is not known: not read yet, or damaged. */
+  get workUnread(): boolean {
+    return !this.loaded || this.storage.workUnread
+  }
+
+  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
+  hasOpenWorkFrom(sessionId: string): boolean {
+    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
+      for (const handoff of handoffs.values()) {
+        if (handoff.sourceSessionId === sessionId) return true
+      }
+    }
+    for (const req of this.requests.values()) {
+      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
+      if (hasPendingBotDelivery(req.delivery)) return true
+    }
+    return false
+  }
+
+  /**
    * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
    * or a pending completion report debounce, used by SessionManager to hold the main agent warm
    * across idle release windows until in-flight work settles.
@@ -4183,10 +4288,15 @@ export class BotManager {
   /**
    * Fail-closed guard for archived `bot_work` retention cleanup: returns true if BotManager is
    * not yet loaded, or if `sessionId` has any pending permission, active lifecycle hook,
-   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request.
+   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request,
+   * or may have a request, or a session under it, that did not read.
    */
   isWorkSessionProtectedForRetention(sessionId: string): boolean {
     if (!this.loaded) return true
+    const { damaged } = this.deps
+    if (damaged?.mayBe('bot-requests', sessionId) || damaged?.mayUse('sessions', sessionId)) {
+      return true
+    }
     if (this.isStoppingSession(null, sessionId)) return true
     for (const perm of this.workPermissions.values()) {
       if (perm.snapshot.workSessionId === sessionId) return true
@@ -4211,6 +4321,7 @@ export class BotManager {
         if (hasPendingBotDelivery(req.delivery)) return true
       }
     }
+    if ([...matchedRequestIds].some((id) => damaged?.mayUse('bot-requests', id))) return true
     if (matchedRequestIds.size > 0) {
       for (const other of this.requests.values()) {
         if (!other.parentRequestId || !matchedRequestIds.has(other.parentRequestId)) continue
@@ -4975,7 +5086,11 @@ export class BotManager {
     try {
       await answer()
     } catch (error) {
-      if (error instanceof HostError && error.code === 'not_found') {
+      if (
+        error instanceof HostError &&
+        error.code === 'not_found' &&
+        !isRecordDamaged(error.data)
+      ) {
         this.dropMemoryProposal(sessionId, entryId)
       }
       throw error
@@ -5217,11 +5332,15 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw new HostError('unavailable', res.message, res.data)
       }
     } catch (error) {
       this.wakeBoundaries.delete(request.id)
-      await this.failResumed(bot, request, error)
+      if (error instanceof HostError && isRecordDamaged(error.data)) {
+        await this.failMissingWork(request, 'damaged')
+      } else {
+        await this.failResumed(bot, request, error)
+      }
       return
     }
     await this.persistRequests()
@@ -13527,6 +13646,9 @@ export class BotManager {
       }
     }
     if (!chat.archived) return this.emitBotChanged(bot)
+    if (chat.sessionId && this.deps.sessions.mayBeDamaged?.(chat.sessionId)) {
+      throw new HostError('conflict', t('session.recordDamaged'))
+    }
     if (chat.sessionId) await this.deps.sessions.restoreBotChat?.(chat.sessionId)
     const latest = this.bots.get(botId) ?? bot
     const now = this.now()
@@ -15277,6 +15399,12 @@ export class BotManager {
     return current
   }
 
+  /** Whether a request that is not in the ledger may only be one whose record did not read. */
+  private unreadRequest(requestId: string | null | undefined): boolean {
+    if (!requestId || this.requests.has(requestId)) return false
+    return this.deps.damaged?.mayBe('bot-requests', requestId) === true
+  }
+
   /**
    * The work a dispatch says it comes after, while it is not done yet; null once it is. Work that
    * ended without being done refuses the dispatch, since what came after it has nothing to go on.
@@ -15287,6 +15415,12 @@ export class BotManager {
       throw invalidParams(`after names no work of this Bot: ${requestId}.`)
     }
     const before = this.latestAttempt(named)
+    if (this.unreadRequest(before.supersededBy)) {
+      throw new HostError(
+        'conflict',
+        `The record of the latest attempt at the work to wait for ("${before.title}", ${before.supersededBy}) could not be read, so it is not known whether it was done.`,
+      )
+    }
     if (before.status === 'delivered') return null
     if (BOT_TERMINAL_STATUSES.has(before.status)) {
       throw new HostError(
@@ -15338,15 +15472,19 @@ export class BotManager {
     )
   }
 
-  /** Where queued work stands with the work it waits for: still waiting, free to go, or stranded. */
+  /**
+   * Where queued work stands with the work it waits for: still waiting, free to go, or stranded.
+   * With `unread` the record of that work did not read, so nothing here tells when it is done.
+   */
   private awaitedState(
     request: BotRequest,
   ):
-    | { kind: 'wait' }
+    | { kind: 'wait'; unread?: true }
     | { kind: 'go' }
     | { kind: 'fail'; before: BotRequest }
     | { kind: 'cycle'; before: BotRequest } {
     if (!request.waitsFor) return { kind: 'go' }
+    if (this.unreadRequest(request.waitsFor)) return { kind: 'wait', unread: true }
     const named = this.requests.get(request.waitsFor)
     if (request.waitsForWriter) {
       return named && this.holdsFolder(named) ? { kind: 'wait' } : { kind: 'go' }
@@ -15354,6 +15492,7 @@ export class BotManager {
     // Gone from the ledger only long after it ended: nothing is left to wait for.
     if (!named) return { kind: 'go' }
     const before = this.latestAttempt(named)
+    if (this.unreadRequest(before.supersededBy)) return { kind: 'wait', unread: true }
     if (before.status === 'delivered') return { kind: 'go' }
     if (BOT_TERMINAL_STATUSES.has(before.status)) return { kind: 'fail', before }
     if (this.findDependencyCycle(request, before)) return { kind: 'cycle', before }
@@ -15432,6 +15571,7 @@ export class BotManager {
       if (!waiter.waitsFor || !replaced.has(waiter.waitsFor)) continue
       waiter.waitsFor = next.id
       waiter.updatedAt = now
+      if (isHeldInLine(waiter)) this.backInLine(waiter)
       const owner = this.bots.get(waiter.botId)
       if (owner) this.syncMainDispatchCard(owner, waiter)
       this.emitRequest(waiter)
@@ -15513,6 +15653,66 @@ export class BotManager {
       if (this.leaveLine(request, latest === request ? null : latest, now)) changed = true
     }
     if (changed) await this.persistRequests()
+  }
+
+  /**
+   * Holds the work in line whose turn cannot be told, since what it waits for did not read, and
+   * puts back what an earlier start held once that reads again or its copy is gone.
+   */
+  private async sortUnreadInLine(): Promise<void> {
+    for (const request of [...this.requests.values()]) {
+      if (this.disposed) return
+      const held = isHeldInLine(request)
+      if (request.archivedAt !== null || (!held && request.status !== 'queued')) continue
+      const wait = this.awaitedState(request)
+      const unread = wait.kind === 'wait' && wait.unread === true
+      if (unread === held) continue
+      if (unread) {
+        await this.holdInLine(request)
+      } else {
+        this.backInLine(request)
+        await this.showInLine(request)
+      }
+    }
+  }
+
+  /** Stops work in line until the user starts or cancels it, and says why. */
+  private async holdInLine(request: BotRequest): Promise<void> {
+    this.releaseStartupAutoResumeSlot(request.id)
+    request.status = 'waiting_user'
+    setWorkError(
+      request,
+      'The record of the work it waits for could not be read, so it is not known whether that work is done.',
+      'bot_dependency_unread',
+    )
+    delete request.cutAt
+    delete request.reconnectedAt
+    delete request.releasedAt
+    delete request.queuedSince
+    request.updatedAt = this.now()
+    this.deps.log(
+      'warn',
+      `Bot work ${request.id} waits for ${request.waitsFor}, whose record did not read; it waits for the user`,
+    )
+    await this.showInLine(request)
+    void this.channels.notifyWaitingApproval(request)
+  }
+
+  /** Puts held work back in its place in line; what has a session carries on in it. */
+  private backInLine(request: BotRequest): void {
+    setWorkError(request, null)
+    if (request.sessionId !== null) request.cutAt = request.updatedAt
+    this.markQueued(request)
+  }
+
+  /** Writes down that work was held in line or put back, and shows it. */
+  private async showInLine(request: BotRequest): Promise<void> {
+    await this.persistRequests()
+    const bot = this.bots.get(request.botId)
+    if (bot) this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    if (bot) await this.emitBotChanged(bot)
+    await this.reconcileHandoffsForRequest(request, { allowSettle: false })
   }
 
   /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
@@ -15837,7 +16037,7 @@ export class BotManager {
    * starts in a folder not yet known to have a repository.
    */
   private holdsFolder(request: BotRequest): boolean {
-    if (!this.writesFiles(request)) return false
+    if (!this.writesFiles(request) || isHeldInLine(request)) return false
     if (
       request.status !== 'received' &&
       request.status !== 'running' &&
@@ -15965,6 +16165,8 @@ export class BotManager {
       seen.add(cur.id)
       if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') return true
       if (bot && this.outsideChatOf(bot, cur.source.sessionId)) return true
+      // Nothing tells that it began with the user, so it gets no more than outside work does.
+      if (this.unreadRequest(cur.parentRequestId)) return true
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return false
@@ -16792,11 +16994,24 @@ export class BotManager {
         request.sessionId = null
         return this.restartPending(bot, request, { keepWaiting: false })
       }
+      // It says why it stopped first; a retry after that starts over.
+      if (probe.kind === 'damaged') {
+        await this.failMissingWork(request, probe.kind)
+        return request
+      }
       request.archivedAt = null
       const ahead = request.inPlace ? this.writerAhead(request) : null
       if (ahead) this.waitBehind(request, ahead, true)
       if (ahead || !this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
       await this.resumeReleased(bot, request)
+      return request
+    }
+    if (isHeldInLine(request)) {
+      if (bot.paused) throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
+      this.clearWait(request)
+      this.backInLine(request)
+      await this.showInLine(request)
+      this.scheduleDrainForBots([bot.id])
       return request
     }
     // 无审批卡的中断待恢复态（重启二次断开/曾暂停）：原会话存活则续跑，失效则直接重开新会话。
@@ -16890,6 +17105,10 @@ export class BotManager {
       request.sessionId = null
       return this.restartPending(bot, request, { keepWaiting: false })
     }
+    if (probe.kind === 'damaged') {
+      await this.failMissingWork(request, probe.kind)
+      return request
+    }
     if (probe.kind === 'offline') {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
     }
@@ -16935,12 +17154,16 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw new HostError('unavailable', res.message, res.data)
       }
-    } catch {
-      // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
+    } catch (error) {
       this.wakeBoundaries.delete(request.id)
       request.status = prevStatus
+      if (error instanceof HostError && isRecordDamaged(error.data)) {
+        await this.failMissingWork(request, 'damaged')
+        return request
+      }
+      // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
       return this.restartPending(bot, request, { keepWaiting: false })
     }
     await this.persistRequests()
@@ -16984,6 +17207,11 @@ export class BotManager {
     if (request.waitsFor) {
       const wait = this.awaitedState(request)
       if (wait.kind === 'wait') {
+        if (wait.unread) {
+          this.resetRequestForRestart(request)
+          await this.holdInLine(request)
+          return request
+        }
         request.archivedAt = null
         return this.queueAgain(bot, request)
       }
@@ -20377,7 +20605,7 @@ export class BotManager {
     const failedNow = new Set(affected.map((r) => r.id))
     for (const request of affected) {
       if (this.disposed) return
-      await this.failMissingWork(request)
+      await this.failMissingWork(request, 'removed')
     }
     if (this.disposed) return
     await this.removeEndedRequestsForSession(null, sessionId, failedNow)
@@ -21089,6 +21317,7 @@ export class BotManager {
         (r) =>
           r.cutAt !== undefined &&
           r.sessionId !== null &&
+          !isUnreadWork(r) &&
           (hostId === undefined || r.targetHostId === hostId),
       )
       const autoResumable: {
@@ -21109,9 +21338,9 @@ export class BotManager {
         const probe = await this.readWorkStateProbe(request)
         if (this.disposed) return
         if (request.cutAt === undefined) continue
-        if (probe.kind === 'missing') {
+        if (probe.kind === 'missing' || probe.kind === 'damaged') {
           if (!this.hasOpenChildWork(request)) {
-            await this.failMissingWork(request)
+            await this.failMissingWork(request, probe.kind)
           }
           continue
         }
@@ -21317,6 +21546,7 @@ export class BotManager {
         }
       }
 
+      await this.takeBackUnreadWork(hostId)
       if (hostId === undefined || hostId === null) {
         await this.reconcileLocalActiveWork({ treatMissingAsFailed: true })
       }
@@ -21722,19 +21952,27 @@ export class BotManager {
     }
   }
 
-  /** 将底层工作会话已丢失（本机或远端）的未终结任务结算为失败，并清空失效 sessionId 释放并发槽位。 */
-  private async failMissingWork(request: BotRequest): Promise<void> {
+  /**
+   * 将底层工作会话已丢失（本机或远端）的未终结任务结算为失败，并清空失效 sessionId 释放并发槽位。
+   * A request whose session only did not read, here or as its computer says, keeps it and when it
+   * was cut off, for `takeBackWork`.
+   */
+  private async failMissingWork(
+    request: BotRequest,
+    session: 'missing' | 'damaged' | 'removed' = 'missing',
+  ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) return
     const prevStatus = request.status
     const now = this.now()
+    const damaged =
+      session === 'damaged' || (session === 'missing' && this.localSessionDamaged(request))
     if (request.sessionId) {
       this.clearTrackedWorkPermissionsSync(request, 'cancelled')
     }
     this.releaseStartupAutoResumeSlot(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
-    delete request.cutAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.queuedSince
@@ -21744,14 +21982,70 @@ export class BotManager {
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
-    this.rememberIgnoredRemoteSession(request)
-    request.sessionId = null
     request.status = 'failed'
-    setWorkError(request, 'Work session no longer exists.', 'bot_session_gone')
+    if (damaged) {
+      request.cutAt ??= now
+      const error = 'The record of its work session could not be read.'
+      setWorkError(request, error, 'bot_session_damaged')
+    } else {
+      delete request.cutAt
+      this.rememberIgnoredRemoteSession(request)
+      request.sessionId = null
+      setWorkError(request, 'Work session no longer exists.', 'bot_session_gone')
+    }
     request.summary = null
     request.endedAt = now
     request.updatedAt = now
     await this.finishRequest(bot, request, prevStatus)
+  }
+
+  /** Whether work's session here is not listed only because its record did not read. */
+  private localSessionDamaged(request: BotRequest): boolean {
+    return (
+      request.targetHostId === null &&
+      request.sessionId !== null &&
+      this.deps.sessions.mayBeDamaged?.(request.sessionId) === true
+    )
+  }
+
+  /** Looks again for the sessions that did not read, here or on `hostId`, and takes back what is. */
+  private async takeBackUnreadWork(hostId?: string | null): Promise<void> {
+    for (const request of [...this.requests.values()]) {
+      if (!isUnreadWork(request) || (hostId !== undefined && request.targetHostId !== hostId)) {
+        continue
+      }
+      const probe = await this.readWorkStateProbe(request)
+      if (this.disposed) return
+      if (probe.kind === 'found' && isUnreadWork(request)) {
+        await this.applySessionState(request, probe.state)
+      }
+    }
+  }
+
+  /**
+   * Work whose session reads again goes by where that stands. What was cut off waits for the user:
+   * it was reported as failed, so someone may have done it over since.
+   */
+  private async takeBackWork(
+    request: BotRequest,
+    state: Pick<BotWorkSessionState, 'status' | 'permissionCount'> & Partial<BotWorkSessionState>,
+  ): Promise<void> {
+    this.dropPendingReport(request.botId, request.id)
+    this.folderReported.delete(request.id)
+    request.status = 'running'
+    request.endedAt = null
+    setWorkError(request, null)
+    this.deps.log('info', `The session of Bot work ${request.id} reads again; it is taken back`)
+    const verdict = this.classifyCutProbe(request, state)
+    if (verdict.kind === 'settle') {
+      await this.applySessionState(request, state)
+      return
+    }
+    await this.interrupt(request, {
+      requireUser: true,
+      waitingBackground: verdict.waitingBackground,
+      interruptedReason: verdict.interruptedReason,
+    })
   }
 
   /** 探测工作会话状态，明确区分「已读取」「明确不存在」「目标离线」「非离线失败」「本机探测不可用」。 */
@@ -21759,6 +22053,7 @@ export class BotManager {
     request: BotRequest,
   ): Promise<
     | { kind: 'found'; state: BotWorkSessionState }
+    | { kind: 'damaged' }
     | { kind: 'missing' }
     | { kind: 'offline'; message: string }
     | { kind: 'failed'; message: string }
@@ -21768,7 +22063,8 @@ export class BotManager {
     if (request.targetHostId === null) {
       if (typeof this.deps.sessions.workState !== 'function') return { kind: 'unavailable' }
       const state = this.deps.sessions.workState(request.sessionId)
-      return state ? { kind: 'found', state } : { kind: 'missing' }
+      if (state) return { kind: 'found', state }
+      return { kind: this.localSessionDamaged(request) ? 'damaged' : 'missing' }
     }
     const res = await this.callRemote({
       kind: 'session_state',
@@ -21784,6 +22080,7 @@ export class BotManager {
         message: `Invalid session state response from ${request.targetHostName}.`,
       }
     }
+    if (res.code === 'not_found' && isRecordDamaged(res.data)) return { kind: 'damaged' }
     if (res.code === 'not_found' || /session not found/i.test(res.message)) {
       return { kind: 'missing' }
     }
@@ -22208,10 +22505,10 @@ export class BotManager {
         ) {
           continue
         }
-        if (probe.kind === 'missing') {
+        if (probe.kind === 'missing' || probe.kind === 'damaged') {
           this.resumingInFlight.delete(next.id)
           if (!this.hasOpenChildWork(next)) {
-            await this.failMissingWork(next)
+            await this.failMissingWork(next, probe.kind)
           }
           continue
         }
@@ -22687,6 +22984,11 @@ export class BotManager {
     if (request.sessionId && this.isStoppingSession(request.targetHostId, request.sessionId)) {
       return
     }
+    if (isUnreadWork(request) && update.archivedAt == null) {
+      await this.takeBackWork(request, update)
+      return
+    }
+    const wasHeld = request.errorCode === 'bot_dependency_unread'
     const cutBefore = request.cutAt
     const prevBranch = request.branch
     const prevArchivedAt = request.archivedAt
@@ -23064,6 +23366,11 @@ export class BotManager {
       }
     }
 
+    if (wasHeld && request.status !== 'waiting_user') {
+      // Its session went on before the user let the work go, so it waits for nothing any more.
+      this.clearWait(request)
+      if (request.errorCode === 'bot_dependency_unread') setWorkError(request, null)
+    }
     if (
       request.status === prevStatus &&
       request.agentId === prevAgent &&
@@ -24931,6 +25238,8 @@ export class BotManager {
   }
 
   private hasActiveHandoffRequests(handoff: BotHandoffRecord): boolean {
+    // One that did not read may still be open, and a hand-off that is settled does not come back.
+    if ([handoff.requestId, ...handoff.requestIds].some((id) => this.unreadRequest(id))) return true
     for (const id of handoff.requestIds) {
       const req = this.requests.get(id)
       if (
@@ -25000,6 +25309,7 @@ export class BotManager {
   }
 
   private hasActiveChildHandoffs(handoff: BotHandoffRecord, excludeId?: string): boolean {
+    if (this.deps.damaged?.names('bot-handoffs', handoff.id)) return true
     for (const child of this.handoffs.values()) {
       if (child.id !== excludeId && child.parentHandoffId === handoff.id) return true
     }
@@ -25716,6 +26026,10 @@ export class BotManager {
       parent.sessionId && parent.targetHostId === null
         ? (this.deps.sessions.workState?.(parent.sessionId) ?? null)
         : null
+    if (!state && this.localSessionDamaged(parent)) {
+      await this.failMissingWork(parent, 'damaged')
+      return
+    }
     const archivedAt = parent.archivedAt ?? state?.archivedAt ?? null
     if (archivedAt !== null) {
       const now = this.now()
@@ -26284,6 +26598,7 @@ export class BotManager {
     let dirty = false
     for (const reqId of [...this.requestChildHandoffs.keys()]) {
       const req = this.requests.get(reqId)
+      if (!req && this.deps.damaged?.mayBe('bot-requests', reqId)) continue
       if (
         !req ||
         req.archivedAt !== null ||
@@ -26323,6 +26638,8 @@ export class BotManager {
     for (const handoff of ordered) {
       if (!this.handoffs.has(handoff.id) || this.startingHandoffs.has(handoff.id)) continue
       const bot = this.bots.get(handoff.botId)
+      // One whose settings did not read is still there.
+      if (!bot && this.storage.unreadableBotIds.includes(handoff.botId)) continue
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)
         dirty = true

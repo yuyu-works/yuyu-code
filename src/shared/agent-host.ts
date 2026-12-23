@@ -4,6 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { IdleArchiveDays } from './idle-archive'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -1751,10 +1752,30 @@ export const ALREADY_ANSWERED = 'already_answered'
  */
 export const NOT_QUEUED = 'not_queued'
 
+/**
+ * The `reason` in the `data` of the `not_found` for a session that is not listed because its record
+ * did not read, so it is not gone; hosts before it answer with a bare `not_found`.
+ */
+export const RECORD_DAMAGED = 'record_damaged'
+
+/** Whether the `data` of an error says that the session's record only did not read. */
+export function isRecordDamaged(data: unknown): boolean {
+  return (data as { reason?: unknown } | null | undefined)?.reason === RECORD_DAMAGED
+}
+
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
   sessionId: string | null
   content: UserContent[]
+}
+
+/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
+export interface DamagedRecordsNotice {
+  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
+  /** How many records did not read, or null when the file gave nothing at all. */
+  count: number | null
+  /** The copy's path on the host's computer. */
+  backup: string
 }
 
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
@@ -3680,6 +3701,9 @@ export interface HostContract {
   'tasks.get': { params: { taskId: string }; result: TaskView }
   // The summaries of its steps' sessions still there, which the session list leaves out.
   'tasks.sessions': { params: { taskId: string }; result: SessionSummary[] }
+  // yuyu: The tasks this client has open or holds text not sent for, all of them, which are not
+  // archived on their own.
+  'tasks.reportInUse': { params: { taskIds: string[] }; result: void }
   // `from` is the session whose agent suggested it.
   'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
   // Approves what a step handed in, or sends it back to the same step with a note.
@@ -3978,6 +4002,8 @@ export interface HostContract {
     params: { id: string; confirmed: boolean }
     result: ShortageStopResult
   }
+  // yuyu: the files that did not all read since the last time anyone asked, each told once
+  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -4360,6 +4386,11 @@ export interface HostContract {
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
+  // The sessions this client holds an unsent draft for, all of them, which are not archived on
+  // their own; ids that are not this host's are left out.
+  'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // How many sessions, and yuyu: tasks, archiving after these days without activity would take now.
+  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -5680,6 +5711,7 @@ export const HOST_METHODS = [
   'host.shortage.watch', // yuyu: ours
   'host.shortage.unwatch', // yuyu: ours
   'host.shortage.stop', // yuyu: ours
+  'host.takeDamagedRecords', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
@@ -5758,6 +5790,8 @@ export const HOST_METHODS = [
   'sessions.markUnread',
   'sessions.dismissReference',
   'sessions.delete',
+  'sessions.reportDrafts',
+  'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',
   'sessions.removeAll',
@@ -5918,6 +5952,7 @@ export const HOST_METHODS = [
   'tasks.list',
   'tasks.get',
   'tasks.sessions',
+  'tasks.reportInUse',
   'tasks.start',
   'tasks.review',
   'tasks.answer',
@@ -6218,6 +6253,8 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
+  // `rev`: how far the list of a device that has this event is complete, as `since` takes it. It is
+  // the event's own revision, or an earlier one when a change before it is still to come.
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
   | { type: 'session.removed'; sessionId: string; rev?: number }
   | { type: 'session.returned'; sessionId: string | null }

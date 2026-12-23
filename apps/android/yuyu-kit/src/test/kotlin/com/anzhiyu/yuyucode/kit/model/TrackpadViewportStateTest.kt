@@ -10,19 +10,23 @@ class TrackpadViewportStateTest {
 
     @Test
     fun `nonlinear acceleration scales fast swipes higher than slow precision movements`() {
-        val (slowDx, _) = TrackpadViewportState.accelerateDelta(rawDx = 1.0f, rawDy = 0f)
-        val (fastDx, _) = TrackpadViewportState.accelerateDelta(rawDx = 24.0f, rawDy = 0f)
+        fun gain(speed: Float, seconds: Float = 0.016f, sensitivity: Float = 1f) =
+            TrackpadViewportState.accelerateDelta(0f, speed * seconds, seconds, sensitivity).second / (speed * seconds)
+        assertEquals(0.9f, gain(20f), 1e-3f)
+        assertEquals(0.9f, gain(80f), 1e-3f)
+        assertTrue(gain(500f) in 1.5f..2.5f, "between the two, got ${gain(500f)}")
+        assertEquals(3f, gain(900f), 1e-3f)
+        assertEquals(3f, gain(4_000f), 1e-3f)
 
-        val slowGain = slowDx / 1.0f
-        val fastGain = fastDx / 24.0f
-
-        assertTrue(slowGain in 0.7f..1.1f, "Expected slow precision gain near 1x, got $slowGain")
-        assertTrue(fastGain > slowGain * 1.5f, "Expected fast swipe gain ($fastGain) >> slow gain ($slowGain)")
-        assertTrue(fastGain <= 2.9f, "Expected fast gain to stay capped, got $fastGain")
+        // It depends on how fast the finger is, not on how often it is told of.
+        assertEquals(gain(500f), gain(500f, seconds = 0.1f), 1e-3f)
+        assertEquals(gain(500f) * 0.5f, gain(500f, sensitivity = 0.5f), 1e-3f)
+        assertEquals(gain(500f) * 2f, gain(500f, sensitivity = 2f), 1e-3f)
 
         // Non-finite inputs return zero cleanly.
-        assertEquals(0f to 0f, TrackpadViewportState.accelerateDelta(Float.NaN, 10f))
-        assertEquals(0f to 0f, TrackpadViewportState.accelerateDelta(0f, 0f))
+        assertEquals(0f to 0f, TrackpadViewportState.accelerateDelta(Float.NaN, 10f, 0.016f))
+        assertEquals(0f to 0f, TrackpadViewportState.accelerateDelta(0f, 0f, 0.016f))
+        assertEquals(0.9f, TrackpadViewportState.accelerateDelta(1f, 0f, Float.NaN).first, 1e-3f)
     }
 
     @Test
@@ -30,10 +34,11 @@ class TrackpadViewportStateTest {
         val start = TrackpadViewportState(cursorX = 0.95f, cursorY = 0.05f)
 
         val moveRightUp = start.applyTrackpadDelta(
-            rawDxPx = 600f,
-            rawDyPx = -600f,
-            surfaceWidthPx = 1000f,
-            surfaceHeightPx = 1000f,
+            dx = 600f,
+            dy = -600f,
+            seconds = 0.5f,
+            surfaceWidth = 1000f,
+            surfaceHeight = 1000f,
             desktopWidth = 1920,
             desktopHeight = 1080,
         )
@@ -43,10 +48,11 @@ class TrackpadViewportStateTest {
         assertTrue(moveRightUp.remoteDy < 0.0)
 
         val moveLeftDown = moveRightUp.state.applyTrackpadDelta(
-            rawDxPx = -5000f,
-            rawDyPx = 5000f,
-            surfaceWidthPx = 1000f,
-            surfaceHeightPx = 1000f,
+            dx = -5000f,
+            dy = 5000f,
+            seconds = 0.5f,
+            surfaceWidth = 1000f,
+            surfaceHeight = 1000f,
             desktopWidth = 1920,
             desktopHeight = 1080,
         )

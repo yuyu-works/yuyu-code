@@ -4,15 +4,24 @@ import Synchronization
 /// A single prepared viewer. This path never enters the ordinary relay race or its token fallback.
 enum RDRelayDial {
   static let feature = "rd-relay-v1"
+  /// What a node says of a viewer whose grant holds no more, and what this side ends one with then.
+  static let withdrawn = 4403
+
+  /// What a dial asks of the system, which a node in the same process stands in for.
+  struct System: Sendable {
+    var now: @Sendable () -> Date = { Date() }
+    var get: @Sendable (String, String, String) async throws -> RelayPin.PinnedHTTPResponse = {
+      try await RelayPin.get(origin: $0, path: $1, pin: $2, timeout: .seconds(5))
+    }
+    var socket: @Sendable (URL, String) -> any RelaySocket = { NWRelaySocket(url: $0, pin: $1) }
+  }
 
   static func open(
     hostId: String, grant: RDGrant, renew: @escaping @Sendable (RDGrant) async -> RDGrant?,
     valid: @escaping @Sendable (RDGrant) async -> Bool, changes: AsyncStream<Void>? = nil,
-    now: @escaping @Sendable () -> Date = { Date() },
-    get: @Sendable (String, String, String) async throws -> RelayPin.PinnedHTTPResponse = {
-      try await RelayPin.get(origin: $0, path: $1, pin: $2, timeout: .seconds(5))
-    },
-    socket: @Sendable (URL, String) -> any RelaySocket = { NWRelaySocket(url: $0, pin: $1) },
+    now: @escaping @Sendable () -> Date = System().now,
+    get: @Sendable (String, String, String) async throws -> RelayPin.PinnedHTTPResponse = System().get,
+    socket: @Sendable (URL, String) -> any RelaySocket = System().socket,
     onClose: @escaping @Sendable (Int?) -> Void
   ) async throws -> any Transport {
     let node = grant.node
@@ -91,7 +100,7 @@ private final class RDRelayTransport: Transport {
           for await _ in changes {
             guard let current = self?.current, await valid(current) else { break }
           }
-          if !Task.isCancelled { self?.end(code: nil) }
+          if !Task.isCancelled { self?.end(code: RDRelayDial.withdrawn) }
         })
     }
 
@@ -146,21 +155,33 @@ private final class RDRelayTransport: Transport {
           if delay > 0 {
             guard (try? await Task.sleep(for: .seconds(delay))) != nil else { return }
           }
-          guard !Task.isCancelled, old.expiresAt > now(), await valid(old) else {
+          // A grant that ran out says nothing of the next one, which may be had.
+          guard !Task.isCancelled, old.expiresAt > now() else {
             self?.end(code: nil)
+            return
+          }
+          guard await valid(old) else {
+            self?.end(code: RDRelayDial.withdrawn)
             return
           }
           guard let next = await renew(old) else {
             // A failed read cannot extend the grant. The expiry and revocation watches stay active.
-            if await !valid(old) || old.expiresAt <= now() { self?.end(code: nil) }
+            if old.expiresAt <= now() {
+              self?.end(code: nil)
+            } else if await !valid(old) {
+              self?.end(code: RDRelayDial.withdrawn)
+            }
             return
           }
           guard next.sameRoute(as: old), next.expiresAt > old.expiresAt,
             next.usable(at: now()),
             await valid(next), !Task.isCancelled,
-            let message = try? JSONEncoder().encode(["type": "token", "token": next.token]),
-            self?.replace(next, message: message) == true
+            let message = try? JSONEncoder().encode(["type": "token", "token": next.token])
           else {
+            self?.end(code: RDRelayDial.withdrawn)
+            return
+          }
+          guard self?.replace(next, message: message) == true else {
             self?.end(code: nil)
             return
           }

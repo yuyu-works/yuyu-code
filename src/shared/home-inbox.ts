@@ -394,16 +394,16 @@ export function countUnreadOpenMessages(byId: Readonly<Record<string, AgentInbox
 }
 
 /**
- * Whether a running workflow task needs the user on its own (person step, review, or blocked)
- * rather than only because one of its step sessions already counts in `permissionCount`.
+ * Whether a running workflow task needs the user on its own (person step, review, blocked, or
+ * stuck) rather than only because one of its step sessions already counts in `permissionCount`.
  */
 export function hasOwnBlockingTaskNeed(
   task: TaskSummary,
   sessionsById?: Readonly<Record<string, SessionSummary>>,
 ): boolean {
-  if (task.archivedAt !== null || task.status !== 'running' || task.error || !task.needsYou) {
-    return false
-  }
+  if (task.archivedAt !== null || task.status !== 'running' || !task.needsYou) return false
+  // No session asks about a step that is stuck.
+  if (task.error) return true
   if (task.needKinds && task.needKinds.length > 0) {
     return task.needKinds.some((kind) => kind !== 'asking')
   }
@@ -682,11 +682,12 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
     if (task.archivedAt !== null || task.status !== 'running') continue
     const done = task.steps.filter((s) => s.state === 'done').length
     const total = task.steps.length
+    // Other steps may still work beside the one that waits or is stuck.
     const front =
-      task.steps.find(
-        (s) => s.state === 'needs_you' || s.state === 'running' || s.state === 'error',
-      ) ?? task.steps.find((s) => s.state !== 'done')
-    const state: RunningNowState = task.error ? 'paused' : task.needsYou ? 'needs-you' : 'running'
+      task.steps.find((s) => s.state === 'needs_you' || s.state === 'error') ??
+      task.steps.find((s) => s.state === 'running') ??
+      task.steps.find((s) => s.state !== 'done')
+    const state: RunningNowState = task.needsYou ? 'needs-you' : task.error ? 'paused' : 'running'
     const step =
       state === 'needs-you'
         ? front?.name || labels.waitingNeedsYou

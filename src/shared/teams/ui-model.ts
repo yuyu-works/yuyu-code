@@ -1,6 +1,11 @@
 // Pure UI model helpers for Team Edition Y3 screens (zero DOM/window dependencies).
 
-import type { PreparedRecoveryCode, TeamDetailSnapshot, TeamSummary } from './types'
+import type {
+  PreparedRecoveryCode,
+  TeamDetailSnapshot,
+  TeamRolledBackItem,
+  TeamSummary,
+} from './types'
 
 /** Validates that all 4 challenged recovery code groups match exactly (never skippable). */
 export function recoveryAnswersMatch(
@@ -45,9 +50,56 @@ export function otherOwnDevices({ summary, devices }: TeamDetailSnapshot) {
     (d) =>
       d.accountId === summary.myAccountId &&
       !d.revoked &&
-      !d.isCurrentDevice &&
+      d.deviceId !== summary.myDeviceId &&
       (d.kind === 'computer' || d.kind === 'phone'),
   )
+}
+
+/**
+ * What there is to do on this computer while the server is being restored from a backup: compare
+ * its records with the server's, or wait until the server knows this account in the team again.
+ */
+export function restoreStep(
+  summary: Pick<TeamSummary, 'restoreReplayMode' | 'missingInRestore' | 'myDeviceStatus'>,
+): 'compare' | 'wait' | null {
+  if (!summary.restoreReplayMode) return null
+  if (summary.missingInRestore) return 'wait'
+  // The records are there to read without the keyring as well.
+  const { myDeviceStatus } = summary
+  return myDeviceStatus === 'approved' || myDeviceStatus === 'keyring-unavailable'
+    ? 'compare'
+    : null
+}
+
+/**
+ * Whose computers have to compare the records before the server ends a restore, by the newest
+ * record known here. For the team and any project that they are in, those are the owner's. For
+ * another project, those of all its leads.
+ */
+export function restoreWaitsFor({
+  members,
+  projects,
+}: Pick<TeamDetailSnapshot, 'members' | 'projects'>): {
+  ownerId: string | null
+  others: Array<{ projectId: string; leadIds: string[] }>
+} {
+  const ownerId = members.find((m) => m.role === 'owner')?.accountId ?? null
+  const others = projects
+    .filter((p) => p.members.length > 0 && !p.members.some((m) => m.accountId === ownerId))
+    .map(({ projectId, members: people }) => ({
+      projectId,
+      leadIds: people.filter((m) => m.role === 'lead').map((m) => m.accountId),
+    }))
+  return { ownerId, others }
+}
+
+/** All that went back in a team and its projects, which the user goes on with at once. */
+export function rolledBackItems({
+  summary,
+  projects,
+}: Pick<TeamDetailSnapshot, 'summary' | 'projects'>): TeamRolledBackItem[] {
+  const locks = [summary.lockState, ...projects.map((p) => p.lockState)]
+  return locks.flatMap((lock) => lock.rolledBack ?? [])
 }
 
 /** Counts pending attention items shown as badges in the team sidebar navigation. */
@@ -56,7 +108,8 @@ export function teamDevicesAttentionCount(detail: TeamDetailSnapshot | null): nu
   const { summary } = detail
   // A team to confirm is one of the reasons this computer is not in yet, so it counts once.
   const ownDevice = needsTeamDevice(summary) || summary.method4Confirmation !== null
-  return Number(ownDevice) + Number(summary.lockState.level !== 'none')
+  const restoring = restoreStep(summary) !== null
+  return Number(ownDevice) + Number(summary.lockState.level !== 'none') + Number(restoring)
 }
 
 /** Whether the server gives no answer now, so what shows was saved and nothing can be changed. */

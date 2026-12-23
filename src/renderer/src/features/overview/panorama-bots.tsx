@@ -1,13 +1,16 @@
 // The Bots on the panorama, a card each. Their figures share a stage, so they notice one another.
 import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { botEndings } from '@renderer/features/bots/bot-scene'
+import { botDoneTodayCount } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { createStage, type Stage } from '@renderer/features/bots/yuyu/stage'
 import { botHost } from '@renderer/lib/host'
-import { useBotsStore } from '@renderer/stores/bots'
+import { useNow } from '@renderer/lib/use-now'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 
 /** Whoever is still here keeps their seat, and newcomers take the free ones. */
@@ -54,6 +57,9 @@ const BotCard = memo(function BotCard({ bot, stage }: { bot: BotView; stage: Sta
   const { t } = useTranslation('overview')
   const home = useOtherHost(useBotsStore((s) => s.homes[bot.id] ?? botHost(bot.id)))
   const scene = useMemo(() => botEndings(bot.id), [bot.id])
+  const now = useNow()
+  const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const doneToday = useMemo(() => botDoneTodayCount(requests, now), [requests, now])
   const isBusy = bot.status === 'running' || bot.activeCount > 0
   const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
   const statusTone = isNeedsYou ? 'waiting' : isBusy ? 'running' : 'ok'
@@ -63,8 +69,8 @@ const BotCard = memo(function BotCard({ bot, stage }: { bot: BotView; stage: Sta
       ? t('workbench.panorama.bots.busy')
       : t('workbench.panorama.bots.idle')
   const detailLine = isBusy
-    ? `${t('workbench.panorama.bots.activeJobs', { count: Math.max(1, bot.activeCount) })}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
-    : `${t('workbench.panorama.bots.standby')}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
+    ? `${t('workbench.panorama.bots.activeJobs', { count: Math.max(1, bot.activeCount) })}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: doneToday })}`
+    : `${t('workbench.panorama.bots.standby')}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: doneToday })}`
 
   return (
     <button

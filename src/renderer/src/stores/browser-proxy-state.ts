@@ -183,7 +183,7 @@ export function chooseBrowserProxyMode(
   }
 }
 
-/** 「设置 › 浏览器 › 代理」在不同模式下的说明状态。 */
+/** What the note under the built-in browser's proxy in Settings > Advanced says in each mode. */
 export type BrowserProxyStatusNotice =
   | { kind: 'follow-global-custom'; redactedUrl: string }
   | { kind: 'follow-system' }
@@ -193,7 +193,7 @@ export type BrowserProxyStatusNotice =
   | { kind: 'custom-draft' }
   | { kind: 'custom-active' }
 
-/** 计算「设置 › 浏览器 › 代理」当前应当展示的状态说明。 */
+/** The note the built-in browser's proxy in Settings > Advanced shows now. */
 export function browserProxyStatusNotice(
   globalProxy: ProxySettings,
   browserProxy: BrowserProxySettings,

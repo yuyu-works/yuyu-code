@@ -1,0 +1,509 @@
+// Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
+// Bot's main one and the workflow tasks that ended go too, each in its own list as well.
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
+import type { IdleArchiveDays } from '@shared/idle-archive'
+import type { HostSettings } from '@shared/settings'
+import type { AgentTerminal } from '@shared/terminal-agent'
+import type { TaskView } from '@shared/workflow'
+import { hostSettings, parseSettingsFile } from '../../main/settings-schema'
+import {
+  IDLE_ARCHIVE_SETTLE_MS,
+  IDLE_ARCHIVE_TICK_MS,
+  IDLE_DAY_MS,
+  IdleArchiver,
+} from '../sessions/idle-archive'
+import type { SessionsFile } from '../storage'
+import {
+  startTestHost,
+  type TestHost,
+  type TestHostOptions,
+  type TestPort,
+} from '../testing/harness'
+import { tempFolder } from '../testing/temp'
+
+vi.setConfig({ testTimeout: 60_000 })
+const PATIENT = { timeout: 10_000 } // a second, the default, is short on a busy runner
+
+const hosts: TestHost[] = []
+let ticks: MockInstance<IdleArchiver['tick']>
+/** The terminals each session has open. */
+let terminals: Record<string, Partial<AgentTerminal>[]>
+
+beforeEach(() => {
+  ticks = vi.spyOn(IdleArchiver.prototype, 'tick')
+  terminals = {}
+  vi.setSystemTime(Date.now() - 100 * IDLE_DAY_MS)
+})
+
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.stop()
+  ticks.mockRestore()
+  vi.useRealTimers()
+})
+
+/** What the host gets from a settings file that archives after `days`, agreed to for `confirmed`. */
+function settingsWith(
+  days: IdleArchiveDays | null,
+  confirmed: IdleArchiveDays | null = days,
+): HostSettings {
+  const general = { archiveInactiveDays: days, archiveInactiveConfirmedDays: confirmed }
+  return {
+    ...hostSettings(parseSettingsFile({ version: 1, general }).settings, 'en'),
+    agents: { 'fake-agent': { enabled: true }, gemini: { enabled: true } },
+    initialSetupDone: true,
+    downloadService: false,
+    marketplaceCatalog: false,
+  }
+}
+
+async function start(options: TestHostOptions = {}): Promise<{ host: TestHost; window: TestPort }> {
+  const host = await startTestHost({
+    settings: settingsWith(7),
+    // A step picks only an agent whose program is there.
+    fakeAs: ['gemini'],
+    programVersions: { gemini: '0.68.0' },
+    onTerminalCall: (call) => ({
+      result: {
+        kind: 'list',
+        terminals: (terminals[call.sessionId] ?? []) as AgentTerminal[],
+      },
+    }),
+    ...options,
+  })
+  hosts.push(host)
+  const window = host.connect()
+  await window.request('projects.add', { path: host.project })
+  return { host, window }
+}
+
+/** Lets days go by, then the archiver look around as it does each minute, past the wait it keeps. */
+async function pass(days: number): Promise<void> {
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + days * IDLE_DAY_MS)
+  await archiver.tick()
+  for (let ms = 0; ms <= IDLE_ARCHIVE_SETTLE_MS; ms += IDLE_ARCHIVE_TICK_MS) {
+    vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+    await archiver.tick()
+  }
+}
+
+/** Opens a session once its turn ended, and leaves it, as someone who read the answer does. */
+async function read(window: TestPort, sessionId: string): Promise<void> {
+  await window.until(() => {
+    const summary = window.summary(sessionId)
+    // Where memory is short, its agent is let go right after the turn.
+    return summary?.lastTurn != null && ['ready', 'closed'].includes(summary.status)
+  })
+  await window.request('sessions.show', { sessionIds: [sessionId], opened: [sessionId] })
+  await window.request('sessions.show', { sessionIds: [] })
+}
+
+const countOf = async (window: TestPort): Promise<number> =>
+  (await window.request('sessions.countInactive', { days: 7 })).count
+
+/** Waits until so many would go: an agent let go of just now still counts as in use for a moment. */
+const untilCount = (window: TestPort, count: number): Promise<void> =>
+  expect.poll(() => countOf(window), PATIENT).toBe(count)
+
+const archivedAt = (window: TestPort, sessionId: string): number | null =>
+  window.summary(sessionId)?.archivedAt ?? null
+
+/** Calls one of Kettu's tools as the agent of a session does. */
+async function callTool(
+  host: TestHost,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<CallToolResult> {
+  const [server] = host.host.artifactService.servers(sessionId, host.project, 'all')
+  if (!server || server.type !== 'http') throw new Error('Expected HTTP MCP server')
+  const response = await fetch(server.url, {
+    method: 'POST',
+    headers: {
+      ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const { result, error } = (await response.json()) as {
+    result?: CallToolResult
+    error?: { message: string }
+  }
+  if (!result) throw new Error(error?.message ?? 'Missing MCP tool result')
+  return result
+}
+
+async function newSession(window: TestPort, projectPath: string, text = 'Hello'): Promise<string> {
+  const { id } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath,
+    prompt: [{ type: 'text', text }],
+  })
+  await read(window, id)
+  return id
+}
+
+it('archives a session after the days agreed to here, and nothing before', async () => {
+  const { host, window } = await start({ settings: settingsWith(null) })
+  const left = await newSession(window, host.project)
+  const typing = await newSession(window, host.project)
+  terminals[typing] = [{ exitCode: null, busy: false, password: false, opener: 'user' }]
+  await pass(8)
+  // What it would take is told before it is on.
+  await untilCount(window, 1)
+  expect(archivedAt(window, left)).toBeNull()
+
+  // The choice came from another computer.
+  await host.host.updateSettings(settingsWith(7, null))
+  await pass(0)
+  expect(archivedAt(window, left)).toBeNull()
+
+  await host.host.updateSettings(settingsWith(7))
+  await pass(0)
+  await window.until(() => archivedAt(window, left) !== null)
+  expect(archivedAt(window, typing)).toBeNull()
+  expect(await countOf(window)).toBe(0)
+})
+
+/** A Bot that does one thing at a time, its main chat begun and read. */
+async function newBot(host: TestHost, window: TestPort) {
+  const bot = await window.request('bots.create', {
+    name: 'Docs',
+    handle: 'docs',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'commands' }],
+    limits: { maxConcurrent: 1 },
+  })
+  const sent = await window.request('bots.sendMain', { botId: bot.id, text: 'Hello' })
+  await read(window, sent.sessionId!)
+  return {
+    id: bot.id,
+    main: sent.sessionId!,
+    async chat(text: string): Promise<{ chatId: string; id: string }> {
+      const { chatId } = await window.request('bots.newChat', { botId: bot.id })
+      const { sessionId } = await window.request('bots.sendChat', { botId: bot.id, chatId, text })
+      await read(window, sessionId)
+      return { chatId, id: sessionId }
+    },
+    /** Has the agent of a chat hand out work that goes on; resolves once it runs or waits. */
+    async handOut(sessionId: string, status: 'running' | 'queued'): Promise<void> {
+      const work = await callTool(host, sessionId, 'start_session', {
+        project: host.project,
+        title: 'Keep at it',
+        prompt: '/error --silent --hold 600000',
+      })
+      expect(work.isError).toBeFalsy()
+      await window.until(() =>
+        window.events.some(
+          (event) =>
+            event.type === 'bot.request' &&
+            event.request.source.sessionId === sessionId &&
+            event.request.status === status,
+        ),
+      )
+      await read(window, sessionId)
+    },
+  }
+}
+
+/** Which of a Bot's chats its list holds as archived, by their sessions. */
+async function chatsOf(window: TestPort, botId: string): Promise<Record<string, boolean>> {
+  const { chats } = await window.request('bots.get', { botId })
+  return Object.fromEntries((chats ?? []).map((item) => [item.sessionId, item.archived]))
+}
+
+it("archives the chats beside a Bot's main one, in its list and with their sessions", async () => {
+  const { host, window } = await start()
+  const bot = await newBot(host, window)
+  const left = await bot.chat('Look at the docs')
+  const unread = await bot.chat('Look again')
+  const working = await bot.chat('Hand it out')
+  await bot.handOut(working.id, 'running')
+  // The clock stands still by itself, and an answer is unread for being later than the last look.
+  const later = Date.now() + 60_000
+  vi.setSystemTime(later)
+  await window.request('bots.sendChat', {
+    botId: bot.id,
+    chatId: unread.chatId,
+    text: 'And once more',
+  })
+  await window.until(() => {
+    const summary = window.summary(unread.id)
+    return summary?.attention === 'unread' && summary.updatedAt === later
+  })
+
+  const stay = [bot.main, unread.id, working.id]
+  const open = Object.fromEntries([left.id, ...stay].map((id) => [id, false]))
+  await pass(6)
+  expect(await chatsOf(window, bot.id)).toEqual(open)
+  vi.setSystemTime(Date.now() + 2 * IDLE_DAY_MS)
+  await untilCount(window, 1)
+  await pass(0)
+  expect(await chatsOf(window, bot.id)).toEqual({ ...open, [left.id]: true })
+  await window.until(() => archivedAt(window, left.id) !== null)
+  for (const id of stay) expect(archivedAt(window, id)).toBeNull()
+  expect(await countOf(window)).toBe(0)
+
+  await window.request('bots.restoreChat', { botId: bot.id, chatId: left.chatId })
+  await window.until(() => archivedAt(window, left.id) === null)
+  await pass(6)
+  expect(await chatsOf(window, bot.id)).toEqual(open)
+  await pass(1)
+  expect(await chatsOf(window, bot.id)).toEqual({ ...open, [left.id]: true })
+})
+
+it('keeps what gave a Bot work that waits in line, also after a restart', async () => {
+  const userDataPath = await tempFolder('yuyu-idle-archive-')
+  const first = await start({ userDataPath })
+  const bot = await newBot(first.host, first.window)
+  const left = await bot.chat('Look at the docs')
+  await bot.handOut(bot.main, 'running')
+  const waiting = await bot.chat('Hand it out')
+  await bot.handOut(waiting.id, 'queued')
+  const session = await newSession(first.window, first.host.project)
+  const handoff = await callTool(first.host, session, 'handoff_to_bot', {
+    bot: bot.id,
+    text: 'Go on with the docs',
+  })
+  expect(handoff.isError).toBeFalsy()
+  await read(first.window, session)
+  // The restart cuts the first one off, and a paused Bot does not go on with the next.
+  await first.window.request('bots.setPaused', { botId: bot.id, paused: true })
+  await first.host.stop()
+
+  const { window } = await start({ userDataPath })
+  await window.request('bots.list', undefined)
+  vi.setSystemTime(Date.now() + 8 * IDLE_DAY_MS)
+  await untilCount(window, 1)
+  await pass(0)
+  expect(await chatsOf(window, bot.id)).toEqual({
+    [bot.main]: false,
+    [left.id]: true,
+    [waiting.id]: false,
+  })
+  const { summary } = await window.request('sessions.summary', { sessionId: session })
+  expect(summary?.archivedAt).toBeNull()
+})
+
+const SHIP = [
+  'format: 2',
+  'name: Ship',
+  'steps:',
+  '  - id: build',
+  '    name: Build',
+  '    prompt: Build it.',
+  '    next: check',
+  '  - id: check',
+  '    name: Check',
+  '    prompt: Check it.',
+  '    next: done',
+].join('\n')
+
+const ASK = [
+  'format: 2',
+  'name: Ask',
+  'steps:',
+  '  - id: ask',
+  '    name: Ask',
+  '    mode: input',
+  '    prompt: Is it good?',
+  '    next: done',
+].join('\n')
+
+async function startTask(window: TestPort, projectPath: string, text: string): Promise<string> {
+  const { entry } = await window.request('workflows.save', { text, approve: true })
+  const task = await window.request('tasks.start', {
+    projectPath,
+    workflowId: entry.id,
+    text: 'Ship the export button',
+    agentId: 'gemini',
+    options: {},
+    permissionMode: 'ask',
+    worktree: false,
+  })
+  return task.id
+}
+
+const taskOf = (window: TestPort, taskId: string): Promise<TaskView> =>
+  window.request('tasks.get', { taskId })
+
+/** Has the agent of each step report it done, until the task ends; resolves to their sessions. */
+async function finish(host: TestHost, window: TestPort, taskId: string): Promise<string[]> {
+  const steps: string[] = []
+  for (const n of [0, 1]) {
+    const session = async () => (await taskOf(window, taskId)).rounds[n]?.sessionId
+    await expect.poll(session, PATIENT).toBeTruthy()
+    const id = (await session())!
+    const report = async () =>
+      (await callTool(host, id, 'report_step', { outcome: 'done', note: 'Did it.' })).isError
+    await expect.poll(report, PATIENT).toBeFalsy()
+    steps.push(id)
+  }
+  await expect.poll(async () => (await taskOf(window, taskId)).status, PATIENT).toBe('done')
+  // An agent that reported still ends its turn after that.
+  const running = async () =>
+    (await window.request('tasks.sessions', { taskId })).filter((item) => item.status === 'running')
+  await expect.poll(running, PATIENT).toEqual([])
+  return steps
+}
+
+it('archives a workflow task that ended, whole, and leaves those that did not end', async () => {
+  const { host, window } = await start()
+  const ended = await startTask(window, host.project, SHIP)
+  const steps = await finish(host, window, ended)
+  await window.request('tasks.update', { taskId: ended, unread: false })
+  const waiting = await startTask(window, host.project, ASK)
+  const stopped = await startTask(window, host.project, SHIP)
+  const state = async (taskId: string) => (await taskOf(window, taskId)).rounds[0]?.state
+  await expect.poll(() => state(waiting), PATIENT).toBe('person')
+  await expect.poll(() => state(stopped), PATIENT).toBe('stuck')
+  for (const taskId of [waiting, stopped]) {
+    await window.request('tasks.update', { taskId, unread: false })
+  }
+  const plain = await newSession(window, host.project)
+
+  const archived = async () => {
+    const tasks = (await window.request('tasks.list', undefined)).filter((item) => item.archivedAt)
+    const sessions = await window.request('tasks.sessions', { taskId: ended })
+    return [
+      ...tasks.map((item) => item.id),
+      ...sessions.filter((item) => item.archivedAt).map((item) => item.id),
+    ].sort()
+  }
+  await pass(6)
+  expect(await archived()).toEqual([])
+  vi.setSystemTime(Date.now() + 2 * IDLE_DAY_MS)
+  // The count the user agrees to: the plain session, and the task as one.
+  await untilCount(window, 2)
+  await pass(0)
+  await window.until(() => archivedAt(window, plain) !== null)
+  await expect.poll(archived, PATIENT).toEqual([ended, ...steps].sort())
+  expect(await countOf(window)).toBe(0)
+
+  await window.request('tasks.update', { taskId: ended, archived: false })
+  expect(await archived()).toEqual([])
+  await pass(6)
+  expect(await archived()).toEqual([])
+  await pass(1)
+  expect(await archived()).toEqual([ended, ...steps].sort())
+
+  // Run again from the archive: the sessions it goes on in are there as well.
+  await window.request('tasks.retriggerStep', { taskId: ended, stepId: 'build', text: 'Once more' })
+  expect(await archived()).toEqual([])
+})
+
+it('leaves a task alone while a window or a phone has it open', async () => {
+  const { host, window } = await start()
+  const ended = await startTask(window, host.project, SHIP)
+  await finish(host, window, ended)
+  await window.request('tasks.update', { taskId: ended, unread: false })
+  vi.setSystemTime(Date.now() + 8 * IDLE_DAY_MS)
+  await untilCount(window, 1)
+
+  const phone = host.connect({ id: 'phone-1', name: 'Phone' })
+  await phone.request('tasks.get', { taskId: ended })
+  expect(await countOf(window)).toBe(0)
+  phone.disconnect()
+  await untilCount(window, 1)
+
+  await window.request('tasks.reportInUse', { taskIds: [ended] })
+  await pass(3)
+  expect((await taskOf(window, ended)).archivedAt).toBeNull()
+  await window.request('tasks.reportInUse', { taskIds: [] })
+  await pass(0)
+  expect((await taskOf(window, ended)).archivedAt).toBeNull()
+  await pass(1)
+  expect((await taskOf(window, ended)).archivedAt).not.toBeNull()
+})
+
+/** Starts over the folder, waits past the days chosen, and tells which of these went. */
+async function goneAfterRestart(
+  userDataPath: string,
+  sessionIds: readonly string[],
+  taskIds: readonly string[] = [],
+): Promise<string[]> {
+  const { host, window } = await start({ userDataPath })
+  await window.request('bots.list', undefined)
+  await pass(8)
+  expect(await countOf(window)).toBe(0)
+  const gone: string[] = []
+  for (const sessionId of sessionIds) {
+    const { summary } = await window.request('sessions.summary', { sessionId })
+    if (summary?.archivedAt) gone.push(sessionId)
+  }
+  for (const taskId of taskIds) if ((await taskOf(window, taskId)).archivedAt) gone.push(taskId)
+  await host.stop()
+  return gone
+}
+
+/** Removes the copies of what did not read, as someone with no more use for them does. */
+async function removeCopies(userDataPath: string): Promise<void> {
+  const state = path.join(userDataPath, 'state')
+  const copies = (await readdir(state)).filter((name) => name.includes('.corrupt-'))
+  expect(copies).not.toEqual([])
+  for (const copy of copies) await rm(path.join(state, copy))
+}
+
+it('archives nothing while the work sent to other computers cannot be read', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+  // Copied only before it is written again, which sending more work does.
+  await writeFile(path.join(dir, 'state', 'dispatches.json'), '{ "version": 1, ')
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+})
+
+it.each([
+  'agent-inbox.json',
+  'bots-handoffs.json',
+  'bots-requests.json',
+  'returned.json',
+  'threads.db',
+  'workflow-suggestions.json',
+])('archives nothing while %s cannot be read, or a copy from then is there', async (name) => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+  await writeFile(path.join(dir, 'state', name), '{ "version": 1, ')
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  // By now the file reads, without what it held.
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  await removeCopies(dir)
+  expect(await goneAfterRestart(dir, [left])).toEqual([left])
+})
+
+it('leaves alone what a session that did not read is under, or a step of', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const parent = await newSession(window, host.project)
+  const child = await newSession(window, host.project)
+  const other = await newSession(window, host.project)
+  const task = await startTask(window, host.project, SHIP)
+  const [step] = await finish(host, window, task)
+  await window.request('tasks.update', { taskId: task, unread: false })
+  await host.stop()
+  const file = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+  const sessions = saved.sessions.map((item) => {
+    if (item.id === child) return { ...item, parentId: parent, agentId: 7 }
+    return item.id === step ? { ...item, agentId: 7 } : item
+  })
+  await writeFile(file, JSON.stringify({ ...saved, sessions }))
+
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([other])
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([other])
+  await removeCopies(dir)
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([parent, other, task])
+})

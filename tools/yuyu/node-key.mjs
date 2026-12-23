@@ -8,9 +8,10 @@
 //
 // The first makes an ECDSA P-256 pair, on the Mac that signs releases: the private half goes to
 // ~/.yuyu-code-node-key/node-install.pem and is never printed, the public half into the script of
-// this checkout. It never overwrites a key; when there is one it only puts its public half in the
-// script. The second writes SHA256SUMS.sig beside the file. P-256 and not Ed25519, since the
-// openssl command of Debian 11, Ubuntu 20.04 and RHEL 8 cannot check an Ed25519 signature.
+// this checkout and into the nodes' launcher. It never overwrites a key; when there is one it only
+// puts its public half there. The second writes SHA256SUMS.sig beside the file. P-256 and not
+// Ed25519, since the openssl command of Debian 11, Ubuntu 20.04 and RHEL 8 cannot check an Ed25519
+// signature.
 
 import { execFileSync } from 'node:child_process'
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
@@ -30,6 +31,10 @@ import { parseArgs } from 'node:util'
 
 export const INSTALL_NODE = fileURLToPath(
   new URL('../../services/relay/install-node.sh', import.meta.url),
+)
+// What the script installs holds the same key, and checks every later version with it.
+const LAUNCHER_KEY = fileURLToPath(
+  new URL('../../services/relay/internal/launch/key.pem', import.meta.url),
 )
 const KEY_FILE = join(homedir(), '.yuyu-code-node-key', 'node-install.pem')
 const BLOCK = /^node_key='(-----BEGIN PUBLIC KEY-----\n[^']*-----END PUBLIC KEY-----)'$/m
@@ -87,10 +92,12 @@ function makeKey() {
   if (held && held !== key)
     throw new Error(`install-node.sh already holds another key than ${KEY_FILE}`)
   writeFileSync(INSTALL_NODE, withKey(script, pem))
+  writeFileSync(LAUNCHER_KEY, `${key}\n`)
   console.log(key)
   console.error(
     `The private key is in ${KEY_FILE}, which only you can open: back it up encrypted. ` +
-      'The public key is in services/relay/install-node.sh: commit that file.',
+      'The public key is in services/relay/install-node.sh and in ' +
+      'services/relay/internal/launch/key.pem: commit both files.',
   )
 }
 

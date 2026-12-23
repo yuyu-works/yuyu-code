@@ -560,6 +560,11 @@ match "code". Kettu's site, contact address and repository in that text become o
 there); links in the code take theirs from `src/shared/yuyu/brand.ts`, the site's pages through
 `siteUrl()`, which puts English under `/en`.
 
+Links to artifacts go by who takes them: what a tool returns to an agent stays
+`kettu://artifact/…`, since apps that are not updated read nothing else, while what people copy is
+`yuyu://artifact/…` (`copiedArtifactLink`). Every client reads both, also where a reply holds only
+the address, which shows as the artifact's title.
+
 Our own text goes in the `yuyu` catalog namespace, which is not changed. Text written in the code
 uses `PRODUCT_NAME`, or `appName()` in the window for the name in the current language.
 
@@ -746,8 +751,8 @@ node tools/yuyu/node-key.mjs
 ```
 
 The private key goes to `~/.yuyu-code-node-key/node-install.pem`, and the public half into the script
-of the checkout: commit that file. Back the folder up encrypted, as
-[the update keys](#update-keys). From then on
+of the checkout and `services/relay/internal/launch/key.pem`: commit both files. Back the folder up
+encrypted, as [the update keys](#update-keys). From then on
 `release.mjs` needs `--node-key ~/.yuyu-code-node-key/node-install.pem` and puts `SHA256SUMS.sig`
 beside both copies of `SHA256SUMS` in `site/relay/`. To release the relay alone:
 
@@ -758,9 +763,14 @@ node tools/yuyu/node-key.mjs sign relay/SHA256SUMS
 ```
 
 Then the archives and both `SHA256SUMS` files go to `D/relay/download/v<v>/`, and the two `SHA256SUMS`
-files to `D/relay/latest/download/` after them. When the key leaks, move its folder away, put
-`no key yet` back in the script, make a new one and sign `SHA256SUMS` again; nodes already installed
-are not affected, since they keep no key.
+files to `D/relay/latest/download/` after them.
+
+Every node the script installs holds the key too: its launcher starts no version without a signature
+of it, and nothing but running `upgrade` there again gives it another key. So a lost key ends the
+updates of all nodes. When it leaks, move its folder away, put `no key yet` back in the script, make
+a new one, sign `SHA256SUMS` again and ask the owners of nodes to run `upgrade`. Until they do, their
+nodes take what the old key signed, though only a version that the account service names and the
+download service has.
 
 ## Update keys
 

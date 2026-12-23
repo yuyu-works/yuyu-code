@@ -332,6 +332,7 @@ import {
 } from '@shared/attachments'
 import { baseRefProblem, branchFormatProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import {
   QUEUED_COMMENTS_TEXT,
   isAgentId,
@@ -574,6 +575,7 @@ const URL_CHARS = 2_048
 const PROMPT_ITEMS = 1_000
 // Sessions with a draft, which the one-time removal keeps.
 const KEPT_SESSIONS = 10_000
+const KEPT_TASKS = 1_000 // yuyu: that a client may have open or hold text for
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
 // The Marketplace's search, which the registry matches against server names.
@@ -1982,6 +1984,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       o.keptRunSessions === undefined
         ? DEFAULT_KEPT_RUN_SESSIONS
         : routineKeptRunSessions(o.keptRunSessions),
+    ...(optionalFlag(o, 'keepAllRunSessions') === true ? { keepAllRunSessions: true } : {}),
   }
 }
 
@@ -2005,6 +2008,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'reportPolicy',
     'timeLimitMinutes',
     'keptRunSessions',
+    'keepAllRunSessions',
     'enabled',
   ])
   for (const key of Object.keys(o)) {
@@ -2055,6 +2059,12 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
     changes.keptRunSessions = routineKeptRunSessions(o.keptRunSessions)
+  if (o.keepAllRunSessions !== undefined) {
+    changes.keepAllRunSessions = flag(o, 'keepAllRunSessions')
+    if (!changes.keepAllRunSessions && changes.keptRunSessions === undefined) {
+      throw invalidParams('keptRunSessions must say how many to keep instead of all')
+    }
+  }
   if (o.enabled !== undefined) changes.enabled = flag(o, 'enabled')
   return changes
 }
@@ -5762,6 +5772,7 @@ export function createValidators(
       const o = fields(params)
       return { id: string(o, 'id', ID_CHARS), confirmed: flag(o, 'confirmed') }
     },
+    'host.takeDamagedRecords': none, // yuyu: ours
     'sessions.stopTask': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }
@@ -6438,6 +6449,20 @@ export function createValidators(
       const o = fields(params)
       if (o.sessionId === undefined) return {}
       return { sessionId: o.sessionId === null ? null : sessionId(o) }
+    },
+    'sessions.reportDrafts': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.sessionIds) || o.sessionIds.length > KEPT_SESSIONS) {
+        throw invalidParams(`sessionIds must be an array of at most ${KEPT_SESSIONS} session ids`)
+      }
+      return { sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })) }
+    },
+    'sessions.countInactive': (params) => {
+      const { days } = fields(params)
+      if (!isIdleArchiveDays(days)) {
+        throw invalidParams(`days must be one of ${IDLE_ARCHIVE_DAYS.join(', ')}`)
+      }
+      return { days }
     },
     'sessions.removeEmpty': (params) => {
       const keep = fields(params).keep
@@ -7377,6 +7402,13 @@ export function createValidators(
     'tasks.list': none,
     'tasks.get': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.sessions': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.reportInUse': (params) => {
+      const { taskIds } = fields(params)
+      if (!Array.isArray(taskIds) || taskIds.length > KEPT_TASKS) {
+        throw invalidParams(`taskIds must be an array of at most ${KEPT_TASKS} task ids`)
+      }
+      return { taskIds: taskIds.map((value) => taskId({ taskId: value })) }
+    },
     'tasks.start': (params) => taskStart(params, platform),
     'tasks.review': (params) => {
       const o = fields(params)

@@ -126,7 +126,8 @@ export interface RoundRecord extends ReviewReason {
   sentBack: SentBack | null
   /** The person's note when they retried it. */
   retryNote: string | null
-  stuck: { reason: StuckReason; detail: string | null } | null
+  /** `unread` while the paired computer, which is asked again, could not read its session's record. */
+  stuck: { reason: StuckReason; detail: string | null; unread?: boolean } | null
   asking: boolean
   /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
@@ -251,6 +252,12 @@ export interface TaskRecord {
   outside?: boolean
   pinnedAt: number | null
   archivedAt: number | null
+  /** yuyu: When it was last restored, from which its time without activity counts anew. */
+  unarchivedAt?: number
+  /** yuyu: The steps' sessions archived along with it, which restoring it brings back. */
+  archivedSessions?: string[]
+  /** yuyu: When a client last had it open, once it had ended. */
+  viewedAt?: number
   unread: boolean
   /** The user marked it unread, which only opening it, or writing in it, takes back. */
   manualUnread?: true
@@ -464,7 +471,10 @@ function isRound(value: unknown): value is RoundRecord {
     (value.sentBack === null || isSentBack(value.sentBack)) &&
     isNullableString(value.retryNote) &&
     (stuck === null ||
-      (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
+      (isRecord(stuck) &&
+        isString(stuck.reason) &&
+        isNullableString(stuck.detail) &&
+        (stuck.unread === undefined || typeof stuck.unread === 'boolean'))) &&
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (value.pausedByCircuitBreaker === undefined ||
@@ -643,6 +653,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.outside === undefined || typeof value.outside === 'boolean') &&
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
+    (value.unarchivedAt === undefined || isTime(value.unarchivedAt)) &&
+    (value.archivedSessions === undefined || isStringList(value.archivedSessions)) &&
+    (value.viewedAt === undefined || isTime(value.viewedAt)) &&
     typeof value.unread === 'boolean' &&
     (value.manualUnread === undefined || value.manualUnread === true) &&
     isTime(value.createdAt) &&

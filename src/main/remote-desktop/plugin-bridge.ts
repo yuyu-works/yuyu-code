@@ -21,6 +21,7 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   encodeRemoteDesktopControlMessage,
   isRemoteDesktopDisplay,
+  knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -61,6 +62,8 @@ export interface RemoteDesktopPluginState {
   hardwareEncoder: boolean
   permissions: RemoteDesktopPermissions
   displays: RemoteDesktopDisplay[]
+  /** What the running plugin named in `rd.ready` that this host knows. */
+  capabilities: string[]
 }
 
 /** Active viewer streams (`rd/control` + `rd/video`) opened into the native plugin. */
@@ -120,6 +123,7 @@ function emptyPluginState(): RemoteDesktopPluginState {
     hardwareEncoder: false,
     permissions: { screenRecording: false, accessibility: false },
     displays: [],
+    capabilities: [],
   }
 }
 
@@ -853,7 +857,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     const msg = parsed.message
     if (msg.type === 'rd.ready') {
-      this.applyStateFields(msg)
+      // Only `rd.ready` names them. A plugin without the field has none, whatever ran before it.
+      this.applyStateFields(msg, knownRemoteDesktopCapabilities(msg.capabilities))
       this.readyResolve?.(this.state)
       return
     }
@@ -873,7 +878,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
   }
 
-  private applyStateFields(msg: Record<string, unknown>): void {
+  private applyStateFields(msg: Record<string, unknown>, capabilities?: string[]): void {
     let changed = false
     const next: RemoteDesktopPluginState = {
       ...this._state,
@@ -907,6 +912,11 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         next.displays = displays
         changed = true
       }
+    }
+
+    if (capabilities && capabilities.join() !== next.capabilities.join()) {
+      next.capabilities = capabilities
+      changed = true
     }
 
     if (changed) {
