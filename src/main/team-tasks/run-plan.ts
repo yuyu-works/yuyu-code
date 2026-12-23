@@ -7,7 +7,6 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import {
-  normalizeAllowedApiOrigins,
   normalizeTeamApiEndpoint,
   teamPermissionRank,
   validateTeamModelDestination,
@@ -35,6 +34,7 @@ import {
 import type { TeamAccount, TeamManager, TeamRunContent, TeamRunResource } from '../teams/manager'
 import { hasSubmodules, inspectLocalFolderForRepo } from '../teams/repo-binding'
 import { fail } from './failures'
+import { allowedModelOrigins, type ModelOrigin } from './model-origins'
 import type { RunHost } from './run'
 import type { FreshTask, TeamTasks } from './service'
 import { allowedCommands, hexId, sourcesStand } from './view'
@@ -98,17 +98,28 @@ export async function planRun(
   if (problem) problems.add(problem)
 
   const resources = loads?.resources ?? []
-  if (!loads || resources.some(({ resource }) => !resource)) problems.add('resources_unverified')
+  if (!loads?.modelOrigins || resources.some(({ resource }) => !resource)) {
+    problems.add('resources_unverified')
+  }
   if (resources.some(({ withdrawn }) => withdrawn)) problems.add('resource_withdrawn')
 
-  const policy = policyOf(loads?.policyVersion ?? 0, scope.ctx!.allowedModelEndpoints ?? [])
+  const origins = allowedModelOrigins(
+    loads?.modelOrigins ?? [],
+    scope.ctx!.allowedModelEndpoints ?? [],
+  )
+  const policy = policyOf(loads?.policyVersion ?? 0, origins)
   const { models, model, destination, ...choice } = chooseModel(
     providers,
     policy,
     input.model ?? null,
     lastModel,
   )
-  if (choice.problem) problems.add(choice.problem)
+  // While the list is unread, nobody can say that a model is not allowed.
+  const unlisted = choice.problem === 'model_not_allowed' && !loads?.modelOrigins
+  if (choice.problem && !unlisted) problems.add(choice.problem)
+  const used = destination && normalizeTeamApiEndpoint(destination.baseUrl)?.origin
+  // The host holds every request to these, so they are those of the one service that is used.
+  const allowedApiCidrs = origins.find(({ origin }) => origin === used)?.cidrs ?? []
 
   const { newestTeam, newestProject } = scope.chains!
   const texts = (kind: 'skill' | 'prompt') =>
@@ -125,7 +136,7 @@ export async function planRun(
     expectedRemoteUrl: project?.repo?.canonicalUrl,
     remoteName: binding?.remoteName,
     baseCommit: content.repositories[0]?.baseCommit ?? '',
-    teamPolicy: policy,
+    teamPolicy: { ...policy, ...(allowedApiCidrs.length ? { allowedApiCidrs } : {}) },
     projectRole: lead(newestProject, newestTeam, me) ? 'lead' : 'member',
     userChoice: chosen,
     skills: texts('skill').map((skill) => ({ ...skill, filename: 'SKILL.md' })),
@@ -260,24 +271,14 @@ async function boundFolder(
   }
 }
 
-/** What the server allows. It names the models' addresses, by their origin or only their host. */
-function policyOf(version: number, endpoints: readonly string[]): TeamPolicyLimits {
-  const allowedApiOrigins = normalizeAllowedApiOrigins(
-    endpoints.map((address) => (/^https?:\/\//i.test(address) ? address : `https://${address}`)),
-  )
-  // Naming an address by its number allows it even inside the company's own network.
-  const allowedApiCidrs = allowedApiOrigins.flatMap((origin) => {
-    const { hostname } = new URL(origin)
-    if (/^\d+(\.\d+){3}$/.test(hostname)) return [`${hostname}/32`]
-    return hostname.startsWith('[') ? [`${hostname.slice(1, -1)}/128`] : []
-  })
+function policyOf(version: number, origins: readonly ModelOrigin[]): TeamPolicyLimits {
+  const allowedApiOrigins = origins.map(({ origin }) => origin)
   return {
     policyVersion: String(version),
     expiresAt: null,
     maxLevel: 'commands',
     allowedHarnesses: [HARNESS],
     allowedApiOrigins,
-    ...(allowedApiCidrs.length ? { allowedApiCidrs } : {}),
     allowNetworkEgress: allowedApiOrigins.length > 0,
     allowWorktreeWrite: true,
     allowShellCommands: true,

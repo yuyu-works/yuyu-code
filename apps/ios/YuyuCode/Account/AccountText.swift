@@ -6,7 +6,7 @@ extension SignInFailure {
   var notice: String {
     switch self {
     case .network: String(localized: "Couldn't reach Kettu. Check your connection and try again.")
-    case .service: String(localized: "Kettu couldn't finish signing you in. Try again.")
+    case .service, .serverError: String(localized: "Kettu couldn't finish signing you in. Try again.")
     case .disabled: String(localized: "This account is disabled. Contact hello@kettu.sh.")
     case .deviceLimit:
       String(
@@ -52,7 +52,7 @@ extension SignedOutReason {
     case .accountPage: String(localized: "This \(device) was signed out on the Kettu website.")
     case .admin: String(localized: "The Kettu support team ended the sign-in on this \(device).")
     case .disabled: String(localized: "This account is disabled. Contact hello@kettu.sh.")
-    case .reused, .expired, .invalid: String(localized: "Your sign-in ended. Sign in again.")
+    case .reused, .expired, .invalid, .noAccess: String(localized: "Your sign-in ended. Sign in again.")
     }
   }
 }

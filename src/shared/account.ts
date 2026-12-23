@@ -24,6 +24,8 @@ export type SignInFailure =
   | 'network'
   /** The account service refused the sign-in or answered with an error. */
   | 'service'
+  /** The answer did not come from the server the sign-in began at. */
+  | 'wrong-server'
   | 'disabled'
   /** The account already has as many clients signed in as its plan allows. */
   | 'device-limit'

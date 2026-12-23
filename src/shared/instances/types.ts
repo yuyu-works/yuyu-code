@@ -205,6 +205,10 @@ export type InstanceSignInFailure =
   | 'cancelled'
   | 'local'
   | 'instance-mismatch'
+  /** The answer did not come from the server the sign-in began at. */
+  | 'wrong-server'
+  /** The company's own sign-in service could not finish. */
+  | 'provider-failed'
   /** The company has not let this account use the server yet. */
   | 'not-provisioned'
   /** The company took the account's access away, which ended the sign-in. */

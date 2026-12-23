@@ -29,6 +29,12 @@ import type { MainPort } from '../host-port'
 import { TeamTaskDesk } from './index'
 import { TaskWorld } from './testing'
 
+// The stand-in for the company's model service is on this computer, which is never allowed.
+vi.mock('./model-origins', () => ({
+  allowedModelOrigins: (listed: Array<{ origin: string }>) =>
+    listed.map(({ origin }) => ({ origin, cidrs: ['127.0.0.1/32'] })),
+}))
+
 vi.setConfig({ testTimeout: 60_000 })
 
 const MODEL_KEY = 'the-members-own-model-key'
@@ -75,7 +81,7 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
   await new Promise<void>((resolve) => models.listen(0, '127.0.0.1', resolve))
   onTestFinished(() => void models.close())
   const origin = `http://127.0.0.1:${(models.address() as AddressInfo).port}`
-  world.allowedModelEndpoints.splice(0, 1, origin)
+  world.modelOrigins.splice(0, 1, { origin })
 
   const folder = path.join(await tempFolder('yuyu-team-task-'), 'app')
   const baseCommit = await createTestGitRepo(folder)
@@ -120,7 +126,7 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
           localBinding: { projectId, repoId, localPath: folder },
         },
         content: () => ({
-          ...{ policyVersion, table: 0, latest: { ...lists } },
+          ...{ policyVersion, table: 0, latest: { ...lists }, modelOrigins: world.modelOrigins },
           ...{ resources: [], withdrawn: new Map() },
         }),
       }),

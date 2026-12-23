@@ -174,6 +174,67 @@ describe('HostedAccount sign-in', () => {
   })
 })
 
+describe('which server answered a sign-in', () => {
+  /** The page the browser comes back to, a new one in the tab that signs in. */
+  async function comeBack(service: AccountEnv['api'], answer: string, named: readonly string[]) {
+    const shared: Shared = { record: undefined, held: Promise.resolve() }
+    const first = tab(shared, service, '/')
+    await first.account.signIn('/pair#code')
+    const pending = JSON.parse([...first.session.values()][0]!) as Record<string, string>
+    const iss = named.map((server) => `&iss=${encodeURIComponent(server)}`).join('')
+    const page = tab(shared, service, `${CALLBACK_PATH}?${answer}&state=${pending.state}${iss}`)
+    for (const [key, value] of first.session) page.session.set(key, value)
+    expect(await page.account.load()).toBe('/pair#code')
+    return { page, pending, shared }
+  }
+
+  it.each<[string, string[]]>([
+    ['another server', ['https://account.example.com']],
+    ['its address with a slash after it', [`${SITE}/`]],
+    ['its address with a capital', ['https://WWW.kettu.sh']],
+    ['its address with the port', [`${SITE}:443`]],
+    ['an empty address', ['']],
+    ['its address twice', [SITE, SITE]],
+    ['its address and another', [SITE, 'https://account.example.com']],
+    ['another address and its own', ['https://account.example.com', SITE]],
+  ])('takes no answer that names %s, whatever else it says', async (_, named) => {
+    const service = api()
+    for (const answer of ['code=c1', 'error=device_limit']) {
+      const { page, pending, shared } = await comeBack(service, answer, named)
+      expect(page.account.status()).toEqual({
+        state: 'signed-out',
+        reason: null,
+        failure: 'wrong-server',
+      })
+      // Not even the right one counts any more. The user has to sign in again.
+      expect(page.session.size).toBe(0)
+      const right = `code=c1&state=${pending.state}&iss=${encodeURIComponent(SITE)}`
+      const later = tab(shared, service, `${CALLBACK_PATH}?${right}`)
+      await later.account.load()
+      expect(later.account.status().state).toBe('signed-out')
+    }
+    expect(service.exchangeCode).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, string[]]>([
+    ['names the website', [SITE]],
+    // As the website did until it named itself.
+    ['names no server', []],
+  ])('signs in as ever when the answer %s', async (_, named) => {
+    const service = api()
+    const { page, pending } = await comeBack(service, 'code=c1', named)
+    expect(page.account.status().state).toBe('signed-in')
+    expect(service.exchangeCode).toHaveBeenCalledExactlyOnceWith({
+      code: 'c1',
+      redirectUri: `${ORIGIN}${CALLBACK_PATH}`,
+      verifier: pending.verifier,
+      clientId: WEB_CLIENT,
+    })
+    const stopped = await comeBack(service, 'error=device_limit', named)
+    expect(stopped.page.account.status()).toMatchObject({ failure: 'device-limit' })
+  })
+})
+
 describe('HostedAccount refresh', () => {
   it('ignores a late profile that would replace a newer avatar source', async () => {
     const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }

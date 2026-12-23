@@ -9,8 +9,10 @@ import {
 } from './region-source'
 import {
   RegionSerial,
+  asRelay,
   fastestRegions,
   parseRegionPayload,
+  parseRelayPreferSponsor,
   rankRegions,
   verifyRegionList,
   withSponsors,
@@ -245,6 +247,69 @@ describe('choosing among official and sponsor nodes', () => {
       const expected = pro ? [fast!.id, premium!.id, 'main'] : [fast!.id, 'main', premium!.id]
       expect(device.ranked('h')?.map((r) => r.id)).toEqual(expected)
     }
+  })
+
+  it('tells a host how far each sponsor node is, unless the user chose one', async () => {
+    const sponsors = new SponsorSource({ main: MAIN, keys: KEYS })
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      sponsors,
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+    })
+    await sponsors.take(SPONSORS)
+    sponsors.list = poolList()
+    const [near, down, far] = sponsors.list.regions
+    let clock = 1000
+    const times = new RegionTimes({
+      ping: async (region) => {
+        if (region.id === down!.id) throw new Error('down')
+        clock += region.id === near!.id ? 10 : 90
+      },
+      concurrency: 1,
+      now: () => clock,
+      changed: () => {},
+    })
+    const device = new DeviceRegions({ source, times, pinned: true, sponsorsOn: () => true })
+    const said = () => parseRelayPreferSponsor(JSON.parse(JSON.stringify(device.preferSponsor())))
+    await times.measure([asRelay(near!)])
+    expect(said()?.rtts).toEqual([{ id: near!.id, rtt: 10 }])
+    await times.measure(sponsors.list.regions.map(asRelay))
+    const all = [
+      { id: near!.id, rtt: 10 },
+      { id: down!.id, rtt: null },
+      { id: far!.id, rtt: 90 },
+    ]
+    expect(said()).toMatchObject({ regions: [near!.id, far!.id], rtts: all })
+
+    // One that keeps failing is not to be used, though it answers.
+    for (let i = 0; i < 2; i++) device.recordFailure(near!.url)
+    expect(said()?.rtts?.[0]).toEqual({ id: near!.id, rtt: null })
+    // With none left to use instead, it is again.
+    for (let i = 0; i < 2; i++) device.recordFailure(far!.url)
+    expect(said()?.rtts).toEqual(all)
+
+    // The user's choice holds by its place in `regions`, as every host reads it.
+    device.setPreference({ kind: 'official', id: far!.id })
+    expect(said()?.regions[0]).toBe(far!.id)
+    expect(said()).not.toHaveProperty('rtts')
+    device.setPreference({ kind: 'official', id: 'jp-1' })
+    expect(said()?.rtts).toEqual(all)
+  })
+
+  it.each([
+    ['not a list', 5],
+    ['more than a list holds', Array.from({ length: 49 }, (_, i) => ({ id: `s-${i}`, rtt: 1 }))],
+    ['a bad id', [{ id: '../x', rtt: 1 }]],
+    ['a negative round trip', [{ id: 's-1', rtt: -1 }]],
+    ['a round trip too long', [{ id: 's-1', rtt: 60_001 }]],
+    ['no round trip', [{ id: 's-1' }]],
+  ])('refuses the legs of a device: %s', (_name, rtts) => {
+    const message = { type: 'relay.prefer-sponsor', regions: ['s-1'], list: SPONSORS }
+    expect(parseRelayPreferSponsor(message)).toEqual(message)
+    expect(parseRelayPreferSponsor({ ...message, rtts })).toBeNull()
   })
 
   it('puts an official one first unless a sponsor node is 30 ms faster', () => {
