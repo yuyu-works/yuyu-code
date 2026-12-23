@@ -95,6 +95,8 @@ const BRANCH_MADE_MEANWHILE_RE =
 /** Room for the pairs of several hundred worktrees with a few targets and two checks each. */
 const MERGE_CHECK_CACHE_SIZE = 4096
 const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
+/** Begins the name of the folder in the project's `.git` that a worktree's new entry is made with. */
+const STAND_IN = 'yuyu-relink-'
 const RETRYABLE_WORKTREE_REMOVE_RE =
   /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
 
@@ -2643,7 +2645,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /** The folder an entry of git's says it is for; null when it does not say. */
   async function folderOfEntry(entry: string): Promise<string | null> {
-    const text = await readFile(p.join(entry, 'gitdir'), 'utf8').catch(() => '')
+    const file = p.join(entry, 'gitdir')
+    const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return ''
+      throw error
+    })
     const dotGit = text.split(/\r?\n/, 1)[0]!.trim()
     if (dotGit === '') return null
     return canonicalOrResolved(p.dirname(resolveGitPath(entry, dotGit, platform)))
@@ -2655,7 +2661,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
    */
   async function isEntryFor(entry: string, folder: string, branch: string): Promise<boolean> {
     const named = await folderOfEntry(entry)
-    if (named === null || samePath(named, await canonicalOrResolved(folder), platform)) return true
+    // Git, or `linkBack`, was stopped while it made the entry or took it away.
+    if (named === null || p.basename(p.dirname(named)).startsWith(STAND_IN)) return false
+    if (samePath(named, await canonicalOrResolved(folder), platform)) return true
     const other = await verifyWorktreeDotGit(named, platform)
     if (other.ok && samePath(await canonicalOrResolved(other.gitDir), entry, platform)) {
       // The folder that has the entry now, or this one under another path, as in a container.
@@ -2676,7 +2684,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw error
     })
     for (const name of names) {
-      const named = await folderOfEntry(p.join(entries, name))
+      const named = await folderOfEntry(p.join(entries, name)).catch(() => null)
       if (named !== null && samePath(named, folder, platform)) return p.join(entries, name)
     }
     return null
@@ -2800,7 +2808,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw keptAsIs(target, t('worktree.notOfProject'))
     }
     const key = createHash('sha256').update(pathKey(folder, platform)).digest('hex')
-    const standIn = p.join(commonDir, `yuyu-relink-${key.slice(0, 8)}`)
+    const standIn = p.join(commonDir, `${STAND_IN}${key.slice(0, 8)}`)
     if (entry === null) {
       await clearStandIn(repoPath, standIn)
       const name = p.basename(leadsTo ?? folder)

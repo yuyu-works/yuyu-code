@@ -314,6 +314,14 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       await plug()
     }
 
+    /** What linking back leaves of its own in the project. */
+    async function relinks(): Promise<string[]> {
+      const names = await readdir(path.join(repo, '.git'))
+      return names
+        .filter((name) => /relink/.test(name))
+        .map((name) => path.join(repo, '.git', name))
+    }
+
     it('is linked back with every file as it was', async () => {
       const one = await create('one')
       const two = await create('two')
@@ -341,9 +349,7 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       git(repo, 'worktree', 'prune')
       expect(registered(repo).sort()).toEqual([one.path, two.path].sort())
       // Nothing of the way back stays behind.
-      expect(
-        (await readdir(path.join(repo, '.git'))).filter((name) => /relink/.test(name)),
-      ).toEqual([])
+      expect(await relinks()).toEqual([])
     })
 
     it('gets an entry of its own when git gave its old one to another worktree', async () => {
@@ -463,25 +469,16 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       expect(worktreeUnsettled(state)).toBe('unknown')
     })
 
-    it('keeps its files wherever linking it back is cut short, and is linked the next time', async () => {
+    it('keeps its files wherever linking it back is cut short, also twice, and is linked then', async () => {
       const one = await create('one')
       await work(one.path)
       const before = await filesIn(one.path)
       const dotGit = await readFile(path.join(one.path, '.git'), 'utf8')
-      let steps = Infinity
-      for (let stop = 0; stop < steps; stop++) {
-        git(repo, 'worktree', 'remove', '--force', one.path)
-        await mkdir(one.path, { recursive: true })
-        for (const [name, text] of Object.entries(before)) {
-          await mkdir(path.dirname(path.join(one.path, name)), { recursive: true })
-          await writeFile(path.join(one.path, name), text)
-        }
-        await writeFile(path.join(one.path, '.git'), dotGit)
-
-        // As with the power gone: this command and all after it never run.
+      /** As with the power gone after so many commands: none after them runs. */
+      const cutAfter = async (steps: number): Promise<boolean> => {
         let ran = 0
         const cut = service(async (file, args, options) => {
-          if (ran >= stop) throw new Error('power loss')
+          if (ran >= steps) throw new Error('power loss')
           ran += 1
           return exec(file, args, options)
         })
@@ -489,14 +486,27 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
           () => true,
           () => false,
         )
-        if (finished) steps = stop
         expect(await filesIn(one.path)).toEqual(before)
+        return finished
+      }
 
-        await worktrees.recreate(repo, one)
-        expect(await filesIn(one.path)).toEqual(before)
-        expect(status(one.path)).toBe(WORK_STATUS)
-        expect(git(one.path, 'branch', '--show-current').trim()).toBe(one.branch)
-        expect(registered(repo)).toEqual([one.path])
+      let steps = 0
+      for (let finished = false; !finished; steps++) {
+        // The second try is cut a step later each time, until it gets to the end.
+        for (let second = 0, linked = false; !linked; second++) {
+          await rm(path.join(repo, '.git', 'worktrees'), { recursive: true, force: true })
+          for (const name of await relinks()) await rm(name, { recursive: true })
+          await writeFile(path.join(one.path, '.git'), dotGit)
+
+          finished = await cutAfter(steps)
+          linked = await cutAfter(second)
+          await worktrees.recreate(repo, one)
+          expect(await filesIn(one.path)).toEqual(before)
+          expect(status(one.path)).toBe(WORK_STATUS)
+          expect(git(one.path, 'branch', '--show-current').trim()).toBe(one.branch)
+          expect(registered(repo)).toEqual([one.path])
+          expect(await relinks()).toEqual([])
+        }
       }
       expect(steps).toBeGreaterThan(3)
     })
@@ -518,6 +528,39 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       await worktrees.recreate(repo, one)
       expect(status(one.path)).toBe(WORK_STATUS)
       expect(registered(repo)).toEqual([one.path])
+    })
+
+    it.each(['gitdir', 'commondir', 'index'])(
+      'is linked after git was stopped while it took the new entry away, %s first',
+      async (file) => {
+        const one = await create('one')
+        await work(one.path)
+        await forget()
+        const entry = path.join(repo, '.git', 'worktrees', path.basename(one.path))
+        const cutAt = (command: string, first = async (): Promise<void> => {}): WorktreeGit =>
+          service(async (program, args, options) => {
+            if (!args.includes(command)) return exec(program, args, options)
+            await first()
+            throw new Error('power loss')
+          })
+        await failure(cutAt('update-index').recreate(repo, one))
+        await failure(cutAt('remove', () => rm(path.join(entry, file))).recreate(repo, one))
+        await worktrees.recreate(repo, one)
+        expect(status(one.path)).toBe(WORK_STATUS)
+        expect(registered(repo)).toEqual([one.path])
+      },
+    )
+
+    it('gets an entry of its own when the worktree with its old one was deleted', async () => {
+      const one = await create('one')
+      await work(one.path)
+      await forget()
+      const taker = path.join(dir, `taker-${seq}`, path.basename(one.path))
+      git(repo, 'worktree', 'add', '-q', '-b', 'taker', taker)
+      await rm(path.dirname(taker), { recursive: true })
+      await worktrees.recreate(repo, one)
+      expect(status(one.path)).toBe(WORK_STATUS)
+      expect(git(one.path, 'branch', '--show-current').trim()).toBe(one.branch)
     })
   })
 
