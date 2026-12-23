@@ -355,6 +355,17 @@ describe('what a row of the list offers', () => {
     expect(buttons(draw('board'))).toMatchObject({ 'row.claim': true })
   })
 
+  it('waits for new keys, which the team calls a pause like that of a restore', async () => {
+    tasks.task = detailOf({ access: 'rekey_pending', task: { taskId: 'waits' } })
+    await readOpenTasks('team', 'project')
+    const paused = { ...project, rekeyPending: true, writesPaused: true }
+    const page = draw(
+      createElement(TaskBoard, { team: { ...team, projects: [paused] }, projectId: 'project' }),
+    )
+    expect(page).toContain('teamTasks.board.rekeying')
+    expect(page).not.toContain('teamTasks.board.restoring')
+  })
+
   it('is what is allowed once the member has another role, which changes no task', async () => {
     const task = { taskId: 'role', revision: 5 }
     showsTeam({}, { chainSeq: 1 })

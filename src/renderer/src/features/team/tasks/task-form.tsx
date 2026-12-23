@@ -51,6 +51,7 @@ import {
   createTask,
   keepTaskDraft,
   useLinkedFolder,
+  useOpenTasks,
   usePresence,
   useSending,
   useTaskStore,
@@ -104,6 +105,9 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const draft = useTaskStore((s) => s.taskDrafts[draftId]) ?? saved
   const set = (change: Partial<TaskDraft>) => keepTaskDraft(draftId, { ...draft, ...change })
   const presence = usePresence(teamId, projectId)
+  // What there is no task to tell of yet: whether the project can be changed now.
+  const { data: list } = useOpenTasks(teamId, detail ? null : projectId)
+  const read = detail ?? list
   const { sending, failure, send, clear } = useSending()
   const nameRef = useRef<HTMLInputElement>(null)
 
@@ -151,7 +155,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
           ? t('make.unchanged')
           : null
   const blocked =
-    isViewOnly(team.summary, project, detail) ||
+    isViewOnly(team.summary, project, read) ||
     (detail !== null && !detail.allowed.includes('update_content'))
   // Somebody else changed the task since this change of it began, and saving would undo that.
   const rival =
@@ -211,7 +215,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
           state={isUnchanged ? undefined : t(editing ? 'make.draftEdit' : 'make.draft')}
           notice={
             <>
-              <ScopeNotices team={team} project={project} read={detail} />
+              <ScopeNotices team={team} project={project} read={read} />
               {detail && <TaskNotices detail={detail} lead={lead} />}
               {rival && !blocked && (
                 <Banner
@@ -287,7 +291,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
                 reason={failure?.code === 'task_changed' ? t('make.changedSave') : undefined}
               >
                 {blocked
-                  ? viewOnlyText(t, team, detail)
+                  ? viewOnlyText(t, team, read)
                   : (missing ??
                     t(
                       editing ? 'make.readyEdit' : assignee ? 'make.ready' : 'make.readyUnclaimed',

@@ -26,7 +26,7 @@ import { TeamConnectionNotice } from '../team-connection'
 import { TeamPausedNotice, TeamWebNotice } from '../team-notices'
 import { Button, TeamFace, TeamIcon, TeamSideCard } from '../team-parts'
 import { ask } from './client'
-import { isClosed, taskRing, type TaskTurn } from './model'
+import { accessOf, isClosed, taskRing, type TaskTurn } from './model'
 import type { Names } from './people'
 import { taskTitle } from './say'
 import { command, readTask, useSending, useTaskStore } from './store'
@@ -98,15 +98,13 @@ export function ScopeNotices({
       locks.find((lock) => lock && lock.level !== 'none') ??
       ({ level: read?.access === 'locked' ? 'locked' : 'none' } as const),
   }
-  const restoring = project?.recovering || project?.writesPaused || read?.access === 'writes_paused'
-  const rekeying = project?.rekeyPending || read?.access === 'rekey_pending'
+  const access = project && accessOf(project, read)
   return (
     <>
       <TeamConnectionNotice summary={summary} />
       <TeamPausedNotice summary={summary} />
-      {(restoring || rekeying) && (
-        <Banner icon={Clock01Icon}>{t(restoring ? 'board.restoring' : 'board.rekeying')}</Banner>
-      )}
+      {access === 'writes_paused' && <Banner icon={Clock01Icon}>{t('board.restoring')}</Banner>}
+      {access === 'rekey_pending' && <Banner icon={Clock01Icon}>{t('board.rekeying')}</Banner>}
       {isWeb && <TeamWebNotice text={t('board.web')} />}
     </>
   )

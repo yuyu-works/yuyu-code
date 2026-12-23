@@ -10,6 +10,7 @@ import type {
   TeamDetailSnapshot,
   TeamProjectSummary,
   TeamSummary,
+  TeamTaskAccess,
   TeamTaskAttempt,
   TeamTaskDetail,
   TeamTaskList,
@@ -162,20 +163,29 @@ export function isAway(team: Pick<TeamSummary, 'connection'>, read?: ReadWith | 
   return connection === 'offline' || connection === 'signed-out'
 }
 
+type Pauses = Pick<TeamProjectSummary, 'rekeyPending' | 'writesPaused' | 'recovering'>
+
+/**
+ * How far a project is open. What a page read itself says more here, too: the team calls a project
+ * paused also while its keys are renewed, and when it could not be read again.
+ */
+export function accessOf(project: Pauses, read?: ReadWith | null): TeamTaskAccess {
+  if (read) return read.access
+  if (project.rekeyPending && !project.recovering) return 'rekey_pending'
+  return project.writesPaused ? 'writes_paused' : 'ready'
+}
+
 /** Whether everything in a project only shows for now, whoever looks at it. */
 export function isViewOnly(
   team: Pick<TeamSummary, 'connection' | 'lockState'>,
-  project: Pick<TeamProjectSummary, 'rekeyPending' | 'writesPaused' | 'recovering' | 'lockState'>,
+  project: Pauses & Pick<TeamProjectSummary, 'lockState'>,
   read?: ReadWith | null,
 ): boolean {
   return (
     isAway(team, read) ||
-    (read && read.access !== 'ready') ||
+    accessOf(project, read) !== 'ready' ||
     team.lockState.level !== 'none' ||
-    project.lockState.level !== 'none' ||
-    project.rekeyPending ||
-    project.writesPaused ||
-    project.recovering
+    project.lockState.level !== 'none'
   )
 }
 
