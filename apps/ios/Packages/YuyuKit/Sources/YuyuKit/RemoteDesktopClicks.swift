@@ -28,7 +28,9 @@ public struct RemoteDesktopMouseButtons: Sendable {
   }
 
   /// The computer has `input.clicks`.
-  public var countsClicks = false
+  public var countsClicks = false {
+    didSet { if countsClicks != oldValue { row = nil } }
+  }
   /// The buttons the computer was told are down, each with the click it went down as, if that was told.
   private var held: [Button: Int?] = [:]
   private var row: Row?

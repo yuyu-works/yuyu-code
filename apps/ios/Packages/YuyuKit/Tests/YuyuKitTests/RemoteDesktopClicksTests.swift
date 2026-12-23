@@ -232,4 +232,25 @@ import Testing
       #expect(text == result)
     }
   }
+
+  @Test func aNewConnectionGoesByWhatItsComputerTakes() {
+    var phone = Phone(counts: false)
+    for list in [["input.clicks"], nil, ["input.clicks"], ["other"]] as [JSONValue?] {
+      var ready: JSONObject = ["type": "session.ready", "viewerId": "v"]
+      ready["capabilities"] = list
+      guard
+        case .sessionReady(_, _, _, _, _, _, _, _, _, _, let capabilities)? = RemoteDesktopHostToViewerControl(
+          json: .object(ready))
+      else {
+        Issue.record("no session.ready")
+        return
+      }
+      phone.buttons.countsClicks = capabilities.countsClicks
+      // No click follows one that another connection was sent.
+      phone.send(.click, .next)
+      phone.send(.click, .next)
+    }
+    #expect(
+      Self.brief(phone.sent) == ["click 1", "click 2", "click", "click", "click 1", "click 2", "click", "click"])
+  }
 }
