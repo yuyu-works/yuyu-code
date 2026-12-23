@@ -1372,6 +1372,30 @@ struct PersonalAgentTests {
     #expect(sections.needsYou.map(\.isCutOff) == [true, false])
   }
 
+  @Test func aComputerWithoutARelayThatDoesNotAnswerIsOffline() {
+    #expect(ConnectionState.hostOffline(since: nil).isComputerOffline(reach: .missed(relay: .hostOffline)))
+    #expect(ConnectionState.unreachable.isComputerOffline(reach: .missed(relay: nil)))
+    // The relay could not say, so the computer may be on.
+    #expect(!ConnectionState.unreachable.isComputerOffline(reach: .missed(relay: .unreachable)))
+    #expect(!ConnectionState.unreachable.isComputerOffline(reach: .missed(relay: .signedOut)))
+    #expect(!ConnectionState.unreachable.isComputerOffline(reach: nil))
+    #expect(!ConnectionState.connecting.isComputerOffline(reach: .missed(relay: nil)))
+    #expect(!ConnectionState.reconnecting.isComputerOffline(reach: .missed(relay: nil)))
+  }
+
+  @Test func workWaitingToResumeCountsAsNeedingTheUser() throws {
+    let requests = [
+      try handoffRequest("req-cut", "waiting_user"),
+      // Its session asks, which is counted there.
+      try handoffRequest("req-asks", "waiting_user", ["escalatedEntryId": "e-1"]),
+      try handoffRequest("req-late", "approval_timeout"),
+      try handoffRequest("req-runs", "running"),
+      try handoffRequest("req-hidden", "waiting_user", ["archivedAt": 5]),
+      try handoffRequest("req-retried", "waiting_user", ["supersededBy": "req-cut"]),
+    ]
+    #expect(BotRequest.waitingToResume(in: requests).map(\.id) == ["req-cut"])
+  }
+
   @Test func endedHandoffTellsWhyItEnded() throws {
     let completed = handoffState(
       .completed, try handoffRequest("req-1", "delivered"), try handoffRequest("req-2", "failed", updatedAt: 9))

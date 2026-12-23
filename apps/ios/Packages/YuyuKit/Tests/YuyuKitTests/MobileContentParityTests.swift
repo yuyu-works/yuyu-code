@@ -500,10 +500,10 @@ import Testing
     #expect(b4?.style.format == "$#,##0.00")
     #expect(b4?.displayText == "$1,250.50")
 
-    // Scalar formula string becomes formula.
+    // Scalar formula string becomes formula, and shows the result worked out here.
     let c3 = byAt[CellAt(row: 2, col: 2)]
     #expect(c3?.formula == "=B3*2")
-    #expect(c3?.displayText == "=B3*2")
+    #expect(c3?.displayText == "2501")
 
     // Percentage number formatting.
     let d3 = byAt[CellAt(row: 2, col: 3)]

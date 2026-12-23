@@ -260,7 +260,7 @@ struct RequestDock: View {
         ForEach(others) { answer($0) }
       }
       if !extras.isEmpty {
-        HStack(spacing: 8) {
+        AnswerPairLayout {
           ForEach(extras) { answer($0) }
         }
       }
