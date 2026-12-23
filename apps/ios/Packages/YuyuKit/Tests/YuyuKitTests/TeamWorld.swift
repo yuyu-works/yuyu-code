@@ -77,6 +77,29 @@ final class TeamWorld: Sendable {
     var expiresAt: TimeInterval = 48 * 3600
   }
 
+  /// A new key that the server waits for, and whom or what it is to leave out.
+  struct Renewal: Sendable {
+    let id: String
+    /// Nil for the team itself.
+    var project: String?
+    var reason: String
+    var person: String?
+    var device: Data?
+    var since: TimeInterval
+
+    /// What the record of the team and that of a project say of why somebody is out. Nil when nobody is.
+    var codes: (team: UInt64, project: UInt64)? {
+      switch reason {
+      case "member_removed": (1, 2)
+      case "member_suspended": (2, 2)
+      case "account_disabled": (3, 3)
+      case "account_erased": (4, 4)
+      case "project_member_removed": (0, 1)
+      default: nil
+      }
+    }
+  }
+
   /// An invite as somebody passes it on.
   struct Sent: Sendable {
     let id: String
@@ -107,12 +130,20 @@ final class TeamWorld: Sendable {
     /// The people in the server's list, with their standing there.
     var standing: [String: String] = [:]
     var requests: [Asked] = []
+    /// What it writes over what the devices signed, in every request that it lists.
+    var overwritten: [String: JSONValue] = [:]
+    /// Whether it lists requests that somebody has no say in as well.
+    var listsAll = false
     /// Accounts that came by a link and that nobody has let in yet.
     var claimants: Set<String> = []
     var invites: [Invite] = []
     /// Whether it is from before devices had names.
     var isOld = false
-    var tasks: [JSONValue] = []
+    var renewals: [Renewal] = []
+    /// How many new keys were made for no reason that it knows of.
+    var freeRenewals = 0
+    /// Whether the sign-ins are too long ago for what takes a new one.
+    var isStale = false
     /// How many of the last commits of the team it does not give, although it names the last one.
     var withheld = 0
     var isRestoring = false
@@ -268,6 +299,40 @@ final class TeamWorld: Sendable {
 
   func handOver(_ project: String? = nil, to device: TeamGeneratedDevice, epochs: Set<UInt64>? = nil) {
     change { $0.handOver(project, to: device.keys, epochs: epochs) }
+  }
+
+  /// Somebody is taken out in a browser, which has no key to sign that with. So the server waits for a device that
+  /// does.
+  func expel(_ person: Person, _ reason: String = "member_removed") {
+    change { state in
+      state.standing[person.id] = nil
+      let devices = state.chains[nil]!.states.last!.devices.filter { $0.value.account == person.account }.keys
+      state.wait(for: reason, person: person.id)
+      for project in state.projects where state.chains[project]!.states.last!.members[person.account] != nil {
+        state.wait(for: reason, in: project, person: person.id)
+      }
+      for place in state.chains.keys { for id in devices { state.chains[place]!.envelopes[id] = nil } }
+    }
+  }
+
+  /// A device is revoked in a browser.
+  func disown(_ device: TeamGeneratedDevice) { change { $0.disown(TeamSuite.deviceID(device.keys)) } }
+
+  /// Somebody's computer makes all new keys that the server waits for.
+  func renew(by person: Person? = nil) {
+    let signer = (person ?? owner).device
+    change { state in
+      while let next = state.renewals.first(where: { $0.project == nil }) ?? state.renewals.first {
+        state.commit(state.departures(next), by: signer, in: next.project, events: [TeamIDs.bytes(next.id)!])
+        state.settle(next.project)
+      }
+    }
+  }
+
+  /// What a commit of the team or of a project says, the last one when nil.
+  func said(_ project: String? = nil, _ seq: Int? = nil) -> TeamCommit {
+    let commits = chain(project).commits
+    return try! TeamCommit.parse(TeamWire.bytes(commits[seq ?? commits.count - 1].body)!)
   }
 
   func remove(_ person: Person, reason: UInt64 = 1) {
@@ -511,7 +576,8 @@ final class TeamWorld: Sendable {
         return other.value
       }
       if let other = state.instead.first(where: { name.hasSuffix($0.key) }) { return other.value }
-      let answer = state.answer(method, path, body: body, as: String(person))
+      let answer = state.answer(
+        method, path, body: body, word: request.value(forHTTPHeaderField: "Yuyu-Confirm"), as: String(person))
       if let next = state.next.first(where: { name.hasSuffix($0.key) }) {
         state.next[next.key] = nil
         next.value(&state)
@@ -547,6 +613,88 @@ extension TeamWorld.State {
     TeamScope(instance: instance, team: team, project: project.map { TeamIDs.bytes($0)! })
   }
 
+  /// Has the server wait for a new key.
+  mutating func wait(
+    for reason: String, in project: String? = nil, person: String? = nil, device: Data? = nil
+  ) {
+    renewals.append(
+      TeamWorld.Renewal(
+        id: nextID(), project: project, reason: reason, person: person, device: device, since: elapsed))
+  }
+
+  /// Lets a device do nothing more, until one that is left takes it out of the record.
+  mutating func disown(_ id: Data) {
+    let person = chains[nil]!.states.last!.devices[id]!.account.map(TeamIDs.text)
+    wait(for: "device_revoked", person: person, device: id)
+    for place in chains.keys { chains[place]!.envelopes[id] = nil }
+  }
+
+  /// The same for somebody who asks for it, and who has to know when it is their last one.
+  private mutating func shutOut(_ id: Data, word: String?, as account: String) -> TeamWorld.Answer {
+    let state = chains[nil]!.states.last!
+    guard let device = state.devices[id], device.account == TeamIDs.bytes(account) else {
+      return .refusal(403, "forbidden")
+    }
+    if device.account == state.owner { return .refusal(403, "owner_device") }
+    if isStale { return .refusal(403, "reauth_required") }
+    if device.revoked { return .refusal(409, "team_conflict") }
+    let out = Set(renewals.filter { $0.project == nil }.compactMap(\.device))
+    if !out.contains(id) {
+      let left = state.devices.filter {
+        !$0.value.revoked && $0.value.account == device.account && !out.contains($0.key)
+      }
+      if left.count == 1, word != "last_device" { return .refusal(409, "last_device") }
+      disown(id)
+    }
+    return .json(200, ["deviceId": .string(TeamIDs.text(id)), "revoked": true, "rekeyPending": true])
+  }
+
+  /// What a device signs to leave out whom or what a new key is not for.
+  func departures(_ renewal: TeamWorld.Renewal) -> [TeamOperation] {
+    let state = chains[renewal.project]!.states.last!
+    guard let codes = renewal.codes, let person = renewal.person.flatMap(TeamIDs.bytes) else {
+      return renewal.project == nil ? renewal.device.map { [.revokeDevice(device: $0, reason: 1)] } ?? [] : []
+    }
+    if renewal.project != nil {
+      return state.members[person] == nil ? [] : [.projectRevoke(account: person, reason: codes.project)]
+    }
+    let devices = state.devices.filter { $0.value.account == person && !$0.value.revoked }
+    return [.memberRemove(account: person, reason: codes.team)]
+      + devices.keys.map { .revokeDevice(device: $0, reason: 2) }
+  }
+
+  /// Whether the last key of a team or a project leaves out whom or what it is not for.
+  private func isSeenTo(_ renewal: TeamWorld.Renewal) -> Bool {
+    let state = chains[renewal.project]!.states.last!
+    if renewal.codes == nil { return renewal.device.map { !state.recipients.contains($0) } ?? true }
+    let (person, devices) = (renewal.person.flatMap(TeamIDs.bytes)!, chains[nil]!.states.last!.devices)
+    return state.members[person] == nil && !state.recipients.contains { devices[$0]?.account == person }
+  }
+
+  /// Strikes out what the last commit saw to, and has the projects get new keys too whose last one went to a device
+  /// that it revoked.
+  mutating func settle(_ project: String?) {
+    renewals = renewals.filter { $0.project != project || !isSeenTo($0) }
+    guard project == nil else { return }
+    for case .revokeDevice(let id, _) in Self.parsed(chains[nil]!.commits.last!).ops {
+      for project in projects where chains[project]!.states.last!.recipients.contains(id) {
+        wait(for: "device_revoked", in: project, device: id)
+      }
+      for place in chains.keys { chains[place]!.envelopes[id] = nil }
+    }
+  }
+
+  private static func parsed(_ commit: TeamWire.Commit) -> TeamCommit {
+    try! TeamCommit.parse(TeamWire.bytes(commit.body)!)
+  }
+
+  /// Where the projects stand that some devices signed something in.
+  private func anchors(of devices: Set<Data>) -> [TeamAnchor] {
+    anchors.filter { anchor in
+      chains[TeamIDs.text(anchor.project)]!.commits.contains { devices.contains(Self.parsed($0).signer) }
+    }
+  }
+
   /// Where each project stands, for a commit that takes somebody's rights away.
   var anchors: [TeamAnchor] {
     projects.map { TeamAnchor(project: TeamIDs.bytes($0)!, head: chains[$0]!.states.last!.head!) }
@@ -556,7 +704,7 @@ extension TeamWorld.State {
   /// Signs and records a commit. New keys come with it when what it does calls for them, sealed to all who get them.
   mutating func commit(
     _ given: [TeamOperation], by device: TeamGeneratedDevice, in project: String? = nil, anchors: [TeamAnchor] = [],
-    asOf teamSeq: Int? = nil
+    events: [Data] = [], asOf teamSeq: Int? = nil
   ) {
     let scope = scope(project)
     var chain = chains[project] ?? TeamWorld.Chain()
@@ -565,7 +713,7 @@ extension TeamWorld.State {
     var ops = given
     var after = before
     let since = team?.head?.seq ?? UInt64(chain.commits.count)
-    var rotates = before.recipients.contains { team?.devices[$0]?.revoked == true }
+    var rotates = !events.isEmpty || before.recipients.contains { team?.devices[$0]?.revoked == true }
     for op in ops {
       switch op {
       case .genesis(_, _, let account), .projectGenesis(let account), .memberJoin(let account):
@@ -581,7 +729,11 @@ extension TeamWorld.State {
       case .addDevice(let account, let keys, let kind, _, _):
         after.devices[TeamSuite.deviceID(keys)] = TeamDevice(
           keys: keys, kind: kind, account: account, added: 0, revoked: false)
-      case .revokeDevice(let id, _):
+      case .addProjectRecovery(let keys, let keeper):
+        after.devices[TeamSuite.deviceID(keys)] = TeamDevice(
+          keys: keys, kind: 4, account: keeper, added: 0, revoked: false)
+        rotates = true
+      case .revokeDevice(let id, _), .revokeProjectRecovery(let id):
         after.devices[id]!.revoked = true
         rotates = true
       case .transferOwner(let account, _, _):
@@ -606,7 +758,7 @@ extension TeamWorld.State {
     let commit = TeamCommit(
       instance: scope.instance, team: scope.team, project: scope.project, seq: UInt64(chain.commits.count),
       previous: before.head?.hash, signer: TeamSuite.deviceID(device.keys), ops: ops, teamHead: team?.head,
-      time: UInt64(TeamWorld.start + chain.commits.count * 60), anchors: anchors)
+      events: events, time: UInt64(TeamWorld.start + chain.commits.count * 60), anchors: anchors)
     let record = try! TeamSuite.signBody(domain: .commit, value: commit.cborValue, seed: device.signSeed)
     let next = try! TeamChain.apply(before, record: record, team: team)
     chain.states.append(next)
@@ -721,9 +873,10 @@ extension TeamWorld.State {
 
   // MARK: - Answers
 
-  fileprivate mutating func answer(_ method: String, _ path: String, body: JSONValue?, as account: String)
-    -> TeamWorld.Answer
-  {
+  /// - Parameter word: what the user said yes to before.
+  fileprivate mutating func answer(
+    _ method: String, _ path: String, body: JSONValue?, word: String?, as account: String
+  ) -> TeamWorld.Answer {
     let id = TeamIDs.text(team)
     let isMember = standing[account] == "active"
     if path == "" {
@@ -755,6 +908,8 @@ extension TeamWorld.State {
     case (true, "members"): return .json(200, ["members": .array(memberRows)])
     case (true, "projects"): return .json(200, ["projects": .array(projectRows(account))])
     case (true, "devices") where parts == ["devices"]: return .json(200, ["devices": .array(deviceRows(account))])
+    case (true, "devices") where method == "DELETE" && parts.count == 2:
+      return shutOut(TeamIDs.bytes(parts[1])!, word: word, as: account)
     case (true, "devices") where parts[1] == "requests":
       return requestAnswer(method, Array(parts.dropFirst(2)), body: body, as: account)
     case (true, "invites"):
@@ -763,8 +918,13 @@ extension TeamWorld.State {
         ? .json(200, ["invites": .array(inviteRows(account))]) : confirm(parts[1], body!, as: account)
     case (_, "envelopes"): return takeKeys(body!, in: project, as: account)
     case (_, "objects"): return takeCopies(body!, in: project)
-    case (true, "rekey"): return .json(200, ["tasks": .array(tasks)])
-    case (_, "chain"): return chainPage(project, from: Int(parts[2])!)
+    case (true, "rekey"): return .json(200, ["tasks": .array(renewalRows(account))])
+    case (true, "chain") where parts.last == "anchors":
+      guard case .array(let ids)? = body?["deviceIds"] else { return .refusal(400, "invalid_request") }
+      return .json(
+        200, ["anchors": .array(anchors(of: Set(ids.map { TeamIDs.bytes($0.stringValue!)! })).map(Self.row))])
+    case (_, "chain"):
+      return method == "GET" ? chainPage(project, from: Int(parts[2])!) : append(body!, to: project, as: account)
     case (_, "devices"): return envelopePage(project, device: parts[1], from: UInt64(parts[4])!)
     case (_, "resources") where parts.count == 1:
       let rows = chains[project]!.objects.filter { $0.key.type == 3 }.map { key, versions -> JSONValue in
@@ -785,7 +945,7 @@ extension TeamWorld.State {
   /// Whether somebody took an open invite that still counts.
   private func isGuest(_ account: String) -> Bool {
     claimants.contains(account)
-      && !invites.contains { $0.claimedBy == account && ($0.isOver || $0.expiresAt <= elapsed) }
+      && invites.contains { $0.claimedBy == account && !$0.isOver && $0.expiresAt > elapsed }
   }
 
   /// Answers whoever has an invite. All that is wrong with one is told in the same way.
@@ -811,7 +971,7 @@ extension TeamWorld.State {
       invites[index].isOver = true
       return .json(200, ["declined": true])
     default:
-      if invite.target != nil, !tasks.isEmpty { return .refusal(409, "rekey_pending") }
+      if invite.target != nil, !renewals.isEmpty { return .refusal(409, "rekey_pending") }
       invites[index].claimedBy = account
       if invite.target == nil { claimants.insert(account) } else { standing[account] = "active" }
       return .json(
@@ -836,7 +996,7 @@ extension TeamWorld.State {
   {
     guard let id = parts.first else {
       if method == "POST" { return create(body!, as: account) }
-      let shown = requests.filter { isOpen($0) && (role(account) != "member" || $0.account == account) }
+      let shown = requests.filter { isOpen($0) && (listsAll || role(account) != "member" || $0.account == account) }
       return .json(200, ["requests": .array(shown.map { .object(row($0)) })])
     }
     let isForOthers = method == "GET" || ["sas", "approve", "decline"].contains(parts.last)
@@ -888,13 +1048,17 @@ extension TeamWorld.State {
 
   /// Puts another request under the name of one that waits.
   ///
-  /// - Parameter isKept: whether it promises the same part of the digits.
-  mutating func replace(_ id: String, keys: TeamKeys, seed: Data, isKept: Bool = true) {
+  /// - Parameters:
+  ///   - isKept: whether it promises the same part of the digits.
+  ///   - instance: the server that it is for, this one when nil, and the same with the team.
+  mutating func replace(
+    _ id: String, keys: TeamKeys, seed: Data, isKept: Bool = true, instance: Data? = nil, team: Data? = nil
+  ) {
     let before = requests[index(id)]
     let applicant = before.enrollment.applicant
     let enrollment = TeamEnrollment(
       applicant: TeamApplicant(
-        instance: applicant.instance, team: applicant.team, account: applicant.account, keys: keys,
+        instance: instance ?? applicant.instance, team: team ?? applicant.team, account: applicant.account, keys: keys,
         kind: applicant.kind),
       commitment: isKept ? before.enrollment.commitment : Data(repeating: 5, count: 32),
       request: before.enrollment.request)
@@ -980,7 +1144,7 @@ extension TeamWorld.State {
     _ body: JSONValue, request: String?, invite: TeamWorld.Invite?, as account: String
   ) -> TeamWorld.Answer {
     if isRestoring { return .refusal(409, "restore_replay_mode") }
-    if tasks.contains(where: { $0["projectId"] == nil }) { return .refusal(409, "rekey_pending") }
+    if renewals.contains(where: { $0.project == nil }) { return .refusal(409, "rekey_pending") }
     if let asked = request.map({ requests[index($0)] }) {
       guard isOpen(asked) else { return .refusal(409, "team_conflict") }
       // Somebody who took an open invite is let in with that.
@@ -1028,6 +1192,88 @@ extension TeamWorld.State {
     }
     requests[index(added.id)].status = "approved"
     return .json(200, ["teamSeq": .int(Int(next.head!.seq)), "teamEpoch": .int(Int(next.epoch))])
+  }
+
+  private func renewalRows(_ account: String) -> [JSONValue] {
+    let me = TeamIDs.bytes(account)!
+    let shown = renewals.filter { $0.project.map { chains[$0]!.states.last!.members[me] != nil } ?? true }
+    return shown.map { renewal in
+      var row: [String: JSONValue] = [
+        "id": .string(renewal.id), "reason": .string(renewal.reason), "createdAt": time(renewal.since),
+      ]
+      if let project = renewal.project { row["projectId"] = .string(project) }
+      if let person = renewal.person { row["targetAccountId"] = .string(person) }
+      if let device = renewal.device { row["targetDeviceId"] = .string(TeamIDs.text(device)) }
+      let person = renewal.codes == nil ? nil : renewal.person.flatMap(TeamIDs.bytes)
+      let devices = chains[nil]!.states.last!.devices.filter { person != nil && $0.value.account == person }
+      let anchors = anchors(of: Set(devices.keys).union(renewal.device.map { [$0] } ?? []))
+      if renewal.project == nil, !anchors.isEmpty { row["projectAnchors"] = .array(anchors.map(Self.row)) }
+      return .object(row)
+    }
+  }
+
+  private static func row(_ anchor: TeamAnchor) -> JSONValue {
+    [
+      "projectId": .string(TeamIDs.text(anchor.project)), "seq": .int(Int(anchor.head.seq)),
+      "hash": .string(anchor.head.hash.base64EncodedString()),
+    ]
+  }
+
+  /// Records what a device signed that takes rights away or only makes a new key, or changes nothing.
+  private mutating func append(_ body: JSONValue, to project: String?, as account: String) -> TeamWorld.Answer {
+    let before = self
+    let answer = tryToAppend(body, to: project, as: account)
+    if case .json(200, _) = answer { return answer }
+    self = before
+    return answer
+  }
+
+  private mutating func tryToAppend(_ body: JSONValue, to project: String?, as account: String) -> TeamWorld.Answer {
+    if isRestoring { return .refusal(409, "restore_replay_mode") }
+    let (signed, team) = (Self.signed(body["commit"]!), chains[nil]!.states.last!)
+    guard let commit = try? TeamCommit.parse(signed.body) else { return .refusal(400, "invalid_commit") }
+    guard commit.seq == chains[project]!.commits.count else { return .refusal(409, "chain_conflict") }
+    var gone: Set<Data> = []
+    for op in commit.ops {
+      if case .revokeDevice(let id, _) = op { gone.insert(id) }
+      if case .memberRemove(let person, _) = op {
+        gone.formUnion(team.devices.filter { $0.value.account == person }.keys)
+      }
+    }
+    guard commit.anchors == anchors(of: gone) else { return .refusal(409, "chain_conflict") }
+    guard let signer = team.devices[commit.signer], signer.account == TeamIDs.bytes(account),
+      !renewals.contains(where: { $0.project == nil && $0.device == commit.signer })
+    else { return .refusal(403, "commit_forbidden") }
+    let open = renewals.filter { $0.project == project }
+    let seenTo = commit.events.compactMap { event in open.first { TeamIDs.bytes($0.id) == event } }
+    guard seenTo.count == commit.events.count else { return .refusal(409, "chain_conflict") }
+    if commit.events.isEmpty {
+      guard open.isEmpty else { return .refusal(409, "rekey_pending") }
+      if commit.ops.count == 1 { freeRenewals += 1 }
+      if freeRenewals > 6 { return .refusal(429, "rate_limited") }
+    }
+    for op in commit.ops {
+      let isFine =
+        switch op {
+        case .rotateTeamKey, .rotateProjectKey, .revokeProjectRecovery: true
+        case .memberRemove(let person, let code):
+          seenTo.contains { $0.person == TeamIDs.text(person) && $0.codes?.team == code }
+        case .projectRevoke(let person, let code):
+          seenTo.contains { $0.person == TeamIDs.text(person) && $0.codes?.project == code }
+        case .revokeDevice(let id, _):
+          commit.events.isEmpty
+            || seenTo.contains {
+              $0.device == id || $0.codes != nil && $0.person == team.devices[id]?.account.map(TeamIDs.text)
+            }
+        default: false
+        }
+      guard isFine else { return .refusal(403, "commit_forbidden") }
+    }
+    if let trouble = accept(signed, in: project, sealed: Self.keys(body["envelopes"])) { return trouble }
+    guard seenTo.allSatisfy(isSeenTo) else { return .refusal(400, "invalid_commit") }
+    settle(project)
+    let next = chains[project]!.states.last!
+    return .json(200, ["seq": .int(Int(next.head!.seq)), "epoch": .int(Int(next.epoch))])
   }
 
   private static func signed(_ json: JSONValue) -> TeamSigned {
@@ -1103,7 +1349,7 @@ extension TeamWorld.State {
     guard let device = chains[nil]!.states.last!.devices[sender], !device.revoked,
       device.account == TeamIDs.bytes(account)
     else { return .refusal(403, "forbidden") }
-    if tasks.contains(where: { $0["projectId"]?.stringValue == project }) { return .refusal(409, "rekey_pending") }
+    if renewals.contains(where: { $0.project == project }) { return .refusal(409, "rekey_pending") }
     return take(sealed, from: sender, in: project) ? .json(200, ["stored": true]) : .refusal(403, "forbidden")
   }
 
@@ -1166,7 +1412,7 @@ extension TeamWorld.State {
   }
 
   private func row(_ asked: TeamWorld.Asked) -> [String: JSONValue] {
-    [
+    let row: [String: JSONValue] = [
       "requestId": .string(asked.id), "accountId": .string(asked.account),
       "displayName": .string(people[asked.account]!.name),
       "deviceId": .string(TeamIDs.text(TeamSuite.deviceID(asked.keys))),
@@ -1175,6 +1421,7 @@ extension TeamWorld.State {
       "signature": .string(asked.signed.signature.base64EncodedString()),
       "deviceModel": asked.model.map { .string($0) } ?? .null, "expiresAt": time(asked.expiresAt),
     ]
+    return row.merging(overwritten) { $1 }
   }
 
   private func role(_ account: String) -> String {
@@ -1269,7 +1516,7 @@ extension Data {
 
 /// A Keychain that lives as long as the test.
 final class SecretBox: TeamSecretStore {
-  private let state = Mutex<(items: [String: Data], trouble: OSStatus?)>(([:], nil))
+  private let state = Mutex<(items: [String: Data], trouble: OSStatus?, refused: String?)>(([:], nil, nil))
 
   var items: [String: Data] {
     get { state.withLock { $0.items } }
@@ -1280,6 +1527,12 @@ final class SecretBox: TeamSecretStore {
   var trouble: OSStatus? {
     get { state.withLock { $0.trouble } }
     set { state.withLock { $0.trouble = newValue } }
+  }
+
+  /// The only kind of item that it does not take, by how its name ends.
+  var refused: String? {
+    get { state.withLock { $0.refused } }
+    set { state.withLock { $0.refused = newValue } }
   }
 
   private func use<Result: Sendable>(_ use: (inout [String: Data]) -> Result) throws -> Result {
@@ -1297,7 +1550,10 @@ final class SecretBox: TeamSecretStore {
       return secret
     }
   }
-  func write(_ secret: Data, account: String) throws { try use { $0[account] = secret } }
+  func write(_ secret: Data, account: String) throws {
+    if let refused, account.hasSuffix(refused) { throw KeychainError(status: errSecNotAvailable) }
+    try use { $0[account] = secret }
+  }
   func delete(account: String) throws { try use { $0[account] = nil } }
   func accounts() throws -> [String] { try use { Array($0.keys) } }
 }
@@ -1346,13 +1602,16 @@ final class TestPhone: Sendable {
   }
 
   /// The app as it starts, with what the phone has kept.
-  func start(_ api: TeamServer? = nil) -> TeamSync {
+  func start(_ api: TeamServer? = nil, time: SessionTime? = nil) -> TeamSync {
     let (world, person) = (world, person)
     let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person), isOn: true) {
       world.identify()
     }
-    return TeamSync(account!, vault: vault, files: files, marks: backup.marks, time: world.time)
+    return TeamSync(account!, vault: vault, files: files, marks: backup.marks, time: time ?? world.time)
   }
+
+  /// The phone, as the server and the record name it.
+  var id: String { TeamIDs.text(TeamSuite.deviceID(device.keys)) }
 
   /// The team after one more look at the server.
   func look(_ sync: TeamSync, open: Bool = true) async throws -> TeamDetail {
@@ -1369,4 +1628,18 @@ final class TestPhone: Sendable {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data("?".utf8).write(to: folder.appending(path: name))
   }
+}
+
+extension TeamGeneratedDevice {
+  /// As the server and the record name it.
+  var name: String { TeamIDs.text(TeamSuite.deviceID(keys)) }
+}
+
+extension TeamSync {
+  /// The one team there is, as it is shown.
+  var team: TeamDetail? { load().first }
+  var step: TeamJoining.Step? { team?.joining?.step }
+
+  /// Waits until this phone is done with new keys.
+  func settle() async { while let work = renewing.values.first { await work.value } }
 }

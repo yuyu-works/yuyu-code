@@ -179,6 +179,15 @@ public struct TeamHandledDevice: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct TeamOwnDevice: Codable, Hashable, Identifiable, Sendable {
+  /// What there is to say of one besides that it is in the record.
+  public enum Standing: String, Codable, Sendable {
+    case active
+    /// The server lets it do nothing more. A device that is left still has to take it out of the record.
+    case leaving
+    /// It was this phone, which has thrown its keys away since.
+    case abandoned
+  }
+
   public var id: String
   public var kind: TeamDeviceKind
   public var model: String?
@@ -187,6 +196,7 @@ public struct TeamOwnDevice: Codable, Hashable, Identifiable, Sendable {
   /// The account that approved it, when it was not this one.
   public var approvedBy: String?
   public var isThis: Bool
+  public var standing: Standing = .active
 }
 
 /// A version of a skill or a prompt.

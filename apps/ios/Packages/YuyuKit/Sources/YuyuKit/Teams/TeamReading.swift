@@ -73,8 +73,8 @@ extension TeamSync {
     }
     held.saved.detail.people = Self.people(
       in: state, rows: members, before: held.saved.detail.people, me: account.bytes)
-    held.saved.detail.devices = Self.devices(
-      of: account.bytes, in: record, this: held.device?.id, rows: devices, before: held.saved.detail.devices)
+    if let tasks { held.renewals = tasks.map(TeamRenewal.init) }
+    readOwnDevices(held, record, rows: devices, knowsWhoLeaves: tasks != nil)
     notice(held, record)
     if let requests, held.device != nil { readRequests(requests, invites, held, record) }
     if let tasks {
@@ -134,23 +134,29 @@ extension TeamSync {
     return [.owner, .admin, .member].flatMap { role in people.filter { $0.role == role } }
   }
 
-  private static func devices(
-    of account: Data, in record: TeamRecord, this: Data?, rows: [TeamWire.Device]?, before: [TeamOwnDevice]
-  ) -> [TeamOwnDevice] {
+  /// - Parameters:
+  ///   - rows: the server's list, nil when it was not read.
+  ///   - knowsWhoLeaves: whether what the server waits for was read.
+  private func readOwnDevices(_ held: Held, _ record: TeamRecord, rows: [TeamWire.Device]?, knowsWhoLeaves: Bool) {
+    let before = held.saved.detail.devices
     let devices = record.state.devices.compactMap { id, device -> TeamOwnDevice? in
-      guard device.account == account, !device.revoked, let kind = TeamDeviceKind(rawValue: Int(device.kind)),
-        let added = record.addition(of: id)?.commit
+      guard device.account == account.bytes, !device.revoked,
+        let kind = TeamDeviceKind(rawValue: Int(device.kind)), let added = record.addition(of: id)?.commit
       else { return nil }
       let name = TeamIDs.text(id)
-      let model =
-        rows == nil
-        ? before.first { $0.id == name }?.model : Self.name(rows?.first { $0.deviceId == name }?.deviceModel)
+      let known = before.first { $0.id == name }
+      let isLeaving = knowsWhoLeaves ? held.renewals.contains { $0.isFor(id) } : known?.standing == .leaving
       return TeamOwnDevice(
-        id: name, kind: kind, model: model, fingerprint: TeamIdentity.fingerprint(device.keys),
-        approvedAt: added.date, approvedBy: added.account == account ? nil : added.account.map(TeamIDs.text),
-        isThis: id == this)
+        id: name, kind: kind,
+        model: rows == nil ? known?.model : Self.name(rows?.first { $0.deviceId == name }?.deviceModel),
+        fingerprint: TeamIdentity.fingerprint(device.keys), approvedAt: added.date,
+        approvedBy: added.account == account.bytes ? nil : added.account.map(TeamIDs.text),
+        isThis: id == held.device?.id,
+        standing: isLeaving ? .leaving : held.saved.past.contains(name) ? .abandoned : .active)
     }
-    return devices.sorted { ($0.isThis ? 1 : 0, $0.approvedAt, $0.id) > ($1.isThis ? 1 : 0, $1.approvedAt, $1.id) }
+    held.saved.detail.devices = devices.sorted {
+      ($0.isThis ? 1 : 0, $0.approvedAt, $0.id) > ($1.isThis ? 1 : 0, $1.approvedAt, $1.id)
+    }
   }
 
   /// Notes what everybody in the team should know of, from when this account came to it.

@@ -66,7 +66,6 @@ enum TeamWire {
     var accountId: String?
     var kind: Int
     var revokedSeq: Int?
-    /// Set as soon as the server lets the device do nothing more, before the record says so.
     var revokedAt: String?
     var deviceName: String?
     var deviceModel: String?
@@ -168,7 +167,6 @@ enum TeamWire {
 
   /// What an invite is for, as the server tells whoever has it.
   struct Preview: Decodable, Sendable {
-    var instanceId: String
     var teamId: String
     var name: String
     var inviterId: String
@@ -180,16 +178,35 @@ enum TeamWire {
     var expiresAt: String
   }
 
-  struct Claim: Decodable, Sendable {
-    var teamId: String
-    var inviteId: String
-  }
+  struct Claim: Decodable, Sendable { var inviteId: String }
 
+  /// A new key that the server waits for.
   struct Rekey: Decodable, Sendable {
     var id: String
+    /// Nil for the team itself.
     var projectId: String?
     var reason: String
+    /// Whom or what it is about. Both are there when a device was revoked.
+    var targetAccountId: String?
+    var targetDeviceId: String?
+    /// The projects that whoever is out has signed something in.
+    var projectAnchors: [Anchor]?
     var createdAt: String
+  }
+
+  /// Where the record of a project stands.
+  struct Anchor: Decodable, Sendable {
+    var projectId: String
+    var seq: Int
+    var hash: String
+  }
+
+  struct Anchors: Decodable, Sendable {
+    var anchors: [Anchor]
+    enum CodingKeys: CodingKey { case anchors }
+    init(from decoder: any Decoder) throws {
+      anchors = try decoder.container(keyedBy: CodingKeys.self).list(.anchors)
+    }
   }
 
   struct Rekeys: Decodable, Sendable {

@@ -72,6 +72,11 @@ public actor TeamSync {
     var checks: [String: TeamVault.Check]
     /// What came and could not be opened for want of a key.
     var unopened: [String: Unopened] = [:]
+    /// The new keys that the server waits for.
+    var renewals: [TeamRenewal] = []
+    /// Until when this phone leaves a new key to others, after one that it made was not taken. By project, and the team
+    /// under an empty name.
+    var refrains: [String: ContinuousClock.Instant] = [:]
     /// The projects in the server's list when all of them were last looked at.
     var listed: [String]?
     /// What is on the disk.
@@ -183,6 +188,8 @@ public actor TeamSync {
   private var running: Task<Listing, Never>?
   private var next: Task<Listing, Never>?
   private var turns: [String: [CheckedContinuation<Void, Never>]] = [:]
+  /// Making new keys, by team.
+  var renewing: [String: Task<Void, Never>] = [:]
   private var shown: [TeamDetail] = []
 
   public init(_ account: TeamAccount) {
@@ -293,12 +300,20 @@ public actor TeamSync {
   public func end() async {
     isOver = true
     publisher.finish()
-    // Nobody waits for what is still on its way.
-    running?.cancel()
-    next?.cancel()
+    stopWaiting()
     _ = await next?.value
     _ = await running?.value
+    for work in renewing.values {
+      work.cancel()
+      await work.value
+    }
     for team in Array(turns.keys) { await inTurn(team) {} }
+  }
+
+  /// Gives up on what is still on its way from the server.
+  func stopWaiting() {
+    running?.cancel()
+    next?.cancel()
   }
 
   /// Whose teams on a server are saved here: those of the account that was signed in there last.
@@ -364,7 +379,10 @@ public actor TeamSync {
       let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
       if !look.isBehind {
-        if let held = teams[id] { await report(held, api) }
+        if let held = teams[id] {
+          await report(held, api)
+          if look.gaps.isEmpty { renewLater(held) }
+        }
         return look
       }
       turn += 1
@@ -498,9 +516,9 @@ public actor TeamSync {
   }
 
   /// Forgets a team this account or phone is out of, except for what tells so.
-  private func leave(_ held: Held, _ why: TeamEnding.Why) {
+  func leave(_ held: Held, _ why: TeamEnding.Why) {
     guard !isOver else { return }
-    let detail = held.saved.detail
+    let (detail, past) = (held.saved.detail, held.saved.past)
     do {
       // The keys go first, since without them nothing that is left can be opened.
       try vault.forget(held.place)
@@ -508,7 +526,7 @@ public actor TeamSync {
       marks.remove(held.place)
       teams[detail.id] = nil
       let held = try hold(detail.id)
-      held.saved.needsDigits = true
+      (held.saved.needsDigits, held.saved.past) = (true, past)
       held.saved.detail.name = detail.name
       held.saved.detail.ending = TeamEnding(why: why, at: time.date())
       save(held)
@@ -806,6 +824,14 @@ public actor TeamSync {
     }
     return try result.get()
   }
+
+  /// Does something once more if somebody else changed the team at the same time.
+  func tryTwice(_ work: () async throws(TeamObstacle) -> Void) async throws(TeamObstacle) {
+    do { try await work() } catch {
+      guard error == .overtaken else { throw error }
+      try await work()
+    }
+  }
 }
 
 // MARK: - What is saved
@@ -901,13 +927,15 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var aside: Set<String> = []
   /// By device.
   var owed: [String: Owed] = [:]
+  /// What this phone was in requests that are over. Its keys are gone, even if somebody let one of these in.
+  var past: Set<String> = []
 
   init(_ detail: TeamDetail) { self.detail = detail }
 
   /// What is left once somebody has read that they, or this phone, were taken out of the team.
   func startingOver(name: String?) -> SavedTeam {
     var fresh = SavedTeam(TeamDetail(id: detail.id, name: name))
-    (fresh.needsDigits, fresh.dropped) = (needsDigits, dropped)
+    (fresh.needsDigits, fresh.dropped, fresh.past) = (needsDigits, dropped, past)
     return fresh
   }
 

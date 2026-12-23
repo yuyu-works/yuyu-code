@@ -298,7 +298,6 @@ extension TeamSync {
       switch refusal.code {
       case "chain_conflict": return .overtaken
       case "team_conflict": if case .code = proof { return .gone } else { return .checkOver }
-      case "rekey_pending": throw .updating
       case "not_found" where invite != nil:
         // The server does not say that a project comes with an invite to somebody who is not in it.
         return .needsLead(by: invite?.inviterId)
@@ -429,7 +428,7 @@ extension TeamSync {
   // MARK: - What all of it goes by
 
   /// Brings a team up to date before anything is signed for it.
-  private func current(
+  func current(
     _ team: String, _ api: TeamServer
   ) async throws(TeamObstacle) -> (held: Held, record: TeamRecord) {
     let look = await visit(team, api, try await list(api), isBrief: true)
@@ -460,9 +459,10 @@ extension TeamSync {
     return application
   }
 
-  /// The server says something else of a request than the device itself, so nothing more of the team is believed.
-  private func mistrust(_ held: Held, _ api: TeamServer) async {
-    pause(held, nil, .failed(.invalidSignature), Look(api: api, isLast: true))
+  /// The server says something else than a device signed or than was read before, so nothing more of the team is
+  /// believed.
+  func mistrust(_ held: Held, _ api: TeamServer, _ reason: TeamErrorReason = .invalidSignature) async {
+    pause(held, nil, .failed(reason), Look(api: api, isLast: true))
     await report(held, api)
   }
 
@@ -485,13 +485,13 @@ extension TeamSync {
     }
   }
 
-  /// Why the server lets no device in.
-  private func obstacle(_ error: TeamServerError) -> TeamObstacle {
+  /// Why the server lets no device in, or out.
+  func obstacle(_ error: TeamServerError) -> TeamObstacle {
     if case .refused(let refusal) = error, refusal.status == 403 { .notAllowed } else { TeamObstacle(error) }
   }
 
   /// Why this phone cannot sign it.
-  private func refused(_ error: any Error) -> TeamObstacle {
+  func refused(_ error: any Error) -> TeamObstacle {
     Logger.teams.error("Could not sign a commit: \(String(describing: error), privacy: .public)")
     return (error as? TeamProtocolError)?.code == .commitForbidden ? .notAllowed : .refused
   }

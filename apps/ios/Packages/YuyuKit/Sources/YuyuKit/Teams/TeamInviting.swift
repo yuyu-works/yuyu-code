@@ -117,9 +117,7 @@ extension TeamSync {
         try await api.chain(for: invitation.token, from: seq)
       }
     } catch { throw TeamObstacle(error) }
-    guard TeamIDs.bytes(told.instanceId) == identity.instance, let team = TeamIDs.bytes(told.teamId) else {
-      throw .refused
-    }
+    guard let team = TeamIDs.bytes(told.teamId) else { throw .refused }
     let record: TeamRecord
     do {
       let fresh = try TeamRecord(
@@ -196,20 +194,23 @@ extension TeamSync {
     let before = held.invite
     let isNew: Bool
     do {
-      isNew = try add(preview.team)
       try change(
         held,
         to: TeamVault.Invite(
           secret: invitation.secret, anchor: invitation.anchor,
           preview: invitation.anchor == nil ? preview.recovery : nil, inviter: preview.inviter,
           expiresAt: preview.isOpen ? preview.expiresAt : nil))
+      do { isNew = try add(preview.team) } catch {
+        try change(held, to: before)
+        throw error
+      }
     } catch {
       Logger.teams.error("Could not keep an invite: \(error.localizedDescription)")
       throw .cannotKeep
     }
     var taken = held.invite
     do {
-      taken?.id = try await claim(invitation.token, of: preview.team)
+      taken?.id = try await claim(invitation.token)
     } catch {
       // Without an answer the server may well have taken it, and the next look at the team tells.
       guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
@@ -219,7 +220,7 @@ extension TeamSync {
         do { if isNew { try drop(held) } else { try change(held, to: before) } } catch {
           Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
         }
-        throw refusal.code == "rekey_pending" ? .updating : TeamObstacle(error)
+        throw TeamObstacle(error)
       }
     }
     guard !isOver else { throw .unreached }
@@ -235,14 +236,10 @@ extension TeamSync {
   }
 
   /// - Returns: the invite's id.
-  private func claim(_ token: String, of team: String) async throws(TeamServerError) -> String {
+  private func claim(_ token: String) async throws(TeamServerError) -> String {
     var isAgain = false
     while true {
-      do throws(TeamServerError) {
-        let claim = try await account.api.forOneSync().claim(token)
-        guard claim.teamId == team else { throw TeamServerError.unreached }
-        return claim.inviteId
-      } catch {
+      do throws(TeamServerError) { return try await account.api.forOneSync().claim(token).inviteId } catch {
         guard case .refused(let refusal) = error, refusal.isBusy, !isAgain else { throw error }
         isAgain = true
         try? await time.sleep(time.now() + .seconds(1))

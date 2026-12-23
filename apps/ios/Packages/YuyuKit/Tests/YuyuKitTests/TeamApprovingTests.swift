@@ -201,6 +201,21 @@ struct TeamApprovingTests {
     #expect(setting.length == length + 1 && setting.asked("/sas") == 0 && setting.asked("/approve") == 0)
   }
 
+  /// The list has the other one already when the user taps.
+  @Test func theDeviceThatWasSeenIsTheOneThatIsMeant() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let newcomer = try await setting.newcomer()
+    let sync = await setting.opened()
+    let seen = try #require(await sync.team?.waiting.first)
+    let other = TeamSuite.generateDevice()
+    world.change { $0.replace(newcomer.request, keys: other.keys, seed: other.signSeed) }
+    #expect(try await setting.phone.look(sync).waiting.first?.id == seen.id)
+    await #expect(throws: TeamObstacle.differs) { try await sync.startCheck(of: seen, in: world.id) }
+    #expect(await sync.team?.pause?.reason == "invalid_signature")
+    #expect(setting.alarms == ["invalid_signature"] && setting.asked("/sas") == 0)
+  }
+
   /// The device is the same one, and what it asks with is not.
   @Test func aCodeGoesWithOneRequest() async throws {
     let setting = try Setting()
@@ -424,12 +439,11 @@ struct TeamApprovingTests {
     let sync = await setting.opened()
     let newcomer = try await setting.newcomer()
     let (device, code) = try await read(newcomer, sync)
-    world.change {
-      $0.tasks = [["id": .string(TeamWorld.id(9000)), "reason": "member_removed", "createdAt": "2026-12-22T00:00:00Z"]]
-    }
+    // Something that only a newer version of the app knows to do.
+    world.change { $0.wait(for: "something_new") }
     await #expect(throws: TeamObstacle.updating) { try await sync.approve(device, by: code, in: world.id) }
     #expect(await sync.team?.waiting.map(\.id) == [newcomer.request])
-    world.change { $0.tasks = [] }
+    world.change { $0.renewals = [] }
     try await sync.approve(device, by: code, in: world.id)
     #expect(world.request(newcomer.request).status == "approved")
   }
@@ -718,11 +732,13 @@ struct TeamApprovingTests {
     let groups = try await newcomer.shows(to: setting.phone.device)
     await sync.readCheck(of: newcomer.request, in: world.id)
     let team = try #require(await sync.team)
-    guard case .ready = team.waiting.first?.check else { return wrong("no digits") }
+    guard case .ready(let digits, _)? = team.waiting.first?.check else { return wrong("no digits") }
+    #expect(groups.count == 3 && groups.indices.allSatisfy { digits.matches(groups[$0], at: $0) })
     let written = String(decoding: try JSONEncoder().encode(team), as: UTF8.self)
-    var printed = ""
-    dump(team, to: &printed)
-    for group in groups { #expect(!written.contains(group) && !printed.contains(group) && !"\(team)".contains(group)) }
+    var dumped = ""
+    dump(team, to: &dumped)
+    let texts = [written, dumped, "\(team)", "\(digits)", String(reflecting: digits)]
+    for group in groups { #expect(!texts.contains { $0.contains(group) }) }
   }
 
   // MARK: - Somebody new
@@ -988,9 +1004,6 @@ struct TeamApprovingTests {
 }
 
 extension TeamSync {
-  /// The one team there is, as it is shown.
-  fileprivate var team: TeamDetail? { load().first }
-  fileprivate var step: TeamJoining.Step? { team?.joining?.step }
   /// How comparing digits with the first device that waits goes.
   fileprivate var check: TeamCheck? { team?.waiting.first?.check }
 }

@@ -400,6 +400,32 @@ extension TeamServer {
   }
 }
 
+// MARK: - Taking somebody out
+
+extension TeamServer {
+  /// Records a commit that gives nobody anything new. Whatever does goes another way.
+  func append(_ commit: TeamDraft, to team: String, project: String? = nil) async throws(TeamServerError) {
+    let _: JSONValue = try await post(
+      "\(Self.path(team, project))/chain",
+      ["commit": commit.signed.json, "envelopes": .array(commit.keys.map { $0.json() })])
+  }
+
+  /// Where the projects stand that some devices signed something in, which a commit names that takes these out.
+  func anchors(of devices: [Data], in team: String) async throws(TeamServerError) -> [TeamAnchor] {
+    let answer: TeamWire.Anchors = try await post(
+      "\(Self.path(team))/chain/anchors", ["deviceIds": .array(devices.map { .string(TeamIDs.text($0)) })])
+    let anchors = answer.anchors.compactMap(TeamAnchor.init)
+    guard anchors.count == answer.anchors.count else { throw .unreached }
+    return anchors
+  }
+
+  /// Lets a device do nothing more. Whoever calls this has asked the user whether it may be their last one.
+  func shutOut(_ device: Data, in team: String) async throws(TeamServerError) {
+    let _: JSONValue = try await send(
+      "DELETE", "\(Self.path(team))/devices/\(TeamIDs.text(device))", headers: ["Yuyu-Confirm": "last_device"])
+  }
+}
+
 extension TeamSigned {
   fileprivate var json: JSONValue {
     ["body": .string(body.base64EncodedString()), "signature": .string(signature.base64EncodedString())]

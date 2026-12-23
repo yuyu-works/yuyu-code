@@ -162,8 +162,10 @@ public enum TeamObstacle: Error, Hashable, Sendable {
   /// The record that the server has for the team does not pass its check.
   case badRecord
 
-  // The rest is for letting others in.
+  // The rest is for letting others in and for taking devices out.
 
+  /// It takes a sign-in from just now.
+  case signInAgain
   /// The team is getting new keys. It can go on as soon as that is done.
   case updating
   /// Somebody else changed the team at the same time, twice.

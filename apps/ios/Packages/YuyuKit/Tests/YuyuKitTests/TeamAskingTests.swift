@@ -746,9 +746,6 @@ private struct Comparison: Equatable {
 }
 
 extension TeamSync {
-  /// The one team there is, as it is shown.
-  fileprivate var team: TeamDetail? { load().first }
-  fileprivate var step: TeamJoining.Step? { team?.joining?.step }
   fileprivate var comparison: Comparison? {
     guard case .comparing(let checker, let digits, let isConfirmed)? = step else { return nil }
     return Comparison(checker: checker, groups: digits.groups, isConfirmed: isConfirmed)

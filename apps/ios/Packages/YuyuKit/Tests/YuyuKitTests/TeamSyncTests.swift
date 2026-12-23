@@ -813,6 +813,47 @@ struct TeamSyncTests {
     #expect(try await phone.look(sync).waiting.isEmpty)
   }
 
+  /// Whatever the server shows them.
+  @Test func nobodySeesRequestsTheyHaveNoSayIn() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let chen = TeamWorld.Person(id: TeamWorld.id(901), name: "陈默", devices: [])
+    let request = world.ask(TeamSuite.generateDevice(), of: chen)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    world.change { $0.listsAll = true }
+    #expect(try await phone.look(sync).waiting.isEmpty)
+    world.commit([.memberRole(account: tang.account, role: 1)])
+    #expect(try await phone.look(sync).waiting.map(\.id) == [request])
+    // Nobody but the owner lets the owner in, also when there is no device of theirs left.
+    world.ask(TeamSuite.generateDevice(), of: world.owner)
+    world.revoke(world.owner.device)
+    let team = try await phone.look(sync)
+    #expect(team.waiting.map(\.id) == [request] && team.unverified == 0 && team.pause == nil)
+  }
+
+  /// The server lists a request in a way that the device that asks never signed.
+  @Test(arguments: ["requestId", "deviceId", "kind", "server", "team"])
+  func whatADeviceSignedIsWhatIsShown(part: String) async throws {
+    let setting = Setting()
+    let world = setting.world
+    let device = TeamSuite.generateDevice()
+    let request = world.ask(device, of: world.owner)
+    let phone = try TestPhone(world, world.owner)
+    let sync = phone.start()
+    #expect(try await phone.look(sync).waiting.map(\.id) == [request])
+    world.change { state in
+      let other = TeamIDs.bytes(TeamWorld.id(7))!
+      switch part {
+      case "server": state.replace(request, keys: device.keys, seed: device.signSeed, instance: other)
+      case "team": state.replace(request, keys: device.keys, seed: device.signSeed, team: other)
+      default: state.overwritten[part] = part == "kind" ? 1 : .string(TeamWorld.id(7))
+      }
+    }
+    let team = try await phone.look(sync)
+    #expect(team.waiting.isEmpty && team.unverified == 1)
+  }
+
   @Test func whatSomebodyElseAnsweredIsHandled() async throws {
     let setting = Setting()
     let (world, tang) = (setting.world, setting.tang)

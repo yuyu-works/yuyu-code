@@ -461,7 +461,10 @@ extension TeamSync {
 
   /// Notes how the request ended and forgets its keys, in this order: `hold` goes on from there.
   func finish(_ held: Held, _ end: TeamJoining.End?) {
-    if let request = held.request { held.saved.closed = request.id }
+    if let request = held.request {
+      held.saved.closed = request.id
+      held.saved.past.insert(TeamIDs.text(request.device.id))
+    }
     (held.saved.end, held.saved.facts) = (end, nil)
     save(held)
     forgetRequest(held)
@@ -549,6 +552,9 @@ extension TeamObstacle {
         case "quota_exceeded": .tooManyDevices
         case "rate_limited": .tooOften
         case "restore_replay_mode": .restoring
+        case "reauth_required": .signInAgain
+        case "rekey_pending": .updating
+        case "chain_conflict": .overtaken
         default: refusal.deniesAccess ? .gone : .refused
         }
     }
