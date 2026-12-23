@@ -21,6 +21,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import {
+  hostProviderStateOf,
   useAgentProvidersStore,
   withOfficialDisabledAgents,
 } from '@renderer/stores/agent-providers'
@@ -70,6 +71,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
   }, [hostFilter, remotes])
   const hostAgentLists = useAgentsStore(useShallow((s) => hostIds.map((id) => agentsOn(s, id))))
   const dismissedSignIn = useSignInNotice((s) => s.dismissed)
+  const localProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, null))
   const signInAgents = useMemo(() => {
     const remoteById = new Map(remotes.map((h) => [h.id, h]))
     return selectOverviewSignInAgents({
@@ -80,8 +82,9 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
         agents: hostAgentLists[idx] ? listedAgents(hostAgentLists[idx]!) : [],
       })),
       dismissedLocalAgentIds: dismissedSignIn,
+      localProviders,
     })
-  }, [hostFilter, remotes, hostIds, hostAgentLists, dismissedSignIn])
+  }, [hostFilter, remotes, hostIds, hostAgentLists, dismissedSignIn, localProviders])
 
   // 3. Offline remote computers that have tasks, routines, or waiting sessions depending on them.
   const sessionsById = useSessionsStore((s) => s.byId)

@@ -202,6 +202,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
       : undefined;
   const credentialExpired = typeof o.credentialExpired === 'boolean' ? o.credentialExpired : undefined;
   const officialDisabled = typeof o.officialDisabled === 'boolean' ? o.officialDisabled : undefined;
+  const hasUsableProvider = typeof o.hasUsableProvider === 'boolean' ? o.hasUsableProvider : undefined;
 
   const task: AgentTaskInfo | undefined = taskObj !== undefined ? {
     id: optStr(taskObj.id) ?? id,
@@ -257,6 +258,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     signIn,
     credentialExpired,
     officialDisabled,
+    hasUsableProvider,
     authMethods,
     providers,
     installMethods,

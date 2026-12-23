@@ -261,6 +261,40 @@ test('an agent that has to sign in again says so in New session and over Overvie
   assert.deepEqual(asked, ['Out', 'mac']);
 });
 
+/** What Overview says over a computer whose signed-out agent is reported with these fields. */
+function signInAlert(fields) {
+  const { officialDisabled: _, hasUsableProvider: __, ...older } = installed;
+  const agent = parseRichAgentStatus({ ...older, id: 'claude-code', name: 'Out', signIn: 'required', ...fields });
+  return textOn(open(OverviewAlertStrip, {
+    store: {
+      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
+      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
+      hostRichAgentsByHost: { mac: [agent] },
+    },
+    palette: {}, lang: 'en',
+  }));
+}
+
+test('Overview does not ask to sign in an agent with a usable model provider', () => {
+  assert.equal(signInAlert({ hasUsableProvider: true }), '');
+});
+
+test('Overview does not ask to sign in an agent whose official source is off', () => {
+  assert.equal(signInAlert({ officialDisabled: true }), '');
+});
+
+test('Overview asks to sign in a signed-out agent with only its official account', () => {
+  assert.match(signInAlert({ officialDisabled: false }), /Out needs you to sign in again/);
+});
+
+test('Overview asks to sign in a signed-out agent none of whose providers can be used', () => {
+  assert.match(signInAlert({ officialDisabled: false, hasUsableProvider: false }), /Out needs you to sign in again/);
+});
+
+test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
+  assert.match(signInAlert({}), /Out needs you to sign in again/);
+});
+
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
   const provider = sampleOf('AgentProvider', shared);
   const status = {
