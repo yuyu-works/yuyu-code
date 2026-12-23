@@ -559,19 +559,21 @@ struct TeamSyncTests {
     #expect(after.pause == nil && after.people.count == 3 && after.projects == before.projects)
   }
 
-  @Test func anotherRecordThanBeforePausesTheTeam() async throws {
+  /// The other record is as long as the one here, shorter, and longer.
+  @Test(arguments: [2, 1, 3])
+  func anotherRecordThanBeforePausesTheTeam(_ others: Int) async throws {
     let setting = Setting()
     let (world, tang) = (setting.world, setting.tang)
     let phone = try TestPhone(world, tang)
     let earlier = world.now.chains
-    _ = world.join("何佳")
+    for name in ["何佳", "周一"] { _ = world.join(name) }
     let right = world.now.chains
     let sync = phone.start()
     let before = try await phone.look(sync)
     // The server goes on from an older copy of its own. Without anything new it is only behind.
     world.change { $0.chains = earlier }
     #expect(try await phone.look(sync).pause == nil)
-    for name in ["陈默", "周一"] { _ = world.join(name) }
+    for name in ["陈默", "周二", "周三"].prefix(others) { _ = world.join(name) }
     let team = try await phone.look(sync)
     #expect(team.pause?.reason == "chain_conflict" && team.pause?.isConflict == true)
     #expect(team.people == before.people && team.projects == before.projects)
@@ -580,6 +582,22 @@ struct TeamSyncTests {
     #expect(await sync.load().first?.pause == team.pause)
     world.change { $0.chains = right }
     #expect(await sync.check(again: world.id) == .passed)
+  }
+
+  @Test func anotherRecordOfAProjectPausesTheProject() async throws {
+    let setting = Setting()
+    let (world, project) = (setting.world, setting.project)
+    let phone = try TestPhone(world, setting.tang)
+    let earlier = world.now.chains
+    let about = TeamCBOR.fields([.text("结算服务"), .text("每周的结算")])
+    world.publish(.project, about, in: project)
+    let sync = phone.start()
+    #expect(try await phone.look(sync).projects.first?.pause == nil)
+    world.change { $0.chains = earlier }
+    #expect(try await phone.look(sync).projects.first?.pause == nil)
+    world.publish(.project, about, in: project)
+    let team = try await phone.look(sync)
+    #expect(team.pause == nil && team.projects.first?.pause?.reason == "chain_conflict")
   }
 
   @Test func aCheckTakesAllOfTheRecord() async throws {

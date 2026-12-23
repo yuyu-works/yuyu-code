@@ -300,6 +300,7 @@ extension TeamSync {
       let base = look.isRecheck ? fresh : held.projects[id] ?? fresh
       let rest = look.isRecheck ? [] : known[base.commits.count...]
       record = try await extend(base, with: rest + pulled.commits, team: team)
+      try Self.check(record.commits, against: pulled.end)
       if look.isRecheck { try Self.check(record.commits, goOnFrom: known, to: pulled.end) }
       effective = try TeamLocal.effective(project: record.verified, team: team.verified)
     } catch let error as TeamProtocolError {

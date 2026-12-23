@@ -377,6 +377,7 @@ public actor TeamSync {
       let base = look.isRecheck ? fresh : held.record ?? fresh
       let known = look.isRecheck ? [] : held.commits.team[base.commits.count...]
       let record = try await extend(base, with: known + pulled.commits)
+      try Self.check(record.commits, against: pulled.end)
       if look.isRecheck { try Self.check(record.commits, goOnFrom: held.commits.team, to: pulled.end) }
       held.record = record
       held.commits.team = record.commits
@@ -530,6 +531,12 @@ public actor TeamSync {
     guard commits.count >= known.count, zip(commits, known).allSatisfy({ $0.hash == $1.hash }),
       let last = commits.last, last.seq == end?.seq, last.hash == end?.hash
     else { throw TeamProtocolError(.chainConflict) }
+  }
+
+  /// The server's record may be behind the one here. Up to where it ends, both are the same.
+  static func check(_ commits: [TeamRecord.Commit], against end: TeamWire.Head?) throws {
+    guard let end, commits.indices.contains(end.seq) else { return }
+    guard commits[end.seq].hash == end.hash else { throw TeamProtocolError(.chainConflict) }
   }
 
   func identity() async -> Identity? {
