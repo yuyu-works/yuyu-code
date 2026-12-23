@@ -569,7 +569,7 @@ export struct TeamHomePage {
           bottomInset: this.bottomSpace,
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => backToMyComputers(),
+          onAction: (): void => { backToMyComputers(); },
           onSecond: (): void => this.removeFromList(),
         });
       } else if (this.face() === 'suspended') {
@@ -582,7 +582,7 @@ export struct TeamHomePage {
           bottomInset: this.bottomSpace,
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => backToMyComputers(),
+          onAction: (): void => { backToMyComputers(); },
         });
       } else if (this.face() === 'revoked') {
         TeamFullNote({
@@ -594,7 +594,7 @@ export struct TeamHomePage {
           bottomInset: this.bottomSpace,
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => backToMyComputers(),
+          onAction: (): void => { backToMyComputers(); },
         });
       } else if (this.face() === 'stopped') {
         TeamFullNote({

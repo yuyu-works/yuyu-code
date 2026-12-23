@@ -80,10 +80,10 @@ export function showComputers(): void {
   void desk?.choose(OFFICIAL_INSTANCE_ID, '');
 }
 
-/** Leaves every team and company server for the user's own computers. */
-export function backToMyComputers(): void {
+/** Leaves every team and company server for the user's own computers, or returns false where that is not allowed. */
+export function backToMyComputers(): boolean {
   showComputers();
-  instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+  return instanceStore.switchInstance(OFFICIAL_INSTANCE_ID).ok;
 }
 
 /** Opens a team on any server that the app knows. */

@@ -367,7 +367,7 @@ export struct CompanyServerHome {
           buttonStyle: this.home().action === 'none' ? 'primary' : 'subtle',
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => backToMyComputers(),
+          onTap: (): void => { backToMyComputers(); },
         });
       }
     }

@@ -82,6 +82,12 @@ export interface TeamPagePlace {
   id: string;
 }
 
+/** The open team while its server is in use. Another server takes effect a moment before its teams do. */
+export function teamInFront(state: TeamDeskState | null, activeServerId: string): OpenTeam | null {
+  const open = openTeamOf(state);
+  return open !== null && open.server.serverId === activeServerId ? open : null;
+}
+
 /** The open team, if a page is about it and this phone may look into it. If not, the team's home says why. */
 export function teamForPage(state: TeamDeskState | null, teamId: string): OpenTeam | null {
   const open = openTeamOf(state);

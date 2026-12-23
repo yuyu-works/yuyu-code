@@ -150,7 +150,6 @@ export interface YuyuTeamCopy {
   suspendedBody: string;
   revokedTitle: string;
   revokedBody: string;
-  removeServerBody: string;
 
   overviewGroup: string;
   overviewTag: string;
@@ -303,7 +302,6 @@ const ZH: YuyuTeamCopy = {
   suspendedBody: '这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。',
   revokedTitle: '这台手机被注销了',
   revokedBody: '团队密钥已经清掉。还要用，就重新核准一次。',
-  removeServerBody: '这台手机会忘掉它的证书、登录和团队密钥。以后要用，得重新添加、登录，再核准一次。',
 
   overviewGroup: '团队',
   overviewTag: '设备',
@@ -456,7 +454,6 @@ const EN: YuyuTeamCopy = {
   suspendedBody: 'This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again.',
   revokedTitle: 'This phone was revoked',
   revokedBody: 'Its team keys were cleared. To use it again, approve it once more.',
-  removeServerBody: 'This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.',
 
   overviewGroup: 'Teams',
   overviewTag: 'Device',
@@ -590,7 +587,7 @@ export function teamRowLine(team: TeamSnapshot, server: TeamServerLook, language
   return state.length > 0 ? `${server.name} · ${state}` : server.name;
 }
 
-/** The dot before that line. */
+/** The dot of a team in the switcher. */
 export function teamRowDot(team: TeamSnapshot, server: TeamServerLook): 'none' | 'warning' | 'danger' {
   const standing = teamStanding(team, server);
   if (standing === 'paused' || standing === 'removed' || standing === 'suspended') {
@@ -608,6 +605,11 @@ export interface TeamPickerRow {
   dot: 'none' | 'warning' | 'danger';
   /** Whether its pages are open. */
   isOpen: boolean;
+}
+
+/** How many teams there are on a server, as far as this phone knows. */
+export function teamCountOn(state: TeamDeskState | null, serverId: string): number {
+  return state?.servers.find((one: TeamServerTeams): boolean => one.serverId === serverId)?.teams.length ?? 0;
 }
 
 /** The teams of a server for the switcher. A server whose certificate changed says that before anything else. */

@@ -62,7 +62,7 @@ const builder = (page, name, site) => (...args) => within(`${name}@${site}`, () 
 });
 
 /** Draws a list. As in ArkUI, an item keeps the value it was first given until its key changes. */
-const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON.stringify(value)}`) =>
+const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON.stringify(value)}`) => {
   list.forEach((value, index) => within(`${key(value, index)}@${site}`, () => {
     const outer = fresh;
     fresh ||= !before.has(where);
@@ -70,6 +70,8 @@ const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON
     item(...now.get(where));
     fresh = outer;
   }));
+  return { onMove() {} };
+};
 
 /** A name ArkUI brings: a component when called, a set of constants when read. */
 const builtIn = (name) => new Proxy(function () {}, {
@@ -219,6 +221,13 @@ export function controls(page) {
   };
   visit(draw(page));
   return found;
+}
+
+/** What a long press offers, each by the words on it and what is noted beside them. */
+export function offered(page) {
+  const { set } = nodes(draw(page)).find((node) => node.set.bindContextMenu);
+  return nodes(menu(page, set.bindContextMenu[0])).filter((node) => node.set.onClick).map((node) =>
+    ({ label: words(node), note: node.args[0].labelInfo ?? '', press: node.set.onClick[0] }));
 }
 
 const words = ({ name, args, children }) =>

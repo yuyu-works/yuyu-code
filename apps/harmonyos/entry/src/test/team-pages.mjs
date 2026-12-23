@@ -9,6 +9,11 @@ import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
 
+const MACS = [
+  { id: 'macbook', name: '陈默的 MacBook Pro', platform: 'darwin', connection: 'direct', signal: 'connected' },
+  { id: 'mini', name: 'Mac mini', platform: 'darwin', connection: 'offline', signal: 'offline' },
+];
+
 /** Every color goes by its name. */
 const palette = new Proxy({}, { get: (_, name) => name });
 
@@ -37,18 +42,20 @@ export class Pages {
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,
-      hdsMaterial: { MaterialType: {}, MaterialLevel: {} },
+      hdsMaterial: { MaterialType: {}, MaterialLevel: {} }, resolveProtectedPalette: () => palette,
       botStrings: (language) => ({ copy: language === 'zh-CN' ? '复制' : 'Copy' }),
       homeGreeting: (name) => ['早上好', name].filter(Boolean).join('，'),
-      backToMyComputers: note('back to my computers'), copyPlainText: note('copy'),
+      openTeam: note('open the team'), showComputers: note('show the computers'),
+      backToMyComputers: note('back to my computers', true), copyPlainText: note('copy'),
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
       accountSession: { cancel: note('cancel the sign-in') },
       instanceStore: {
         switchInstance: note('switch to', { ok: true }),
         recheckActiveCompanyServer: note('check the server', Promise.resolve()),
+        policyForInstance: () => ({ clientUpgradeRequired: false, policyBlocked: false }),
       },
     };
-    this.load('state/InstanceStore.ets', 'emptyInstanceSnapshot');
+    this.load('state/InstanceStore.ets', 'emptyInstanceSnapshot', 'managedServerName');
     this.load('pages/AccountPage.ets', 'companyAccountView', 'companySignInAgainProblem');
     this.load('components/PageTitleBar.ets');
     this.load('components/YuyuControls.ets', 'YuyuButton');
@@ -58,6 +65,12 @@ export class Pages {
     this.load('components/TeamPauseNote.ets');
     this.load('pages/TeamHomePage.ets');
     this.load('pages/TeamPage.ets');
+    this.load('theme/ProjectStrings.ets', 'projectStrings');
+    this.load('theme/HomeNewSessionStrings.ets', 'homeNewSessionStrings');
+    this.load('theme/SystemTabletStrings.ets', 'systemTabletStrings');
+    this.load('components/ComputerPicker.ets');
+    this.load('components/TabTopBar.ets');
+    this.load('pages/InstanceServerPage.ets');
     const official = this.parts.emptyInstanceSnapshot();
     const record = {
       ...official.activeInstance, id: 'shanque', mode: 'self-hosted', name: '山雀内网',
@@ -83,14 +96,25 @@ export class Pages {
     teamState: () => this.app?.desk.state() ?? null,
   }).map(([name, get]) => [name, { get, enumerable: true }])));
 
-  /** What every page is given. */
-  get around() {
-    return {
-      ...this.stored, store: { textSizeIndex: 2, reduceMotion: false, chosenDeviceName: '', requestBarHeight: 0 }, palette,
-      isDark: false, strings: { language: this.language }, language: this.language,
+  /** Stands for the app's store, with two computers of the user's own. */
+  store = {
+    textSizeIndex: 2, reduceMotion: false, chosenDeviceName: '', requestBarHeight: 0, hosts: MACS, personalHosts: [],
+    selectedHostId: null, sessions: [], hostOfflineSince: {}, needs: [],
+    hostById(id) { return this.hosts.find((host) => host.id === id); },
+    isHostConnected(id) { return this.hostById(id).signal === 'connected'; },
+    globalNeedItems() { return this.needs; },
+  };
+
+  /** What a page is given of what it declares. */
+  given(page) {
+    const around = {
+      ...this.stored, store: this.store, palette, isDark: false, strings: { language: this.language },
+      language: this.language, lang: this.language,
       getUIContext: () => ({ getHostContext: () => ({}) }), onOpenPage: this.openPage,
       onOpenHome: () => this.did.push('open the home'), onBack: () => this.did.push('back'),
     };
+    const isDeclared = ([name]) => name === 'getUIContext' || Object.hasOwn(page, name);
+    return Object.fromEntries(Object.entries(around).filter(isDeclared));
   }
 
   openPage = (page, id) => this.did.push(`open ${page} ${id}`);
@@ -106,12 +130,12 @@ export class Pages {
   }
 
   open(name, props = {}) {
-    return open(this.parts[name], { ...this.around, ...props });
+    return open(this.parts[name], { ...this.given(new this.parts[name].struct()), ...props });
   }
 
   /** Tells a page what has changed since it was opened. */
   update(page) {
-    Object.assign(page, this.around);
+    Object.assign(page, this.given(page));
   }
 }
 

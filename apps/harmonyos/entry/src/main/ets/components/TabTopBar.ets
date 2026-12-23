@@ -38,6 +38,8 @@ export struct TabTopBar {
   @Prop compact: boolean = false;
   @Prop showSidebarToggle: boolean = false;
   @Prop showNewSessionButton: boolean = false;
+  /** Search is about computers, so a team has none. */
+  @Prop isInTeam: boolean = false;
   onOpenSettings: () => void = () => {};
   onOpenComputerSheet: () => void = () => {};
   onPickHost: (hostId: string | null) => void = () => {};
@@ -197,6 +199,21 @@ export struct TabTopBar {
     .onClick((): void => this.onOpenOverview());
   }
 
+  @Builder
+  private Scope() {
+    ComputerScopeCapsule({
+      store: this.store,
+      palette: this.palette,
+      lang: this.lang,
+      textSizeIndex: this.textSizeIndex,
+      isDark: this.isDark,
+      onOpenSheet: (): void => this.onOpenComputerSheet(),
+      onPickHost: (id: string | null): void => this.onPickHost(id),
+      onAddComputer: (): void => this.onAddComputer(),
+      onManageComputers: (): void => this.onManageComputers(),
+    });
+  }
+
   build() {
     Row({ space: this.compact ? 8 : 11 }) {
       if (this.showSidebarToggle) {
@@ -234,22 +251,22 @@ export struct TabTopBar {
       .onClick((): void => this.onOpenSettings());
 
       // Computer Scope Capsule beside Account avatar
-      ComputerScopeCapsule({
-        store: this.store,
-        palette: this.palette,
-        lang: this.lang,
-        textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark,
-        onOpenSheet: (): void => this.onOpenComputerSheet(),
-        onPickHost: (id: string | null): void => this.onPickHost(id),
-        onAddComputer: (): void => this.onAddComputer(),
-        onManageComputers: (): void => this.onManageComputers(),
-      });
+      if (this.isInTeam) {
+        // The name of a team may be long, and makes way for the button.
+        Row() {
+          this.Scope();
+        }
+        .flexShrink(1);
+      } else {
+        this.Scope();
+      }
 
       Blank();
 
       // Tab-specific trailing glass action buttons (0: Sessions, 1: Artifacts, 2: Routines, 3: Usage)
-      if (this.currentTab === 0) {
+      if (this.isInTeam) {
+        this.OverviewGlassButton();
+      } else if (this.currentTab === 0) {
         this.OverviewGlassButton();
         this.RoundGlassButton(
           'search',

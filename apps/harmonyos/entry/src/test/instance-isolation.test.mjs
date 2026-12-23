@@ -1506,7 +1506,7 @@ function restart(wired, dir, managed = null) {
 /** The teams of the app: what pages are told of them, and what the device keeps. */
 function wireTeams(wired, store, parts = {}, { files, safe } = { files: new MemoryFiles(), safe: new MemorySafe() }) {
   const told = new Map();
-  const { initializeTeams, TEAM_STATE_KEY, teamDesk } = load('state/TeamState.ets', {
+  const { initializeTeams, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
     ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
     AppTeamFiles: function () { return files; }, SystemTeamSafe: function () { return safe; },
     AppStorage: { setOrCreate: (key, value) => { told.set(key, value); } },
@@ -1516,7 +1516,7 @@ function wireTeams(wired, store, parts = {}, { files, safe } = { files: new Memo
   initializeTeams('/data');
   void teamDesk()?.setInFront(true);
   return {
-    files, safe, told, desk: teamDesk(),
+    files, safe, told, desk: teamDesk(), openTeam, showComputers, backToMyComputers,
     /** Every team as `server name connection`, with a star when the server is in use. */
     get list() {
       return (told.get(TEAM_STATE_KEY)?.servers ?? []).flatMap(({ serverId, isInUse, teams }) =>
@@ -1635,6 +1635,31 @@ test('teams are open only on servers that may be used, and once the sign-in is k
   assert.equal(starting.desk.state().servers.length, 2);
 });
 
+test('a team opens on whatever server it is on, and the way back ends at the computers', async (t) => {
+  const { store, company, teams, payments, books } = await wiredWithTeams(t, 'yuyu-teams-open-');
+  const at = (server, team) => () =>
+    store.activeInstance().id === server && teams.desk.state().openTeam === (team?.teamId ?? '')
+    && teams.desk.state().servers.find(({ serverId }) => serverId === server).isInUse;
+  teams.openTeam(kit.OFFICIAL_INSTANCE_ID, books.teamId);
+  await until(at(kit.OFFICIAL_INSTANCE_ID, books));
+  teams.showComputers();
+  await until(at(kit.OFFICIAL_INSTANCE_ID));
+  teams.openTeam(kit.OFFICIAL_INSTANCE_ID, books.teamId);
+  await until(at(kit.OFFICIAL_INSTANCE_ID, books));
+  teams.openTeam(company.id, payments.teamId);
+  await until(at(company.id, payments));
+  // Books is what was open on the official service last, and is not what comes now.
+  assert.equal(teams.backToMyComputers(), true);
+  await until(at(kit.OFFICIAL_INSTANCE_ID));
+
+  teams.openTeam(company.id, payments.teamId);
+  await until(at(company.id, payments));
+  store.managedPolicy = { disallowPersonalSpace: true };
+  store.refreshPolicy();
+  assert.equal(teams.backToMyComputers(), false);
+  assert.equal(store.activeInstance().id, company.id);
+});
+
 test('with teams switched off nothing about them is asked, read, kept or shown', async (t) => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-teams-off-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1650,6 +1675,8 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   assert.equal(await session.completeSignIn(await openSignIn(session)), true);
   await settle();
   assert.equal(session.state.status, 'signedIn');
+  // Going back to the computers is about servers as well, and works without teams.
+  assert.equal(teams.backToMyComputers(), true);
   assert.deepEqual([teams.desk, wired.hostedRequests.filter(aboutTeams), steps, [...teams.told]], [null, [], [], []]);
 });
 
