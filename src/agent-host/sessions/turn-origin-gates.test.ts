@@ -203,9 +203,12 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
 
   const started = (id: string) =>
     vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
-  const finish = async (id: string) => {
+  const end = (id: string) => {
     running.get(`acp-${id}`)!()
     running.delete(`acp-${id}`)
+  }
+  const finish = async (id: string) => {
+    end(id)
     await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
   }
   /** Runs a turn a message starts, and gives what `look` sees while it runs. */
@@ -231,7 +234,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     rest: decisions(id, FOR_THE_OWNER),
     direct: sessions.directConfigAccess(id),
   })
-  return { sessions, file, during, started, finish, say, tell, access }
+  return { sessions, file, during, started, end, finish, say, tell, access }
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
@@ -414,6 +417,126 @@ describe('who a Full access session works for (#9132)', () => {
     const h = await setup([record('own', FULL)], { strictPermissions: true })
     const own = await h.during('own', () => h.say('own'), h.access('own'))
     expect(own).toEqual({ ...OWNER, direct: false })
+  })
+})
+
+describe('how high what a turn sends out may go', () => {
+  /** Who set off the session's last turn, and the highest level what it sends out may get. */
+  const turnOf = (h: Awaited<ReturnType<typeof setup>>, id: string) => () => [
+    h.sessions.turnOrigin(id),
+    h.sessions.turnCeiling(id),
+  ]
+  const outside = { ...from('x'), outside: true as const }
+
+  it('is what the message that set it off says, and what the turn it writes on from had', async () => {
+    const h = await setup([record('chat', FULL), record('next', FULL)])
+    const [chat, next] = [turnOf(h, 'chat'), turnOf(h, 'next')]
+    const relay = () => h.tell('next', from('chat'))
+
+    const told = () => h.tell('chat', { ...outside, ceiling: 'write' })
+    expect(await h.during('chat', told, chat)).toEqual(['outside', 'write'])
+    expect(await h.during('next', relay, next)).toEqual(['outside', 'write'])
+    // One that does not say gives none, which counts as the lowest.
+    expect(await h.during('chat', () => h.tell('chat', outside), chat)).toEqual([
+      'outside',
+      undefined,
+    ])
+    expect(await h.during('next', relay, next)).toEqual(['outside', undefined])
+    // The owner's own turns have none, nor do those of what they send on.
+    expect(await h.during('chat', () => h.say('chat'), chat)).toEqual(['owner', undefined])
+    expect(await h.during('next', relay, next)).toEqual(['unattended', undefined])
+  })
+
+  it('is null for a message sent before its session came to be in such a turn', async () => {
+    const h = await setup([
+      record('chat', FULL),
+      record('next', FULL),
+      record('hook', FULL, { origin: 'bot_work', bot: botRef('webhook') }),
+    ])
+    const told = () => h.tell('chat', { ...outside, ceiling: 'write' })
+    await h.during('chat', told, () => null)
+    const earlier: FromSession = { ...from('chat'), ceiling: null }
+    const next = turnOf(h, 'next')
+    expect(await h.during('next', () => h.tell('next', earlier), next)).toEqual(['outside', null])
+    // Work that someone else opened stays theirs, whoever writes to it.
+    const hook = turnOf(h, 'hook')
+    expect(await h.during('hook', () => h.tell('hook', earlier), hook)).toEqual([
+      'outside',
+      undefined,
+    ])
+  })
+
+  it('goes down with each message that joins the turn, and never up', async () => {
+    const h = await setup([record('own', FULL)])
+    const own = turnOf(h, 'own')
+    await h.say('own')
+    await h.started('own')
+    const joins = async (message: FromSession, expected: unknown[]) => {
+      const { entries } = (await h.sessions.snapshot('own'))!
+      await h.sessions.sendFromTool('own', 'More', message, false)
+      await vi.waitFor(async () => {
+        const now = (await h.sessions.snapshot('own'))!
+        expect(now.entries.length).toBeGreaterThan(entries.length)
+      })
+      expect(own()).toEqual(expected)
+    }
+    await joins({ ...outside, ceiling: null }, ['outside', null])
+    await joins({ ...outside, ceiling: 'commands' }, ['outside', 'commands'])
+    await joins({ ...outside, ceiling: 'write' }, ['outside', 'write'])
+    await joins({ ...outside, ceiling: 'commands' }, ['outside', 'write'])
+    await joins({ ...from('x'), ceiling: null }, ['outside', 'write'])
+    await joins(outside, ['outside', undefined])
+    await joins({ ...outside, ceiling: 'write' }, ['outside', undefined])
+    await h.finish('own')
+  })
+
+  it('goes with a message that waits, whatever turn its session is in by then', async () => {
+    const h = await setup([record('chat', FULL), record('next', FULL)])
+    const told = () => h.tell('chat', { ...outside, ceiling: 'write' })
+    await h.during('chat', told, () => null)
+    await h.say('next')
+    await h.started('next')
+    await h.say('next', { from: from('chat') })
+    await h.during(
+      'chat',
+      () => h.say('chat'),
+      () => null,
+    )
+    expect(turnOf(h, 'chat')()).toEqual(['owner', undefined])
+    h.end('next')
+    await h.started('next')
+    expect(turnOf(h, 'next')()).toEqual(['outside', 'write'])
+    await h.finish('next')
+  })
+
+  it('stays with the turn when Kettu carries it on, across a restart too', async () => {
+    const h = await setup([
+      record('chat', FULL),
+      record('next', FULL),
+      record('damaged', FULL, { turnOrigin: 'outside', turnCeiling: 'everything' as never }),
+    ])
+    expect(turnOf(h, 'damaged')()).toEqual(['outside', undefined])
+    const told = (ceiling: FromSession['ceiling']) => ({ ...outside, ceiling })
+    await h.during(
+      'chat',
+      () => h.tell('chat', told('write')),
+      () => null,
+    )
+    await h.during(
+      'next',
+      () => h.tell('next', told(null)),
+      () => null,
+    )
+    await h.sessions.flush()
+
+    const again = await setup([])
+    const chat = turnOf(again, 'chat')
+    expect(chat()).toEqual(['outside', 'write'])
+    expect(turnOf(again, 'next')()).toEqual(['outside', null])
+    const resumed: FromSession = { ...from(''), event: { kind: 'retried' } }
+    const carryOn = () => again.say('chat', { kettu: true, from: resumed })
+    expect(await again.during('chat', carryOn, chat)).toEqual(['outside', 'write'])
+    expect(await again.during('chat', () => again.say('chat'), chat)).toEqual(['owner', undefined])
   })
 })
 

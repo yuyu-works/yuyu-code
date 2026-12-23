@@ -61,6 +61,14 @@ export function minGrantLevel(
   return low
 }
 
+/** The lowest of the given levels, null and undefined skipped; undefined when none is left. */
+export function lowestGrantLevel(
+  ...levels: (BotGrantLevel | null | undefined)[]
+): BotGrantLevel | undefined {
+  const first = levels.find((level) => level != null)
+  return first ? minGrantLevel(first, ...levels) : undefined
+}
+
 /** The highest of the given levels; null and undefined are skipped. */
 export function maxGrantLevel(
   first: BotGrantLevel,

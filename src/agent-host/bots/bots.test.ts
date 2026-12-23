@@ -9142,6 +9142,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         stopReason: 'end_turn',
         completedAt: clock,
       },
+      ceiling: null,
     })
 
     // 2. Single remote failed work session includes host attribution and null stopReason.
@@ -9182,6 +9183,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         stopReason: null,
         completedAt: clock,
       },
+      ceiling: null,
     })
 
     // 3. Coalesced multi-item batch aggregates titles and falls back to the Bot name across agents.
@@ -9237,6 +9239,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         stopReason: 'end_turn',
         completedAt: clock,
       },
+      ceiling: null,
     })
   })
 })

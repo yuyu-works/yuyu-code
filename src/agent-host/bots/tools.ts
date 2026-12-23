@@ -79,6 +79,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import monsterNames from '@shared/yuyu/monster-names.json'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
+import type { TurnOrigin } from '../turn-origin'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHANNEL_SEND_MAX_BODY_CHARS,
@@ -1150,12 +1151,15 @@ export interface BotToolsDeps {
     title?: string
     mode?: string
     routingReason?: string
+    turnOrigin?: TurnOrigin
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
+  /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
+  turnOrigin?(sessionId: string): TurnOrigin | undefined
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
@@ -1951,6 +1955,8 @@ export class BotTools {
       reason: string
       /** A plain folder that is no registered project, asked for as a folder grant. */
       folder?: { path: string; name: string }
+      /** Who set off the turn that asks, as of when it did; the session's turn now without it. */
+      turnOrigin?: TurnOrigin
     },
   ): Promise<
     | { kind: 'granted'; level: BotGrantLevel; once: boolean }
@@ -1968,6 +1974,7 @@ export class BotTools {
         },
         true,
         params.folder,
+        params.turnOrigin,
       )
     } catch (error) {
       return {
@@ -2184,6 +2191,7 @@ export class BotTools {
     o: Record<string, unknown>,
     forDispatch = false,
     folder?: { path: string; name: string },
+    turnOrigin: TurnOrigin | undefined = this.deps.turnOrigin?.(caller.sessionId),
   ): Promise<CallToolResult> {
     const botId = this.resolveCallerBotId(caller, o.botId)
     const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
@@ -2278,8 +2286,9 @@ export class BotTools {
         : undefined)
 
     if (
-      this.passes(caller.sessionId, 'bot.change') ||
-      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
+      turnOrigin !== 'outside' &&
+      (this.passes(caller.sessionId, 'bot.change') ||
+        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
     ) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
@@ -2392,6 +2401,7 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
@@ -2436,8 +2446,9 @@ export class BotTools {
     }
     const askedLevel = card.level ?? level ?? 'read'
     if (
-      this.passes(caller.sessionId, 'project.register') ||
-      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
+      turnOrigin !== 'outside' &&
+      (this.passes(caller.sessionId, 'project.register') ||
+        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
@@ -2931,6 +2942,7 @@ export class BotTools {
     if (!this.deps.allowAgentHandoff()) {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
@@ -2969,6 +2981,7 @@ export class BotTools {
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
       ...(mode ? { mode } : {}),
       ...(routingReason ? { routingReason } : {}),
+      ...(turnOrigin ? { turnOrigin } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
@@ -3406,6 +3419,7 @@ export class BotTools {
   }
 
   private async proposeUpdate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const existing = await this.resolveBot(o.bot, caller)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
@@ -3536,10 +3550,11 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
-      this.passes(caller.sessionId, 'bot.change') ||
-      this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
-      (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
-        isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
+      turnOrigin !== 'outside' &&
+      (this.passes(caller.sessionId, 'bot.change') ||
+        this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
+        (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
+          isNonPrivilegeSelfUpdate(callerBotId, existing, changes)))
     ) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {

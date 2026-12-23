@@ -19,7 +19,7 @@ import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import { longer } from '@shared/artifacts'
 import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
-import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
+import { callerLevelOfRank, grantLevelRank, minGrantLevel } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
   BOT_GRANT_LEVELS,
@@ -114,6 +114,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { outsideMark, type TurnOrigin } from './turn-origin'
 
 export const TITLE_CHARS = SESSION_TITLE_CHARS
 export const TEXT_CHARS = SESSION_TEXT_CHARS
@@ -409,21 +410,36 @@ export interface SessionToolsDeps {
   botFolderWorkLevel?(sessionId: string, botId: string): BotGrantLevel | null
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
-   * grants and where the caller's work came from; null when no grant covers the project.
+   * grants and where the caller's work came from, `turnCeiling` included; null when no grant covers
+   * the project.
    */
   botUserSessionLevel?(
     callerId: string,
     target: { hostId: string | null; projectPath: string; platform?: Platform },
+    turnCeiling?: BotGrantLevel,
   ): BotGrantLevel | null
   /**
+   * Who set off the turn a session is in, which the work it sends out keeps; undefined when
+   * unknown. Read it as the call comes in: the session may be in another turn by the time a card
+   * is answered or another computer has replied.
+   */
+  turnOrigin?(sessionId: string): TurnOrigin | undefined
+  /**
+   * The highest level what the session does in that turn may get, undefined unless someone else set
+   * the turn off. Read it along with `turnOrigin`.
+   */
+  turnCeiling?(sessionId: string): BotGrantLevel | undefined
+  /**
    * Shows the missing-grant card for a project; null once the user granted it, otherwise what
-   * to tell the agent (denied, still waiting, or no card could be shown).
+   * to tell the agent (denied, still waiting, or no card could be shown). `turnOrigin` is who set
+   * off the turn that asks.
    */
   requestBotGrant?(
     callerId: string,
     target: { hostId: string | null; projectPath: string },
     level: BotGrantLevel,
     reason: string,
+    turnOrigin?: TurnOrigin,
   ): Promise<string | null>
   /** Whether `callerId` is a personal owner-direct `bot_main` conversation (not external channel/webhook/work). */
   isOwnerDirectBot?(sessionId: string): boolean
@@ -446,21 +462,26 @@ export interface SessionToolsDeps {
   ): Promise<ToolDelivery>
   /**
    * Sends a follow-up to the session running a job the caller handed to a Bot while that job is
-   * open; null when the target runs no job the caller handed over.
+   * open; null when the target runs no job the caller handed over. `origin` is who set off the turn
+   * that writes.
    */
   handoffFollowUp?(
     callerSessionId: string,
     targetSessionId: string,
     text: string,
-    now?: boolean,
+    now: boolean,
+    origin: TurnOrigin | undefined,
   ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
+   * `origin` is who set off the turn that writes to the work, and `ceiling` its `turnCeiling`.
    */
   rearmBotWork?(
     targetHostId: string | null,
     sessionId: string,
+    origin: TurnOrigin | undefined,
+    ceiling: BotGrantLevel | undefined,
   ): Promise<{ rollback(): Promise<void> } | null>
   /**
    * Whether BotManager already reports completion of `(targetHostId, sessionId)` back to
@@ -500,6 +521,10 @@ export interface SessionToolsDeps {
     /** Optional one-line routing reason shown on the Personal Agent receipt card. */
     routingReason?: string
     sourceSessionId: string
+    /** Who set off the turn that sends the work; absent when unknown. */
+    turnOrigin?: TurnOrigin
+    /** The highest level the work may get for that; absent unless someone else set it off. */
+    turnCeiling?: BotGrantLevel
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
     /** An earlier request this work redoes. */
@@ -3340,20 +3365,26 @@ export class SessionTools {
     caller: Caller,
     session: ToolSession,
     remoteHost: HostBridgeTarget | null,
+    turnCeiling?: BotGrantLevel,
   ): BotGrantLevel | null {
     return (
-      this.deps.botUserSessionLevel?.(caller.sessionId, {
-        hostId: remoteHost?.hostId ?? null,
-        projectPath: session.projectOwner ?? session.projectPath,
-        ...(remoteHost ? { platform: remoteHost.platform } : {}),
-      }) ?? null
+      this.deps.botUserSessionLevel?.(
+        caller.sessionId,
+        {
+          hostId: remoteHost?.hostId ?? null,
+          projectPath: session.projectOwner ?? session.projectPath,
+          ...(remoteHost ? { platform: remoteHost.platform } : {}),
+        },
+        turnCeiling,
+      ) ?? null
     )
   }
 
   /**
    * Checks that a Bot's session may `read` or `send` to the target, or `manage` it (stop, archive,
    * rename); a user's session in a project without a grant asks with the missing-grant card.
-   * Returns the Bot's level for one of the user's sessions, null for one of its own.
+   * Returns the Bot's level for one of the user's sessions, null for one of its own. What it writes
+   * goes by `turnCeiling`, that of the turn as the call came in.
    */
   private async guardBot(
     caller: Caller,
@@ -3362,6 +3393,7 @@ export class SessionTools {
     remoteHost: HostBridgeTarget | null,
     action: 'read' | 'send' | 'manage',
     wanted: BotGrantLevel = 'read',
+    turnCeiling?: BotGrantLevel,
   ): Promise<BotGrantLevel | null> {
     const ownerDirect = this.isOwnerDirectBot(caller)
     const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
@@ -3380,7 +3412,7 @@ export class SessionTools {
         "Only an owner-direct Bot conversation with non-read project access can stop, archive, unarchive or rename the user's sessions.",
       )
     }
-    const level = this.botLevelFor(caller, session, remoteHost)
+    const level = this.botLevelFor(caller, session, remoteHost, turnCeiling)
     const projectPath = session.projectOwner ?? session.projectPath
     const where = remoteHost ? ` on "${remoteHost.name}"` : ''
     if (level !== null) {
@@ -3400,7 +3432,10 @@ export class SessionTools {
       `This Bot holds no grant for the project ${projectPath}${where}, so the user's sessions ` +
       'there are out of its reach.'
     if (!this.deps.requestBotGrant) throw notAllowed(denied)
-    const desired = action === 'manage' && wanted === 'read' ? 'write' : wanted
+    const desired = minGrantLevel(
+      action === 'manage' && wanted === 'read' ? 'write' : wanted,
+      turnCeiling,
+    )
     const refused = await this.deps.requestBotGrant(
       caller.sessionId,
       { hostId: remoteHost?.hostId ?? null, projectPath },
@@ -3410,9 +3445,10 @@ export class SessionTools {
         : action === 'manage'
           ? `Manage the session "${titleOf(session)}"`
           : `Send a message to the session "${titleOf(session)}"`,
+      ...(turnCeiling ? (['outside'] as const) : []),
     )
     if (refused !== null) throw notAllowed(refused)
-    const granted = this.botLevelFor(caller, session, remoteHost)
+    const granted = this.botLevelFor(caller, session, remoteHost, turnCeiling)
     if (granted === null) throw notAllowed(denied)
     if (action === 'manage' && granted === 'read') {
       throw notAllowed(
@@ -5301,6 +5337,8 @@ export class SessionTools {
   }
 
   private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
@@ -5410,6 +5448,8 @@ export class SessionTools {
     if (botDispatchId && this.deps.botDispatch) {
       return this.startForBotMain(caller, botDispatchId, {
         ...(botMainId === null ? { fromFolderWork: true as const } : {}),
+        turnOrigin,
+        turnCeiling,
         remoteHost,
         projectParam,
         prompt,
@@ -5810,6 +5850,8 @@ export class SessionTools {
       visibility?: BotWorkVisibility
       routingReason?: string
       fromFolderWork?: true
+      turnOrigin: TurnOrigin | undefined
+      turnCeiling: BotGrantLevel | undefined
       retryOf?: string
       after?: string
       replaces?: string[]
@@ -6039,6 +6081,8 @@ export class SessionTools {
       ...(params.visibility ? { visibility: params.visibility } : {}),
       ...(params.routingReason ? { routingReason: params.routingReason } : {}),
       sourceSessionId: caller.sessionId,
+      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
+      ...(params.turnCeiling ? { turnCeiling: params.turnCeiling } : {}),
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
       ...(params.after ? { after: params.after } : {}),
@@ -6553,6 +6597,8 @@ export class SessionTools {
   }
 
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const value = text(o, 'text')
@@ -6593,13 +6639,17 @@ export class SessionTools {
           remoteHost,
           'send',
           remoteWantedLevel,
+          turnCeiling,
         )
         if (level !== null) {
           bot = this.fromBot(botId, level)
         } else if (session.origin === 'bot_work' && session.botId === botId) {
           ownWorkBot = this.fromBot(
             botId,
-            this.botLevelFor(caller, session, remoteHost) ?? 'commands',
+            minGrantLevel(
+              this.botLevelFor(caller, session, remoteHost, turnCeiling) ?? 'commands',
+              turnCeiling,
+            ),
           )
         }
       }
@@ -6608,7 +6658,9 @@ export class SessionTools {
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
-        const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
+        const rearmed = shouldRearm
+          ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid, turnOrigin, turnCeiling)
+          : null
         const reportFlag =
           this.deps.botReportsWorkTo?.(remoteHost.hostId, sid, ownerId) === true ? false : reported
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
@@ -6623,6 +6675,7 @@ export class SessionTools {
             report: reportFlag,
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
+            ...(turnOrigin ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
           })
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
@@ -6650,6 +6703,7 @@ export class SessionTools {
             remoteHost,
             bot.level,
             remoteWantedLevel,
+            turnCeiling,
           )
           bot = this.fromBot(botId, upgraded)
           try {
@@ -6701,7 +6755,13 @@ export class SessionTools {
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
       let delivery: ToolDelivery | null
       try {
-        delivery = await this.deps.handoffFollowUp(caller.sessionId, session.id, value, urgent)
+        delivery = await this.deps.handoffFollowUp(
+          caller.sessionId,
+          session.id,
+          value,
+          urgent,
+          turnOrigin,
+        )
       } catch (error) {
         mapHostError(error)
       }
@@ -6728,14 +6788,22 @@ export class SessionTools {
     }
     if (botId) {
       const wantedLevel = callerLevelOfRank(this.deps.starterRank(session.id))
-      let level = await this.guardBot(caller, botId, session, null, 'send', wantedLevel)
+      let level = await this.guardBot(
+        caller,
+        botId,
+        session,
+        null,
+        'send',
+        wantedLevel,
+        turnCeiling,
+      )
       const isCollaborativeOwnWork =
         level === null &&
         session.origin === 'bot_work' &&
         session.botId === botId &&
         session.botVisibility === 'project'
       if (isCollaborativeOwnWork) {
-        level = this.botLevelFor(caller, session, null)
+        level = this.botLevelFor(caller, session, null, turnCeiling)
       }
       if (level !== null) {
         if (!this.deps.sendFromBot) {
@@ -6744,7 +6812,7 @@ export class SessionTools {
         const ownerDirect = this.isOwnerDirectBot(caller)
         const allowNow = ownerDirect && level !== 'read'
         const rearmed = isCollaborativeOwnWork
-          ? await this.deps.rearmBotWork?.(null, session.id)
+          ? await this.deps.rearmBotWork?.(null, session.id, turnOrigin, turnCeiling)
           : null
         const botReportFlag =
           isCollaborativeOwnWork &&
@@ -6758,6 +6826,7 @@ export class SessionTools {
             title: this.deps.name(caller.sessionId),
             ...(botReportFlag ? {} : { report: false }),
             bot,
+            ...outsideMark(turnOrigin, turnCeiling),
           }
           const useNow = urgent && ownerDirect && activeLevel !== 'read'
           const delivery = useNow
@@ -6777,6 +6846,7 @@ export class SessionTools {
                 null,
                 level,
                 wantedLevel,
+                turnCeiling,
               )
               sent = await sendBotMessage(upgraded)
             } catch (retryError) {
@@ -6807,7 +6877,9 @@ export class SessionTools {
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
     const rearmed =
-      session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
+      session.origin === 'bot_work'
+        ? await this.deps.rearmBotWork?.(null, session.id, turnOrigin, turnCeiling)
+        : null
     const localReportFlag =
       session.origin === 'bot_work' &&
       this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
@@ -6815,7 +6887,13 @@ export class SessionTools {
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
-        ? this.fromBot(botId, this.botLevelFor(caller, session, null) ?? 'commands')
+        ? this.fromBot(
+            botId,
+            minGrantLevel(
+              this.botLevelFor(caller, session, null, turnCeiling) ?? 'commands',
+              turnCeiling,
+            ),
+          )
         : undefined
     let delivery: ToolDelivery
     try {
@@ -6827,6 +6905,7 @@ export class SessionTools {
           title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
           ...(localReportFlag ? {} : { report: false }),
           ...(ownWorkBot ? { bot: ownWorkBot } : {}),
+          ...outsideMark(turnOrigin, turnCeiling),
         },
         urgent,
       )
@@ -6855,6 +6934,8 @@ export class SessionTools {
 
   /** Switches an existing idle local or paired-host session's agent or options in place. */
   private async switchAgent(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const rawTargetId = id(o, true)!
@@ -6917,6 +6998,8 @@ export class SessionTools {
         summarize,
         followUpText,
         reported,
+        turnOrigin,
+        turnCeiling,
       })
     }
 
@@ -6948,14 +7031,27 @@ export class SessionTools {
     if (botId) {
       const targetRank = this.deps.starterRank(session.id)
       const wantedLevel = callerLevelOfRank(targetRank)
-      botUserLevel = await this.guardBot(caller, botId, session, null, 'manage', wantedLevel)
+      botUserLevel = await this.guardBot(
+        caller,
+        botId,
+        session,
+        null,
+        'manage',
+        wantedLevel,
+        turnCeiling,
+      )
       // The Bot's own folder needs no grant, so its work keeps the level it was given.
       const folderLevel =
         session.origin === 'bot_work' && session.botId === botId
           ? (this.deps.botFolderWorkLevel?.(session.id, botId) ?? null)
           : null
-      effectiveBotGrant =
-        botUserLevel ?? folderLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
+      effectiveBotGrant = minGrantLevel(
+        botUserLevel ??
+          folderLevel ??
+          this.botLevelFor(caller, session, null, turnCeiling) ??
+          'commands',
+        turnCeiling,
+      )
     }
 
     if (session.archived) {
@@ -7111,10 +7207,12 @@ export class SessionTools {
         title: this.deps.name(caller.sessionId),
         ...(reported ? {} : { report: false }),
         bot,
+        ...outsideMark(turnOrigin, turnCeiling),
       }
     } else if (followUpText !== undefined) {
       if (session.origin === 'bot_work') {
-        rearmed = (await this.deps.rearmBotWork?.(null, session.id)) ?? null
+        rearmed =
+          (await this.deps.rearmBotWork?.(null, session.id, turnOrigin, turnCeiling)) ?? null
       }
       const localReportFlag =
         session.origin === 'bot_work' &&
@@ -7130,6 +7228,7 @@ export class SessionTools {
         title: external ? caller.external!.label : this.deps.name(caller.sessionId),
         ...(localReportFlag ? {} : { report: false }),
         ...(ownWorkBot ? { bot: ownWorkBot } : {}),
+        ...outsideMark(turnOrigin, turnCeiling),
       }
     }
 
@@ -7180,8 +7279,11 @@ export class SessionTools {
       summarize: boolean
       followUpText?: string
       reported: boolean
+      turnOrigin: TurnOrigin | undefined
+      turnCeiling: BotGrantLevel | undefined
     },
   ): Promise<CallToolResult> {
+    const { turnOrigin, turnCeiling } = params
     const external = caller.external !== undefined
     const dispatcher = this.deps.dispatcher!
     let targetId = await this.resolveRemoteExternalTarget(
@@ -7238,9 +7340,14 @@ export class SessionTools {
         remoteHost,
         'manage',
         wantedLevel,
+        turnCeiling,
       )
-      effectiveBotGrant =
-        botUserLevel ?? this.botLevelFor(caller, remoteSession, remoteHost) ?? 'commands'
+      effectiveBotGrant = minGrantLevel(
+        botUserLevel ??
+          this.botLevelFor(caller, remoteSession, remoteHost, turnCeiling) ??
+          'commands',
+        turnCeiling,
+      )
     }
 
     if (remoteSession.archived) {
@@ -7408,7 +7515,8 @@ export class SessionTools {
       !bot &&
       (!botId || remoteSession.origin === 'bot_work' || remoteSession.origin === undefined)
     const rearmed = shouldRearm
-      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)) ?? null)
+      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId, turnOrigin, turnCeiling)) ??
+        null)
       : null
     const reportFlag =
       params.followUpText !== undefined
@@ -7434,6 +7542,7 @@ export class SessionTools {
         report: reportFlag,
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
+        ...(turnOrigin ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
       })
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
@@ -7547,25 +7656,37 @@ export class SessionTools {
     return false
   }
 
-  /** Prompts a grant upgrade card when a target session's mode exceeds the Bot's current project grant. */
+  /**
+   * Prompts a grant upgrade card when a target session's mode exceeds the Bot's current project
+   * grant, unless the turn's own ceiling is what holds the Bot back, which no grant changes.
+   */
   private async requestUpgradeForNarrowBotGrant(
     caller: Caller,
     session: ToolSession,
     remoteHost: HostBridgeTarget | null,
     currentLevel: BotGrantLevel,
     wantedLevel: BotGrantLevel,
+    turnCeiling?: BotGrantLevel,
   ): Promise<BotGrantLevel> {
     const projectPath = session.projectOwner ?? session.projectPath
-    const targetLevel: BotGrantLevel =
-      grantLevelRank(wantedLevel) > grantLevelRank(currentLevel) ? wantedLevel : 'full'
+    if (turnCeiling && grantLevelRank(turnCeiling) <= grantLevelRank(currentLevel)) {
+      throw notAllowed(
+        `Someone other than the user set off this turn, so what it sends runs with ${LEVEL_NAMES[turnCeiling]} access at most, which is not enough for "${titleOf(session)}". Tell the user instead.`,
+      )
+    }
+    const targetLevel: BotGrantLevel = minGrantLevel(
+      grantLevelRank(wantedLevel) > grantLevelRank(currentLevel) ? wantedLevel : 'full',
+      turnCeiling,
+    )
     const refused = await this.deps.requestBotGrant!(
       caller.sessionId,
       { hostId: remoteHost?.hostId ?? null, projectPath },
       targetLevel,
       `Upgrade access to work with "${titleOf(session)}" (currently ${LEVEL_NAMES[currentLevel]})`,
+      ...(turnCeiling ? (['outside'] as const) : []),
     )
     if (refused !== null) throw notAllowed(refused)
-    const upgraded = this.botLevelFor(caller, session, remoteHost)
+    const upgraded = this.botLevelFor(caller, session, remoteHost, turnCeiling)
     if (!upgraded || grantLevelRank(upgraded) <= grantLevelRank(currentLevel)) {
       throw notAllowed(
         `This Bot's grant for ${projectPath} was not widened beyond ${LEVEL_NAMES[currentLevel]}.`,

@@ -2107,6 +2107,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
         level: 'commands',
       },
+      ceiling: null,
     })
 
     // 2. workFrom resolves live Bot avatar, originating chat sessionId/title, and falls back cleanly.
@@ -2125,6 +2126,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
         level: 'read',
       },
+      ceiling: null,
     })
     expect(manager.workFrom({ botId: bot.id, role: 'work', homeHostId: null })).toEqual({
       sessionId: mainId,
@@ -2180,6 +2182,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
             avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
             level: 'write',
           },
+          ceiling: null,
         },
       },
     ])
@@ -2240,6 +2243,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         avatar: botB.avatar,
         level: expect.any(String),
       },
+      ceiling: null,
     })
     expect(
       manager.workFrom({
@@ -2299,6 +2303,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         avatar: botB.avatar,
         level: expect.any(String),
       },
+      ceiling: null,
     })
     const req2 = (await manager.workOf(botB.id)).find((r) => r.id === handoff2.requestId)!
     expect(botRequestChatSession(promotedBotB, req2)).toBeNull()

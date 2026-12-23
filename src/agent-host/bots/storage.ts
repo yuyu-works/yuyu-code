@@ -1486,6 +1486,13 @@ function parseRequest(raw: unknown): BotRequest | null {
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    // One that does not read is still a limit, so it counts as the lowest.
+    ...(o.turnCeiling !== undefined
+      ? { turnCeiling: isBotGrantLevel(o.turnCeiling) ? o.turnCeiling : ('read' as const) }
+      : {}),
+    ...(o.reportCeiling !== undefined
+      ? { reportCeiling: isBotGrantLevel(o.reportCeiling) ? o.reportCeiling : ('read' as const) }
+      : {}),
     ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0

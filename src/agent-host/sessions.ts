@@ -845,6 +845,7 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  ceilingOfPrompts,
   joinedOrigin,
   originOfPrompt,
   turnOriginOf,
@@ -13332,6 +13333,7 @@ export class SessionManager {
       'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnCeiling',
       'turnOrigin',
       'queue',
       'rewound',
@@ -13457,6 +13459,7 @@ export class SessionManager {
       'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnCeiling',
       'turnOrigin',
       'queue',
       'rewound',
@@ -13738,6 +13741,15 @@ export class SessionManager {
     options?: { joins?: boolean },
   ): void {
     const { record } = live
+    // Before the origin, which it reads as it was.
+    const ceiling = ceilingOfPrompts(
+      record,
+      prompts,
+      { outside: (from) => this.isFromOutside(from), ceiling: (from) => this.ceilingOfFrom(from) },
+      options,
+    )
+    if (ceiling !== undefined) record.turnCeiling = ceiling
+    else delete record.turnCeiling
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
@@ -13760,9 +13772,27 @@ export class SessionManager {
     return from.outside === true || this.turnOrigin(from.sessionId) === 'outside'
   }
 
+  /** The highest level what a message from outside sets off may get, as it or its session says. */
+  private ceilingOfFrom(from: FromSession): BotGrantLevel | null | undefined {
+    if (from.outside === true || from.ceiling !== undefined) return from.ceiling
+    return this.turnCeiling(from.sessionId)
+  }
+
   /** `from` with that mark kept, since the sender may be in another turn when it is delivered. */
   private withOrigin(from: FromSession): FromSession {
-    return from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
+    if (from.outside === true || !this.isFromOutside(from)) return from
+    const ceiling = this.ceilingOfFrom(from)
+    return { ...from, ...(ceiling !== undefined ? { ceiling } : {}), outside: true }
+  }
+
+  /**
+   * The highest level work sent out in the session's last turn may get, when that turn is
+   * `outside`: null when only a sender's later turn made it so, undefined when nothing says.
+   */
+  turnCeiling(sessionId: string): BotGrantLevel | null | undefined {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (record?.origin === 'subagent' && record.parentId) return this.turnCeiling(record.parentId)
+    return record && turnOriginOf(record) === 'outside' ? record.turnCeiling : undefined
   }
 
   /** Whether a session originated from an external/unattended Bot trigger (requires memory confirmation). */
@@ -37112,6 +37142,7 @@ export class SessionManager {
         delete record.remoteStartedBy
         delete record.ownerDelegatedFullAccess
         delete record.ownerDelegatedTraeEdits
+        delete record.turnCeiling
         delete record.turnOrigin
         delete record.queue
         delete record.rewound
@@ -37271,6 +37302,7 @@ export class SessionManager {
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
     delete forkRecord.formerParentId
+    delete forkRecord.turnCeiling
     delete forkRecord.turnOrigin
     delete forkRecord.routine
     delete forkRecord.task
@@ -37434,6 +37466,7 @@ export class SessionManager {
       'botResumedAt',
       'startedBy',
       'remoteStartedBy',
+      'turnCeiling',
       'turnOrigin',
       'queue',
       'rewound',
@@ -37570,6 +37603,7 @@ export class SessionManager {
         'botResumedAt',
         'startedBy',
         'remoteStartedBy',
+        'turnCeiling',
         'turnOrigin',
         'queue',
         'rewound',

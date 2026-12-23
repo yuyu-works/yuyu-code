@@ -3,7 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Project, RemoteDelegationRecordParams, SessionSummary } from '@shared/agent-host'
+import type { BotGrantLevel } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import type { FromSession } from '@shared/thread'
 import { type PersistedRemoteDispatch, SessionDispatcher } from './session-dispatcher'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -55,6 +57,7 @@ async function createDispatcher(options: {
   projectsScanned?: () => Promise<readonly Project[]>
   now?: () => number
   turnFromOutside?: () => boolean
+  turnCeiling?: () => BotGrantLevel | null | undefined
 }) {
   const ownsDir = options.userDataPath === undefined
   const dir = options.userDataPath ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-')))
@@ -105,6 +108,7 @@ async function createDispatcher(options: {
     sessionTitle: () => 'Origin',
     isOwnerDelegationSource: options.isOwnerDelegationSource,
     ...(options.turnFromOutside ? { turnFromOutside: options.turnFromOutside } : {}),
+    ...(options.turnCeiling ? { turnCeiling: options.turnCeiling } : {}),
     log: () => {},
     now: options.now ?? (() => 1000),
     recordDelegation: async (params) => {
@@ -1798,6 +1802,61 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
     env.emitSummary(makeSummary('ready', 200))
     await vi.waitFor(() => expect(env.reports).toHaveLength(1))
     expect(env.reports[0]!.outside).toBe(outside)
+  })
+
+  it('says how high what it sends may go, as of when the call for it came in', async () => {
+    let now: { outside: boolean; ceiling?: BotGrantLevel | null } = { outside: false }
+    const calls: HostBridgeCall[] = []
+    const env = await createDispatcher({
+      turnFromOutside: () => now.outside,
+      turnCeiling: () => now.ceiling,
+      bridge: async (call) => {
+        calls.push(call)
+        if (call.kind === 'send_session') return { ok: true, data: { delivered: 'sent' } }
+        if (call.kind === 'switch_session_agent') {
+          const summary = makeSummary('running', 0)
+          return {
+            ok: true,
+            data: { summary, previousAgentId: 'codex', switched: false, mode: null, choices: null },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    const to = {
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Go on',
+      report: false,
+    }
+    const sent = async (mark?: Pick<FromSession, 'ceiling' | 'outside'>) => {
+      calls.length = 0
+      await env.dispatcher.sendRemoteFromTool({ ...to, now: false, ...(mark ? { mark } : {}) })
+      await env.dispatcher.switchRemoteSessionAgentFromTool({
+        ...to,
+        agentId: 'codex',
+        agentName: 'Codex',
+        ...(mark ? { mark } : {}),
+      })
+      return calls.map((call) => {
+        const { from } = call as { from?: FromSession }
+        return { outside: from?.outside, ceiling: from?.ceiling }
+      })
+    }
+    const both = (mark: Pick<FromSession, 'ceiling' | 'outside'>) => [mark, mark]
+
+    // The session's own turn tells when the call does not.
+    expect(await sent()).toEqual(both({ outside: undefined, ceiling: undefined }))
+    now = { outside: true, ceiling: 'write' }
+    expect(await sent()).toEqual(both({ outside: true, ceiling: 'write' }))
+    // The session is in another turn by now: what the call said of its own holds.
+    now = { outside: false }
+    expect(await sent({ outside: true, ceiling: 'write' })).toEqual(
+      both({ outside: true, ceiling: 'write' }),
+    )
+    now = { outside: true, ceiling: 'read' }
+    expect(await sent({ ceiling: null })).toEqual(both({ outside: true, ceiling: null }))
   })
 
   it('counts work an earlier version sent, and a target that cannot be read, as outside', async () => {
