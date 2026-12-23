@@ -231,10 +231,10 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
     return when {
         line == TeamLine.SIGN_IN -> null
         line == TeamLine.OFFLINE -> when {
-            saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", serverInText)
+            saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", server.nameInText)
             isToday(saved) ->
-                YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", serverInText, clockText(saved))
-            else -> YuyuTeamStrings.tf("Can’t reach %@. This is what was saved on %@.", serverInText, dayText(saved))
+                YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", server.nameInText, clockText(saved))
+            else -> YuyuTeamStrings.tf("Can’t reach %@. This is what was saved on %@.", server.nameInText, dayText(saved))
         }
         view.stop != null || view.isRestoring -> YuyuTeamStrings.t("Read-only for now")
         view.standing == TeamStanding.NOT_APPROVED -> YuyuTeamStrings.t("This phone isn’t approved yet")
@@ -247,9 +247,6 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
         else -> YuyuTeamStrings.t("Nothing needs you here")
     }
 }
-
-private val HomePlace.Team.serverInText: String
-    get() = if (server.isOfficial) YuyuTeamStrings.t("the official service") else server.name
 
 /** How this phone gets in: over a device of the user's own, or else with the help of somebody who manages the team. */
 private val TeamView.wayIn: String
@@ -367,7 +364,7 @@ private fun AnotherRecord(app: AppModel, view: TeamView, stop: TeamStop, pageHei
 
 /** Copies what helps whoever looks into it: when, which team and why. Nothing of its content is in there. */
 @Composable
-private fun detailsCopier(app: AppModel, view: TeamView, stop: TeamStop): () -> Unit {
+internal fun detailsCopier(app: AppModel, view: TeamView, stop: TeamStop): () -> Unit {
     val clipboard = LocalClipboardManager.current
     return {
         clipboard.setText(AnnotatedString("time: ${Instant.ofEpochMilli(stop.atMs)}\nteam: ${view.id}\nreason: ${stop.reason}"))

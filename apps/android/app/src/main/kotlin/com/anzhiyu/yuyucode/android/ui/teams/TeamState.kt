@@ -131,5 +131,9 @@ internal val TeamProjectView.title: String get() = name ?: YuyuTeamStrings.t("Pr
 internal val ServerInstance.nameForTeams: String
     get() = if (isOfficial) YuyuInstanceStrings.t("Official service") else name
 
+/** The same inside of a sentence. */
+internal val ServerInstance.nameInText: String
+    get() = if (isOfficial) YuyuTeamStrings.t("the official service") else name
+
 /** The name of somebody of the company, whose account is never shown in its place. */
 internal fun personName(name: String?): String = name ?: YuyuTeamStrings.t("Company account")

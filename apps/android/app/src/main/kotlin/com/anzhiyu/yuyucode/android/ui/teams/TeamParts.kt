@@ -66,11 +66,11 @@ import java.time.format.DateTimeFormatter
 
 /** The time, which moves on while something says how long ago it was. */
 @Composable
-internal fun rememberNow(): Long {
+internal fun rememberNow(stepMs: Long = CLOCK_STEP_MS): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(stepMs) {
         while (true) {
-            delay(CLOCK_STEP_MS)
+            delay(stepMs)
             now = System.currentTimeMillis()
         }
     }

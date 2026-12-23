@@ -2,16 +2,88 @@ package com.anzhiyu.yuyucode.android.app
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.InviteAnswer
+import com.anzhiyu.yuyucode.kit.teams.InvitePreview
+import com.anzhiyu.yuyucode.kit.teams.ScanResult
+import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.ServerTeams
+import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamDirectory
+import com.anzhiyu.yuyucode.kit.teams.TeamFacts
+import com.anzhiyu.yuyucode.kit.teams.TeamInvitation
+import com.anzhiyu.yuyucode.kit.teams.TeamProgress
 import com.anzhiyu.yuyucode.kit.teams.TeamResourceView
+import com.anzhiyu.yuyucode.kit.teams.TeamStanding
+import com.anzhiyu.yuyucode.kit.teams.TeamTask
+import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
+import com.anzhiyu.yuyucode.kit.teams.TeamView
+import com.anzhiyu.yuyucode.kit.teams.TeamWork
+import com.anzhiyu.yuyucode.kit.teams.WaitingDevice
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What the user is doing about a team on pages of its own, which stand over all others. */
+internal sealed interface TeamErrand {
+    val team: String
+
+    /** Getting this phone let in. */
+    data class Enter(override val team: String) : TeamErrand
+
+    /** Looking through the user's own devices that wait, to take back what is not needed. */
+    data class OwnRequests(override val team: String) : TeamErrand
+
+    /** Going on without any of the devices that were let in before. */
+    data class WithoutDevices(override val team: String) : TeamErrand
+
+    /** Letting in the device that sent [request], by its digits. */
+    data class LetIn(override val team: String, val request: String) : TeamErrand
+
+    /** Pointing the camera at another device, which sent [request] when the user came from that one. */
+    data class Scan(override val team: String, val request: String? = null) : TeamErrand
+
+    /** Letting in the device whose code was read. */
+    data class Scanned(override val team: String, val device: ScannedDevice) : TeamErrand
+
+    /** Being told that a device of this [kind], one of which was taken out of another team, is in [team] as well. */
+    data class AlsoRevoke(override val team: String, val kind: TeamDeviceKind) : TeamErrand
+}
+
+/** Why this phone is through with a device that it did not let in. */
+internal enum class LettingInEnd {
+    /** The user said that the digits are not the same. */
+    OTHER_DIGITS,
+
+    /** The request is not about the device any more that it was about before. */
+    OTHER_DEVICE,
+    TIMED_OUT,
+}
+
+/** A team and the server that it is on. */
+internal class FoundTeam(val server: ServerInstance, val view: TeamView)
+
+/** What the user did so far to let in one device. It outlives the page and is only in memory. */
+@Stable
+internal class LettingIn {
+    /** The device when it last waited. */
+    var device: WaitingDevice? by mutableStateOf(null)
+
+    /** The digits typed in so far, in the order of the groups. */
+    var typed by mutableStateOf("")
+
+    var end: LettingInEnd? by mutableStateOf(null)
+}
 
 /** Which team is open on each server, and what the pages about teams ask of the server in use. */
 @Stable
@@ -24,6 +96,17 @@ internal class AppTeams(
     private val _open = MutableStateFlow(readOpen())
     private val _checking = MutableStateFlow<Set<String>>(emptySet())
     private val _passed = MutableStateFlow<Set<String>>(emptySet())
+    private val _errand = MutableStateFlow<TeamErrand?>(null)
+    private val _reminded = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _entered = MutableStateFlow(prefs.getStringSet(KEY_ENTERED, null).orEmpty().toSet())
+    private val lettingIn = HashMap<String, LettingIn>()
+
+    /** How requests of this phone ended that the user has seen and that say to ask no more on their own. */
+    private val seenEnds = HashSet<String>()
+    private var changingKeys: Job? = null
+
+    /** The teams that the errand, the work and what was typed in are about. */
+    private var current: TeamDirectory? = null
 
     /** What was opened last, by the server's key: a team's id, or [COMPUTERS]. */
     val open: StateFlow<Map<String, String>> = _open.asStateFlow()
@@ -34,6 +117,14 @@ internal class AppTeams(
     /** The stops whose page the user went past to what is saved, until the app starts anew. */
     val passed: StateFlow<Set<String>> = _passed.asStateFlow()
 
+    val errand: StateFlow<TeamErrand?> = _errand.asStateFlow()
+
+    /** When somebody was last reminded of a request, by its id. */
+    val reminded: StateFlow<Map<String, Long>> = _reminded.asStateFlow()
+
+    /** What the user asked for and has not seen the end of. */
+    val work = TeamWork(scope)
+
     fun open(serverKey: String, team: String) {
         if (inUse() != null && _open.value[serverKey] != team) remember(_open.value + (serverKey to team))
     }
@@ -43,9 +134,29 @@ internal class AppTeams(
         if (serverKey in _open.value) remember(_open.value - serverKey)
     }
 
-    /** Reads the teams of the server in use again. */
+    /** Follows the teams of [teams], a server that was taken into use, for what is kept here about them. */
+    suspend fun follow(teams: ServerTeams) = teams.directory.collectLatest { directory ->
+        turnTo(directory)
+        directory?.state?.collect { state ->
+            noteEntered(directory.account, state.teams)
+            for (device in state.teams.flatMap { it.waiting }) letIn(device.request).device = device
+        }
+    }
+
+    /** Lets go of what was about the teams of another server or account. */
+    private fun turnTo(directory: TeamDirectory?) {
+        if (current === directory) return
+        current = directory
+        _errand.value = null
+        work.endAll()
+        lettingIn.clear()
+    }
+
+    /** Reads the teams of the server in use again, and has this phone do its share about their keys after that. */
     suspend fun read() {
-        directory?.refresh()
+        val directory = directory ?: return
+        directory.refresh()
+        if (changingKeys?.isActive != true) changingKeys = scope.launch { directory.changeKeys() }
     }
 
     fun readSoon() {
@@ -78,10 +189,179 @@ internal class AppTeams(
         scope.launch { directory.markRead(team, notice) }
     }
 
+    fun begin(errand: TeamErrand) {
+        turnTo(directory ?: return)
+        endSteps()
+        _errand.value = errand
+    }
+
+    fun leave() {
+        endSteps()
+        _errand.value = null
+    }
+
+    /** Nobody waits any more for what was asked for on the pages of an errand. What takes something back goes on. */
+    private fun endSteps() {
+        for ((task, progress) in work.progress.value) {
+            val goesOn = progress is TeamProgress.Running && task.kind in setOf(TeamTask.Kind.WITHDRAW, TeamTask.Kind.DECLINE)
+            if (task.kind in STEPS && !goesOn) work.end(task)
+        }
+    }
+
+    // Getting this phone in.
+
+    /** Goes on with getting this phone in to [team], and asks for it unless it did or something came of that. */
+    fun enter(team: String) {
+        val view = directory?.state?.value?.teams?.firstOrNull { it.id == team } ?: return
+        begin(TeamErrand.Enter(team))
+        if (view.request == null && (view.lastRequest == null || view.lastRequest?.id in seenEnds)) ask(team)
+    }
+
+    /** The user has seen how [request] ended, so the next time begins with asking anew. */
+    fun noteEnd(request: String) {
+        seenEnds += request
+    }
+
+    fun ask(team: String) = run(TeamTask.Kind.ASK, team) { teams ->
+        val trouble = teams.ask(team)
+        // One that is there is sent again whenever it is looked after.
+        val isThere = teams.state.value.teams.any { it.id == team && it.request != null }
+        trouble.takeUnless { it == TeamTrouble.UNREACHABLE && isThere }
+    }
+
+    fun withdraw(team: String, request: String) = run(TeamTask.Kind.WITHDRAW, team, request) { it.withdraw(team, request) }
+
+    /** Has the server shut out the user's [devices], none of which is at hand, and asks anew. */
+    fun replace(team: String, devices: Set<String>) = run(TeamTask.Kind.REPLACE, team) { it.replace(team, devices) }
+
+    fun showDigits(team: String, device: String) = here { directory ->
+        directory.showDigits(team, device)
+        directory.look(team)
+    }
+
+    /** What the user says about the digits. It counts at once, and the rest follows. */
+    fun answer(team: String, isSame: Boolean) = here { directory ->
+        directory.answer(team, isSame)
+        if (isSame) directory.look(team) else directory.refresh()
+    }
+
+    fun confirm(team: String, facts: TeamFacts) = here { directory ->
+        directory.confirm(team, facts)
+        directory.look(team)
+    }
+
+    fun giveUp(team: String) = here { directory ->
+        directory.giveUp(team)
+        directory.refresh()
+    }
+
+    /** Looks after this phone's request, or at how things are in a team that it is in. */
+    suspend fun look(team: String) {
+        directory?.look(team)
+    }
+
+    /** Whether this phone, or the one it was moved from, was in [team] and heard of no end to that. */
+    fun wasIn(team: String): Boolean = directory?.let { enteredKey(it.account, team) in _entered.value } == true
+
+    fun noteReminder(request: String) = _reminded.update { it + (request to System.currentTimeMillis()) }
+
+    // Letting others in.
+
+    fun letIn(request: String): LettingIn = lettingIn.getOrPut(request, ::LettingIn)
+
+    /** Null without teams to look it up in. */
+    suspend fun recognise(device: ScannedDevice): ScanResult? = directory?.recognise(device)
+
+    fun approve(device: ScannedDevice) = run(TeamTask.Kind.APPROVE, device.team, device.request) { teams ->
+        teams.approve(device).also { if (it == null) handOver(teams, device.team) }
+    }
+
+    fun approve(team: String, request: String, groups: List<String>, project: String?) =
+        run(TeamTask.Kind.APPROVE, team, request) { teams ->
+            teams.approve(team, request, groups, project).also { if (it == null) handOver(teams, team) }
+        }
+
+    fun startCheck(team: String, request: String) = run(TeamTask.Kind.CHECK, team, request) { it.startCheck(team, request) }
+
+    suspend fun lookAtCheck(team: String, request: String): TeamTrouble? = directory?.lookAtCheck(team, request)
+
+    fun isRight(request: String, group: Int, typed: String): Boolean = directory?.isRight(request, group, typed) == true
+
+    fun decline(team: String, request: String) = run(TeamTask.Kind.DECLINE, team, request) { it.decline(team, request) }
+
+    /** Takes [request] off the list, as this phone can do nothing more about it. */
+    fun endLettingIn(team: String, request: String, end: LettingInEnd) {
+        val letting = letIn(request)
+        if (letting.end != null) return
+        letting.end = end
+        here { it.dismiss(team, request) }
+    }
+
+    /** What a device that was just let in still lacks. The page does not wait for that. */
+    private fun handOver(teams: TeamDirectory, team: String) {
+        scope.launch {
+            teams.tend(team)
+            teams.look(team)
+        }
+    }
+
+    // Devices and keys.
+
+    fun revoke(team: String, device: String) = run(TeamTask.Kind.REVOKE, team, device) { teams ->
+        teams.revoke(team, device).also { if (it == null) scope.launch { teams.look(team) } }
+    }
+
+    fun renewKey(team: String, project: String?) = run(TeamTask.Kind.RENEW_KEY, team, project.orEmpty()) { teams ->
+        teams.renewKey(team, project).also { if (it == null) scope.launch { teams.look(team) } }
+    }
+
+    /** Takes this phone out of the teams on the server in use, as far as that answers in time. */
+    suspend fun leaveAll() {
+        withTimeoutOrNull(LEAVING_MS) { directory?.leaveAll() }
+    }
+
+    // Invitations.
+
+    /** Null without anybody signed in whose invitation it could be. */
+    suspend fun read(invitation: TeamInvitation): InviteAnswer? = directory?.read(invitation)
+
+    fun join(invitation: TeamInvitation, preview: InvitePreview) =
+        run(TeamTask.Kind.JOIN, preview.team) { it.join(invitation, preview) }
+
+    fun turnDown(invitation: TeamInvitation, preview: InvitePreview) =
+        run(TeamTask.Kind.TURN_DOWN, preview.team) { it.turnDown(invitation, preview) }
+
     /** The text of a resource, or null when it is not on this phone. */
     suspend fun text(team: String, resource: TeamResourceView): String? = directory?.text(team, resource)
 
     private val directory: TeamDirectory? get() = inUse()?.directory?.value
+
+    private fun run(kind: TeamTask.Kind, team: String, about: String = "", block: suspend (TeamDirectory) -> TeamTrouble?) {
+        val directory = directory ?: return
+        turnTo(directory)
+        work.start(directory, TeamTask(kind, team, about), block)
+    }
+
+    /** Does something that is over at once, as it only counts on this phone for now. */
+    private fun here(block: suspend (TeamDirectory) -> Unit) {
+        val directory = directory ?: return
+        scope.launch { block(directory) }
+    }
+
+    /**
+     * Remembers which teams this phone is in, apart from their keys: these stay behind when the phone is moved
+     * to a new one, which is told apart that way from a phone that was never in.
+     */
+    private fun noteEntered(account: String, teams: List<TeamView>) {
+        val (over, others) = teams.partition { it.ending != null }
+        val entered = _entered.value - over.map { enteredKey(account, it.id) }.toSet() +
+            others.filter { it.standing == TeamStanding.APPROVED }.map { enteredKey(account, it.id) }
+        if (entered == _entered.value) return
+        _entered.value = entered
+        prefs.edit().putStringSet(KEY_ENTERED, entered).apply()
+    }
+
+    private fun enteredKey(account: String, team: String) = "$account/$team"
 
     private fun remember(open: Map<String, String>) {
         _open.value = open
@@ -96,5 +376,17 @@ internal class AppTeams(
         /** Stands for the computers of a server where a team could be open. */
         const val COMPUTERS = ""
         private const val KEY_OPEN = "openTeams"
+        private const val KEY_ENTERED = "enteredTeams"
+        private const val LEAVING_MS = 10_000L
+
+        /** What is asked for on the pages of an errand, and shown nowhere else. */
+        private val STEPS = setOf(
+            TeamTask.Kind.ASK,
+            TeamTask.Kind.WITHDRAW,
+            TeamTask.Kind.REPLACE,
+            TeamTask.Kind.CHECK,
+            TeamTask.Kind.APPROVE,
+            TeamTask.Kind.DECLINE,
+        )
     }
 }

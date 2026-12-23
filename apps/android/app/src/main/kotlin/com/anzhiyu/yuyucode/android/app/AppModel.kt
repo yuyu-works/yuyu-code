@@ -200,6 +200,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
@@ -894,6 +896,7 @@ class AppModel(val context: Context) {
                 }
             }
             launch { targetScope.followTeams() }
+            targetScope.teams?.let { launch { teams.follow(it) } }
             // On a company server they are read whenever it answers, see [onCompanyServerAnswered].
             if (targetScope.teams != null && targetScope.instance.isOfficial) {
                 launch {
@@ -1536,6 +1539,36 @@ class AppModel(val context: Context) {
         if (activeScope.instance.key != serverKey && !switchInstance(serverKey)) return false
         teams.open(serverKey, team)
         setSection(AppSection.Sessions)
+        return true
+    }
+
+    /** A team on this phone's list, whether its server is in use or not, or null when there is no such team. */
+    internal suspend fun findTeam(id: String): FoundTeam? {
+        for (server in _state.value.instances) {
+            val teams = instanceManager.teamsOf(server) ?: continue
+            teams.load()
+            val view = teams.directory.value?.state?.value?.teams?.firstOrNull { it.id == id } ?: continue
+            return FoundTeam(server, view)
+        }
+        return null
+    }
+
+    /** Opens the team that another device waits in, which showed its code to this phone, and goes on with that. */
+    internal fun openScanned(device: ScannedDevice) {
+        scope.launch {
+            val found = findTeam(device.team)
+            if (found == null) {
+                showToast(YuyuTeamStrings.t("This phone isn’t in that team"))
+            } else if (openTeam(found.server.key, device.team) && found.view.standing == TeamStanding.APPROVED) {
+                teams.begin(TeamErrand.Scanned(device.team, device))
+            }
+        }
+    }
+
+    /** Takes [text] from any of the app's scanners, and says whether it was the code of a device that waits in a team. */
+    internal fun openApprovalCode(text: String): Boolean {
+        val device = ScannedDevice.of(text)?.takeIf { YuyuBrand.TEAM_INSTANCES } ?: return false
+        openScanned(device)
         return true
     }
 

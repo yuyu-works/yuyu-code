@@ -461,7 +461,7 @@ private fun DevicesScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
                     val isOpen = openDevice == mine.id
                     SettingsItemRow(
                         title = YuyuTeamStrings.t("Device fingerprint"),
-                        subtitle = if (isOpen) null else mine.fingerprint.split(' ').take(3).joinToString(" ") + "…",
+                        subtitle = if (isOpen) null else mine.fingerprint.shortened(groups = 3),
                         icon = YuyuIcon.Fingerprint,
                         showChevron = !isOpen,
                         onClick = { toggle(mine) },
@@ -570,7 +570,7 @@ private fun DeviceDetails(device: TeamDeviceView) {
     ) {
         SelectionContainer {
             Text(
-                text = device.fingerprint.split(' ').chunked(3).joinToString("\n") { it.joinToString("  ") },
+                text = device.fingerprint.inLines,
                 style = YuyuType.mono,
                 color = colors.ink,
             )
