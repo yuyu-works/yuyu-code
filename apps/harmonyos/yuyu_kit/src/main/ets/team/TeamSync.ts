@@ -54,6 +54,10 @@ export interface TeamSyncOptions {
   signer: () => Promise<ServerSigner>;
   /** In milliseconds. */
   now: () => number;
+  /** Runs something later, unless the result is called first. */
+  after: (delayMs: number, run: () => void) => () => void;
+  /** The team to ask about before all others, or ''. */
+  first: () => string;
   /** Something that `teams` tells may be different now. */
   changed: () => void;
 }
@@ -71,6 +75,8 @@ interface Entry {
   /** The content as it was saved last, without its time, and that time. */
   savedText: string;
   savedAt: number;
+  /** Which refresh asked about it last. */
+  askedIn: number;
 }
 
 const CONTENT_FORMAT = 1;
@@ -79,6 +85,8 @@ const MOST_REQUESTS = 6;
 const MOST_LOOKS = 3;
 /** How far the saved time of a content that stays the same may fall behind. */
 const SAVE_AGAIN_MS = 10 * 60 * 1000;
+/** After this long a server takes as many requests again as before. */
+const REST_MS = 60 * 1000;
 
 /** Lets only so many requests out at once: a first pass over a big team has hundreds. */
 function inTurn(sender: TeamSender, most: number): TeamSender {
@@ -153,6 +161,8 @@ export class TeamSync {
   private readonly sender: TeamSender;
   private readonly signer: TeamSigner;
   private readonly now: () => number;
+  private readonly after: (delayMs: number, run: () => void) => () => void;
+  private readonly first: () => string;
   private readonly changed: () => void;
   private readonly entries = new Map<string, Entry>();
   /** Teams whose files cannot be read now, with their names if the server told. Nothing is written over them. */
@@ -161,6 +171,8 @@ export class TeamSync {
   /** A refresh that has not begun yet. */
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
+  /** How many there were so far. */
+  private refreshes = 0;
   private answer: TeamListAnswer = 'waiting';
   /** Ends each wait for an answer. */
   private readonly asking = new Set<() => void>();
@@ -174,6 +186,8 @@ export class TeamSync {
       this.untilClosed((): Promise<AccountResponse> => sender(request)), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
+    this.after = options.after;
+    this.first = options.first;
     this.changed = options.changed;
   }
 
@@ -214,7 +228,7 @@ export class TeamSync {
     return this.next;
   }
 
-  /** Checks a team again from its first commit on. A pause ends when all of it passes. */
+  /** Checks a team again from its first commit on, however long that takes. A pause ends when all of it passes. */
   resync(teamId: string): Promise<void> {
     const entry = this.entries.get(teamId);
     if (entry === undefined) {
@@ -224,7 +238,7 @@ export class TeamSync {
     this.changed();
     return this.inOrder(async (): Promise<void> => {
       try {
-        const api = new TeamApi(this.sender, true);
+        const api = new TeamApi(this.sender, true, false, (): Promise<void> => this.wait(REST_MS));
         const listings = await this.list(api);
         if (listings !== null) {
           await this.bring(teamId, api, listings, true);
@@ -296,6 +310,12 @@ export class TeamSync {
     });
   }
 
+  private wait(delayMs: number): Promise<void> {
+    return this.untilClosed((): Promise<void> => new Promise<void>((resolve: () => void): void => {
+      this.after(delayMs, resolve);
+    }));
+  }
+
   private inOrder(run: () => Promise<void>): Promise<void> {
     const turn = this.tail.then(run);
     this.tail = turn.catch((): void => {
@@ -337,7 +357,30 @@ export class TeamSync {
     const ids = new Set([
       ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
     ]);
-    await allDone([...ids].map((teamId: string): Promise<void> => this.bring(teamId, api, listings, false)));
+    await this.bringAll([...ids], api, listings);
+  }
+
+  /**
+   * Brings teams up to date, one after the other: the open one, and then those that were looked at the longest ago.
+   * When the server was asked enough, the others wait for the next time.
+   */
+  private async bringAll(ids: string[], api: TeamApi, listings: TeamListing[]): Promise<void> {
+    this.refreshes++;
+    const first = this.first();
+    const turnOf = (teamId: string): number => teamId === first ? -1 : this.entries.get(teamId)?.askedIn ?? 0;
+    const inTurn = ids.map((teamId: string): [string, number] => [teamId, turnOf(teamId)])
+      .sort((a: [string, number], b: [string, number]): number => a[1] - b[1]);
+    const failures: Error[] = [];
+    for (const [teamId] of inTurn) {
+      try {
+        await this.bring(teamId, api, listings, false);
+      } catch (error) {
+        failures.push(error as Error);
+      }
+    }
+    if (failures.length > 0) {
+      throw failures[0];
+    }
   }
 
   /** Brings one team up to date. */
@@ -371,6 +414,13 @@ export class TeamSync {
       return;
     }
     entry.listing = listing;
+    if (api.hasAskedEnough) {
+      // The server is there, and answered everything it was asked.
+      entry.connection = 'online';
+      this.show();
+      return;
+    }
+    entry.askedIn = this.refreshes;
     this.show();
     for (let look = 1; look <= MOST_LOOKS; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work,
@@ -438,7 +488,7 @@ export class TeamSync {
       const entry: Entry = {
         work, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
         hasNewRows: false, hasNewKeys: false, savedText: work.content === null ? '' : timeless(work.content),
-        savedAt: work.content?.view.savedAt ?? 0,
+        savedAt: work.content?.view.savedAt ?? 0, askedIn: 0,
       };
       this.unreadable.delete(teamId);
       this.entries.set(teamId, entry);

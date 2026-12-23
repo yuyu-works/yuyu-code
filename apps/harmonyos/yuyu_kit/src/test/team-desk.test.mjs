@@ -203,6 +203,17 @@ test('nothing is asked in the background', async () => {
   assert.ok(app.asked.length > 0);
 });
 
+test('the team whose pages are open is asked about before the others', async () => {
+  const { app, world } = await chensApp(OFFICIAL);
+  app.others = [{ id: '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701', name: '会员组', role: 'member' }];
+  for (const { id } of [app.others[0], { id: world.teamId }, app.others[0]]) {
+    await app.desk.choose(OFFICIAL.id, id);
+    app.asked = [];
+    await app.desk.refresh();
+    assert.ok(app.asked[1].startsWith(`official /api/v1/teams/${id}/`), app.asked[1]);
+  }
+});
+
 test('only a refresh that the user asked for may say that the server is out of reach', async () => {
   const { app } = await chensApp();
   const quiet = [];

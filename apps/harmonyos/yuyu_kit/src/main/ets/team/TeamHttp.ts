@@ -9,8 +9,9 @@ import type { AccountRequest, AccountResponse } from '../protocol/AccountClient'
  * - `offline`: nobody answered, something else did, or the server cannot for now. It says nothing about the team.
  * - `signed-out`: the server wants a new sign-in.
  * - `refused`: the server itself said no, for the reason in `code`.
+ * - `later`: it was asked enough for now, so this has to wait.
  */
-export type TeamRequestTrouble = 'offline' | 'signed-out' | 'refused';
+export type TeamRequestTrouble = 'offline' | 'signed-out' | 'refused' | 'later';
 
 /** A record as JSON has it. */
 export type TeamJson = Record<string, unknown>;
@@ -137,6 +138,8 @@ export interface TeamRekeyRow {
 /** A chain or a long text can take megabytes. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_UNANSWERED = 2;
+/** What one pass asks for at most. A server takes 120 requests a minute from an account. */
+const MOST_ASKED = 100;
 /** Servers name their errors like this. What stands in front of one answers in prose, HTML or not at all. */
 const SERVER_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -319,17 +322,30 @@ export class TeamApi {
   private readonly sender: TeamSender;
   private readonly givesUp: boolean;
   private readonly quiet: boolean;
+  private readonly rest: (() => Promise<void>) | null;
   /** How many requests in a row nobody answered. */
   private unanswered: number = 0;
+  /** How many went out, since the last rest if there was one. */
+  private asked: number = 0;
+  private resting: Promise<void> | null = null;
 
   /**
-   * `givesUp` is for one pass over a team, which asks dozens of things: after two of them without an answer it asks
-   * no more. `quiet` marks a pass that nobody waits for.
+   * `givesUp` is for one pass, which asks dozens of things: after two of them without an answer it asks no more, and
+   * after a hundred it leaves the others for later. With `rest` it waits for that then, and goes on. `quiet` marks a
+   * pass that nobody waits for.
    */
-  constructor(sender: TeamSender, givesUp: boolean = false, quiet: boolean = false) {
+  constructor(
+    sender: TeamSender, givesUp: boolean = false, quiet: boolean = false, rest: (() => Promise<void>) | null = null
+  ) {
     this.sender = sender;
     this.givesUp = givesUp;
     this.quiet = quiet;
+    this.rest = rest;
+  }
+
+  /** Whether whatever else there is to ask is left for the next pass. */
+  get hasAskedEnough(): boolean {
+    return this.rest === null && this.isTooMuch;
   }
 
   async teams(): Promise<TeamListing[]> {
@@ -436,7 +452,7 @@ export class TeamApi {
       note['seq'] = head.seq;
       note['hash'] = encodeBase64(head.hash);
     }
-    await this.ask({ method: 'POST', path: `${teamPath(teamId)}/security-alarms`, body: JSON.stringify(note) });
+    await this.send({ method: 'POST', path: `${teamPath(teamId)}/security-alarms`, body: JSON.stringify(note) });
   }
 
   private async object(path: string, version: number): Promise<TeamObjectRow> {
@@ -447,7 +463,34 @@ export class TeamApi {
     return this.ask({ method: 'GET', path });
   }
 
+  private get isTooMuch(): boolean {
+    return this.givesUp && this.asked >= MOST_ASKED && this.unanswered < MAX_UNANSWERED;
+  }
+
   protected async ask(request: AccountRequest): Promise<TeamJson> {
+    while (this.isTooMuch) {
+      await this.takeRest();
+    }
+    this.asked++;
+    return this.send(request);
+  }
+
+  /** Waits once for everybody who still wants to ask something. */
+  private takeRest(): Promise<void> {
+    if (this.rest === null) {
+      throw new TeamRequestError('later', 'enough');
+    }
+    this.resting = this.resting ?? this.rest().then((): void => {
+      this.asked = 0;
+    }, (error: Error): void => {
+      throw asTeamRequestError(error);
+    }).finally((): void => {
+      this.resting = null;
+    });
+    return this.resting;
+  }
+
+  private async send(request: AccountRequest): Promise<TeamJson> {
     if (this.givesUp && this.unanswered >= MAX_UNANSWERED) {
       throw notTheServer();
     }

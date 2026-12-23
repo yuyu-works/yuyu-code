@@ -260,7 +260,7 @@ export class TeamDesk {
       return;
     }
     await this.ending.get(scope);
-    const { files, safe, now } = this.options;
+    const { files, safe, now, after } = this.options;
     const sync = new TeamSync({
       place: { isHosted: server.isHosted, accountId },
       store: new TeamStore(files, safe, scope, accountId),
@@ -268,6 +268,8 @@ export class TeamDesk {
         this.as(scope, accountId, (): Promise<AccountResponse> => this.options.sender(request)),
       signer: (): Promise<ServerSigner> => this.as(scope, accountId, this.options.signer),
       now,
+      after,
+      first: (): string => this.chosen.get(scope) ?? '',
       changed: (): void => this.tell(),
     });
     const held: Held = { accountId, sync, isOpen: false };
