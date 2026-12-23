@@ -14,6 +14,7 @@ import {
   botChats,
   botRequestChatSession,
   type Bot,
+  type BotMoveBundle,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -22,7 +23,7 @@ import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
 import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
-import type { TurnOrigin } from '@shared/turn-origin'
+import type { TurnOrigin, TurnSource } from '@shared/turn-origin'
 import type { InstalledBotChannel } from '../plugins/service'
 import { SessionManager, type BotWorkPermissionSnapshot } from '../sessions'
 import {
@@ -116,7 +117,7 @@ function createHarness(tmpDir: string) {
   const sentMessages: Array<{
     sessionId: string
     text: string
-    options?: { kettu?: true; from?: FromSession; channel?: FromChannel }
+    options?: { source: TurnSource; kettu?: true; from?: FromSession; channel?: FromChannel }
   }> = []
   const notices: Array<{
     sessionId: string
@@ -124,7 +125,12 @@ function createHarness(tmpDir: string) {
     title: string
     description?: string
   }> = []
-  const workReports: Array<{ sessionId: string; text: string; from: FromSession }> = []
+  const workReports: Array<{
+    sessionId: string
+    text: string
+    from: FromSession
+    source: TurnSource | undefined
+  }> = []
   const dispatchCards: Array<{ sessionId: string; requestId: string; status: string }> = []
   let failNextCreateMain = false
 
@@ -164,8 +170,8 @@ function createHarness(tmpDir: string) {
       const session = sessions.get(sessionId)
       if (session) session.nonEmpty = true
     }),
-    deliverReport: vi.fn(async (sessionId, text, from) => {
-      workReports.push({ sessionId, text, from })
+    deliverReport: vi.fn(async (sessionId, text, from, source) => {
+      workReports.push({ sessionId, text, from, source })
       return true
     }),
     addNotice: vi.fn((sessionId, notice) => {
@@ -189,6 +195,7 @@ function createHarness(tmpDir: string) {
       if (session) session.title = title ?? ''
     }),
     countBotWorkSessions: () => 0,
+    workReceived: () => 'owner',
     isBotMainNonEmpty: (sessionId) => sessions.get(sessionId)?.nonEmpty ?? false,
     hasActiveMainSession: (sessionId, botId) => {
       const session = sessions.get(sessionId)
@@ -2105,6 +2112,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
       report: false,
+      turnOrigin: 'owner',
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -2123,6 +2131,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
       report: false,
+      turnOrigin: 'owner',
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -2179,6 +2188,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
           title: 'Issue #6594 Triage',
           hostName: 'Studio Mac',
           report: false,
+          turnOrigin: 'owner',
           bot: {
             id: bot.id,
             name: 'Github Issue',
@@ -2240,6 +2250,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
       sessionId: '',
       title: 'Bot B',
       report: false,
+      turnOrigin: 'owner',
       bot: {
         id: botB.id,
         name: 'Bot B',
@@ -2300,6 +2311,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
       sessionId: '',
       title: 'Bot B',
       report: false,
+      turnOrigin: 'owner',
       bot: {
         id: botB.id,
         name: 'Bot B',
@@ -4098,6 +4110,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
   function farComputer(
     options: {
       says?: boolean
+      received?: string | null
       toolKind?: ToolEntry['toolKind']
       permission?: Record<string, unknown>
     } = {},
@@ -4105,6 +4118,10 @@ describe('What a Bot may do with the work it sent out itself', () => {
     const { says = true, toolKind = 'edit', permission } = options
     const far = {
       online: true,
+      /** What the work has received by now; null as an earlier version, which does not say. */
+      received: options.received === undefined ? 'owner' : options.received,
+      /** Runs before the work there gets an answer. */
+      onAnswer: async (): Promise<void> => {},
       sent: [] as Extract<BotRemoteCall, { kind: 'dispatch_session' }>[],
       answers: [] as string[],
       cards: [] as string[],
@@ -4162,9 +4179,21 @@ describe('What a Bot may do with the work it sent out itself', () => {
         }
         if (call.kind === 'read_work_requests') {
           const now = waiting ? entries : []
-          return { ok: true, data: says ? { entries: now, fullAccess: ['far-1'] } : now }
+          const received = far.received === null ? {} : { received: far.received }
+          return {
+            ok: true,
+            data: says ? { entries: now, fullAccess: ['far-1'], ...received } : now,
+          }
+        }
+        if (call.kind === 'session_state') {
+          const ended = { status: 'ready', permissionCount: 0, lastTurnEndedAt: 1 }
+          return {
+            ok: true,
+            data: { ...ended, ...(far.received === null ? {} : { received: far.received }) },
+          }
         }
         if (call.kind === 'respond_permission') {
+          await far.onAnswer()
           far.answers.push('optionId' in call.answer ? call.answer.optionId : 'other')
           waiting = false
           return { ok: true, data: null }
@@ -4182,14 +4211,17 @@ describe('What a Bot may do with the work it sent out itself', () => {
           sessionId: 'far-work',
           status: 'awaiting_permission',
           permissionCount: 1,
+          ...(far.received === null ? {} : { received: far.received as TurnOrigin }),
         })
-        await vi.advanceTimersByTimeAsync(2_000)
+        // It waits before it reads again, and in between for the disk.
+        await vi.waitFor(() => {
+          vi.advanceTimersByTime(500)
+          const seen = far.answers.length + far.cards.length + h.workReports.length
+          expect(seen).toBeGreaterThan(0)
+        })
       } finally {
         vi.useRealTimers()
       }
-      await vi.waitFor(() =>
-        expect(far.answers.length + far.cards.length + h.workReports.length).toBeGreaterThan(0),
-      )
     }
     return Object.assign(far, { deps, asks })
   }
@@ -4197,7 +4229,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
   it('finds Full access only while the grant and the Routine still give it (#1087)', async () => {
     const { manager, bot, other, work } = await setUp()
     const mine = await work()
-    const routine = await work({ parentSessionId: RUN, turnOrigin: 'unattended' })
+    const routine = await work({ parentSessionId: RUN, turnOrigin: 'routine' })
     const lower = await work({ level: 'commands' })
     const full = (request: BotRequest, botId = bot.id) =>
       manager.workHasFullAccess(botId, null, request.sessionId!, request.id)
@@ -4239,15 +4271,19 @@ describe('What a Bot may do with the work it sent out itself', () => {
   })
 
   it.each([
-    ['allows it with the grant', true, 'full', null, true],
-    ['asks once the grant is lowered', true, 'commands', null, false],
-    ['asks when the other computer does not say so', false, 'full', null, false],
-    ['asks about a plan', true, 'full', 'plan', false],
-    ['asks a question', true, 'full', 'questions', false],
-    ['shows a form', true, 'full', 'elicitation', false],
-  ] as const)('on another computer, %s (#1087)', async (_name, says, level, kind, allowed) => {
+    ['allows it with the grant', true, 'full', null, true, 'owner'],
+    ['asks once the grant is lowered', true, 'commands', null, false, 'owner'],
+    ['asks when the other computer does not say so', false, 'full', null, false, 'owner'],
+    ['asks about a plan', true, 'full', 'plan', false, 'owner'],
+    ['asks a question', true, 'full', 'questions', false, 'owner'],
+    ['shows a form', true, 'full', 'elicitation', false, 'owner'],
+    ['asks when that does not say what the work received', true, 'full', null, false, null],
+    ['asks once the work received something else', true, 'full', null, false, 'unattended'],
+    ['asks when that names an origin not known here', true, 'full', null, false, 'someone'],
+  ] as const)('on another computer, %s (#1087)', async (_name, says, level, kind, allowed, got) => {
     const far = farComputer({
       says,
+      received: got,
       permission: {
         ...(kind === 'plan' ? { plan: { markdown: '# Plan', previous: null } } : {}),
         ...(kind === 'questions'
@@ -4305,7 +4341,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
     await mkdir(outside)
     await symlink(outside, linked)
     const trees = new Map<string, { botId: string; path: string }>()
-    let turn: TurnOrigin = 'owner'
+    let turn: TurnOrigin | undefined = 'owner'
     const { manager, bot, other, work } = await setUp({
       sessions: {
         ...h.bridge,
@@ -4313,7 +4349,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
           const found = trees.get(sessionId)
           return found?.botId === botId ? { path: found.path, dir: found.path } : null
         },
-        turnOrigin: () => turn,
+        workOrigin: () => turn,
       },
     })
     const mainId = await manager.ensureMainSession(bot.id)
@@ -4335,9 +4371,13 @@ describe('What a Bot may do with the work it sent out itself', () => {
     const otherMain = await manager.ensureMainSession(other.id)
     expect(manager.readRoots(other.id, otherMain)).not.toContain(tree)
 
-    turn = 'owner_channel'
-    expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
-    turn = 'owner'
+    for (turn of ['unattended', 'owner_channel', 'outside', undefined] as const) {
+      expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
+    }
+    for (turn of ['report', 'routine', 'owner'] as const) {
+      expect(manager.readRoots(bot.id, mainId)).toContain(tree)
+      expect(manager.writeRoots(bot.id, mainId)).toEqual(writable)
+    }
     addOwnerChannelChat(manager, bot.id)
     expect(manager.readRoots(bot.id, OWNER_DM)).not.toContain(tree)
     await manager.update(bot.id, { grants: [] })
@@ -4373,7 +4413,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
         expect(far.answers).toEqual([])
         // That computer cannot look at the chat here, so it is told.
         expect(far.sent.map((call) => call.from)).toEqual([
-          expect.objectContaining({ outside: true }),
+          expect.objectContaining({ outside: true, turnOrigin: 'outside' }),
         ])
       },
     )
@@ -4381,7 +4421,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
     it('asks about work from outside that starts once the user has written', async () => {
       let turn: TurnOrigin = 'owner'
       const { manager, bot, work } = await setUp({
-        sessions: { ...h.bridge, turnOrigin: () => turn },
+        sessions: { ...h.bridge, workOrigin: () => turn },
       })
       const source = { kind: 'main' as const, sessionId: await manager.ensureMainSession(bot.id) }
       const ahead = await work({ source })
@@ -4415,7 +4455,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
       await vi.waitFor(() => expect(far.sent).toHaveLength(1))
       await far.asks(reopened)
       expect(far.answers).toEqual([])
-      expect(far.sent[0]!.from).toMatchObject({ bot: { channel: true } })
+      expect(far.sent[0]!.from).toMatchObject({ turnOrigin: 'owner_channel' })
     })
 
     it('goes on asking about work from a chat channel once that chat is deleted', async () => {
@@ -4435,15 +4475,16 @@ describe('What a Bot may do with the work it sent out itself', () => {
     })
 
     it.each([
-      ['outside', false],
-      ['owner', true],
+      ['outside', 'owner', false],
+      ['owner', 'unattended', false],
+      ['owner', 'owner', true],
     ] as const)(
-      'goes by the origin %s in what that work starts too',
-      async (turnOrigin, allowed) => {
+      'goes by the origin %s of work, and %s of its turn, in what it starts',
+      async (turnOrigin, turn, allowed) => {
         const { manager, bot, work } = await setUp()
         await manager.update(bot.id, { chatLevel: 'full' })
         const folder = await work({ workspace: true, projectPath: '', turnOrigin })
-        const child = await work({ parentSessionId: folder.sessionId!, turnOrigin: 'unattended' })
+        const child = await work({ parentSessionId: folder.sessionId!, turnOrigin: turn })
         expect([folder.level, child.level]).toEqual(['full', 'full'])
         expect(isLetThrough(manager, child)).toBe(allowed)
         // Ended work leaves the ledger while what it started may still be in it.
@@ -4534,32 +4575,169 @@ describe('What a Bot may do with the work it sent out itself', () => {
       expect([job.turnOrigin, later.turnOrigin]).toEqual(['owner_channel', 'owner_channel'])
     })
 
-    it("asks from then on once a message that is not the user's own reaches the work", async () => {
-      const { manager, work } = await setUp()
+    it.each(['report', 'unattended', 'owner_channel', 'outside', undefined] as const)(
+      'asks from then on once a message of the origin %s reaches the work',
+      async (origin) => {
+        const { manager, work } = await setUp()
+        const request = await work()
+        const { sessionId } = request
+        await manager.rearmForRework(null, sessionId!, { byUser: true })
+        await manager.rearmForRework(null, sessionId!, { sentBy: { origin: 'owner' } })
+        await manager.rearmForRework(null, sessionId!, { sentBy: { origin: 'routine' } })
+        expect(isLetThrough(manager, request)).toBe(true)
+        await manager.rearmForRework(null, sessionId!, { sentBy: { origin } })
+        expect(isLetThrough(manager, request)).toBe(false)
+        await manager.rearmForRework(null, sessionId!, { byUser: true })
+        await manager.rearmForRework(null, sessionId!, { sentBy: { origin: 'owner' } })
+        expect(isLetThrough(manager, request)).toBe(false)
+      },
+    )
+
+    /** The origin on disk, as a restart finds it. */
+    const savedOrigin = async ({ id }: BotRequest) =>
+      (await new BotStorage(tmpDir, () => {}).loadRequests()).find((item) => item.id === id)
+        ?.turnOrigin
+
+    it.each([
+      ['owner', true],
+      ['report', false],
+      ['unattended', false],
+      ['outside', false],
+      [undefined, false],
+    ] as const)(
+      'counts an answer the Bot gives for the user as text of its turn, %s',
+      async (turnOrigin, allowed) => {
+        const question = { header: 'Q', question: 'Which?', options: [], multiSelect: false }
+        const far = farComputer({ permission: { questions: [question] } })
+        const { manager, bot, work } = await setUp(far.deps)
+        const request = await work({ targetHostId: 'far', projectPath: FAR })
+        await far.asks(manager)
+        expect(isLetThrough(manager, request)).toBe(true)
+        const saved: (TurnOrigin | undefined)[] = []
+        far.onAnswer = async () => void saved.push(await savedOrigin(request))
+        await manager.answerWorkRequestFromBot({
+          botId: bot.id,
+          workSessionId: 'far-work',
+          requestId: /requestId=([^)]+)/.exec(h.workReports[0]!.text)![1]!,
+          answer: { answers: [{ question: 0, choices: [], text: 'The second' }] },
+          turnOrigin,
+        })
+        expect(saved).toEqual([turnOrigin])
+        expect(isLetThrough(manager, request)).toBe(allowed)
+      },
+    )
+
+    it('saves what work here received before the work goes on', async () => {
+      const { manager, bot, work } = await setUp()
       const request = await work()
-      const { sessionId } = request
-      await manager.rearmForRework(null, sessionId!, { byUser: true })
-      await manager.rearmForRework(null, sessionId!, { sentBy: { origin: 'unattended' } })
+      const ref = { botId: bot.id, role: 'work', requestId: request.id, homeHostId: null } as const
+      const receive = (origin: TurnOrigin | undefined) =>
+        manager.noteWorkReceived(request.sessionId!, ref, origin)
+      await receive('owner')
       expect(isLetThrough(manager, request)).toBe(true)
-      await manager.rearmForRework(null, sessionId!, { sentBy: { origin: 'outside' } })
+      await receive('unattended')
+      expect(await savedOrigin(request)).toBe('unattended')
+      await receive('owner')
       expect(isLetThrough(manager, request)).toBe(false)
-      await manager.rearmForRework(null, sessionId!, { byUser: true })
+      await receive(undefined)
+      expect(await savedOrigin(request)).toBeUndefined()
       expect(isLetThrough(manager, request)).toBe(false)
     })
 
     it.each([
-      ['owner', {}],
-      ['unattended', {}],
-      ['owner_channel', { channel: true }],
-      ['outside', { outside: true }],
-      [undefined, { channel: true }],
-    ] as const)('tells the main chat that ended work came from %s', async (turnOrigin, marks) => {
+      ['owner', 'own_report', true],
+      ['unattended', 'report', false],
+      ['someone', 'report', false],
+      [null, 'report', false],
+      ['nothing', 'report', true],
+    ] as const)(
+      'asks another computer again what ended work received there: %s',
+      async (received, source, allowed) => {
+        const far = farComputer()
+        const { remote } = far.deps
+        const { manager, bot, work } = await setUp({
+          ...far.deps,
+          remote: async (call) =>
+            received === 'nothing' && call.kind === 'session_state'
+              ? { ok: false, code: 'timeout', message: 'No answer' }
+              : remote(call),
+        })
+        const mainId = await manager.ensureMainSession(bot.id)
+        const request = await work({
+          targetHostId: 'far',
+          projectPath: FAR,
+          source: { kind: 'main', sessionId: mainId },
+        })
+        if (received !== 'nothing') far.received = received
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'far',
+          sessionId: 'far-work',
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: Date.now(),
+          lastTurnReason: 'end_turn',
+          received: 'owner',
+        })
+        await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
+        expect(h.sentMessages[0]!.options!.source).toBe(source)
+        expect(isLetThrough(manager, request)).toBe(allowed)
+      },
+    )
+
+    it('asks about work that went on here after its Bot had left', async () => {
+      const { manager, bot, work } = await setUp()
+      const [kept, changed] = [await work({ level: 'read' }), await work({ prompt: 'Next' })]
+      const requests = [kept, changed].map(({ id }, index) => ({
+        ...ledger(manager).get(id)!,
+        level: 'full' as const,
+        status: 'delivered' as const,
+        targetHostId: 'here',
+        sessionId: `moved-${index}`,
+      }))
+      const config = await manager.get(bot.id)
+      await manager.dispose()
+      await rm(tmpDir, { recursive: true, force: true })
+      const again = await open({
+        sessions: {
+          ...h.bridge,
+          workReceived: (sessionId) => (sessionId === 'moved-0' ? 'owner' : 'unattended'),
+        },
+      })
+      await again.moveIn(
+        {
+          bot: config as unknown as BotMoveBundle['bot'],
+          roleMarkdown: '',
+          requests,
+          workspace: [],
+          memory: [],
+          avatar: null,
+          toHostId: 'here',
+        } as unknown as BotMoveBundle,
+        'old-home',
+      )
+      expect(requests.map(({ id }) => ledger(again).get(id)!.turnOrigin)).toEqual([
+        'owner',
+        'unattended',
+      ])
+    })
+
+    it.each([
+      ['owner', 'own_report'],
+      ['routine', 'own_report'],
+      ['report', 'report'],
+      ['unattended', 'report'],
+      ['owner_channel', 'report'],
+      ['outside', 'report'],
+      [undefined, 'report'],
+    ] as const)('reports ended work of the origin %s as %s', async (turnOrigin, source) => {
       const { manager, bot, work } = await setUp()
       const mainId = await manager.ensureMainSession(bot.id)
       await end(manager, await work({ source: { kind: 'main', sessionId: mainId }, turnOrigin }))
       await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
-      const { outside, channel } = h.sentMessages[0]!.options!.from!
-      expect({ outside, channel }).toEqual({ outside: undefined, channel: undefined, ...marks })
+      const { options } = h.sentMessages[0]!
+      expect(options!.source).toBe(source)
+      expect(options!.from!.outside).toBe(turnOrigin === 'outside' ? true : undefined)
     })
 
     it('tells the main chat that what is asked comes from work from outside', async () => {
@@ -4568,20 +4746,30 @@ describe('What a Bot may do with the work it sent out itself', () => {
       const { manager, work } = await setUp(far.deps)
       await work({ targetHostId: 'far', projectPath: FAR, turnOrigin: 'outside' })
       await far.asks(manager)
-      expect(h.workReports.map(({ from }) => from.outside)).toEqual([true])
+      expect(h.workReports.map(({ from, source }) => [from.outside, source])).toEqual([
+        [true, 'notice'],
+      ])
     })
 
-    it('tells the main chat of several at once by the least trusted of them', async () => {
-      const { manager, bot, work } = await setUp({ reportDebounceMs: 100 })
-      const source = { kind: 'main' as const, sessionId: await manager.ensureMainSession(bot.id) }
-      const own = await work({ source, level: 'read' })
-      const other = await work({ source, level: 'read', prompt: 'Next', turnOrigin: 'outside' })
-      await Promise.all([own, other].map((request) => end(manager, request)))
-      await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
-      expect(h.sentMessages[0]!.text).toContain(own.id)
-      expect(h.sentMessages[0]!.text).toContain(other.id)
-      expect(h.sentMessages[0]!.options!.from!.outside).toBe(true)
-    })
+    it.each([
+      ['owner', 'own_report', undefined],
+      ['unattended', 'report', undefined],
+      ['outside', 'report', true],
+    ] as const)(
+      'tells the main chat of several at once by the least trusted of them, %s',
+      async (turnOrigin, source, outside) => {
+        const { manager, bot, work } = await setUp({ reportDebounceMs: 100 })
+        const from = { kind: 'main' as const, sessionId: await manager.ensureMainSession(bot.id) }
+        const own = await work({ source: from, level: 'read' })
+        const other = await work({ source: from, level: 'read', prompt: 'Next', turnOrigin })
+        await Promise.all([own, other].map((request) => end(manager, request)))
+        await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
+        const { text, options } = h.sentMessages[0]!
+        expect(text).toContain(own.id)
+        expect(text).toContain(other.id)
+        expect([options!.source, options!.from!.outside]).toEqual([source, outside])
+      },
+    )
 
     it('tells folder work and who handed a job over that it came from outside', async () => {
       const { manager, bot, other, work } = await setUp()
@@ -4603,12 +4791,13 @@ describe('What a Bot may do with the work it sent out itself', () => {
       ])
     })
 
-    it('leaves the worktrees of work from outside to it alone (#1098)', async () => {
+    it("leaves the worktrees of work that is not the user's own to it alone (#1098)", async () => {
       const root = await realpath(tmpDir)
       const [mine, theirs] = [path.join(root, 'mine'), path.join(root, 'theirs')]
       await mkdir(mine)
       await mkdir(theirs)
       const trees = new Map<string, string>()
+      let turn: TurnOrigin = 'owner'
       const { manager, bot, work } = await setUp({
         sessions: {
           ...h.bridge,
@@ -4616,7 +4805,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
             const dir = trees.get(sessionId)
             return dir ? { path: dir, dir } : null
           },
-          turnOrigin: () => 'unattended',
+          workOrigin: () => turn,
         },
       })
       const own = await work()
@@ -4626,9 +4815,18 @@ describe('What a Bot may do with the work it sent out itself', () => {
       trees.set(own.sessionId!, mine).set('work-outside', theirs)
       const readable = (sessionId: string) =>
         manager.readRoots(bot.id, sessionId).filter((dir) => dir === mine || dir === theirs)
-      expect(readable(await manager.ensureMainSession(bot.id))).toEqual([mine])
-      expect(readable(own.sessionId!)).toEqual([mine])
-      expect(readable('work-outside')).toEqual([])
+      const mainId = await manager.ensureMainSession(bot.id)
+      for (turn of ['owner', 'report'] as const) {
+        expect(readable(mainId)).toEqual([mine])
+        expect(readable(own.sessionId!)).toEqual([mine])
+        expect(readable('work-outside')).toEqual([])
+      }
+      for (const origin of ['report', 'unattended', 'owner_channel', undefined] as const) {
+        ledger(manager).get(outside.id)!.turnOrigin = origin
+        expect(readable(mainId)).toEqual([mine])
+      }
+      ledger(manager).get(outside.id)!.turnOrigin = 'routine'
+      expect(readable(mainId).sort()).toEqual([mine, theirs])
     })
 
     it('stays on this computer', async () => {

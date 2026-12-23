@@ -2673,10 +2673,10 @@ export interface BotRequest extends ErrorTemplate {
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
   parentRequestId?: string
   /**
-   * Who set off the turn that sent this work, kept from that moment, since the chat may be in
-   * another turn, or gone, by the time the work starts. It only ever gets less trusted, as when
-   * another message reaches the work. Absent when unknown, which counts as not the user's own; only
-   * the host uses it.
+   * The least trusted of the turn that sent this work and of all it received since, such as a
+   * message, an answer or a report. It is kept from the moment the work is sent, since the chat may
+   * be in another turn, or gone, by the time it starts, and only ever gets less trusted. Absent when
+   * unknown, which counts as not the user's own; only the host uses it.
    */
   turnOrigin?: TurnOrigin
   /** True when this work was dispatched to fulfill a handoff. */
@@ -3541,6 +3541,8 @@ export type BotRemoteEvent =
       deliveryAt?: number | null
       /** When the user last sent the work session on, by the remote host's clock. */
       resumedAt?: number
+      /** The least trusted of all the work session ever received; absent when unknown. */
+      received?: TurnOrigin
       /** Owning Bot id when this summary belongs to a Bot work session. */
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */
@@ -3565,6 +3567,8 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+  /** The least trusted of all it ever received; absent when unknown, as on an older computer. */
+  received?: TurnOrigin
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

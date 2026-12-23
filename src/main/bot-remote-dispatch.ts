@@ -55,6 +55,7 @@ import {
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
 import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
+import { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -730,12 +731,18 @@ export async function readRemoteBotWorkRequests(params: {
   const { call, callHost } = params
   const res = (await callHost(call.hostId, 'sessions.requests', {
     sessionId: call.sessionId,
-  })) as { entries?: unknown[]; fullAccess?: unknown }
+  })) as { entries?: unknown[]; fullAccess?: unknown; received?: unknown }
   if (!Array.isArray(res?.entries)) {
     return { ok: false, code: 'failed', message: 'Invalid remote work request list.' }
   }
-  if (!Array.isArray(res.fullAccess)) return { ok: true, data: res.entries }
-  return { ok: true, data: { entries: res.entries, fullAccess: res.fullAccess } }
+  const { entries, fullAccess } = res
+  const received = receivedOf(res.received)
+  // An older computer says neither.
+  if (!Array.isArray(fullAccess) && !received.received) return { ok: true, data: entries }
+  return {
+    ok: true,
+    data: { entries, ...(Array.isArray(fullAccess) ? { fullAccess } : {}), ...received },
+  }
 }
 
 /** Answers a pending permission request on a remote Bot work session. */
@@ -805,7 +812,13 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     workPending: summary.workPending === true,
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+    ...receivedOf(summary.botReceived),
   }
+}
+
+/** What a Bot's work session says it has received; nothing from an older or a newer computer. */
+function receivedOf(value: unknown): { received?: TurnOrigin } {
+  return isTurnOrigin(value) ? { received: value } : {}
 }
 
 const MAX_ARCHIVED_REQUEST_SCAN_PAGES = 100
@@ -1210,6 +1223,7 @@ export function botRemoteSessionUpdateEvent(
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
+    ...receivedOf(summary.botReceived),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),

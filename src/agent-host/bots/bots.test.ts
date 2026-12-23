@@ -4488,9 +4488,11 @@ describe('BotManager & BotTools', () => {
       sessionId: first.sessionId,
       title: 'Image 1',
     })
-    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(first.sessionId, [
-      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
-    ])
+    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(
+      first.sessionId,
+      [{ type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } }],
+      { source: 'user' },
+    )
 
     // Text + multiple attachments on a fresh main thread preserves the full UserContent block array.
     await manager.resetMain(bot.id)
@@ -4507,11 +4509,15 @@ describe('BotManager & BotTools', () => {
       sessionId: second.sessionId,
       title: 'Analyze this screenshot and log',
     })
-    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(second.sessionId, [
-      { type: 'text', text: 'Analyze this screenshot and log' },
-      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
-      { type: 'ref', ref: { kind: 'attachment', attachment: fileAttachment } },
-    ])
+    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(
+      second.sessionId,
+      [
+        { type: 'text', text: 'Analyze this screenshot and log' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+        { type: 'ref', ref: { kind: 'attachment', attachment: fileAttachment } },
+      ],
+      { source: 'user' },
+    )
   })
 
   it('marks a Bot unread when its main conversation finishes in background, clears on open, and persists across reload (#3473)', async () => {

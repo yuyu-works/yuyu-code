@@ -3019,7 +3019,7 @@ export class AgentHost {
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
-      createLocalSession: (params) => this.sessions.create(params),
+      createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
     const helper =
@@ -4338,6 +4338,8 @@ export class AgentHost {
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
+      botWorkReceived: (sessionId, bot, received) =>
+        this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -4853,8 +4855,8 @@ export class AgentHost {
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
-        deliverReport: (sessionId, text, from) =>
-          this.sessions.deliverBotReport(sessionId, text, from),
+        deliverReport: (sessionId, text, from, source) =>
+          this.sessions.deliverBotReport(sessionId, text, from, source),
         awaitsTurn: (sessionId, text) => this.sessions.awaitsTurn(sessionId, text),
         showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
@@ -4976,8 +4978,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
-        turnOrigin: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
+        workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
+        workReceived: (sessionId) => this.sessions.workReceived(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
@@ -5264,7 +5266,7 @@ export class AgentHost {
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
         send: (sessionId, text, due, options) =>
-          this.sessions.sendFromKettu(sessionId, text, due, options),
+          this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {
           await this.sessions.cancelContinue(sessionId).catch(() => {})
           await this.sessions.cancel(sessionId)
@@ -10664,7 +10666,14 @@ export class AgentHost {
       if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
       const text = replyRunNotice(terminalId, params.command)
       await this.userSends.run(sessionId, () =>
-        this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device)),
+        this.sessions.queue(
+          sessionId,
+          [{ type: 'text', text }],
+          portId,
+          fromDevice(device),
+          undefined,
+          { source: 'answer' },
+        ),
       )
       return { terminalId, notified: true }
     } catch (error) {
@@ -12217,8 +12226,10 @@ export class AgentHost {
           bot || from !== params.from
             ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
             : params
+        // Another computer's agent or Bot starts one with its own words, not the user's.
+        const source = params.bot || params.from || params.remoteStartedBy ? 'session' : 'user'
         return sessions.create(
-          device ? { ...withHome, device: fromDevice(device) } : withHome,
+          { ...withHome, ...(device ? { device: fromDevice(device) } : {}), source },
           portId,
         )
       },
@@ -12309,7 +12320,7 @@ export class AgentHost {
         this.shareSurfaces(sessionId, content)
         sessions.dropUnreadMark(sessionId)
         return this.userSends.run(sessionId, () =>
-          sessions.prompt(sessionId, content, portId, fromDevice(device), language),
+          sessions.prompt(sessionId, content, portId, fromDevice(device), language, 'user'),
         )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
@@ -12487,7 +12498,7 @@ export class AgentHost {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
         return this.userSends.run(params.sessionId, () =>
-          sessions.switchAgent(params, portId, fromDevice(device)),
+          sessions.switchAgent(params, portId, fromDevice(device), 'user'),
         )
       },
       'sessions.delegateAgents': ({ sessionId }) =>
@@ -12687,13 +12698,11 @@ export class AgentHost {
       ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        const queueOptions =
-          language !== undefined || requestId !== undefined
-            ? {
-                ...(language !== undefined ? { language } : {}),
-                ...(requestId !== undefined ? { requestId } : {}),
-              }
-            : undefined
+        const queueOptions = {
+          ...(language !== undefined ? { language } : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          source: 'user' as const,
+        }
         sessions.dropUnreadMark(sessionId)
         return this.userSends.run(sessionId, () =>
           sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),

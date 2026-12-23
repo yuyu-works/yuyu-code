@@ -114,7 +114,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
-import { isOwnOrigin, type TurnOrigin } from './turn-origin'
+import type { TurnOrigin } from './turn-origin'
 
 export const TITLE_CHARS = SESSION_TITLE_CHARS
 export const TEXT_CHARS = SESSION_TEXT_CHARS
@@ -6635,12 +6635,11 @@ export class SessionTools {
           remoteWantedLevel,
         )
         if (level !== null) {
-          bot = this.fromBot(botId, level, turnOrigin)
+          bot = this.fromBot(botId, level)
         } else if (session.origin === 'bot_work' && session.botId === botId) {
           ownWorkBot = this.fromBot(
             botId,
             this.ownWorkLevel(caller, session, remoteHost) ?? 'commands',
-            turnOrigin,
           )
         }
       }
@@ -6664,6 +6663,7 @@ export class SessionTools {
             text: value,
             now: useNow,
             report: reportFlag,
+            ...(turnOrigin ? { turnOrigin } : {}),
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
@@ -6694,7 +6694,7 @@ export class SessionTools {
             bot.level,
             remoteWantedLevel,
           )
-          bot = this.fromBot(botId, upgraded, turnOrigin)
+          bot = this.fromBot(botId, upgraded)
           try {
             const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
               sendTo(sid, bot),
@@ -6801,11 +6801,12 @@ export class SessionTools {
             ? false
             : reported
         const sendBotMessage = async (activeLevel: BotGrantLevel) => {
-          const bot = this.fromBot(botId, activeLevel, turnOrigin)
+          const bot = this.fromBot(botId, activeLevel)
           const from: FromSession = {
             sessionId: caller.sessionId,
             title: this.deps.name(caller.sessionId),
             ...(botReportFlag ? {} : { report: false }),
+            ...(turnOrigin ? { turnOrigin } : {}),
             bot,
           }
           const useNow = urgent && ownerDirect && activeLevel !== 'read'
@@ -6866,7 +6867,7 @@ export class SessionTools {
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
-        ? this.fromBot(botId, this.ownWorkLevel(caller, session, null) ?? 'commands', turnOrigin)
+        ? this.fromBot(botId, this.ownWorkLevel(caller, session, null) ?? 'commands')
         : undefined
     let delivery: ToolDelivery
     try {
@@ -6877,6 +6878,7 @@ export class SessionTools {
           sessionId: ownerId,
           title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
           ...(localReportFlag ? {} : { report: false }),
+          ...(turnOrigin ? { turnOrigin } : {}),
           ...(ownWorkBot ? { bot: ownWorkBot } : {}),
         },
         urgent,
@@ -7157,12 +7159,13 @@ export class SessionTools {
     let rearmed: { rollback(): Promise<void> } | null = null
 
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(botId, botUserLevel, turnOrigin)
+      bot = this.fromBot(botId, botUserLevel)
       botUserSession = true
       from = {
         sessionId: caller.sessionId,
         title: this.deps.name(caller.sessionId),
         ...(reported ? {} : { report: false }),
+        ...(turnOrigin ? { turnOrigin } : {}),
         bot,
       }
     } else if (followUpText !== undefined) {
@@ -7176,12 +7179,13 @@ export class SessionTools {
           : reported
       ownWorkBot =
         botId && session.origin === 'bot_work' && session.botId === botId
-          ? this.fromBot(botId, effectiveBotGrant ?? 'commands', turnOrigin)
+          ? this.fromBot(botId, effectiveBotGrant ?? 'commands')
           : undefined
       from = {
         sessionId: ownerId,
         title: external ? caller.external!.label : this.deps.name(caller.sessionId),
         ...(localReportFlag ? {} : { report: false }),
+        ...(turnOrigin ? { turnOrigin } : {}),
         ...(ownWorkBot ? { bot: ownWorkBot } : {}),
       }
     }
@@ -7451,10 +7455,10 @@ export class SessionTools {
     let ownWorkBot: FromBot | undefined
     let botUserSession = false
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(botId, botUserLevel, params.turnOrigin)
+      bot = this.fromBot(botId, botUserLevel)
       botUserSession = true
     } else if (botId && remoteSession.origin === 'bot_work' && remoteSession.botId === botId) {
-      ownWorkBot = this.fromBot(botId, effectiveBotGrant ?? 'commands', params.turnOrigin)
+      ownWorkBot = this.fromBot(botId, effectiveBotGrant ?? 'commands')
     }
 
     const shouldRearm =
@@ -7486,6 +7490,7 @@ export class SessionTools {
         ...(params.summarize ? { summarize: true } : {}),
         ...(params.followUpText !== undefined ? { text: params.followUpText } : {}),
         report: reportFlag,
+        ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
@@ -7578,22 +7583,14 @@ export class SessionTools {
     })
   }
 
-  /**
-   * Who the Bot is, for its message in the user's session, and the level it had. A turn of the
-   * Bot's that is not known to be the user's own marks it as from a channel.
-   */
-  private fromBot(
-    botId: string,
-    level: BotGrantLevel,
-    turnOrigin: TurnOrigin | undefined,
-  ): FromBot {
+  /** Who the Bot is, for its message in the user's session, and the level it had. */
+  private fromBot(botId: string, level: BotGrantLevel): FromBot {
     const sender = this.deps.botSender?.(botId)
     return {
       id: botId,
       name: sender?.name ?? 'Bot',
       ...(sender?.avatar ? { avatar: sender.avatar } : {}),
       level,
-      ...(isOwnOrigin(turnOrigin) ? {} : { channel: true as const }),
     }
   }
 

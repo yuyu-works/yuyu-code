@@ -364,7 +364,14 @@ import { canonicalizePath, pathKey, samePath } from '../paths'
 import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
-import { isOwnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
+import {
+  isOwnOrigin,
+  isTurnOrigin,
+  leastTrusted,
+  mayReadOwnWork,
+  type TurnOrigin,
+  type TurnSource,
+} from '../turn-origin'
 import {
   BotChannelError,
   BotChannelManager,
@@ -838,11 +845,15 @@ export interface BotSessionBridge {
     worktree?: boolean
     baseBranch?: string | null
   }>
-  /** Sends user or Kettu system content to a local session. */
+  /**
+   * Sends user or Kettu system content to a local session. `source` tells whose the content is, by
+   * which the session and what it sends out count as the user's own or not.
+   */
   sendMessage(
     sessionId: string,
     content: UserContent[],
-    options?: {
+    options: {
+      source: TurnSource
       kettu?: true
       from?: FromSession
       channel?: FromChannel
@@ -896,8 +907,14 @@ export interface BotSessionBridge {
   /**
    * Delivers a report that wakes a local session, within the sessions' report limits.
    * Returns false when the report was dropped (e.g. session archived or at its report limit).
+   * `source` is `report` when left out.
    */
-  deliverReport?(sessionId: string, text: string, from: FromSession): Promise<boolean | void>
+  deliverReport?(
+    sessionId: string,
+    text: string,
+    from: FromSession,
+    source?: TurnSource,
+  ): Promise<boolean | void>
   /** Whether `text` sent to a local session still waits for a later turn of it. */
   awaitsTurn?(sessionId: string, text: string): boolean
   /** Shows a report in a session's thread without waking its agent, as when reports are paused. */
@@ -1063,8 +1080,10 @@ export interface BotSessionBridge {
   worktreeState?(sessionId: string): 'active' | 'removed' | 'none' | null
   /** The active worktree of a Bot's own work session here, and the folder in it the work runs in. */
   botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
-  /** Who set off a session's turn; undefined for a session not known here. */
-  turnOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The origin that work a session sends out now gets; undefined when unknown. */
+  workOrigin?(sessionId: string): TurnOrigin | undefined
+  /** What a Bot's work session has received so far; undefined when unknown. */
+  workReceived?(sessionId: string): TurnOrigin | undefined
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
@@ -2085,6 +2104,8 @@ export class BotManager {
   private readonly retryCancels = new Set<() => void>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
+  /** Work on other computers that told what it had received after its outcome was read. */
+  private readonly provenOutcomes = new Set<string>()
   /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
   private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
   /** Rearmed requests waiting to observe the new rework turn enter running or end after rearm. */
@@ -3546,6 +3567,7 @@ export class BotManager {
       this.siblingOpeningTurns.add(sessionId)
       try {
         await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: cleanBrief }], {
+          source: 'session',
           from: {
             sessionId: params.callerSessionId,
             title: sourceTitle || bot.name,
@@ -4623,10 +4645,11 @@ export class BotManager {
 
   /**
    * The worktrees of the Bot's own work here that `sessionId` may read: those of the user's own
-   * work, and only while the session's turn is the user's own too.
+   * work, and only while the session's turn is the user's own too or Kettu's report of such work
+   * set it off.
    */
   private workWorktrees(bot: Bot, sessionId: string): string[] {
-    if (!isOwnOrigin(this.originOf(sessionId))) return []
+    if (!mayReadOwnWork(this.originOf(sessionId))) return []
     const temporary = this.getTemporaryGrants(bot.id, sessionId)
     const dirs = new Set<string>()
     for (const request of this.requests.values()) {
@@ -5300,7 +5323,7 @@ export class BotManager {
         await this.deps.sessions.sendMessage(
           request.sessionId,
           [{ type: 'text', text: RESUME_PROMPT }],
-          { kettu: true, from },
+          { source: 'resume', kettu: true, from },
         )
       } else {
         const res = await this.callRemote({
@@ -5308,7 +5331,7 @@ export class BotManager {
           hostId: request.targetHostId,
           sessionId: request.sessionId,
           text: RESUME_PROMPT,
-          from,
+          from: this.withRequestOrigin(from, request),
         })
         if (!res.ok) throw new Error(res.message)
       }
@@ -6111,9 +6134,9 @@ export class BotManager {
         return false
       }
       const text = workStallNoticeText(request, details)
-      const marked = { ...from, ...this.originMark(parent.sessionId, [request]) }
+      const marked = { ...from, ...this.outsideMark(request) }
       try {
-        return (await deliver(parent.sessionId, text, marked)) !== false
+        return (await deliver(parent.sessionId, text, marked, 'notice')) !== false
       } catch (error: unknown) {
         this.deps.log(
           'warn',
@@ -6180,8 +6203,9 @@ export class BotManager {
       if (isMain) this.mainTurnArmed.add(currentBot.id)
       try {
         await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
+          source: 'notice',
           kettu: true,
-          from: { ...from, ...this.originMark(sessionId, [request]) },
+          from: { ...from, ...this.outsideMark(request) },
         })
       } catch (error) {
         if (isMain) this.rollbackMainOtherTurn(currentBot.id, sessionId, pushedOther)
@@ -8615,7 +8639,13 @@ export class BotManager {
     this.deps.sessions.botCameHome?.(bot.id)
     this.markPersonalBotContextsDirty()
     if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
-    for (const request of requests) this.requests.set(request.id, request)
+    for (const request of requests) {
+      // The old home may not have heard yet of all that work done here received.
+      if (request.targetHostId === null && request.sessionId) {
+        this.joinOrigin(request, this.deps.sessions.workReceived?.(request.sessionId))
+      }
+      this.requests.set(request.id, request)
+    }
     await this.persistRequests()
     await this.channels.syncAll()
     this.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
@@ -8863,15 +8893,21 @@ export class BotManager {
         : {}),
       report: false,
       event: workAskEvent(snapshot),
-      ...this.originMark(chatSessionId, [this.requests.get(tracked.botRequestId)]),
+      ...this.outsideMark(this.requests.get(tracked.botRequestId)),
     }
     try {
       let delivered = true
       if (this.deps.sessions.deliverReport) {
-        const res = await this.deps.sessions.deliverReport(chatSessionId, wakeupText, from)
+        const res = await this.deps.sessions.deliverReport(
+          chatSessionId,
+          wakeupText,
+          from,
+          'notice',
+        )
         if (res === false) delivered = false
       } else {
         await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: wakeupText }], {
+          source: 'notice',
           kettu: true,
           from,
         })
@@ -8955,6 +8991,8 @@ export class BotManager {
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
+    /** Who set off the turn that answers, as for `DispatchParams`. */
+    turnOrigin?: TurnOrigin
   }): Promise<{ message: string; data?: Record<string, unknown> }> {
     if (this.answeringWorkPermissions.has(params.requestId)) {
       throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
@@ -9002,6 +9040,9 @@ export class BotManager {
         }
       }
 
+      // The answer reaches the work as a message of that turn would.
+      const request = this.requests.get(tracked.botRequestId)
+      if (request && this.joinOrigin(request, params.turnOrigin)) await this.persistRequests()
       await this.forwardAndSettleWorkPermissionAnswer(tracked, forwardedAnswer)
       return {
         message: droppedRejectionNote
@@ -9865,6 +9906,11 @@ export class BotManager {
           continue
         }
         sync.failures = 0
+        // Before any of them is answered: what it asks may come from what it has received since.
+        if (this.joinOrigin(request, waiting.received)) {
+          await this.persistRequests()
+          if (!current()) return
+        }
         const activeIds = new Set<string>()
         const next = new Map<string, BotWorkPermissionSnapshot>()
         for (const entry of waiting.entries) {
@@ -13093,11 +13139,7 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.deps.sessions.sendMessage(sessionId, blocks, { ...sender, source: 'user' })
     } catch (error) {
       if (!hadSession) {
         const latest = this.bots.get(bot.id)
@@ -14153,14 +14195,10 @@ export class BotManager {
     }
     this.mainTurnArmed.add(bot.id)
     try {
-      if (
-        options.sender &&
-        (options.sender.portId !== undefined || options.sender.device !== undefined)
-      ) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.deps.sessions.sendMessage(sessionId, blocks, {
+        ...options.sender,
+        source: 'user',
+      })
     } catch (error) {
       if (!hadMain) {
         const latest = this.bots.get(bot.id)
@@ -14595,6 +14633,7 @@ export class BotManager {
         sessionId: callerSessionId,
         title: this.deps.sessions.sessionTitle?.(callerSessionId) ?? record.title,
         report: false,
+        ...(origin ? { turnOrigin: origin } : {}),
       },
       now,
       useToolChannel: true,
@@ -14784,9 +14823,7 @@ export class BotManager {
       cleanText(chat?.title) ??
       (chatSessionId ? cleanText(this.deps.sessions.sessionTitle?.(chatSessionId)) : null) ??
       bot.name
-    // Work without a request has nothing to go by, and is never let through as the user's own.
-    const origin = request ? this.originOfRequest(request) : 'owner'
-    return {
+    const from: FromSession = {
       sessionId: chatSessionId,
       title,
       report: false,
@@ -14795,28 +14832,54 @@ export class BotManager {
         name: bot.name,
         avatar: bot.avatar,
         level,
-        ...(origin === 'outside' || isOwnOrigin(origin) ? {} : { channel: true as const }),
       },
-      ...(origin === 'outside' ? { outside: true as const } : {}),
+      ...this.outsideMark(request),
     }
+    // Work without a request has nothing to go by, and never counts as the user's own.
+    return request ? this.withRequestOrigin(from, request) : from
+  }
+
+  /** `from` for what goes to `request` on another computer, with what the work is known to be. */
+  private withRequestOrigin(from: FromSession, request: BotRequest): FromSession {
+    const turnOrigin = this.originOfRequest(request)
+    return turnOrigin ? { ...from, turnOrigin } : from
+  }
+
+  /** Marks what is sent about work that someone else's text opened or reached, on any computer. */
+  private outsideMark(...requests: (BotRequest | undefined)[]): { outside?: true } {
+    return requests.some(
+      (request) =>
+        request && (request.turnOrigin === 'outside' || this.isRequestFromOutside(request)),
+    )
+      ? { outside: true }
+      : {}
   }
 
   /**
-   * Marks what `receiverId` is told about work that someone else's text or a chat channel began,
-   * on any computer, so that what it sends out next keeps that origin. Work whose origin is not
-   * known counts as from a channel, and so does work that is not in the ledger any more; a chat or
-   * work that came through one itself needs no such mark.
+   * The source of a report on `works`, asked for as it is written: `own_report` only when the
+   * ledger shows each of them to have been the user's own throughout, and work on another computer
+   * said so once its outcome was read.
    */
-  private originMark(
-    receiverId: string,
-    works: readonly (BotRequest | undefined)[],
-  ): { outside?: true; channel?: true } {
-    if (works.length === 0) return {}
-    const origin = this.originOfWorks(works)
-    if (origin === 'outside') return { outside: true }
-    return isOwnOrigin(origin) || !isOwnOrigin(this.originOfSession(receiverId))
-      ? {}
-      : { channel: true }
+  private reportSource(works: readonly BotRequest[]): TurnSource {
+    const own =
+      works.length > 0 &&
+      works.every(
+        (work) =>
+          isOwnOrigin(this.originOfRequest(work)) &&
+          (work.targetHostId === null || this.provenOutcomes.has(work.id)),
+      )
+    return own ? 'own_report' : 'report'
+  }
+
+  /**
+   * Asks work on another computer, once its outcome is read, what it has received by now. Without
+   * an answer the ledger may not cover all that a report of it says.
+   */
+  private async proveRemoteOutcome(request: BotRequest): Promise<void> {
+    this.provenOutcomes.delete(request.id)
+    if (request.targetHostId === null || !isOwnOrigin(this.originOfRequest(request))) return
+    const probe = await this.readWorkStateProbe(request)
+    if (probe.kind === 'found') this.provenOutcomes.add(request.id)
   }
 
   /**
@@ -16170,21 +16233,15 @@ export class BotManager {
   }
 
   /**
-   * Who set off work of the Bot, from what was kept when it was sent and with the work it was
-   * started from; undefined when either does not say. What can still be looked up, such as the
-   * chat it came from, only makes it less trusted.
+   * The least trusted of what sent work of the Bot and of all it received since, as kept with it;
+   * undefined when that does not say. The chat it came from, while there is one, only makes it less
+   * trusted.
    */
   private originOfRequest(request: BotRequest): TurnOrigin | undefined {
-    const bot = this.bots.get(request.botId)
-    const origins: (TurnOrigin | undefined)[] = []
-    const seen = new Set<string>()
-    let cur: BotRequest | undefined = request
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id)
-      origins.push(cur.turnOrigin, originOfSource(bot, cur.source))
-      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
-    }
-    return leastTrusted(...origins)
+    return leastTrusted(
+      request.turnOrigin,
+      originOfSource(this.bots.get(request.botId), request.source),
+    )
   }
 
   /** The least trusted origin of `works`; unknown for none and with a gap for one. */
@@ -16192,7 +16249,7 @@ export class BotManager {
     return leastTrusted(...works.map((work) => work && this.originOfRequest(work)))
   }
 
-  /** The least trusted any turn of the session is, for the work it runs or the chat it is. */
+  /** The least trusted any turn of the session is, from the work it runs or the chat it is. */
   private originOfSession(sessionId: string): TurnOrigin | undefined {
     const request = this.findRequestBySession(sessionId)
     if (request) return this.originOfRequest(request)
@@ -16209,12 +16266,31 @@ export class BotManager {
    */
   originOf(sessionId: string): TurnOrigin | undefined {
     if (!this.loaded) return undefined
-    return leastTrusted(this.deps.sessions.turnOrigin?.(sessionId), this.originOfSession(sessionId))
+    return leastTrusted(this.deps.sessions.workOrigin?.(sessionId), this.originOfSession(sessionId))
+  }
+
+  /**
+   * Keeps with a request here what its work session has received by now. The session waits for this
+   * before its agent gets the message, so that all it does then is judged by it.
+   */
+  async noteWorkReceived(
+    sessionId: string,
+    ref: BotSessionRef,
+    received: TurnOrigin | undefined,
+  ): Promise<void> {
+    if (!this.loaded) await this.load()
+    let changed = false
+    for (const request of this.requests.values()) {
+      if (request.botId !== ref.botId || request.targetHostId !== null) continue
+      if (request.id !== ref.requestId && request.sessionId !== sessionId) continue
+      if (this.joinOrigin(request, received)) changed = true
+    }
+    if (changed) await this.persistRequests()
   }
 
   /**
    * Adds to the origin kept with work that of something else that now reaches it. It only ever
-   * gets less trusted; true when it changed, for the caller to save.
+   * gets less trusted; true when it changed, for the caller to save before that goes in.
    */
   private joinOrigin(request: BotRequest, origin: TurnOrigin | undefined): boolean {
     const joined = leastTrusted(request.turnOrigin, origin)
@@ -16560,6 +16636,7 @@ export class BotManager {
       ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
       ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),
       ...(rawState?.interrupted !== undefined ? { interrupted: rawState.interrupted } : {}),
+      ...(rawState?.received !== undefined ? { received: rawState.received } : {}),
     }
     return {
       sessionId: record.sessionId,
@@ -16640,6 +16717,7 @@ export class BotManager {
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       interrupted?: SessionInterrupted | null
+      received?: TurnOrigin
     },
   ): Promise<void> {
     if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
@@ -17264,7 +17342,7 @@ export class BotManager {
         await this.deps.sessions.sendMessage(
           request.sessionId,
           [{ type: 'text', text: RESUME_PROMPT }],
-          { kettu: true, from },
+          { source: 'resume', kettu: true, from },
         )
       } else {
         const res = await this.callRemote({
@@ -17272,7 +17350,7 @@ export class BotManager {
           hostId: request.targetHostId,
           sessionId: request.sessionId,
           text: RESUME_PROMPT,
-          from,
+          from: this.withRequestOrigin(from, request),
         })
         if (!res.ok) throw new Error(res.message)
       }
@@ -18296,11 +18374,10 @@ export class BotManager {
             options.now === true,
           )
         } else {
-          await this.deps.sessions.sendMessage(
-            request.sessionId,
-            [{ type: 'text', text }],
-            options.from ? { from: options.from } : undefined,
-          )
+          await this.deps.sessions.sendMessage(request.sessionId, [{ type: 'text', text }], {
+            source: 'session',
+            ...(options.from ? { from: options.from } : {}),
+          })
           delivery = options.now
             ? { delivered: 'queued', reason: 'immediate delivery is unavailable on this host' }
             : { delivered: 'queued' }
@@ -18690,6 +18767,7 @@ export class BotManager {
     this.dropPendingReport(req.botId, req.id)
     this.suppressedDeliveries.delete(req.id)
     this.folderReported.delete(req.id)
+    this.provenOutcomes.delete(req.id)
     this.readingWorkReply.delete(req.id)
     this.deliveryCleaning.delete(req.id)
     this.finishingRequests.delete(req.id)
@@ -19322,6 +19400,8 @@ export class BotManager {
       params.model !== undefined
         ? params.model
         : params.routine.options.find((opt) => opt.id === 'model')?.value
+    // The run may have received something else already, as it can start before it is recorded.
+    const turnOrigin = leastTrusted('routine', this.deps.sessions.workReceived?.(params.sessionId))
     const request: BotRequest = {
       id: params.bot?.requestId ?? makeId('req'),
       botId: bot.id,
@@ -19337,7 +19417,7 @@ export class BotManager {
           ? { reportPolicy: params.routine.reportPolicy }
           : {}),
       },
-      turnOrigin: 'unattended',
+      ...(turnOrigin ? { turnOrigin } : {}),
       targetHostId: null,
       targetHostName: this.deps.hostName().trim() || os.hostname(),
       targetPlatform: this.deps.platform,
@@ -20318,6 +20398,7 @@ export class BotManager {
         }
         if (message.isDirect) this.chatLatestMessage.set(chat.id, message.messageId ?? null)
         await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: message.text }], {
+          source: 'channel',
           channel,
         })
       } finally {
@@ -21292,6 +21373,7 @@ export class BotManager {
         workPending: event.workPending === true,
         ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
+        ...(event.received !== undefined ? { received: event.received } : {}),
       }
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)
@@ -22122,7 +22204,9 @@ export class BotManager {
     })
     if (res.ok) {
       if (res.data && typeof res.data === 'object') {
-        return { kind: 'found', state: res.data as BotWorkSessionState }
+        const state = res.data as BotWorkSessionState
+        if (this.joinOrigin(request, state.received)) await this.persistRequests()
+        return { kind: 'found', state }
       }
       return {
         kind: 'failed',
@@ -22407,7 +22491,7 @@ export class BotManager {
         await this.deps.sessions.sendMessage(
           request.sessionId,
           [{ type: 'text', text: resumeText }],
-          { kettu: true, from },
+          { source: 'resume', kettu: true, from },
         )
       } else {
         const res = await this.callRemote({
@@ -22415,7 +22499,7 @@ export class BotManager {
           hostId: request.targetHostId,
           sessionId: request.sessionId,
           text: resumeText,
-          from,
+          from: this.withRequestOrigin(from, request),
         })
         if (!res.ok && (res.code === 'offline' || res.code === 'timeout')) {
           // Gone again before it could resume: settled on the next return.
@@ -23025,10 +23109,15 @@ export class BotManager {
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       interrupted?: SessionInterrupted | null
+      received?: TurnOrigin
     },
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
+    // Whatever else becomes of it. An older computer does not say, which leaves it unknown.
+    if (request.targetHostId !== null && this.joinOrigin(request, update.received)) {
+      await this.persistRequests()
+    }
     if (request.sessionId && this.isStoppingSession(request.targetHostId, request.sessionId)) {
       return
     }
@@ -23495,6 +23584,7 @@ export class BotManager {
       this.releaseStartupAutoResumeSlot(request.id)
       this.recordBotWork(bot.id, request.endedAt ?? this.now())
       await this.collectRequestDeliverables(bot, request)
+      await this.proveRemoteOutcome(request)
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -24705,7 +24795,7 @@ export class BotManager {
       this.redirectedReportOptions(currentBot, mainSessionId, items),
     )
 
-    const reportFrom = this.mainReportFrom(currentBot, mainSessionId, items)
+    const reportFrom = this.mainReportFrom(currentBot, items)
 
     const exclusiveHandoff =
       readyHandoffs.length === 1 && items.every((r) => readyHandoffs[0]!.requestIds.includes(r.id))
@@ -24724,6 +24814,7 @@ export class BotManager {
       this.mainTurnArmed.add(currentBot.id)
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
+          source: this.reportSource(items),
           kettu: true,
           from: reportFrom,
         })
@@ -24756,6 +24847,7 @@ export class BotManager {
     const pendingPush = this.notePendingPushOfRequests(mainSessionId, items, reportText)
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
+        source: this.reportSource(items),
         kettu: true,
         from: reportFrom,
       })
@@ -24806,8 +24898,9 @@ export class BotManager {
     const pendingPush = this.notePendingPushOfRequests(chatSessionId, items, reportText)
     try {
       await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: reportText }], {
+        source: this.reportSource(items),
         kettu: true,
-        from: this.mainReportFrom(currentBot, chatSessionId, items),
+        from: this.mainReportFrom(currentBot, items),
       })
     } catch (error: unknown) {
       this.dropPendingPush(chatSessionId, [pendingPush])
@@ -24915,7 +25008,7 @@ export class BotManager {
     const reportText = workReportText(items, {
       redirected: this.redirectedChatMeta(bot, sourceChatSessionId, reason),
     })
-    const reportFrom = this.mainReportFrom(bot, fallbackSessionId, items)
+    const reportFrom = this.mainReportFrom(bot, items)
     const pushedOther = this.enqueueMainTurn(bot.id, fallbackSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
     const pendingPush = this.notePendingPushOfRequests(fallbackSessionId, items, reportText)
@@ -24924,6 +25017,7 @@ export class BotManager {
         fallbackSessionId,
         [{ type: 'text', text: reportText }],
         {
+          source: this.reportSource(items),
           kettu: true,
           from: reportFrom,
         },
@@ -24946,11 +25040,10 @@ export class BotManager {
   }
 
   /**
-   * Builds structured `FromSession` report metadata for work items waking the Bot's chat
-   * `receiverId` so both the composer queue and thread draw a report row rather than raw internal
-   * prompt text.
+   * Builds structured `FromSession` report metadata for work items waking the Bot's main chat so
+   * both the composer queue and thread draw a report row rather than raw internal prompt text.
    */
-  private mainReportFrom(bot: Bot, receiverId: string, items: readonly BotRequest[]): FromSession {
+  private mainReportFrom(bot: Bot, items: readonly BotRequest[]): FromSession {
     const agentLabel = (agentId: AgentId): string =>
       this.deps.agents().find((a) => a.id === agentId)?.name ?? bot.name
     const stopReasonOf = (status: BotRequest['status']): StopReason | null =>
@@ -24967,7 +25060,7 @@ export class BotManager {
           stopReason: stopReasonOf(item.status),
           completedAt: item.endedAt ?? this.now(),
         },
-        ...this.originMark(receiverId, items),
+        ...this.outsideMark(item),
       }
     }
 
@@ -24990,7 +25083,7 @@ export class BotManager {
         stopReason,
         completedAt,
       },
-      ...this.originMark(receiverId, items),
+      ...this.outsideMark(...items),
     }
   }
 
@@ -26028,10 +26121,11 @@ export class BotManager {
           stopReason: request.status === 'delivered' ? 'end_turn' : cancelled ? 'cancelled' : null,
           completedAt: this.now(),
         },
-        ...this.originMark(parent.sessionId, [request]),
+        ...this.outsideMark(request),
       }
       try {
-        delivered = (await deliver(parent.sessionId, text, from)) !== false
+        const source = this.reportSource([request])
+        delivered = (await deliver(parent.sessionId, text, from, source)) !== false
       } catch (error) {
         this.deps.log(
           'warn',
@@ -26363,7 +26457,7 @@ export class BotManager {
           : {}),
         ...(deliverables.length > 0 ? { deliverables } : {}),
       },
-      ...this.originMark(handoff.sourceSessionId, this.worksOfHandoff(handoff)),
+      ...this.outsideMark(...this.worksOfHandoff(handoff)),
     }
 
     const sourceMainBotId = this.botIdOfMainSession(handoff.sourceSessionId)
@@ -27164,17 +27258,29 @@ function originOfSource(bot: Bot | undefined, source: BotRequestSource): TurnOri
   return chat ? originOfChat(chat) : 'owner'
 }
 
-/** A remote session's waiting entries, and those it says run in Full access; null when malformed. */
-function remoteWorkRequests(
-  data: unknown,
-): { entries: ThreadEntry[]; fullAccess: ReadonlySet<unknown> } | null {
-  if (Array.isArray(data)) return { entries: data as ThreadEntry[], fullAccess: new Set() }
+/**
+ * A remote session's waiting entries, those it says run in Full access and what it has received by
+ * then, undefined when it does not say; null when malformed.
+ */
+function remoteWorkRequests(data: unknown): {
+  entries: ThreadEntry[]
+  fullAccess: ReadonlySet<unknown>
+  received: TurnOrigin | undefined
+} | null {
+  if (Array.isArray(data)) {
+    return { entries: data as ThreadEntry[], fullAccess: new Set(), received: undefined }
+  }
   if (typeof data !== 'object' || data === null) return null
-  const { entries, fullAccess } = data as { entries?: unknown; fullAccess?: unknown }
+  const { entries, fullAccess, received } = data as {
+    entries?: unknown
+    fullAccess?: unknown
+    received?: unknown
+  }
   if (!Array.isArray(entries)) return null
   return {
     entries: entries as ThreadEntry[],
     fullAccess: new Set(Array.isArray(fullAccess) ? fullAccess : []),
+    received: isTurnOrigin(received) ? received : undefined,
   }
 }
 

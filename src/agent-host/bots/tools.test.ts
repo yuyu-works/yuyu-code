@@ -18,6 +18,7 @@ import { CONTROL_WAIT_MS } from '@shared/control'
 import type { TurnOrigin } from '@shared/turn-origin'
 import { REPORT_DELIVERY } from './delivery'
 import {
+  ANSWER_WORK_REQUEST,
   BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
   botToolsForRole,
@@ -962,6 +963,49 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(out.isError).toBeFalsy()
     expect(turn).toBe('owner')
     expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin: 'outside' }))
+  })
+
+  it('answers its work with who set off the turn, read as the call comes in (#1087)', async () => {
+    let turn: TurnOrigin | undefined
+    const answerWorkRequest = vi.fn<(params: unknown) => Promise<{ message: string }>>()
+    answerWorkRequest.mockResolvedValue({ message: 'Answered.' })
+    const tools = new BotTools({
+      list: async () => ({ bots: [], requests: [], channels: [] }),
+      get: async () => makeBotView(),
+      findByHandle: () => null,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      answerWorkRequest,
+      turnOrigin: () => turn,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [],
+      ask: () => null,
+      settle: () => {},
+    })
+    const answerIn = async (origin: TurnOrigin | undefined) => {
+      turn = origin
+      const called = tools.call({ sessionId: 'chat-1', project: '/tmp/ws' }, ANSWER_WORK_REQUEST, {
+        sessionId: 'work-1',
+        requestId: 'question-1',
+        answers: [{ question: 0, choices: [0] }],
+      })
+      // The user writes in the chat right after.
+      turn = 'owner'
+      expect((await called).isError).toBeFalsy()
+      return answerWorkRequest.mock.lastCall?.[0]
+    }
+    expect(await answerIn('outside')).toMatchObject({
+      workSessionId: 'work-1',
+      requestId: 'question-1',
+      turnOrigin: 'outside',
+    })
+    expect(await answerIn(undefined)).not.toHaveProperty('turnOrigin')
   })
 
   it('blocks create_bot when the turn was not started by the user', async () => {

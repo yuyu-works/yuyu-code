@@ -603,6 +603,7 @@ describe("send_message to a Bot's job", () => {
       {
         sessionId: 'bot-main',
         title: 'Issue #6594',
+        turnOrigin: 'owner',
         bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
       },
       false,
@@ -621,6 +622,7 @@ describe("send_message to a Bot's job", () => {
       text: 'Continue remotely',
       now: false,
       report: true,
+      turnOrigin: 'owner',
       bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
       ownBotWork: true,
     })
@@ -4241,12 +4243,14 @@ describe("who set off a Bot's turn, for the work it sends out and writes to", ()
   }
 
   it.each([
-    ['outside', true],
-    ['owner_channel', true],
-    [undefined, true],
-    ['unattended', undefined],
-    ['owner', undefined],
-  ] as const)('is read as the call comes in: %s', async (origin, channel) => {
+    'outside',
+    'owner_channel',
+    'unattended',
+    'report',
+    'routine',
+    'owner',
+    undefined,
+  ] as const)('is read as the call comes in: %s', async (origin) => {
     const h = harness(origin)
 
     await h.call('start_session', { host: 'devbox', project: 'granted', prompt: 'Fix it' })
@@ -4270,16 +4274,12 @@ describe("who set off a Bot's turn, for the work it sends out and writes to", ()
     })
     expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin])
 
-    const senders = [
-      h.send.mock.lastCall![2].bot,
-      h.sendRemoteFromTool.mock.lastCall![0].bot,
-      h.switchRemoteSessionAgentFromTool.mock.lastCall![0].bot,
-    ]
-    expect(senders.map((bot) => [bot?.id, bot?.channel])).toEqual([
-      ['bot-a', channel],
-      ['bot-a', channel],
-      ['bot-a', channel],
-    ])
+    const { bot, ...from } = h.send.mock.lastCall![2]
+    expect([bot?.id, from.turnOrigin]).toEqual(['bot-a', origin])
+    for (const { mock } of [h.sendRemoteFromTool, h.switchRemoteSessionAgentFromTool]) {
+      const { bot: sender, turnOrigin } = mock.lastCall![0]
+      expect([sender?.id, turnOrigin]).toEqual(['bot-a', origin])
+    }
   })
 })
 
@@ -12114,7 +12114,8 @@ describe('switch_session_agent (#7573)', () => {
         from: expect.objectContaining({
           sessionId: 'bot-main',
           report: false,
-          bot: expect.objectContaining({ id: 'bot-1', level: 'write', channel: true }),
+          turnOrigin: 'outside',
+          bot: expect.objectContaining({ id: 'bot-1', level: 'write' }),
         }),
       }),
     )

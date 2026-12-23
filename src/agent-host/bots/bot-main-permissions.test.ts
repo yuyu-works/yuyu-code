@@ -35,6 +35,7 @@ import {
 } from '../sessions'
 import { SSH_REQUEST_ACCESS, SshTools } from '../ssh/tools'
 import { returnedFile, sessionsFile } from '../storage'
+import type { TurnOrigin } from '../turn-origin'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
 import { BotTools, HANDOFF_TO_BOT } from './tools'
@@ -637,6 +638,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       agentId?: AgentId
       level?: BotGrantLevel
       sourceKind?: 'main' | 'routine' | 'channel' | 'webhook'
+      sentIn?: TurnOrigin | null
       homeHostId?: string
       grant?: () => boolean
       plugins?: ConstructorParameters<typeof SessionManager>[0]['plugins']
@@ -667,17 +669,19 @@ describe("A Bot main chat's permissions in its workspace", () => {
           requestId: 'req-1087',
           ...(options?.homeHostId ? { homeHostId: options.homeHostId } : {}),
         },
-        from: fromBot(level),
+        from: fromBot(level, options?.sentIn),
       })
       await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
       return { ...h, id }
     }
 
-    const fromBot = (level: BotGrantLevel, extra?: { channel?: true }): FromSession => ({
+    /** What the Bot writes in a turn of the origin `sentIn`; null when the message has none. */
+    const fromBot = (level: BotGrantLevel, sentIn: TurnOrigin | null = 'owner'): FromSession => ({
       sessionId: 'chat-1',
       title: 'Dev Lead',
       report: false,
-      bot: { id: 'bot-aabbcc112233', name: 'Dev Lead', level, ...extra },
+      ...(sentIn ? { turnOrigin: sentIn } : {}),
+      bot: { id: 'bot-aabbcc112233', name: 'Dev Lead', level },
     })
 
     /** The answer Kettu gave at once, or 'waits' when a card came up. */
@@ -713,10 +717,13 @@ describe("A Bot main chat's permissions in its workspace", () => {
       await vi.waitFor(() => expect(work.sessions.summary(work.id).status).toBe('ready'))
     }
 
-    it.each(['main', 'routine'] as const)(
+    it.each([
+      ['main', 'owner'],
+      ['routine', 'routine'],
+    ] as const)(
       'answers its tool requests for work from %s, and leaves other gates alone',
-      async (sourceKind) => {
-        const work = await startWork({ sourceKind })
+      async (sourceKind, sentIn) => {
+        const work = await startWork({ sourceKind, sentIn })
         expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
         // As in the user's own Full access sessions, a risky request is not asked either.
         expect(
@@ -744,6 +751,18 @@ describe("A Bot main chat's permissions in its workspace", () => {
       }
       expect(await answerOf(work, request)).toBe('waits')
     })
+
+    it.each(['report', 'unattended', 'owner_channel', 'outside', null] as const)(
+      'asks in work that a turn of the origin %s sent out',
+      async (sentIn) => {
+        const work = await startWork({ sentIn })
+        expect(await answerOf(work)).toBe('waits')
+        await follow(work, fromBot('full'))
+        expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
+          'waits',
+        )
+      },
+    )
 
     it('asks once the grant is taken back or lowered', async () => {
       let granted = true
@@ -775,19 +794,42 @@ describe("A Bot main chat's permissions in its workspace", () => {
       )
     })
 
-    it.each([
-      ['a Routine without Full access', fromBot('commands')],
-      ['a chat channel', fromBot('full', { channel: true })],
-      ['someone outside', { ...fromBot('full'), outside: true as const }],
-      ['another session', { sessionId: 's-2', title: 'Other' }],
-    ])('asks in a turn %s set off, until the Bot writes again', async (_name, from) => {
+    it('asks in a turn a Routine without Full access set off, until the Bot writes again', async () => {
       const work = await startWork()
-      await follow(work, from)
+      await follow(work, fromBot('commands', 'routine'))
       expect(await answerOf(work)).toBe('waits')
       await follow(work, fromBot('full'))
       expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toEqual({
         optionId: 'allow-once',
       })
+    })
+
+    it('goes on without asking after what the user writes there', async () => {
+      const work = await startWork()
+      const text = [{ type: 'text' as const, text: 'Go on' }]
+      await work.sessions.prompt(work.id, text, undefined, undefined, undefined, 'user')
+      await vi.waitFor(() => expect(work.sessions.summary(work.id).status).toBe('ready'))
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+    })
+
+    it.each([
+      ["the user's private chat", fromBot('full', 'owner_channel')],
+      ['a turn that a report set off', fromBot('full', 'report')],
+      ['a turn that nobody wrote', fromBot('full', 'unattended')],
+      ['a message that does not say who set it off', fromBot('full', null)],
+      ['someone outside', { ...fromBot('full'), outside: true as const }],
+      ['another session', { sessionId: 's-2', title: 'Other' }],
+    ])('asks from then on once it heard from %s', async (_name, from) => {
+      const work = await startWork()
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+      await follow(work, from)
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
+        'waits',
+      )
+      await follow(work, fromBot('full'))
+      expect(await answerOf(work, makeToolPermissionRequest('edit-3', 'edit', ['c.md']))).toBe(
+        'waits',
+      )
     })
 
     it('leaves questions, plans and forms to the user', async () => {
@@ -842,15 +884,20 @@ describe("A Bot main chat's permissions in its workspace", () => {
         ask({ ...makeToolPermissionRequest('plan-1', 'other', []), plan: '# Plan' }),
       ]
       try {
-        const { entries, fullAccess } = await work.sessions.requests(work.id)
+        const { entries, fullAccess, received } = await work.sessions.requests(work.id)
         expect(entries).toHaveLength(2)
         const edit = entries.find((entry) => entry.id === 'edit-1') as ToolEntry
         expect(fullAccess).toEqual([edit.permission!.requestId])
+        expect(received).toBe('owner')
         const live = (
           work.sessions as unknown as {
-            live: Map<string, { record: { botFullAccessTurn?: true } }>
+            live: Map<string, { record: { botFullAccessTurn?: true; received?: TurnOrigin } }>
           }
         ).live.get(work.id)!
+        live.record.received = 'unattended'
+        const after = await work.sessions.requests(work.id)
+        expect([after.fullAccess, after.received]).toEqual([undefined, 'unattended'])
+        live.record.received = 'owner'
         delete live.record.botFullAccessTurn
         expect((await work.sessions.requests(work.id)).fullAccess).toBeUndefined()
       } finally {

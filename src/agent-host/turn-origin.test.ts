@@ -1,15 +1,41 @@
-// What a Bot's work may do without asking goes by the origins kept with it: work that goes back to
-// someone else's text asks, whatever else it goes back to.
+// What a Bot's work may do without asking goes by the origins kept with it. Only what the user
+// wrote in the app and what their Routine started with is their own; everything else asks.
 
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import type { FromSession } from '@shared/thread'
-import { isOwnOrigin, isTurnOrigin, leastTrusted, originOfPrompt } from './turn-origin'
+import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
+import {
+  isOwnOrigin,
+  isTurnOrigin,
+  isTurnSource,
+  leastTrusted,
+  mayReadOwnWork,
+  originOfPrompt,
+  queuedSource,
+  receivedWithPrompt,
+  workOriginOfPrompt,
+  type TurnOrigin,
+  type TurnPrompt,
+  type TurnSource,
+} from './turn-origin'
 
 /** From the least trusted to the most; undefined is one that is not known. */
-const ORIGINS = ['outside', undefined, 'owner_channel', 'unattended', 'owner'] as const
+const ORIGINS = [
+  'outside',
+  undefined,
+  'owner_channel',
+  'unattended',
+  'report',
+  'routine',
+  'owner',
+] as const
 
 describe('the origin of work that goes back to several turns', () => {
   it('is the least trusted of theirs, in any order', () => {
+    expect(new Set(ORIGINS)).toEqual(new Set([undefined, ...TURN_ORIGINS]))
     for (const [index, lower] of ORIGINS.entries()) {
       for (const higher of ORIGINS.slice(index)) {
         expect(leastTrusted(lower, higher)).toBe(lower)
@@ -20,13 +46,25 @@ describe('the origin of work that goes back to several turns', () => {
   })
 
   it("is the user's own only when it is known to be", () => {
-    expect(ORIGINS.filter((origin) => isOwnOrigin(origin))).toEqual(['unattended', 'owner'])
-    expect(['owner', 'someone', '', null, undefined].map(isTurnOrigin)).toEqual([
+    expect(ORIGINS.filter((origin) => isOwnOrigin(origin))).toEqual(['routine', 'owner'])
+    // One that only a newer version knows, as in a file it wrote.
+    const newer = 'someone' as TurnOrigin
+    expect(['owner', newer, '', null, undefined].map(isTurnOrigin)).toEqual([
       true,
       false,
       false,
       false,
       false,
+    ])
+    expect(leastTrusted('owner', newer)).toBeUndefined()
+    expect(isOwnOrigin(newer)).toBe(false)
+  })
+
+  it('lets the turn of a report read what their own work left, and no other turn besides', () => {
+    expect(ORIGINS.filter((origin) => mayReadOwnWork(origin))).toEqual([
+      'report',
+      'routine',
+      'owner',
     ])
   })
 })
@@ -38,10 +76,265 @@ it('passes on to the turn of a chat where the work it is told about came from', 
       { from: { sessionId: 'work', title: 'Work', ...marks }, kettu: true, own: false },
       (from) => from.outside === true,
     )
-  expect([
-    originFor({}),
-    originFor({ channel: true }),
-    originFor({ outside: true }),
-    originFor({ outside: true, channel: true }),
-  ]).toEqual(['unattended', 'owner_channel', 'outside', 'outside'])
+  expect([originFor({}), originFor({ outside: true })]).toEqual(['unattended', 'outside'])
+})
+
+/**
+ * Everything that starts a turn or joins one, with the code that says so. Whoever adds a source, or
+ * code that names one, writes it down here, and with it whether what comes of it is the user's own.
+ */
+const NAMED_IN: Record<TurnSource, string[]> = {
+  user: [
+    'bots/manager.ts sendChat',
+    'bots/manager.ts sendMainInternal',
+    'host.ts sessions.create',
+    'host.ts sessions.prompt',
+    'host.ts sessions.queue',
+    'host.ts sessions.switchAgent',
+  ],
+  routine: ['sessions.ts createRun'],
+  resume: [
+    'bots/manager.ts resumeCutRequest',
+    'bots/manager.ts resumeInterruptedWaiting',
+    'bots/manager.ts resumeReleased',
+    'sessions.ts CARRIED_ON',
+    'sessions.ts continueSession',
+    'sessions.ts launchOneUpdateAutoResume',
+    'sessions.ts resumeInterrupted',
+    'sessions.ts retryInternal',
+    'sessions.ts retryWithSwitchAgent',
+  ],
+  // Only the queue makes it, of a `resume` that waits.
+  late_resume: [],
+  answer: [
+    'host.ts runReplyCommand',
+    'sessions.ts commitDecisionAnswer',
+    'sessions.ts completeFileAccessFallback',
+    'sessions.ts deliverInboxAnswer',
+    'sessions.ts reconcileFileAccessReopenOnStartup',
+    'sessions.ts sendForUser',
+    'sessions.ts stopTask',
+    'sessions.ts submitGenUi',
+    'sessions.ts undoDecision',
+  ],
+  own_report: ['bots/manager.ts reportSource'],
+  report: ['bots/manager.ts reportSource', 'sessions.ts deliverReport'],
+  session: [
+    'bots/manager.ts deliverToWorkSession',
+    'bots/manager.ts openSiblingChat',
+    'host.ts createLocalSession',
+    'host.ts sessions.create',
+    'sessions.ts createBotWorkSession',
+    'sessions.ts delegate',
+    'sessions.ts sendFromBot',
+    'sessions.ts sendFromTool',
+    'sessions.ts startFromTool',
+    'sessions.ts switchAgentFromTool',
+  ],
+  // The first only writes down a call that waits.
+  channel: ['bots/manager.ts handleExternalInbound', 'bots/manager.ts inboundToChat'],
+  workflow: ['host.ts send', 'sessions.ts createStep'],
+  auto_fix: ['sessions.ts runAutoFixTurn'],
+  plugin: ['sessions.ts sendFromPlugin', 'sessions.ts startFromPlugin'],
+  notice: [
+    'bots/manager.ts deliverWorkStallNotice',
+    'bots/manager.ts handleWorkPermissionRequested',
+  ],
+}
+
+/** Where a message goes on to a session with the source it came with, or its method's own one. */
+const PASSED_ON_IN = [
+  'bots/manager.ts deliverToWorkSession',
+  'host.ts send',
+  'host.ts sendFromBot',
+  'host.ts sendFromTool',
+  'host.ts sendMessage',
+  'host.ts sessions.botSend',
+  'host.ts sessions.queue',
+  'host.ts sessions.toolSend',
+  'sessions.ts adopt',
+  'sessions.ts deliverCrossHostReport',
+  'sessions.ts deliverWorkflowReport',
+  'sessions.ts drainInterSessionSync',
+  'sessions.ts reportTurn',
+  'sessions.ts sendPrompt',
+  'sessions.ts startBotTurn',
+  'sessions.ts startFirst',
+  'sessions.ts startTurn',
+  'sessions.ts switchAgentFromTool',
+]
+
+/** The files that hand sessions their messages, and the calls that do. */
+const FILES = ['bots/manager.ts', 'host.ts', 'sessions.ts']
+const FEEDS = [
+  'create',
+  'deliverBotReport',
+  'deliverReport',
+  'openTurn',
+  'prompt',
+  'queue',
+  'sendFromBot',
+  'sendFromKettu',
+  'sendFromTool',
+  'sendMessage',
+  'sendPrompt',
+  'startTurn',
+  'switchAgent',
+]
+
+/** The method, function, request handler or constant that `node` is part of, after its file. */
+function placeOf(node: ts.Node): string {
+  const { fileName } = node.getSourceFile()
+  for (let at = node; !ts.isSourceFile(at); at = at.parent) {
+    if ((ts.isMethodDeclaration(at) || ts.isFunctionDeclaration(at)) && at.name) {
+      return `${fileName} ${at.name.getText()}`
+    }
+    if (ts.isPropertyAssignment(at) && ts.isArrowFunction(at.initializer)) {
+      return `${fileName} ${at.name.getText().replaceAll("'", '')}`
+    }
+    if (ts.isVariableDeclaration(at) && ts.isSourceFile(at.parent.parent.parent)) {
+      return `${fileName} ${at.name.getText()}`
+    }
+  }
+  return fileName
+}
+
+/** The sources that `node` spells out, whichever of them it comes to. */
+function sourcesIn(node: ts.Expression): TurnSource[] {
+  if (ts.isStringLiteral(node)) return isTurnSource(node.text) ? [node.text] : []
+  if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse].flatMap(sourcesIn)
+  if (ts.isBinaryExpression(node)) return [node.left, node.right].flatMap(sourcesIn)
+  if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) {
+    return sourcesIn(node.expression)
+  }
+  return []
+}
+
+/** The name of the method that `node` calls on the session manager, or on the bridge to it. */
+function feedOf(node: ts.CallExpression): string | undefined {
+  if (!ts.isPropertyAccessExpression(node.expression)) return undefined
+  const { expression: on, name } = node.expression
+  const manager = ts.isPropertyAccessExpression(on) ? on.name.text : on.getText()
+  const own = manager === 'this' && node.getSourceFile().fileName === 'sessions.ts'
+  return (own || manager === 'sessions') && FEEDS.includes(name.text) ? name.text : undefined
+}
+
+/** Reads from the code where it names a source, and where it hands a message on without one. */
+function readFeeds() {
+  const named = new Map<TurnSource, Set<string>>(TURN_SOURCES.map((source) => [source, new Set()]))
+  const passedOn = new Set<string>()
+  const add = (node: ts.Node, sources: readonly TurnSource[]) => {
+    for (const source of sources) named.get(source)!.add(placeOf(node))
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && feedOf(node)) {
+      const spelled = node.arguments.flatMap(sourcesIn)
+      add(node, spelled)
+      const says = node.arguments.some((arg) => /\bsource\b|\bCARRIED_ON\b/.test(arg.getText()))
+      if (spelled.length === 0 && !says) passedOn.add(placeOf(node))
+    } else if (
+      (ts.isPropertyAssignment(node) || ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+      node.name.getText() === 'source' &&
+      node.initializer
+    ) {
+      add(node, sourcesIn(node.initializer))
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      /\bsource$/.test(node.left.getText())
+    ) {
+      add(node, sourcesIn(node.right))
+    } else if (
+      ts.isMethodDeclaration(node) &&
+      node.type?.getText() === 'TurnSource' &&
+      node.body !== undefined
+    ) {
+      const returns = (inner: ts.Node): void => {
+        if (ts.isReturnStatement(inner) && inner.expression) {
+          add(inner, sourcesIn(inner.expression))
+        }
+        ts.forEachChild(inner, returns)
+      }
+      returns(node.body)
+    }
+    ts.forEachChild(node, visit)
+  }
+  for (const file of FILES) {
+    const text = readFileSync(path.join(import.meta.dirname, file), 'utf8')
+    visit(ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true))
+  }
+  return {
+    named: Object.fromEntries([...named].map(([source, places]) => [source, [...places].sort()])),
+    passedOn: [...passedOn].sort(),
+  }
+}
+
+describe('what starts a turn or joins one', () => {
+  const from: FromSession = { sessionId: 'sender', title: 'Sender' }
+  /** A prompt of `source` with nothing else against it. */
+  const prompt = (source: TurnSource | undefined, sender?: TurnOrigin): TurnPrompt => ({
+    own: true,
+    ...(source ? { source } : {}),
+    ...(sender ? { from: { ...from, turnOrigin: sender } } : {}),
+  })
+  const ownAfter = (kept: TurnOrigin | undefined, sender?: TurnOrigin) => ({
+    turn: TURN_SOURCES.filter((source) =>
+      isOwnOrigin(workOriginOfPrompt(prompt(source, sender), 'owner', kept)),
+    ),
+    work: TURN_SOURCES.filter((source) =>
+      isOwnOrigin(receivedWithPrompt(prompt(source, sender), 'owner', kept)),
+    ),
+  })
+
+  it("is the user's own only as their message in the app or a Routine's start", () => {
+    expect(ownAfter(undefined, 'owner')).toEqual({ turn: ['user', 'routine'], work: [] })
+    expect(ownAfter('outside', 'owner')).toEqual({ turn: ['user', 'routine'], work: [] })
+    // What goes on with a turn of theirs is theirs too, and to work so is what the user answered
+    // it and what another session was told in a turn of theirs.
+    expect(ownAfter('owner')).toEqual({
+      turn: ['user', 'routine', 'resume'],
+      work: ['user', 'routine', 'resume', 'late_resume', 'answer'],
+    })
+    for (const sender of TURN_ORIGINS) {
+      expect(ownAfter('owner', sender).work.includes('session')).toBe(isOwnOrigin(sender))
+    }
+    // One that names no source is nobody's.
+    expect(isOwnOrigin(workOriginOfPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
+    expect(isOwnOrigin(receivedWithPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
+  })
+
+  it('is never theirs once others or a chat channel had a part in it', () => {
+    for (const source of TURN_SOURCES) {
+      for (const origin of ['owner_channel', 'outside'] as const) {
+        const got = prompt(source, 'owner')
+        expect(isOwnOrigin(workOriginOfPrompt(got, origin, 'owner'))).toBe(false)
+        expect(isOwnOrigin(receivedWithPrompt(got, origin, 'owner'))).toBe(false)
+      }
+    }
+  })
+
+  it('goes on with the last turn only while it did not wait behind another', () => {
+    expect(TURN_SOURCES.filter((source) => queuedSource(source) !== source)).toEqual(['resume'])
+    expect(queuedSource('resume')).toBe('late_resume')
+    expect(queuedSource(undefined)).toBeUndefined()
+  })
+
+  it('is written down here with the code that names it', () => {
+    const { named, passedOn } = readFeeds()
+    expect(named).toEqual(NAMED_IN)
+    expect(passedOn).toEqual(PASSED_ON_IN)
+  })
+
+  it('reaches sessions from no other file', () => {
+    const root = import.meta.dirname
+    const feeds = new RegExp(`\\bsessions\\??\\.(?:${FEEDS.join('|')})(?:\\?\\.)?\\(`)
+    const others = readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .map((file) => file.split(path.sep).join('/'))
+      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+      .filter((file) => !/^(?:testing|integration)\//.test(file) && !FILES.includes(file))
+    expect(others.length).toBeGreaterThan(0)
+    expect(
+      others.filter((file) => feeds.test(readFileSync(path.join(root, file), 'utf8'))),
+    ).toEqual([])
+  })
 })

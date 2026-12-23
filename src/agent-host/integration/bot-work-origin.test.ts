@@ -1,32 +1,199 @@
-// A Bot's chat answers its user, and then a report of work someone else asked for. What it sends out
-// keeps the origin of the turn that sent it: in the ledger, and for the computer that runs the work,
-// which cannot look at the chat (#1087).
-import { readFile } from 'node:fs/promises'
+// What a Bot sends out runs without cards in Full access only while all of it is known to be the
+// user's own. Whole hosts here: the Bot lives on one computer, and some of its work runs on another.
+// Antigravity asks for a command that deletes files and then for an ordinary edit, whatever it is
+// told, so each test shows whether the user is still asked about both (#1087).
+import { execFile } from 'node:child_process'
+import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
+import type { AnyMessage, InitializeResponse } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { BotRemoteCall, BotRequest } from '@shared/bots'
-import { startTestHost, type TestHost } from '../testing/harness'
+import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
+import type { FromPort } from '@shared/port-rpc'
+import type { HostStatus } from '@shared/remote/hosts'
+import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
+import type { BotWorkRequestEntry, FromChannel, FromSession, ToolEntry } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot-remote-dispatch'
+import { handleHostBridgeCall } from '../../main/host-bridge'
+import { SESSION_FLAG_META } from '../acp/agy-access'
+import type { AgentLauncher } from '../agents'
+import type { PermissionAnswer, PermissionRequest } from '../connection'
+import {
+  inProcessLauncher,
+  loadFakeAgent,
+  startTestHost,
+  type TestHost,
+  type TestPort,
+} from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
 vi.setConfig({ testTimeout: 60_000 })
+const PATIENT = { timeout: 15_000, interval: 20 }
 
+const HOME = 'a'.repeat(32)
 const FAR = 'b'.repeat(32)
+const COMMAND = 'Run rm -rf node_modules/.vite && pnpm dev --port 5173'
+const EDIT = 'Edit src/usage/usage-store.ts'
+const BOTH = [COMMAND, EDIT]
 
-let home: TestHost | null = null
+const hosts: TestHost[] = []
 
 afterEach(async () => {
-  await home?.stop()
-  home = null
+  for (const host of hosts.splice(0)) await host.stop()
 })
+
+/**
+ * Antigravity in Full access asks each time it is told something. Other agents only answer, or do
+ * what `scenario` says.
+ */
+async function agents(scenario = 'basic-turn'): Promise<AgentLauncher> {
+  const module = await loadFakeAgent()
+  // A turn that goes on until it is stopped, `/cancel`, needs some time between its steps.
+  const pace = { FAKE_AGENT_DELAY_SCALE: '0.05' }
+  const answers = inProcessLauncher(module, { ...pace, FAKE_AGENT_SCENARIO: scenario })
+  const asks = inProcessLauncher(module, {
+    ...pace,
+    FAKE_AGENT_VERSION: '1.5.9',
+    FAKE_AGENT_SCENARIO: 'approvals',
+    FAKE_AGENT_EXTRA_MODES: 'default,auto,accept-edits,dangerously-skip-permissions',
+    // A message sent now ends the running turn in place of joining it.
+    FAKE_AGENT_WITHOUT: 'steering',
+  })
+  return {
+    launch: (def, ...rest) => {
+      if (def.id !== 'antigravity') return answers.launch(def, ...rest)
+      const agent = asks.launch(def, ...rest)
+      if (agent.transport.kind !== 'messages') throw new Error('Expected messages')
+      const { stream } = agent.transport
+      // As the session router says that `agy acp` has the flag Full access needs.
+      const flagged = new TransformStream<AnyMessage, AnyMessage>({
+        transform: (message, controller) => {
+          if ('result' in message && (message.result as Partial<InitializeResponse>)?.agentInfo) {
+            const result = message.result as InitializeResponse
+            const flag = { [SESSION_FLAG_META]: '--dangerously-skip-permissions' }
+            controller.enqueue({
+              ...message,
+              result: { ...result, _meta: { ...result._meta, ...flag } },
+            })
+          } else controller.enqueue(message)
+        },
+      })
+      const transport = {
+        ...agent.transport,
+        stream: { ...stream, readable: stream.readable.pipeThrough(flagged) },
+      }
+      return Object.create(agent, { transport: { value: transport } }) as typeof agent
+    },
+  }
+}
+
+/** The other computer as the app of this one reaches it, over the port it serves paired ones on. */
+function peer(id: string, port: () => TestPort) {
+  const status = {
+    id,
+    name: id === FAR ? 'Far' : 'Home',
+    platform: process.platform,
+    removed: false,
+    connection: {
+      state: 'online',
+      features: [SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE],
+    },
+  } as unknown as HostStatus
+  return {
+    hosts: [status],
+    openHostIds: new Set([id]),
+    callHost: (_host: string, method: string, payload: unknown) =>
+      port().request(method as HostMethod, payload as HostParams<HostMethod>),
+  }
+}
+
+/** Passes on what the sessions of the computer behind `port` do, as the app does. */
+function forward(port: TestPort, id: string, to: TestHost): void {
+  const send = port.send.bind(port)
+  port.send = (message: FromPort<HostEvent>) => {
+    send(message)
+    if (message.type !== 'event' || message.event.type !== 'session.summary') return
+    const { summary } = structuredClone(message.event)
+    to.host.botRemoteEvent(botRemoteSessionUpdateEvent(id, summary))
+    to.host.hostBridgeEvent({ kind: 'session_update', hostId: id, summary })
+  }
+}
+
+async function setUp(options: { userDataPath?: string; scenario?: string } = {}) {
+  const ports = {} as { far: TestPort; home: TestPort }
+  const start = async (other: ReturnType<typeof peer>, self: string, userDataPath?: string) => {
+    const host = await startTestHost({
+      fakeAs: ['antigravity', 'gemini'],
+      programVersions: { gemini: '0.68.0' },
+      launcher: await agents(options.scenario),
+      ...(userDataPath ? { userDataPath } : {}),
+      onBotRemoteCall: (call) =>
+        handleBotRemoteCall({
+          call,
+          ...other,
+          getAccountContext: async () => ({ hostId: self, accessToken: null }),
+        }),
+      hostBridge: (call) => handleHostBridgeCall({ call, ...other }),
+    })
+    hosts.push(host)
+    return host
+  }
+  const startHome = (userDataPath?: string) =>
+    start(
+      peer(FAR, () => ports.far),
+      HOME,
+      userDataPath,
+    )
+  const far = await start(
+    peer(HOME, () => ports.home),
+    FAR,
+  )
+  const home = await startHome(options.userDataPath)
+  ports.far = far.connect({ id: HOME, name: 'Home', hostId: HOME, browser: true })
+  ports.home = home.connect({ id: FAR, name: 'Far', hostId: FAR, browser: true })
+  forward(ports.far, FAR, home)
+  forward(ports.home, HOME, far)
+  const window = home.connect()
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Dev',
+    handle: 'dev',
+    agentId: 'fake-agent',
+    grants: [
+      { kind: 'computer', hostId: null, level: 'full' },
+      { kind: 'computer', hostId: FAR, level: 'full' },
+    ],
+  })
+  /** The user's message in the Bot's main chat; resolves to its session once its turn began. */
+  const say = async (text: string) => {
+    const { sessionId } = await window.request('bots.sendMain', { botId, text })
+    await vi.waitFor(() => expect(home.host.sessions.turnOrigin(sessionId)).toBe('owner'), PATIENT)
+    return sessionId
+  }
+  const tellHome = (id: string) =>
+    home.host.botRemoteEvent(botRemoteSessionUpdateEvent(FAR, far.host.sessions.summary(id)))
+  return { home, far, window, farWindow: far.connect(), botId, say, tellHome, startHome }
+}
+
+type Computers = Awaited<ReturnType<typeof setUp>>
+
+/** Adds an empty project; each work gets one of its own, since a second in one waits its turn. */
+async function addProject(host: TestHost, window: TestPort, name: string): Promise<string> {
+  const folder = path.join(host.dir, name)
+  await mkdir(folder, { recursive: true })
+  await window.request('projects.add', { path: folder })
+  return folder
+}
 
 /** Calls a tool as the agent of the session would. */
 async function callTool(
-  host: TestHost,
+  { host, project }: TestHost,
   sessionId: string,
   name: string,
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const [server] = host.host.artifactService.servers(sessionId, host.project)
+  const [server] = host.artifactService.servers(sessionId, project, 'all')
   if (!server || server.type !== 'http') throw new Error('Expected an HTTP MCP server')
   const response = await fetch(server.url, {
     method: 'POST',
@@ -52,94 +219,473 @@ async function callTool(
   return result.structuredContent ?? {}
 }
 
-it('sends work out with the origin of the turn that asked for it', async () => {
-  const sent: Extract<BotRemoteCall, { kind: 'dispatch_session' }>[] = []
-  const userDataPath = await tempFolder('kettu-bot-origin-')
-  const host = await startTestHost({
-    userDataPath,
-    onBotRemoteCall: async (call) => {
-      if (call.kind === 'list_targets') {
-        const target = {
-          hostId: FAR,
-          name: 'DevBox',
-          platform: process.platform,
-          online: true,
-          self: false,
-          projects: [{ path: '/srv/api', name: 'api' }],
-          agents: [{ id: 'fake-agent', name: 'Fake Agent', ready: true }],
-          load: null,
-        }
-        return { ok: true, data: [target] }
+/** Has the agent of a session send another one a message, which that one goes on with at once. */
+const tell = (host: TestHost, from: string, message: Record<string, unknown>) =>
+  callTool(host, from, 'send_message', { text: 'Fix it', now: true, ...message })
+
+/** Resolves once `count` turns of the session have ended. */
+const turnsEnded = ({ host }: TestHost, sessionId: string, count: number) =>
+  vi.waitFor(async () => {
+    const { entries } = await host.sessions.snapshot(sessionId)
+    expect(entries.filter((entry) => entry.kind === 'turn_end').length).toBeGreaterThanOrEqual(
+      count,
+    )
+  }, PATIENT)
+
+/** Starts work as the agent of `chat` would, in a project named as the work; it runs by then. */
+async function startWork(
+  h: Computers,
+  chat: string,
+  title: string,
+  { there = false, prompt = 'Fix it', agent = 'antigravity' } = {},
+): Promise<string> {
+  const { host } = there ? h.far : h.home
+  await addProject(there ? h.far : h.home, there ? h.farWindow : h.window, title)
+  const target = { ...(there ? { host: FAR } : {}), project: title }
+  const started = await callTool(h.home, chat, 'start_session', { ...target, agent, title, prompt })
+  const id = started.id as string
+  await vi.waitFor(async () => {
+    const { entries } = await host.sessions.snapshot(id)
+    expect(entries.some((entry) => entry.kind === 'agent')).toBe(true)
+  }, PATIENT)
+  // It may ask before this computer has heard that it began.
+  if (there) h.tellHome(id)
+  return id
+}
+
+/**
+ * What the user is asked by work until its turn number `turn` ends, as the cards in the Bot's chats
+ * have it. They allow each once.
+ */
+async function askedFor(h: Computers, work: string, turn = 1): Promise<string[]> {
+  const { bots, sessions } = h.home.host
+  const asked = new Map<string, string>()
+  await vi.waitFor(async () => {
+    const request = (await bots.workOf(h.botId)).find((item) => item.sessionId === work)
+    if (!request) throw new Error('The Bot does not know the work')
+    const chat = request.escalatedSessionId
+    if (request.status === 'waiting_user' && chat) {
+      const card = (await sessions.snapshot(chat)).entries.find(
+        (entry): entry is BotWorkRequestEntry =>
+          entry.kind === 'bot_work_request' && entry.id === request.escalatedEntryId,
+      )
+      const waits = card?.permission
+      if (card && waits && !asked.has(waits.requestId)) {
+        asked.set(waits.requestId, card.toolTitle)
+        const answer = { sessionId: chat, requestId: waits.requestId, optionId: 'allow-once' }
+        await h.window.request('permissions.respond', answer)
       }
-      if (call.kind === 'dispatch_session') {
-        sent.push(call)
-        return { ok: true, data: { sessionId: `far-${sent.length}`, branch: null } }
-      }
-      return { ok: false, code: 'failed', message: `No answer for ${call.kind}` }
-    },
+    }
+    const { entries } = await (request.targetHostId ? h.far : h.home).host.sessions.snapshot(work)
+    expect(entries.filter((entry) => entry.kind === 'turn_end').length).toBeGreaterThanOrEqual(turn)
+  }, PATIENT)
+  return [...asked.values()]
+}
+
+/**
+ * Resolves once the report that names all of `titles` had its turn in `chat`, to what that turn
+ * counts as: `report` only when the ledger has all of them as the user's own throughout.
+ */
+async function reported(
+  h: Computers,
+  chat: string,
+  ...titles: string[]
+): Promise<TurnOrigin | undefined> {
+  await vi.waitFor(async () => {
+    const { entries, session } = await h.home.host.sessions.snapshot(chat)
+    const told = entries.findLastIndex(
+      (entry) =>
+        entry.kind === 'user' &&
+        entry.from?.ended !== undefined &&
+        titles.every((title) => JSON.stringify(entry.content).includes(`\\"${title}\\"`)),
+    )
+    expect(told).toBeGreaterThan(-1)
+    expect(entries.findLastIndex((entry) => entry.kind === 'turn_end')).toBeGreaterThan(told)
+    expect(session.status).toBe('ready')
+  }, PATIENT)
+  return h.home.host.sessions.workOrigin(chat)
+}
+
+/** Sends a session what someone outside wrote, as the report of work they opened brings it. */
+async function hearFromOutside(host: TestHost, sessionId: string, text = 'Ship it') {
+  const from: FromSession = { sessionId: 'group-work', title: 'Group work', outside: true }
+  const content = [{ type: 'text' as const, text }]
+  await host.host.sessions.queue(sessionId, content, undefined, undefined, undefined, {
+    kettu: true,
+    from,
+    source: 'report',
   })
-  home = host
-  const window = host.connect()
-  await window.request('projects.add', { path: host.project })
-  const [bot, helper] = await Promise.all(
-    ['dev', 'helper'].map((handle) =>
-      window.request('bots.create', {
-        name: handle,
-        handle,
-        agentId: 'fake-agent',
-        // Work that only reads does not wait for other work in its project.
-        grants: [
-          { kind: 'computer', hostId: FAR, level: 'read' },
-          { kind: 'project', hostId: null, path: host.project, level: 'read' },
-        ],
-      }),
-    ),
-  )
-  const { sessionId: chat } = await window.request('bots.sendMain', {
-    botId: bot!.id,
-    text: 'Look at the queue',
+  await vi.waitFor(() => expect(host.host.sessions.turnOrigin(sessionId)).toBe('outside'), PATIENT)
+}
+
+/** A session of the user's own on a computer, in which they wrote last. */
+async function ownSession(host: TestHost, window: TestPort): Promise<string> {
+  const { id } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: await addProject(host, window, 'mine'),
+    prompt: [{ type: 'text', text: 'Hello' }],
   })
-  const inTurnOf = (origin: string) =>
-    vi.waitFor(() => expect(host.host.sessions.turnOrigin(chat)).toBe(origin))
-  const start = (title: string, at: Record<string, unknown> = { host: FAR, project: 'api' }) =>
-    callTool(host, chat, 'start_session', { ...at, title, prompt: title })
+  await turnsEnded(host, id, 1)
+  return id
+}
 
-  await inTurnOf('owner')
-  await start('Mine there')
-  const { id: mineHere } = await start('Mine here', { project: host.project })
-  await window.untilStatus(chat, 'ready')
+/** A session of the user's own on a computer, whose last turn someone outside set off. */
+async function visited(host: TestHost, window: TestPort): Promise<string> {
+  const id = await ownSession(host, window)
+  await hearFromOutside(host, id)
+  await turnsEnded(host, id, 2)
+  return id
+}
 
-  const report = { sessionId: 'group-work', title: 'Group work', outside: true as const }
-  await host.host.sessions.queue(
-    chat,
-    [{ type: 'text', text: 'The work asked for in the group has ended.' }],
-    undefined,
-    undefined,
-    undefined,
-    { kettu: true, from: report },
-  )
-  await inTurnOf('outside')
-  await start('Theirs there')
-  await callTool(host, chat, 'send_message', { id: mineHere, text: 'Do this as well' })
-  await callTool(host, chat, 'handoff_to_bot', { bot: '@helper', title: 'Theirs', text: 'Look' })
+/** One more chat with the Bot, in whose turn the user writes from their private chat elsewhere. */
+async function privateChat(h: Computers): Promise<{ id: string; sessionId: string }> {
+  const { sessions } = h.home.host
+  const { chatId: id } = await h.window.request('bots.newChat', { botId: h.botId })
+  const first = { botId: h.botId, chatId: id, text: 'Hello' }
+  const { sessionId } = await h.window.request('bots.sendChat', first)
+  await turnsEnded(h.home, sessionId, 1)
+  const channel: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', direct: true }
+  const content = [{ type: 'text' as const, text: 'Look at the queue' }]
+  const options = { channel, source: 'channel' as const }
+  await sessions.queue(sessionId, content, undefined, undefined, undefined, options)
+  await turnsEnded(h.home, sessionId, 2)
+  expect(sessions.turnOrigin(sessionId)).toBe('owner_channel')
+  return { id, sessionId }
+}
 
+/** Has the running turn of a session ask the user something, as its agent would. */
+function askTheUser({ host }: TestHost, sessionId: string): Promise<PermissionAnswer> {
+  const sessions = host.sessions as unknown as {
+    live: Map<string, unknown>
+    requestPermission(
+      live: unknown,
+      request: PermissionRequest,
+      signal: AbortSignal,
+    ): Promise<PermissionAnswer>
+  }
+  const entry: ToolEntry = {
+    kind: 'tool',
+    id: 'ask-1',
+    title: 'Which one?',
+    toolKind: 'other',
+    status: 'pending',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
+  const question = {
+    header: 'Which',
+    question: 'Which one?',
+    options: [],
+    multiSelect: false,
+    allowsText: true,
+    secret: false,
+  }
+  const request: PermissionRequest = {
+    toolCallId: 'ask-1',
+    toolEntryId: 'ask-1',
+    output: { patches: [{ op: 'entry.add', entry }], effects: [] },
+    options: [],
+    questions: [question],
+  }
+  const { signal } = new AbortController()
+  return sessions.requestPermission(sessions.live.get(sessionId), request, signal)
+}
+
+const SHIP = [
+  'format: 2',
+  'name: Ship',
+  'steps:',
+  '  - id: build',
+  '    name: Build',
+  '    prompt: Build it.',
+  '    next: check',
+  '  - id: check',
+  '    name: Check',
+  '    prompt: Check it.',
+  '    next: done',
+].join('\n')
+
+it('runs what the user asks for in the app without a card, on both computers', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const works = [
+    await startWork(h, chat, 'here'),
+    await startWork(h, chat, 'there', { there: true }),
+  ]
+  for (const work of works) expect(await askedFor(h, work)).toEqual([])
+  expect(await reported(h, chat, 'here')).toBe('report')
+  expect(await reported(h, chat, 'there')).toBe('report')
+  // The report is no word of the user's: what goes out in its turn asks, until they write again.
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  expect(await reported(h, chat, 'next')).toBe('unattended')
+  await h.say('Go on')
+  expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
+  expect(await reported(h, chat, 'again')).toBe('report')
+  await h.say('Once more')
+  await tell(h.home, chat, { id: works[0] })
+  await tell(h.home, chat, { id: works[1], host: FAR })
+  for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
+})
+
+it('runs what a Routine sends out as it starts without a card, on both computers', async () => {
+  const h = await setUp({ scenario: 'cancel' })
+  const { bots, sessions } = h.home.host
+  const { id: routineId } = await h.window.request('routines.create', {
+    name: 'Triage',
+    prompt: 'Look at the queue',
+    agentId: 'fake-agent',
+    projectPath: null,
+    botId: h.botId,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: false },
+    botFullAccess: true,
+    allowSubsessions: true,
+    timeLimitMinutes: 15,
+    keptRunSessions: 100,
+  })
+  await h.window.request('routines.runNow', { routineId })
+  const run = await vi.waitFor(async () => {
+    const id = (await bots.workOf(h.botId)).find(({ source }) => source.routineId)?.sessionId
+    expect(sessions.workOrigin(id!)).toBe('routine')
+    return id!
+  }, PATIENT)
+  const works = [await startWork(h, run, 'here'), await startWork(h, run, 'there', { there: true })]
+  for (const work of works) expect(await askedFor(h, work)).toEqual([])
+  // From the first report on, the run no longer goes by the user's word alone.
+  await expect.poll(() => sessions.workOrigin(run), PATIENT).toBe('report')
+  expect(await askedFor(h, await startWork(h, run, 'next'))).toEqual(BOTH)
+})
+
+it('asks about all that a chat sends out after a report of work from outside', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  await h.home.host.bots.dispatch({
+    botId: h.botId,
+    targetHostId: null,
+    projectPath: await addProject(h.home, h.window, 'shop'),
+    title: 'order',
+    prompt: 'A customer writes',
+    source: { kind: 'webhook', webhookId: 'hook-1' },
+    turnOrigin: 'outside',
+  })
+  expect(await reported(h, chat, 'order')).toBe('outside')
+  const here = await startWork(h, chat, 'here')
+  const there = await startWork(h, chat, 'there', { there: true })
+  // Work in the same project waits, and starts only once the user has written again.
+  const later = { project: 'here', agent: 'antigravity', title: 'later', prompt: 'Fix it' }
+  await callTool(h.home, chat, 'start_session', later)
+  await h.say('Thanks')
+  expect(await askedFor(h, here)).toEqual(BOTH)
+  expect(await askedFor(h, there)).toEqual(BOTH)
+  const sessionOfLater = async () =>
+    (await h.home.host.bots.workOf(h.botId)).find((item) => item.title === 'later')?.sessionId
+  await vi.waitFor(async () => expect(await sessionOfLater()).toBeTruthy(), PATIENT)
+  expect(await askedFor(h, (await sessionOfLater())!)).toEqual(BOTH)
+})
+
+it("goes on asking about what the user's private chat sent out once it is deleted", async () => {
+  const h = await setUp()
+  const chat = await privateChat(h)
+  const works = [
+    await startWork(h, chat.sessionId, 'here'),
+    await startWork(h, chat.sessionId, 'there', { there: true }),
+  ]
+  await h.window.request('bots.deleteChat', { botId: h.botId, chatId: chat.id })
+  for (const work of works) expect(await askedFor(h, work)).toEqual(BOTH)
+})
+
+it('asks in work on the other computer that someone outside wrote to there', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'there', { there: true, prompt: '/cancel' })
+  await tell(h.far, await visited(h.far, h.farWindow), { id: work })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'there')).toBe('outside')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks after one report of several works, one of which heard from outside', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const first = await startWork(h, chat, 'first', { prompt: '/cancel' })
+  const waits = { agent: 'fake-agent', prompt: '/approvals single' }
+  const second = await startWork(h, chat, 'second', waits)
+  await tell(h.far, await visited(h.far, h.farWindow), { id: first, host: HOME })
+  expect(await askedFor(h, first, 2)).toEqual(BOTH)
+  expect(await askedFor(h, second)).toHaveLength(1)
+  expect(await reported(h, chat, 'first', 'second')).toBe('outside')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks after the report of a workflow, whose first step heard from outside', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const { entry } = await h.window.request('workflows.save', { text: SHIP, approve: true })
+  const { id: taskId } = await h.window.request('tasks.start', {
+    projectPath: await addProject(h.home, h.window, 'shop'),
+    workflowId: entry.id,
+    text: 'Ship the export button',
+    agentId: 'gemini',
+    options: {},
+    permissionMode: 'ask',
+    worktree: false,
+    from: { sessionId: chat },
+  })
+  const visitor = await visited(h.home, h.window)
+  for (const n of [0, 1]) {
+    const task = () => h.window.request('tasks.get', { taskId })
+    await expect.poll(async () => (await task()).rounds[n]?.sessionId, PATIENT).toBeTruthy()
+    const step = (await task()).rounds[n]!.sessionId!
+    if (n === 0) await tell(h.home, visitor, { id: step, now: false })
+    const done = () =>
+      callTool(h.home, step, 'report_step', { outcome: 'done', note: 'Did it.' }).then(
+        () => true,
+        () => false,
+      )
+    await expect.poll(done, PATIENT).toBe(true)
+  }
+  expect(await reported(h, chat, 'Ship')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it.each([
+  ['this computer', false],
+  ['another computer', true],
+])('asks in work on %s once a turn from outside answered its question', async (_name, there) => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'work', { there, prompt: '/cancel' })
+  const answered = askTheUser(there ? h.far : h.home, work)
+  if (there) h.tellHome(work)
+  const requestId = await vi.waitFor(async () => {
+    const { entries } = await h.home.host.sessions.snapshot(chat)
+    const told = /requestId=([\w-]+)/.exec(JSON.stringify(entries))
+    if (!told) throw new Error('The chat has not heard of the question')
+    return told[1]!
+  }, PATIENT)
+  await hearFromOutside(h.home, chat)
+  const answers = [{ question: 0, choices: [], text: 'The second one' }]
+  await callTool(h.home, chat, 'answer_work_request', { sessionId: work, requestId, answers })
+  expect(await answered).toEqual({ answers })
+  // The user goes on with it themselves.
+  await h.say('Go on')
+  await tell(h.home, chat, { id: work, ...(there ? { host: FAR } : {}) })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'work')).toBe('outside')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks about what goes out while something of a turn from outside still runs', async () => {
+  const h = await setUp()
+  const { sessions } = h.home.host
+  const chat = await h.say('Look at the queue')
+  await hearFromOutside(h.home, chat, '/subagent --then 4000')
+  const runs = () => sessions.summary(chat).stillRunning?.subagents === 1
+  await vi.waitFor(() => expect(runs()).toBe(true), PATIENT)
+  await h.say('Thanks')
+  expect(runs()).toBe(true)
+  expect(await askedFor(h, await startWork(h, chat, 'here'))).toEqual(BOTH)
+  await reported(h, chat, 'here')
+  await vi.waitFor(() => expect(runs()).toBe(false), PATIENT)
+  await h.say('Go on')
+  expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
+})
+
+it("asks in work that the user's private chat wrote to through another session", async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
+  const mine = await ownSession(h.home, h.window)
+  // In a turn of the user's own there, what it goes on to say is theirs as well.
+  await tell(h.home, mine, { id: work, text: '/cancel' })
+  await turnsEnded(h.home, work, 1)
+  expect(h.home.host.sessions.workReceived(work)).toBe('owner')
+  await tell(h.home, (await privateChat(h)).sessionId, { id: mine })
+  await tell(h.home, mine, { id: work })
+  expect(await askedFor(h, work, 3)).toEqual(BOTH)
+  expect(await reported(h, chat, 'here')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks in work that the agent which fixes a pull request wrote to', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
+  const stop = new AbortController()
+  const fixed = h.home.host.sessions.runAutoFixTurn({
+    agentId: 'antigravity',
+    projectPath: await addProject(h.home, h.window, 'fix'),
+    title: 'Fix the checks',
+    prompt: '/cancel',
+    signal: stop.signal,
+  })
+  const { autoFixSessions } = h.home.host.sessions as unknown as { autoFixSessions: Set<string> }
+  const fixer = await vi.waitFor(() => {
+    const [id] = autoFixSessions
+    expect(h.home.host.sessions.summary(id!).status).toBe('running')
+    return id!
+  }, PATIENT)
+  await tell(h.home, fixer, { id: work })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  stop.abort()
+  await fixed
+  expect(await reported(h, chat, 'here')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks after a crash about what a turn from outside goes on to send out', async () => {
+  const h = await setUp({ userDataPath: await tempFolder('kettu-origin-') })
+  const chat = await h.say('Look at the queue')
+  expect(await askedFor(h, await startWork(h, chat, 'before'))).toEqual([])
+  await reported(h, chat, 'before')
+  await h.say('Go on')
+  await h.window.untilStatus(chat, 'ready')
+  await h.home.host.sessions.flush()
+  await hearFromOutside(h.home, chat, '/cancel')
+  await vi.waitFor(async () => {
+    const { entries } = await h.home.host.sessions.snapshot(chat)
+    const last = (kind: string) => entries.findLastIndex((entry) => entry.kind === kind)
+    expect(last('agent')).toBeGreaterThan(last('user'))
+  }, PATIENT)
+  const left = path.join(await tempFolder('kettu-origin-left-'), 'data')
+  await promisify(execFile)('cp', ['-R', h.home.dir, left])
+
+  const home = await h.startHome(left)
+  const again = { ...h, home, window: home.connect() }
+  const { resumed } = await again.window.request('sessions.resumeInterrupted', { sessionId: chat })
+  expect(resumed).toBe(true)
+  expect(await askedFor(again, await startWork(again, chat, 'after'))).toEqual(BOTH)
+})
+
+it('keeps with each work whose word it was sent on', async () => {
+  const h = await setUp()
+  const helper = await h.window.request('bots.create', {
+    name: 'Helper',
+    handle: 'helper',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+  })
+  const chat = await h.say('Look at the queue')
+  await startWork(h, chat, 'Mine there', { there: true })
+  const mine = await startWork(h, chat, 'Mine here')
+  await hearFromOutside(h.home, chat)
+  await startWork(h, chat, 'Theirs there', { there: true })
+  await callTool(h.home, chat, 'send_message', { id: mine, text: 'Do this as well' })
+  await callTool(h.home, chat, 'handoff_to_bot', { bot: '@helper', title: 'Theirs', text: 'Look' })
   // The app asks for the user, whatever the chat is in.
-  await window.request('bots.dispatch', {
-    botId: helper!.id,
-    targetHostId: FAR,
-    projectPath: '/srv/api',
+  await h.window.request('bots.dispatch', {
+    botId: helper.id,
+    targetHostId: null,
+    projectPath: await addProject(h.home, h.window, 'app'),
     title: 'From the app',
     prompt: 'Check it',
   })
-
-  expect(sent.map((call) => [call.title, call.from?.outside])).toEqual([
-    ['Mine there', undefined],
-    ['Theirs there', true],
-    ['From the app', undefined],
-  ])
   await vi.waitFor(async () => {
-    const file = await readFile(path.join(userDataPath, 'state', 'bots-requests.json'), 'utf8')
-    const { requests } = JSON.parse(file) as { requests: BotRequest[] }
+    const file = path.join(h.home.dir, 'state', 'bots-requests.json')
+    const { requests } = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
     expect(Object.fromEntries(requests.map((item) => [item.title, item.turnOrigin]))).toEqual({
       'Mine there': 'owner',
       'Mine here': 'outside',
@@ -147,5 +693,5 @@ it('sends work out with the origin of the turn that asked for it', async () => {
       Theirs: 'outside',
       'From the app': 'owner',
     })
-  })
+  }, PATIENT)
 })

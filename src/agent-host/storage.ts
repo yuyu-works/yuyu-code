@@ -99,7 +99,7 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
-import { isTurnOrigin, type TurnOrigin } from './turn-origin'
+import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
 
@@ -679,6 +679,14 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /**
+   * The origin that work the session sends out gets, absent when unknown. It takes nothing for the
+   * user's own that is not known to be, and only gets less trusted while something that an earlier
+   * turn left behind still runs.
+   */
+  workOrigin?: TurnOrigin
+  /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
+  received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
   botFullAccessTurn?: true
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
@@ -1488,19 +1496,21 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
+  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
     channel?: unknown
     interSessionKind?: unknown
+    source?: unknown
   }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
   const withChannel = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
-  const rest: QueuedPrompt =
+  const withKind: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
+  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2243,6 +2253,8 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(isTurnOrigin(item.workOrigin) ? { workOrigin: item.workOrigin } : {}),
+      ...(isTurnOrigin(item.received) ? { received: item.received } : {}),
       ...(item.botFullAccessTurn === true ? { botFullAccessTurn: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }

@@ -53,6 +53,7 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from './session-failure'
+import { isTurnOrigin, type TurnOrigin, type TurnSource } from './turn-origin'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 import { isThreadNoticeCopy, type ThreadNoticeCopy } from './yuyu/thread-notices'
 
@@ -647,6 +648,8 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /** What sent it, as the host's code that did says; only the host uses it. */
+  source?: TurnSource
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -724,10 +727,10 @@ export interface FromSession {
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
   /**
-   * Set on what Kettu says of a Bot's work that a chat channel's message set off, or that nobody
-   * knows who did.
+   * Who set off the turn it was written in, which a Bot's work that receives it goes by. Absent
+   * when unknown, as from an older computer, which counts as not the user's own.
    */
-  channel?: true
+  turnOrigin?: TurnOrigin
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1023,11 +1026,6 @@ export interface FromBot {
   name: string
   avatar?: BotAvatar
   level: BotGrantLevel
-  /**
-   * Set when a chat channel's message made the Bot write it, whoever sent that message, or when
-   * nobody knows what did.
-   */
-  channel?: true
 }
 
 function parseFromBot(value: unknown): FromBot | undefined {
@@ -1041,7 +1039,6 @@ function parseFromBot(value: unknown): FromBot | undefined {
     name: raw.name,
     ...(avatar ? { avatar } : {}),
     level: raw.level,
-    ...(raw.channel === true ? { channel: true as const } : {}),
   }
 }
 
@@ -1124,7 +1121,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
-    ...(raw.channel === true ? { channel: true as const } : {}),
+    ...(isTurnOrigin(raw.turnOrigin) ? { turnOrigin: raw.turnOrigin } : {}),
   }
 }
 

@@ -1135,6 +1135,7 @@ export interface BotToolsDeps {
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
+    turnOrigin?: TurnOrigin
   }): Promise<{ message: string; data?: Record<string, unknown> }>
   escalateWorkRequest?(params: {
     botId: string
@@ -1158,7 +1159,10 @@ export interface BotToolsDeps {
     requestId?: string
     status?: BotRequestStatus
   }>
-  /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
+  /**
+   * Who set off the turn a session is in, which counts for a job it hands over and for work it
+   * answers; undefined when unknown. Read it as the call comes in, as for the session tools.
+   */
   turnOrigin?(sessionId: string): TurnOrigin | undefined
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
@@ -2821,6 +2825,7 @@ export class BotTools {
     if (!this.deps.answerWorkRequest) {
       throw new Refusal('Answering work session requests is unavailable in this session.')
     }
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const botId = this.resolveCallerBotId(caller, undefined)
     if (typeof o.sessionId !== 'string' || !o.sessionId.trim()) {
       throw new Refusal('sessionId is required.')
@@ -2882,6 +2887,7 @@ export class BotTools {
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
+      ...(turnOrigin ? { turnOrigin } : {}),
     })
     return okResult(res.message, res.data)
   }

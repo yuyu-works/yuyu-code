@@ -42,6 +42,7 @@ import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
@@ -927,6 +928,8 @@ export class SessionDispatcher {
     text: string
     now: boolean
     report: boolean
+    /** Who set off the turn that writes, for a Bot's work there; absent when unknown. */
+    turnOrigin?: TurnOrigin
     /** Set when a Bot writes into one of the user's sessions there, at most at its level. */
     bot?: FromBot
     /** True when `bot` only attributes a follow-up to the Bot's own `bot_work` session. */
@@ -949,6 +952,7 @@ export class SessionDispatcher {
       hostId: localHostId,
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
+      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
       ...(params.bot ? { bot: params.bot } : {}),
     }
     let inspectBefore: RemoteSessionInspect | null = null
@@ -1299,6 +1303,8 @@ export class SessionDispatcher {
     summarize?: boolean
     text?: string
     report: boolean
+    /** Who set off the turn that writes, for a Bot's work there; absent when unknown. */
+    turnOrigin?: TurnOrigin
     bot?: FromBot
     botUserSession?: boolean
   }): Promise<RemoteToolSwitchAgentResult> {
@@ -1323,6 +1329,7 @@ export class SessionDispatcher {
             hostId: localHostId,
             hostName: localHostName,
             ...(trackReport ? {} : { report: false }),
+            ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
             ...(params.bot ? { bot: params.bot } : {}),
           }
         : undefined
