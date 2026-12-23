@@ -1054,6 +1054,26 @@ describe('Bot states waiting for a slow device', () => {
     expect(release()).toEqual([changed('bot-b', 1), removed('bot-a')])
   })
 
+  it('tells of a new Bot before its first work', async () => {
+    const { outbox, release } = await heldUp()
+    const work = (status: string) =>
+      json({
+        type: 'event',
+        event: { type: 'bot.request', request: { id: 'req-1', botId: 'bot-a', status } },
+      })
+    await outbox.push(changed('bot-a', 0))
+    await outbox.push(work('queued'))
+    for (let count = 1; count <= 10; count++) await outbox.push(changed('bot-a', count))
+    await outbox.push(work('running'))
+    await outbox.push(changed('bot-a', 11))
+    expect(release()).toEqual([
+      changed('bot-a', 0),
+      work('queued'),
+      work('running'),
+      changed('bot-a', 11),
+    ])
+  })
+
   it('keeps session content from waiting behind old states at 20 KB/s', async () => {
     const conn = fakeConnection()
     const written: OutboxWriteTiming[] = []

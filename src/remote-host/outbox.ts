@@ -190,6 +190,8 @@ export class Outbox {
   private shown: ReadonlySet<string> | null = null
   // Keep the watermark for the watch. A transport ACK does not mean a snapshot was applied.
   private readonly gaps = new Map<string, PatchGap>()
+  /** The Bots, by state key, that had work queued. */
+  private readonly workedBots = new Set<string>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
   private closed = false
@@ -456,6 +458,7 @@ export class Outbox {
     // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
     // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
     if (entry.key !== null) this.coalesceQueuedState(entry)
+    else this.keepBotBeforeWork(entry.message)
     this.queued.push(entry)
     this.queuedBytes += entry.size
     if (!entry.batch) this.queuedOther++
@@ -487,6 +490,17 @@ export class Outbox {
       incoming.merged += waiting.merged
       break
     }
+  }
+
+  /**
+   * The desktop app ignores the work of a Bot it has not heard of. The state that waits when a
+   * Bot's first work comes may be the one that tells of the Bot, so no newer one replaces it.
+   */
+  private keepBotBeforeWork(message: ChannelMessage): void {
+    const bot = message.kind === 'json' ? botOfWork(message.value) : null
+    if (bot === null || this.workedBots.has(bot)) return
+    this.workedBots.add(bot)
+    for (const waiting of this.queued) if (waiting.key === bot) waiting.key = null
   }
 
   /**
@@ -931,6 +945,12 @@ const CHANNEL_STATES: ReadonlySet<string> = new Set([
 
 function idKey(kind: string, id: unknown): string | null {
   return typeof id === 'string' ? `${kind}:${id}` : null
+}
+
+/** The state key of the Bot whose work a message tells of. */
+function botOfWork(value: unknown): string | null {
+  const { event } = (value ?? {}) as { event?: { type?: unknown; request?: { botId?: unknown } } }
+  return event?.type === 'bot.request' ? idKey('bot', event.request?.botId) : null
 }
 
 /** What a message says the whole of, when the newest one makes the ones before it worthless. */
