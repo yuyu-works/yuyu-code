@@ -16,7 +16,14 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.core.strList
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
+
+/** Named by a computer that takes `clicks` on a `mouseButton` event. */
+const val REMOTE_DESKTOP_CLICKS_CAPABILITY: String = "input.clicks"
+
+/** Most clicks in a row a `mouseButton` event can stand for. */
+const val REMOTE_DESKTOP_MAX_CLICKS: Int = 9
 
 /** Stream quality tier negotiated with the host remote desktop service. */
 enum class RemoteDesktopQuality(val rawValue: String) {
@@ -284,6 +291,8 @@ data class RemoteDesktopOpenResult(
     val width: Int,
     val height: Int,
     val activeController: RemoteDesktopControllerInfo?,
+    /** What the computer takes beyond what every version does. An older one names nothing. */
+    val capabilities: List<String> = emptyList(),
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopOpenResult? {
@@ -298,6 +307,7 @@ data class RemoteDesktopOpenResult(
                 width = obj.int("width") ?: 0,
                 height = obj.int("height") ?: 0,
                 activeController = RemoteDesktopControllerInfo.fromJson(obj.obj("activeController")),
+                capabilities = obj.strList("capabilities"),
             )
         }
     }
@@ -407,11 +417,14 @@ sealed class RemoteDesktopInputEvent {
         val x: Double? = null,
         val y: Double? = null,
         val modifiers: List<RemoteDesktopModifier> = emptyList(),
+        /** Which click in a row this is, from 1. Only for a computer with [REMOTE_DESKTOP_CLICKS_CAPABILITY]. */
+        val clicks: Int? = null,
     ) : RemoteDesktopInputEvent() {
         override fun toJson(): JsonObject = buildJsonObject {
             put("kind", "mouseButton")
             put("button", button.rawValue)
             put("action", action.rawValue)
+            if (clicks != null) put("clicks", clicks.coerceIn(1, REMOTE_DESKTOP_MAX_CLICKS))
             if (x != null) put("x", clampUnit(x))
             if (y != null) put("y", clampUnit(y))
             if (modifiers.isNotEmpty()) {

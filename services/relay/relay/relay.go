@@ -153,6 +153,7 @@ type socket struct {
 	writeTimeouts *atomic.Uint64
 	queueDrops    *atomic.Uint64
 	writeTimeout  time.Duration
+	keepalives    time.Duration
 	// silentSince is when the relay began to wait for the next message, nil while it has one.
 	silentSince atomic.Pointer[time.Time]
 
@@ -228,6 +229,12 @@ type Relay struct {
 	writtenBytes  atomic.Uint64
 	writeTimeouts atomic.Uint64
 	queueDrops    atomic.Uint64
+
+	// Guarded by mu.
+	limits Limits
+	// line is the rate for messages that pass in the order they come, while inOrder is set.
+	line    rate
+	inOrder atomic.Bool
 }
 
 // New makes a relay from its options; Admission, Origin and Address are required.
@@ -252,7 +259,9 @@ func New(opts Options) (*Relay, error) {
 	if opts.JoinTimeout <= 0 {
 		opts.JoinTimeout = DefaultJoinTimeout
 	}
-	return &Relay{opts: opts, limiter: newLimiter(), rooms: map[roomKey]*room{}, perAddress: map[string]int{}}, nil
+	r := &Relay{opts: opts, limiter: newLimiter(), rooms: map[roomKey]*room{}, perAddress: map[string]int{}}
+	r.SetLimits(Limits{})
+	return r, nil
 }
 
 // Handles reports whether a path is the relay's, so a program can serve other paths beside it.
@@ -345,14 +354,14 @@ func (r *Relay) acquire(address string) (status int, busy bool) {
 	switch {
 	case r.stopped:
 		return http.StatusServiceUnavailable, true
-	case r.conns >= r.opts.MaxConnections:
+	case r.conns >= r.limits.MaxConnections:
 		return http.StatusServiceUnavailable, true
-	case r.perAddress[address] >= r.opts.MaxConnectionsPerAddress:
+	case r.perAddress[address] >= r.limits.MaxConnectionsPerAddress:
 		return http.StatusTooManyRequests, true
 	}
 	r.conns++
 	r.perAddress[address]++
-	return 0, r.conns*4 >= r.opts.MaxConnections*3
+	return 0, r.conns*4 >= r.limits.MaxConnections*3
 }
 
 func (r *Relay) release(address string) {
@@ -400,6 +409,12 @@ func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request, features []s
 
 func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string, rdGeneration int64) {
 	conn.SetReadLimit(MaxMessage)
+	r.mu.Lock()
+	limits, timeout := r.limits, r.writeTimeout
+	r.mu.Unlock()
+	if limits.WriteTimeout > 0 {
+		timeout = limits.WriteTimeout
+	}
 	s := &socket{
 		conn:          conn,
 		out:           make(chan frame, queueLength),
@@ -410,9 +425,10 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 		writtenBytes:  &r.writtenBytes,
 		writeTimeouts: &r.writeTimeouts,
 		queueDrops:    &r.queueDrops,
-		writeTimeout:  r.writeTimeout,
+		writeTimeout:  timeout,
+		keepalives:    limits.Keepalive,
 	}
-	if n := r.opts.QueuedMessages; n > 0 && n < queueLength {
+	if n := limits.QueuedMessages; n > 0 && n < queueLength {
 		s.slots = make(chan struct{}, n)
 	}
 
@@ -539,7 +555,7 @@ func (r *Relay) read(s *socket) {
 			s.trySend(websocket.MessageText, []byte(Pong))
 			continue
 		}
-		if typ == websocket.MessageBinary && !r.rate.wait(s, len(data)) {
+		if typ == websocket.MessageBinary && !r.waitTurn(s, len(data)) {
 			continue
 		}
 		r.message(s, typ, data)
@@ -1221,19 +1237,23 @@ func (s *socket) writeFrame(f frame) bool {
 // keepalive pings the socket and drops it when a ping goes unanswered. The answer comes behind the
 // messages sent before it, so while the relay reads those, or holds one back, it is only late.
 func (s *socket) keepalive() {
-	ticker := time.NewTicker(keepaliveInterval)
+	every := s.keepalives
+	if every <= 0 {
+		every = keepaliveInterval
+	}
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-s.dead:
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), keepaliveInterval)
+			ctx, cancel := context.WithTimeout(context.Background(), every)
 			err := s.conn.Ping(ctx)
 			late := ctx.Err() != nil
 			cancel()
 			since := s.silentSince.Load()
-			if late && (since == nil || time.Since(*since) < keepaliveInterval) {
+			if late && (since == nil || time.Since(*since) < every) {
 				continue
 			}
 			if err != nil {

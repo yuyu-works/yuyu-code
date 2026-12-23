@@ -74,4 +74,7 @@ func waitForRate(d time.Duration, dead <-chan struct{}) bool {
 // SetRate caps what the relay passes between its sockets in total, in bytes a second; 0 for no
 // cap. Computers that want more get equal parts of it, and so do each one's sockets. It holds back
 // reading, so waiting messages stay with their senders and not in memory.
-func (r *Relay) SetRate(bytesPerSecond int64) { r.rate.set(bytesPerSecond) }
+func (r *Relay) SetRate(bytesPerSecond int64) {
+	r.rate.set(bytesPerSecond)
+	r.line.set(bytesPerSecond)
+}

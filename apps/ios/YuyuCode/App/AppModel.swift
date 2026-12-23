@@ -540,6 +540,9 @@ final class AppModel {
     defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
     defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
     if let root = scope.instanceRootFolder() {
+      for host in KnownHostStore(file: scope.knownHostsFile()).hosts {
+        PictureCache(diskFolder: PictureCache.diskFolder(for: host.id)).clearAll()
+      }
       try? FileManager.default.removeItem(at: root)
     }
   }

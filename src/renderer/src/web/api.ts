@@ -697,8 +697,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
             revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
             executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
-            replayRestoreHistory: (teamId, projectId) =>
-              teams.replayRestoreHistory(teamId, projectId),
+            replayRestoreHistory: (teamId) => teams.replayRestoreHistory(teamId),
             createProject: (input) => teams.createProject(input),
             setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
             removeProjectMember: (teamId, projectId, accountId) =>
@@ -715,6 +714,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             activateProjectResources: (params) => teams.activateProjectResources(params),
             withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
             resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
+            acceptRolledBack: (teamId, shown) => teams.acceptRolledBack(teamId, shown),
             dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
             onChanged: (listener) => teams.onChanged(listener),
           },

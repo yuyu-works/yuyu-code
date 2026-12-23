@@ -51,10 +51,13 @@ enum StoredPart: CaseIterable, Identifiable {
       let cache = app.deviceCache
       await Task.detached { cache.removeAll() }.value
     case .lists:
-      let caches = app.allHosts.map(\.client.artifactCache)
+      let clients = app.allHosts.map(\.client)
       let copies = copies
       try await Task.detached {
-        for cache in caches { cache.clearAllAndWait() }
+        for client in clients {
+          client.artifactCache.clearAllAndWait()
+          client.pictures.clearAllAndWait()
+        }
         try copies.clear()
       }.value
     case .icons:
@@ -69,7 +72,7 @@ enum StoredPart: CaseIterable, Identifiable {
     case .sessions: KeptCopies()
     case .lists:
       KeptCopies(
-        folders: [FilesModel.storeFolder, ArtifactCache.defaultDiskRoot],
+        folders: [FilesModel.storeFolder, ArtifactCache.defaultDiskRoot, PictureCache.defaultDiskRoot],
         files: [.init(in: .cachesDirectory, prefix: ArtifactListCopy.filePrefix)])
     case .icons: KeptCopies(folders: [SiteIcons.folder])
     }
