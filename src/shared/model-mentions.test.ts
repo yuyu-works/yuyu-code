@@ -269,17 +269,19 @@ describe('model-mentions', () => {
     expect(derived.allowedModes.map((m) => m.id)).toEqual(['read-only', 'workspace-write'])
     expect(derived.inheritedMode?.id).toBe('workspace-write')
 
+    const nameTemplate = { key: 'codex.mode.read-only.name' } as const
     const authoritative = resolveTargetAgentModes({
       targetAgentId: 'codex',
       targetConfig: codexConfig,
       delegateRow: {
-        modes: [{ id: 'read-only', name: 'Read only' }],
-        inheritedMode: { id: 'read-only', name: 'Read only' },
+        modes: [{ id: 'read-only', name: 'Read only', nameTemplate }],
+        inheritedMode: { id: 'read-only', name: 'Read only', nameTemplate },
       },
       parentAgentId: 'claude-code',
       parentConfig,
     })
-    expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
-    expect(authoritative.inheritedMode?.id).toBe('read-only')
+    const readOnly = { id: 'read-only', name: 'Read only', nameTemplate }
+    expect(authoritative.allowedModes).toEqual([readOnly])
+    expect(authoritative.inheritedMode).toEqual(readOnly)
   })
 })

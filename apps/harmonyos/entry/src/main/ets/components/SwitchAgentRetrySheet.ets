@@ -1,5 +1,5 @@
-// Agent picker sheet opened from RateLimitCard or a failure NoticeCard to retry the failed
-// turn with another agent (or stage a switch on an idle limit-reached session).
+// Agent picker sheet opened from a failure NoticeCard to retry the failed turn with another agent,
+// or from RateLimitCard to have another agent take over from the next message.
 
 import type { SwitchAgentTarget } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -121,6 +121,7 @@ export struct SwitchAgentRetrySheet {
           .padding({ left: 16, right: 16, top: 12, bottom: 12 });
         }
         .layoutWeight(1)
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .width('100%');
       }

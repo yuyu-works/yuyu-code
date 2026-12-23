@@ -88,7 +88,7 @@ struct NewSubSessionPage: View {
         composer
       }
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .yuyuNavigationTitle(Text("New sub-session"), subtitle: parent.map { Text("of \($0.shownTitle) (parent)") })
     .navigationBarTitleDisplayMode(.inline)
@@ -220,7 +220,7 @@ struct NewSubSessionPage: View {
         }
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
-        .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+        .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
       }
       Spacer(minLength: 0)
       if let agent {

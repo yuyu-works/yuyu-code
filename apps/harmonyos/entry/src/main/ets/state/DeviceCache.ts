@@ -31,6 +31,7 @@ export interface CachedLists {
   personalBotId?: string | null;
   personalRoutingMode?: BotRoutingMode;
   personalAgentSupported?: boolean;
+  botOrder?: string[];
 }
 
 export interface CachedThread {

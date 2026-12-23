@@ -17,8 +17,9 @@ import {
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
   parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS, RelayAttempt,
   RelayEndpoint, RelayGroup, RelayMeasureRecord, RelayMeasureScheduler, RelayMeasureTarget, RelayOwnEndpoint,
-  RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints, REGIONS_FEATURE,
-  RELAY_TOKENS_FEATURE, regionGroupOf, relayRegionLabel, relaySlotTierIndex, resolveEffectiveRelayPolicy,
+  RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints,
+  RankedEndpointsInput, REGIONS_FEATURE,
+  RELAY_TOKENS_FEATURE, regionGroupOf, relayRegionLabel, relayRoundTrip, relaySlotTierIndex, resolveEffectiveRelayPolicy,
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
   regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
   relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
@@ -388,9 +389,16 @@ class RelayRegionStore {
     }
   }
 
-  /** Cancels in-flight relay probes on network switches so stale sockets never block retries. */
+  /**
+   * Forgets the relays' failures on the network before, and cancels in-flight relay probes so stale
+   * sockets never block retries.
+   */
   networkChanged(): void {
+    const cleared = this.failureTracker.clearFailures();
     this.cancelMeasurements();
+    if (cleared) {
+      this.publish();
+    }
   }
 
   /** Cancels any pending or active speed test and clears in-flight state immediately. */
@@ -1229,6 +1237,16 @@ class RelayRegionStore {
     includeOfficialOverride?: boolean,
     routePreference?: HostRelayRoutePreference
   ): string[] {
+    return rankedEndpoints(this.rankedInput(relay, lastRelay, excluding, includeOfficialOverride, routePreference));
+  }
+
+  private rankedInput(
+    relay: HostRelay,
+    lastRelay?: string,
+    excluding?: string,
+    includeOfficialOverride?: boolean,
+    routePreference?: HostRelayRoutePreference
+  ): RankedEndpointsInput {
     const relayOwns = hostOwnRelays(relay, RELAY_URL);
     const liveOwns = this.hostOwns.get(relay.id);
     const candidateOwns: OwnRelayEndpoint[] = relayOwns.length > 0 ? relayOwns : this.liveOwnEndpointsForRelayId(relay.id);
@@ -1269,7 +1287,7 @@ class RelayRegionStore {
     } else if (hostOwn !== undefined) {
       ownHostRttMap.set(hostOwn.url, hostOwn.rtt);
     }
-    return rankedEndpoints({
+    return {
       hostRegions: legs,
       deviceRtt: (origin: string): number | null => this.times.get(origin)?.rtt ?? null,
       hostUrls: relay.urls,
@@ -1299,7 +1317,7 @@ class RelayRegionStore {
       routePreference,
       preference: this.preferring,
       officialOrigin: (id: string): string | null => this.officialOriginForId(id),
-    });
+    };
   }
 
   private coldStartActiveRegions(list: RegionList): ListedRegion[] {
@@ -1371,7 +1389,8 @@ class RelayRegionStore {
       owns.length > 0 ? owns : undefined,
       RELAY_URL,
     );
-    const origins = this.resolveEndpoints(relay, options?.lastRelay, options?.excluding, options?.includeOfficial, routePref);
+    const input = this.rankedInput(relay, options?.lastRelay, options?.excluding, options?.includeOfficial, routePref);
+    const origins = rankedEndpoints(input);
     const preference = this.preferring;
     const preferredOfficialOrigin = preference.kind === 'official'
       ? this.officialOriginForId(preference.id)
@@ -1379,6 +1398,7 @@ class RelayRegionStore {
     return origins.map((origin: string): RelayEndpoint => {
       const matchedOwn = ownByUrl.get(origin);
       const cooling = this.isCoolingDown(origin);
+      const rttMs = relayRoundTrip(input, origin, matchedOwn !== undefined);
       if (matchedOwn !== undefined) {
         const ep: RelayEndpoint = {
           origin,
@@ -1390,6 +1410,7 @@ class RelayRegionStore {
           ep.tier = relaySlotTierIndex(origin, true, 'community', effective.order);
         }
         if (cooling) ep.coolingDown = true;
+        if (rttMs !== null) ep.rttMs = rttMs;
         return ep;
       }
       const ep: RelayEndpoint = {
@@ -1412,6 +1433,7 @@ class RelayRegionStore {
         ep.tier = relaySlotTierIndex(origin, false, this.cloudRelayGroup(origin), effective.order);
       }
       if (cooling) ep.coolingDown = true;
+      if (rttMs !== null) ep.rttMs = rttMs;
       return ep;
     });
   }

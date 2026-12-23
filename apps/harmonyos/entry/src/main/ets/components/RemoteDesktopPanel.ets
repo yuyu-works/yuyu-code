@@ -1,7 +1,9 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
-import { DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTileWidth } from '../state/RemoteDesktopLayout';
+import {
+  DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTextScale, desktopTileWidth,
+} from '../state/RemoteDesktopLayout';
 import { toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ThemePalette } from '../theme/Palette';
@@ -17,6 +19,7 @@ export interface DesktopFact {
 
 const QUALITIES: RemoteDesktopQuality[] = ['smooth', 'auto', 'crisp', 'native'];
 const PULL_TO_CLOSE: number = 56;
+const SHORTCUT_GAP: number = 8;
 
 @Component
 struct DesktopTile {
@@ -251,10 +254,15 @@ export struct RemoteDesktopPanel {
     .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
   }
 
+  // Four Chinese characters stay on one line. "Switch App" may take two.
+  private shortcutScale(): number {
+    return desktopTextScale((this.room - 2 * DESKTOP_PANEL_SIDE - 3 * SHORTCUT_GAP) / 4 - 6, 13, 4.1);
+  }
+
   @Builder
   private Shortcut(code: ToolbarMacro, label: string) {
     Text(label).layoutWeight(1).height(48).padding({ left: 3, right: 3 })
-      .fontSize(13).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
+      .fontSize(13).maxFontScale(this.shortcutScale()).maxLines(2).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
       .fontColor(this.palette.ink).borderRadius(13).backgroundColor(this.palette.raised)
       .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
       .onClick((): void => this.onInput(toolbarMacro(this.platform, code)));
@@ -262,7 +270,7 @@ export struct RemoteDesktopPanel {
 
   @Builder
   private Shortcuts() {
-    Row({ space: 8 }) {
+    Row({ space: SHORTCUT_GAP }) {
       this.Shortcut('KeyC', this.copy().copy);
       this.Shortcut('KeyV', this.copy().paste);
       this.Shortcut('KeyZ', this.copy().undo);
@@ -272,8 +280,8 @@ export struct RemoteDesktopPanel {
       Row({ space: 10 }) {
         Text(this.copy().pastePhone).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
         PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-          .fontSize(14).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg).constraintSize({ minHeight: 48 })
-          .padding({ left: 16, right: 16 }).borderRadius(13)
+          .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
+          .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
             if (result === PasteButtonOnClickResult.SUCCESS) void this.paste();
           });

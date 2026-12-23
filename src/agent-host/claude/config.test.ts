@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { templateText } from '@shared/template-text'
 import type { ConfigOption } from '@shared/thread'
 import { resolveModelChoiceValue, withFreshModels } from '../agent-options'
 import {
@@ -228,6 +229,27 @@ describe('root bypass permission detection', () => {
       'bypassPermissions',
     )
   })
+})
+
+it('names the modes for viewers in another language too', () => {
+  const [menu] = buildConfig(MODELS, choices('opus'), ['default', 'plan'])
+  expect(templateText(menu!.nameTemplate, 'zh-CN')).toBe('模式')
+  expect(menu!.choices).toEqual([
+    {
+      value: 'default',
+      name: 'Ask before edits',
+      nameTemplate: { key: 'claude.mode.default.name' },
+      description: 'Asks before it changes a file or runs a command',
+      descriptionTemplate: { key: 'claude.mode.default.description' },
+    },
+    {
+      value: 'plan',
+      name: 'Plan only',
+      nameTemplate: { key: 'claude.mode.plan.name' },
+      description: 'Reads and plans. Changes nothing',
+      descriptionTemplate: { key: 'claude.mode.plan.description' },
+    },
+  ])
 })
 
 describe('Claude model effort levels and fallbacks', () => {

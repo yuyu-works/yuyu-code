@@ -99,14 +99,26 @@ function copyBytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+/** An SVG is drawn at the size asked for, so a small one is asked for large enough to stay sharp. */
+const SVG_AVATAR_EDGE_PX: number = 256;
+
 async function decodeResizedAsync(buf: ArrayBuffer, maxEdgePx: number): Promise<image.PixelMap | null> {
   const source = image.createImageSource(buf);
   try {
     let opts: image.DecodingOptions | undefined = undefined;
     try {
       const info = await source.getImageInfo();
+      const longest = Math.max(info.size.width, info.size.height);
       const target = fitAvatarDecodeSize(info.size.width, info.size.height, maxEdgePx);
-      if (target !== null) {
+      if (info.mimeType === 'image/svg+xml' && longest > 0 && longest < SVG_AVATAR_EDGE_PX) {
+        const scale = SVG_AVATAR_EDGE_PX / longest;
+        opts = {
+          desiredSize: {
+            width: Math.max(1, Math.round(info.size.width * scale)),
+            height: Math.max(1, Math.round(info.size.height * scale)),
+          },
+        };
+      } else if (target !== null) {
         opts = { desiredSize: { width: target.width, height: target.height } };
       }
     } catch {
@@ -157,15 +169,31 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     this.fetcher = fetcher;
   }
 
-  resolve(hostId: string, botId: string, file: string, updatedAt: number): BotAvatarDisplay<image.PixelMap> {
+  resolve(
+    hostId: string, botId: string, file: string, updatedAt: number, saved: boolean = true,
+  ): BotAvatarDisplay<image.PixelMap> {
     const h = hostId.trim();
     const b = botId.trim();
     const v = botAvatarVersion(file, updatedAt);
     const current = this.cache.resolve(h, b, v);
     if (h.length > 0 && b.length > 0 && this.cache.needsLoad(h, b, v)) {
-      this.startLoad(h, b, v, true);
+      this.startLoad(h, b, v, true, file, saved);
     }
     return current;
+  }
+
+  /**
+   * A pack's picture for the Bot's state. The main one stands in while it loads and when it is missing.
+   * A Bot has one picture on disk, which stays the main one.
+   */
+  resolvePack(
+    hostId: string, botId: string, stateFile: string, mainFile: string, updatedAt: number,
+  ): BotAvatarDisplay<image.PixelMap> {
+    if (stateFile !== mainFile) {
+      const own = this.resolve(hostId, botId, stateFile, updatedAt, false);
+      if (own.kind === 'ready' && !own.stale) return own;
+    }
+    return this.resolve(hostId, botId, mainFile, updatedAt);
   }
 
   /** Decodes and caches an unsaved local data URL off the UI thread (e.g. picker preview before upload). */
@@ -218,7 +246,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     const b = botId.trim();
     const v = botAvatarVersion(file, updatedAt);
     if (h.length === 0 || b.length === 0 || !this.cache.needsLoad(h, b, v)) return;
-    this.startLoad(h, b, v, false);
+    this.startLoad(h, b, v, false, file);
   }
 
   prefetch(hostId: string, botId: string, file: string, updatedAt: number): void {
@@ -226,7 +254,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     const b = botId.trim();
     const v = botAvatarVersion(file, updatedAt);
     if (h.length === 0 || b.length === 0 || !this.cache.needsLoad(h, b, v)) return;
-    this.startLoad(h, b, v, true);
+    this.startLoad(h, b, v, true, file);
   }
 
   async seedFromBase64(
@@ -488,14 +516,16 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     });
   }
 
-  private startLoad(hostId: string, botId: string, version: string, allowRemoteFetch: boolean): void {
+  private startLoad(
+    hostId: string, botId: string, version: string, allowRemoteFetch: boolean, file: string, saved: boolean = true,
+  ): void {
     if (allowRemoteFetch && this.fetcher === null) {
       // Still allow warming from disk even before a host fetcher is registered.
       allowRemoteFetch = false;
     }
     const token = this.cache.beginLoad(hostId, botId, version);
     if (token === null) return;
-    void this.loadFromDiskOrRemote(hostId, botId, version, token, allowRemoteFetch);
+    void this.loadFromDiskOrRemote(hostId, botId, version, token, allowRemoteFetch, file, saved);
   }
 
   private async loadFromDiskOrRemote(
@@ -504,6 +534,8 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     version: string,
     token: BotAvatarLoadToken,
     allowRemoteFetch: boolean,
+    file: string,
+    saved: boolean,
   ): Promise<void> {
     const diskBuf = await this.readDiskAsync(hostId, botId, version);
     if (!this.cache.isTokenCurrent(hostId, botId, token)) return;
@@ -534,7 +566,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     }
 
     try {
-      const res = await fetcher(hostId, botId);
+      const res = await fetcher(hostId, botId, file);
       if (!this.cache.isTokenCurrent(hostId, botId, token)) return;
       if (res.kind === 'transient') {
         if (this.cache.failLoad(hostId, botId, version, token, true)) this.publishRevision();
@@ -559,7 +591,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
       const ab = copyBytesToArrayBuffer(bytes);
       if (this.cache.tryReuseUnchanged(hostId, botId, version, token, hash)) {
         this.publishRevision();
-        this.scheduleWriteDiskAndPruneOldVersions(hostId, botId, version, ab, token);
+        if (saved) this.scheduleWriteDiskAndPruneOldVersions(hostId, botId, version, ab, token);
         return;
       }
       const pm = await decodeResizedAsync(ab, BOT_AVATAR_DECODE_MAX_PX);
@@ -574,7 +606,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
       if (this.cache.finishLoad(hostId, botId, version, token, pm, hash)) {
         this.publishRevision();
       }
-      this.scheduleWriteDiskAndPruneOldVersions(hostId, botId, version, ab, token);
+      if (saved) this.scheduleWriteDiskAndPruneOldVersions(hostId, botId, version, ab, token);
     } catch {
       if (this.cache.failLoad(hostId, botId, version, token, true)) this.publishRevision();
     }

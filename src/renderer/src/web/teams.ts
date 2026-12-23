@@ -126,6 +126,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     method: 'GET' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
+    extra?: Record<string, string>,
   ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
     try {
       const res = await ctx.fetcher(`${ctx.origin}${path}`, {
@@ -134,6 +135,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
           accept: 'application/json',
           authorization: `Bearer ${ctx.bearer}`,
           ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...extra,
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
@@ -505,11 +507,19 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     return { ok: true, data: undefined }
   }
 
-  async revokeDevice(teamId: string, deviceId: string): Promise<TeamActionResult<void>> {
+  async revokeDevice(
+    teamId: string,
+    deviceId: string,
+    last = false,
+  ): Promise<TeamActionResult<void>> {
     const ctx = this.options.resolveServer()
     if (!ctx) return { ok: false, code: 'unauthorized' }
-    const res = await this.apiJson(ctx, 'DELETE', `/api/v1/teams/${teamId}/devices/${deviceId}`)
+    const path = `/api/v1/teams/${teamId}/devices/${deviceId}`
+    const said = last ? { 'yuyu-confirm': 'last_device' } : undefined
+    const res = await this.apiJson(ctx, 'DELETE', path, undefined, said)
     if (!res.ok) {
+      // The server asks back before an account loses its last approved device.
+      if (res.data.error === 'last_device') return { ok: false, code: 'last_device' }
       if (res.status !== 403) return { ok: false, code: 'service' }
       // The owner's own devices leave only by a signed change, which takes a computer's keys.
       const code = res.data.error === 'owner_device' ? 'owner_device' : 'unauthorized'
@@ -561,7 +571,6 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   rotateProjectRecoveryCode: TeamsApi['rotateProjectRecoveryCode'] = () => desktopOnly()
   registerProjectRepo: TeamsApi['registerProjectRepo'] = () => desktopOnly()
   inspectLocalRepoFolder: TeamsApi['inspectLocalRepoFolder'] = () => desktopOnly()
-  scanLocalRepoCandidates: TeamsApi['scanLocalRepoCandidates'] = () => desktopOnly()
   bindLocalRepoFolder: TeamsApi['bindLocalRepoFolder'] = () => desktopOnly()
   unbindLocalRepoFolder: TeamsApi['unbindLocalRepoFolder'] = () => desktopOnly()
   publishResourceVersion: TeamsApi['publishResourceVersion'] = () => desktopOnly()

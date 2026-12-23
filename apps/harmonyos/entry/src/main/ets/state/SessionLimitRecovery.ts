@@ -7,7 +7,6 @@ import {
   isBooleanOption,
   isQuotaTurnLimit,
   isShortRateLimitFailure,
-  isWorktreeGone,
   isWorktreeUnreadable,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -60,7 +59,7 @@ function validFutureTime(at: number | null | undefined, now: number): number | n
   return typeof at === 'number' && Number.isFinite(at) && at > now ? at : null;
 }
 
-function toModelOption(opt: SessionConfig, overrideValue?: string): UsageLimitsModelOption {
+export function toModelOption(opt: SessionConfig, overrideValue?: string): UsageLimitsModelOption {
   const choices: UsageLimitsModelOptionChoice[] = [];
   const rawChoices = opt.choices ?? [];
   for (let i = 0; i < rawChoices.length; i++) {
@@ -102,7 +101,7 @@ function isIdleForLimitCard(summary: SessionSummary, thread: SessionThread | und
   return status === 'running' && thread?.waitingBackground === true;
 }
 
-function isActiveReachedLimit(limit: UsageLimitsWindow, now: number): boolean {
+export function isActiveReachedLimit(limit: UsageLimitsWindow, now: number): boolean {
   if (limit.extraUsage === true) return false;
   if (limit.resetsAt !== undefined && limit.resetsAt !== null) {
     if (!Number.isFinite(limit.resetsAt) || limit.resetsAt <= now) return false;
@@ -126,7 +125,7 @@ export function resolveSessionLimitNotice(
   const summary = input.summary;
   if (!input.online || summary === undefined) return null;
   if (summary.archivedAt !== undefined || input.hasPendingSwitch) return null;
-  if (isWorktreeGone(summary.worktree) || isWorktreeUnreadable(summary.worktree)) return null;
+  if (isWorktreeUnreadable(summary.worktree)) return null;
   if (input.thread?.heldOutside === true) return null;
   const origin = input.thread?.origin ?? summary.origin;
   if (origin === 'subagent' || origin === 'bot_work') return null;
@@ -218,7 +217,7 @@ export function resolveComposerTightestLimit(
   const now = input.now ?? Date.now();
   const summary = input.summary;
   if (!input.online || summary === undefined) return null;
-  if (input.effectiveProvider !== null || input.hasPendingSwitch || isWorktreeGone(summary.worktree)) {
+  if (input.effectiveProvider !== null || input.hasPendingSwitch || isWorktreeUnreadable(summary.worktree)) {
     return null;
   }
   const activeAgentId = input.thread?.agentId || summary.agentId;

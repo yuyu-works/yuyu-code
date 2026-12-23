@@ -1022,6 +1022,7 @@ describe('Doubao CLI ACP launch', () => {
     expect(await detectAgent(DOUBAO, ctx)).toMatchObject({
       state: 'available',
       cli: { path: entry, version: '2.41.1' },
+      cliLauncher: cmd,
       spec: {
         command: ctx.node.nodePath,
         args: [entry, ...args],
@@ -1131,6 +1132,7 @@ describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalon
     expect(found).toEqual({
       installed: { path: hoistedExe, version: '0.178.0', variable: null, problem: null },
       env: { CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: codexPkgRoot },
+      launcher: codexCmd,
     })
   })
 
@@ -1161,6 +1163,26 @@ describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalon
       variable: null,
       problem: null,
     })
+  })
+
+  it.each([
+    { cli: CLAUDE_CLI, id: 'Anthropic.ClaudeCode', exe: 'claude.exe' },
+    { cli: CODEX_CLI, id: 'OpenAI.Codex', exe: 'codex-x86_64-pc-windows-msvc.exe' },
+  ])("finds WinGet's $id where WinGet could not link it (#818)", async ({ cli, id, exe }) => {
+    const local = 'C:\\Users\\alice\\AppData\\Local'
+    const file = `${local}\\Microsoft\\WinGet\\Packages\\${id}_Microsoft.Winget.Source_8wekyb3d8bbwe\\${exe}`
+    const { files, isExecutable } = winFs({ [file]: 'MZ' })
+
+    const found = await findInstalledCli(cli, {
+      platform: 'win32',
+      env: { PATH: npmRoot, LOCALAPPDATA: local },
+      isExecutable,
+      isDesktopApp: async () => false,
+      files,
+      probe: async () => ({ version: '2.1.352' }),
+    })
+
+    expect(found?.installed).toMatchObject({ path: file, version: '2.1.352', problem: null })
   })
 
   it('includes the PowerShell installer command in bilingual windows-shim guidance for broken npm codex.cmd', async () => {

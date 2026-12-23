@@ -48,7 +48,12 @@ describe('WebTeamManager', () => {
       mgr.approveDeviceRequest({ teamId, requestId: 'req-1', method: 'admin-sas' }),
       mgr.changeMemberRole(teamId, memberId, 'admin'),
       mgr.rotateScopeKeys(teamId),
-      mgr.recoverTeamWithCode({ teamId, recoveryCode: 'YTRK-XXXX' }),
+      mgr.recoverTeamWithCode({
+        teamId,
+        recoveryCode: 'YTRK-XXXX',
+        newRecoveryDraftToken: 'tok',
+        confirmedGroups: [],
+      }),
       mgr.rotateTeamRecoveryCode({ teamId, recoveryDraftToken: 'tok', confirmedGroups: [] }),
       mgr.recoverEmptyProjectWithCode({
         teamId,
@@ -244,6 +249,17 @@ describe('WebTeamManager', () => {
   ])('answers a revocation refused with %s with %s', async (error, code) => {
     const mgr = makeWebManager(async () => new Response(JSON.stringify({ error }), { status: 403 }))
     expect(await mgr.revokeDevice(teamId, deviceId)).toEqual({ ok: false, code })
+  })
+
+  it('revokes the last device of an account only once the user has said so', async () => {
+    const mgr = makeWebManager(async (_url, init) => {
+      const said = new Headers(init?.headers).get('yuyu-confirm')
+      return said === 'last_device'
+        ? new Response('{}')
+        : new Response(JSON.stringify({ error: 'last_device' }), { status: 409 })
+    })
+    expect(await mgr.revokeDevice(teamId, deviceId)).toEqual({ ok: false, code: 'last_device' })
+    expect((await mgr.revokeDevice(teamId, deviceId, true)).ok).toBe(true)
   })
 
   describe('while an answer does not come', () => {

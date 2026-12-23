@@ -495,7 +495,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         ? ownSignInProblem(t, ts, officialStatus)
         : companySignInProblem(
             t,
-            { id: flow.instanceId, name: flow.instanceName, origin: flow.origin },
+            { name: flow.instanceName, origin: flow.origin },
             targetSession,
             snapshot?.clientVersion ?? '',
             link.trim(),

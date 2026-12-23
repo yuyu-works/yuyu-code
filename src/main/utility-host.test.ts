@@ -428,6 +428,26 @@ describe('UtilityHost ready timeout', () => {
     onMessage: () => {},
   }
 
+  it('gives up on a process that keeps hanging, but not in what it was given to run', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(config, runtime)
+    host.start()
+    const hang = async (blameless: boolean): Promise<void> => {
+      const child = children.at(-1)!
+      child.pid = 0 // The signal must reach no real process.
+      child.emitReady()
+      host.kill(blameless)
+      child.emit('exit', 1)
+      await vi.advanceTimersToNextTimerAsync()
+    }
+    for (let time = 0; time < 6; time++) await hang(true)
+    expect(host.state).toBe('starting')
+    for (let time = 0; time < 5; time++) await hang(false)
+    expect(host.state).toBe('failed')
+    expect(children.every((child) => child.killed)).toBe(true)
+  })
+
   it('kills a process that is not ready after 20 s', async () => {
     vi.useFakeTimers()
     const { runtime, children } = createFakeRuntime()

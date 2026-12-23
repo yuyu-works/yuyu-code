@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -96,10 +97,12 @@ import com.anzhiyu.yuyucode.android.app.AppUiState
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.share.pendingSharesForHome
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -113,6 +116,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.android.ui.bots.PendingBotSharesStrip
 import com.anzhiyu.yuyucode.android.ui.bots.PersonalAgentBadgePill
 import com.anzhiyu.yuyucode.android.ui.bots.botMotionEnabled
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
@@ -121,6 +125,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.KeyedEach
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -142,6 +147,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
 import com.anzhiyu.yuyucode.android.ui.hosts.PendingPairingBanner
+import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerHome
 import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewReadyCountForNodes
@@ -259,7 +265,7 @@ private fun HomeGreetingHeaderSlot(
  * Home — the Sessions tab root (1:1 parity with iOS `HomeView.swift`, `HomeGreeting.swift`,
  * `HomeBotsSection.swift`, and `HomeProjects.swift`):
  * 1. Greeting header with live status line & scoped offline retry banner.
- * 2. Horizontal scrolling Bots strip in per-device persisted order (`HomeBotOrder`).
+ * 2. Horizontal scrolling Bots strip, each computer's Bots in the order it keeps (`HomeBotOrder`).
  * 3. Stable 2-line Projects list (`No project` first, then each computer's non-archived projects
  *    in desktop sidebar order) with swipe-to-read, context menus, `Edit order` mode, and
  *    `Archived sessions` menu.
@@ -279,6 +285,10 @@ fun HomeScreen(
     val dustCoordinator = LocalDustCoordinator.current
     val scope = rememberCoroutineScope()
     val appState by app.state.collectSliceAsState { HomeAppSlice.from(it) }
+    // On a company server the page is about that server: it says how it is before it lists anything.
+    val isServerHome by app.state.collectSliceAsState {
+        YuyuBrand.TEAM_INSTANCES && (it.activeInstance.isSelfHosted || it.instancePolicy.isLockedDown)
+    }
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
     val requestSnapshot by app.requests.state.collectAsState()
@@ -325,13 +335,7 @@ fun HomeScreen(
         val raw = visiblePairs.flatMap { (h, st) ->
             st.bots.map { bot -> HomeBotItem(host = h, hostState = st, bot = bot) }
         }
-        HomeBotOrder.ordered(
-            items = raw,
-            savedOrder = appState.homeBotOrder,
-            keyOf = { it.key },
-            createdAtOf = { it.bot.createdAt },
-            isPersonalOf = { it.hostState.isPersonalBot(it.bot.id) },
-        )
+        HomeBotOrder.shown(raw, savedOrder = appState.homeBotOrder)
     }
 
     // Refresh relative timestamps every 30s while any visible project or Needs you item is active.
@@ -348,6 +352,8 @@ fun HomeScreen(
                 routines = routinesByHost[h.id].orEmpty(),
                 archivedSessionIds = st.archivedSessions.mapTo(HashSet()) { it.id },
                 isOnline = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online,
+                workAskedInChats = st.workAskedInChats,
+                botRequests = st.botRequests,
             )
         }
         HomeNeedsYouAggregator.aggregate(
@@ -391,6 +397,9 @@ fun HomeScreen(
             },
         )
     }
+
+    val allPendingShares by app.pendingBotShares.items.collectAsState()
+    val pendingShares = pendingSharesForHome(allPendingShares, visiblePairs.map { it.second }, nowMs)
 
     val isEmpty = remember(allHosts, allHostStates) {
         val anyLoaded = allHosts.isEmpty() || allHostStates.values.any { it.loaded }
@@ -678,6 +687,26 @@ fun HomeScreen(
         item.project?.let { removingProject = item.host to it }
     }
 
+    fun moveBot(movingKey: String, targetKey: String) {
+        val movingItem = visibleBots.firstOrNull { it.key == movingKey }
+        val targetItem = visibleBots.firstOrNull { it.key == targetKey }
+        if (movingItem?.hostState?.isPersonalBot(movingItem.bot.id) == true ||
+            targetItem?.hostState?.isPersonalBot(targetItem.bot.id) == true
+        ) {
+            return
+        }
+        val next = HomeBotOrder.move(
+            movingKey = movingKey,
+            targetKey = targetKey,
+            shownKeys = visibleBots.map { it.key },
+            savedOrder = appState.homeBotOrder,
+        )
+        if (next != null) {
+            app.setHomeBotOrder(next)
+            HomeBotOrder.send(next, shown = visibleBots)
+        }
+    }
+
     fun commitProjectReorder(
         host: HostModel?,
         isFlatMulti: Boolean,
@@ -740,8 +769,14 @@ fun HomeScreen(
             HomePairingBannerSlot(app = app)
         }
 
+        if (isServerHome) {
+            item(key = "home_company_server", contentType = "home_company_server") {
+                CompanyServerHome(app = app, onNavigate = onNavigate, onlyProblems = !isEmpty)
+            }
+        }
+
         // 1. Greeting header + live status line (hidden inside the docked/drawer tablet sidebar)
-        if (!hideGreeting) {
+        if (!hideGreeting && !isServerHome) {
             item(key = "home_greeting", contentType = "home_greeting") {
                 HomeGreetingHeaderSlot(
                     app = app,
@@ -779,6 +814,20 @@ fun HomeScreen(
             }
         }
 
+        // Shares that wait on this phone for their computer
+        pendingShares.forEach { (hostId, shares) ->
+            item(key = "home_pending_shares_$hostId", contentType = "home_pending_shares") {
+                PendingBotSharesStrip(
+                    items = shares,
+                    isOnline = hostsById[hostId]?.isOnline == true,
+                    onRetry = { shareId -> app.retryPendingBotShare(shareId) },
+                    onCancel = { shareId -> app.cancelPendingBotShare(shareId) },
+                    namesBot = true,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+        }
+
         // 1.5 Aggregated "Needs you" section (regular waiting sessions + waiting Bot main sessions)
         if (homeNeedsYouList.isNotEmpty()) {
             homeNeedsYouItems(
@@ -802,23 +851,9 @@ fun HomeScreen(
                     onToggleCollapse = { app.setHomeFold(HOME_BOTS_FOLD_KEY, !botsOpen) },
                     onOpenBot = { hostId, botId -> onNavigate(AppRoute.BotPage(hostId, botId)) },
                     onPeekBot = { item -> peekingBot = item },
+                    peekedKey = peekingBot?.key,
                     onNewBot = { host -> onNavigate(AppRoute.NewBot(hostId = host.id)) },
-                    onMoveBot = { movingKey, targetKey ->
-                        val movingItem = visibleBots.firstOrNull { it.key == movingKey }
-                        val targetItem = visibleBots.firstOrNull { it.key == targetKey }
-                        if (movingItem?.hostState?.isPersonalBot(movingItem.bot.id) == true ||
-                            targetItem?.hostState?.isPersonalBot(targetItem.bot.id) == true
-                        ) {
-                            return@HomeBotsStrip
-                        }
-                        val next = HomeBotOrder.move(
-                            movingKey = movingKey,
-                            targetKey = targetKey,
-                            shownKeys = visibleBots.map { it.key },
-                            savedOrder = appState.homeBotOrder,
-                        )
-                        if (next != null) app.setHomeBotOrder(next)
-                    },
+                    onMoveBot = { movingKey, targetKey -> moveBot(movingKey, targetKey) },
                     onReviewIdleBots = { idleCleanupOpen = true },
                     onDismissIdleBots = { items ->
                         val grouped = items.groupBy { it.host.id }
@@ -833,12 +868,14 @@ fun HomeScreen(
         }
 
         if (isEmpty) {
-            item(key = "home_empty_state", contentType = "home_empty_state") {
-                HomeEmptyCard(
-                    hasHosts = allHosts.isNotEmpty(),
-                    onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
-                    onAddComputer = { onNavigate(AppRoute.AddComputer) },
-                )
+            if (!isServerHome) {
+                item(key = "home_empty_state", contentType = "home_empty_state") {
+                    HomeEmptyCard(
+                        hasHosts = allHosts.isNotEmpty(),
+                        onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
+                        onAddComputer = { onNavigate(AppRoute.AddComputer) },
+                    )
+                }
             }
         } else {
             // 3. Projects header & display configuration menu
@@ -1251,8 +1288,12 @@ fun HomeScreen(
 
     // Bot long-press peek & context actions sheet
     peekingBot?.let { item ->
+        val movableKeys = visibleBots.filterNot { it.hostState.isPersonalBot(it.bot.id) }.map { it.key }
         BotPeekContextSheet(
             item = item,
+            place = movableKeys.indexOf(item.key),
+            places = movableKeys.size,
+            onMoveTo = { place -> moveBot(item.key, movableKeys[place]) },
             onDismiss = { peekingBot = null },
             onOpenBot = { onNavigate(AppRoute.BotPage(item.host.id, item.bot.id)) },
             onNewChat = {
@@ -1617,6 +1658,7 @@ private fun HomeBotsStrip(
     onToggleCollapse: () -> Unit,
     onOpenBot: (hostId: String, botId: String) -> Unit,
     onPeekBot: (HomeBotItem) -> Unit,
+    peekedKey: String?,
     onNewBot: (HostModel) -> Unit,
     onMoveBot: (movingKey: String, targetKey: String) -> Unit,
     onReviewIdleBots: () -> Unit,
@@ -1691,6 +1733,17 @@ private fun HomeBotsStrip(
                 }
             }
         }
+    }
+
+    // A move from the peek sheet may carry its Bot out of sight.
+    val peekedIndex = if (peekedKey == null) -1 else bots.indexOfFirst { it.key == peekedKey }
+    LaunchedEffect(peekedIndex) {
+        if (peekedIndex < 0) return@LaunchedEffect
+        val left = rowPadPx + peekedIndex * slotStepPx
+        val least = left + tileWidthPx + autoScrollEdgePx - scrollState.viewportSize
+        val most = left - autoScrollEdgePx
+        if (least > most) return@LaunchedEffect
+        scrollState.animateScrollTo(scrollState.value.toFloat().coerceIn(least, most).roundToInt())
     }
 
     val foldStateDesc = if (collapsed) {
@@ -1836,7 +1889,7 @@ private fun HomeBotsStrip(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    bots.forEachIndexed { idx, item ->
+                    KeyedEach(bots, keyOf = { it.key }) { idx, item ->
                         val bot = item.bot
                         val hostState = item.hostState
                         val offline = hostState.effectiveLinkVisual() == HostLinkVisual.Offline

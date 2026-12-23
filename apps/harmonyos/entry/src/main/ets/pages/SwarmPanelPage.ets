@@ -122,7 +122,7 @@ export struct SwarmPanelPage {
   private approvals(): SwarmPendingApproval[] {
     const rev = this.store.swarmRevision;
     if (rev < 0) return [];
-    return this.store.swarmApprovalsFor(this.sessionId, this.copy().swarmApprovalFallbackTitle);
+    return this.store.swarmApprovalsFor(this.sessionId, this.copy().swarmApprovalFallbackTitle, this.language);
   }
 
   private derivedLanes(snap: SwarmSnapshot, pending: SwarmPendingApproval[]): SwarmLanesResult {

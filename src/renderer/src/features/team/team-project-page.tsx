@@ -34,7 +34,7 @@ import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
-import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
+import { formatResyncError, formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { useConfirmDialog } from './confirm-dialog'
 import { emptyText, personName } from './team-status-format'
 import {
@@ -549,7 +549,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.resyncScope(teamId, project.projectId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatResyncError(t, res.code))
     } finally {
       setBusy(null)
     }
@@ -693,16 +693,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     : t('teamWorkspace.project.lockedBody')}
                 </span>
               </div>
-              {!isAlarm && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={away || busy !== null}
-                  onClick={() => void handleResync()}
-                >
-                  {t('teamWorkspace.devices.resyncBtn')}
-                </Button>
-              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={away || busy !== null}
+                onClick={() => void handleResync()}
+              >
+                {t('teamWorkspace.devices.resyncBtn')}
+              </Button>
             </div>
           )}
           {isWebShrinkOnly ? (

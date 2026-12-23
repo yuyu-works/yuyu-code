@@ -140,6 +140,7 @@ import type {
   ArtifactContentResult,
   ArtifactExportResult,
   ArtifactListResult,
+  BotFileResult,
   ComputerControlAction,
   HostThemeSummary,
   HostToMain,
@@ -323,8 +324,13 @@ import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
-import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import {
+  probePiBinaryVersion,
+  TeamIsolationExecutor,
+  type TeamAdapterLaunchOverride,
+} from './team-isolation/executor'
 import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
+import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -492,6 +498,9 @@ import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
+import { requestMarker, yuyuApiOrigins } from './letter/marker' // yuyu: ours
+import { letterFile, letterProviders, LetterService } from './letter/service' // yuyu: ours
+import { lookBack, yearStart } from './letter/year' // yuyu: ours
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
@@ -637,7 +646,12 @@ import { CONNECTORS_URL } from '@shared/yuyu/brand'
 import { canPublish, PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { readVisiblePresets, sponsoredPresetsToggled } from '@shared/yuyu/sponsored-presets'
+import { letterYear, type LetterYear } from '@shared/yuyu/letter'
+import {
+  readVisiblePresets,
+  sponsoredPresetsShown,
+  sponsoredPresetsToggled,
+} from '@shared/yuyu/sponsored-presets'
 
 // The agent menu reads a running agent's options again once they are older than this.
 const OPTIONS_FRESH_MS = 5 * 60_000
@@ -743,6 +757,8 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
 export interface HostOptions {
   userDataPath: string
   appVersion: string
+  /** yuyu: In development, one more address to treat as YUYU.API's own, as a local one's. */
+  yuyuApiAddress?: string
   platform: Platform
   nodeRuntime: NodeRuntime
   fakeAgentPath: string | null
@@ -773,6 +789,8 @@ export interface HostOptions {
   /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
   git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
   launcher?: AgentLauncher
+  /** What runs in the sandbox of a team task instead of Pi, as a test's own. */
+  teamAdapter?: TeamAdapterLaunchOverride
   resolveEnv?: EnvironmentServiceDeps['resolve']
   probeNode?: EnvironmentServiceDeps['probe']
   detect?: AgentManagerDeps['detect']
@@ -933,6 +951,7 @@ export class AgentHost {
   private readonly registryListing: JsonFile<RegistryListingFile>
   private readonly harnessManifest: JsonFile<HarnessManifestFile>
   private readonly star: GitHubStar
+  private readonly letter: LetterService // yuyu: the letter New session's pet brings
   /** Each agent's config options from its last new session, for New session. */
   private readonly agentOptions: AgentOptionsStore
   /** New session's prepared sessions not yet adopted or removed, for the host after a crash. */
@@ -1595,6 +1614,9 @@ export class AgentHost {
 
   private constructor(private readonly options: HostOptions) {
     const { platform } = options
+    // yuyu: tells YUYU.API, and nobody else, which requests come from Yuyu Code
+    const yuyuOrigins = yuyuApiOrigins(options.yuyuApiAddress)
+    const markRequests = requestMarker(yuyuOrigins, options.appVersion)
     this.pluginJobs = new PluginJobs({
       dir: path.join(options.userDataPath, 'plugin-jobs'),
       hostLabel: () => this.localHostName(),
@@ -1927,12 +1949,11 @@ export class AgentHost {
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
       post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
     })
-    const localWindows = (): string[] =>
-      this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id))
     const hostHomeDir = options.homeDir ?? os.homedir()
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
       isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      markRequests, // yuyu: ours
       hostHomeDir,
       forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
       resolvePiBinary: async () => {
@@ -1952,11 +1973,13 @@ export class AgentHost {
       resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
       resolveSystemNode: () =>
         options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
-      onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
+      adapterOverride: options.teamAdapter,
+      onRunChanged: (run) =>
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run }),
       onConfirmationAsked: (request) =>
-        this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.confirmationAsked', request }),
       onConfirmationSettled: (runId, requestId, outcome) =>
-        this.hub.send(localWindows(), {
+        this.hub.send(this.hub.localPorts(), {
           type: 'teamIsolation.confirmationSettled',
           runId,
           requestId,
@@ -2327,6 +2350,7 @@ export class AgentHost {
       saveHeldQueries: (providerId, heldQueries) =>
         this.askProviderKey(providerId, { heldQueries }),
       fetch: net,
+      markRequests, // yuyu: ours
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'providers', message),
@@ -2337,12 +2361,28 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
+      this.letter.refresh() // yuyu: ours
     })
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
       changed: (state) => this.broadcast({ type: 'star.changed', state }),
       log,
+    })
+    // yuyu: the letter New session's pet brings
+    this.letter = new LetterService({
+      file: letterFile(options.userDataPath, log),
+      providers: () => letterProviders(this.providerLibrary, yuyuOrigins),
+      welcome: () => sponsoredPresetsShown(this.settings),
+      listed: () => this.providerLibrary.listedLetter(),
+      fetch: net,
+      changed: (state) => {
+        for (const providerId of Object.keys(state.credits)) {
+          this.agentProviders.creditCame(providerId)
+        }
+        this.hub.broadcast({ type: 'letter.changed', state })
+      },
+      log: (level, message) => writeLog(level, 'letter', message),
     })
     this.agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
@@ -3552,6 +3592,8 @@ export class AgentHost {
         this.providerLibrary.onChange(listener),
       ),
       harnessHomes: path.join(options.userDataPath, 'harness-homes'),
+      markRequests, // yuyu: ours
+      hasCredit: (providerId) => this.letter.hasCredit(providerId), // yuyu: ours
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),
@@ -4580,6 +4622,7 @@ export class AgentHost {
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
+        awaitsTurn: (sessionId, text) => this.sessions.awaitsTurn(sessionId, text),
         showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
@@ -5857,7 +5900,7 @@ export class AgentHost {
     }
     const summary =
       sessionId && this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null
-    const { title, body } = limitNoticeText(
+    const text = limitNoticeText(
       notice,
       summary?.title ?? null,
       now,
@@ -5871,8 +5914,7 @@ export class AgentHost {
       key: notice.key,
       usedPercent: notice.limit.usedPercent,
       ...(summary ? { sessionId: summary.id } : {}),
-      title,
-      body,
+      ...text,
     })
   }
 
@@ -6115,6 +6157,21 @@ export class AgentHost {
     this.fileWatches.dropPort(portId)
   }
 
+  /** yuyu: The letter's year, from the turns its user ran here; null when nothing is known of it. */
+  private async letterYear(id: string): Promise<LetterYear | null> {
+    const year = letterYear(id)
+    if (year === null) return null
+    const turns = await this.usage.ownTurns(yearStart(year), yearStart(year + 1)).catch(() => null)
+    // What ran by itself is not the user's own.
+    const others = new Set(
+      this.sessions
+        .summaries()
+        .filter(({ origin }) => origin !== 'user' && origin !== 'bot_main')
+        .map((session) => session.id),
+    )
+    return turns && lookBack(turns, (sessionId) => !others.has(sessionId))
+  }
+
   /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
   private localHostName(): string {
     return this.settings.hostName?.trim() || os.hostname()
@@ -6156,7 +6213,11 @@ export class AgentHost {
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
-    if (sponsoredPresetsToggled(previous, next)) this.hub.broadcast({ type: 'providers.changed' }) // yuyu: windows ask for the presets again
+    // yuyu: windows ask for the presets again, and the letter comes or goes
+    if (sponsoredPresetsToggled(previous, next)) {
+      this.hub.broadcast({ type: 'providers.changed' })
+      this.letter.refresh()
+    }
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
     const prevOwnUrls =
       previous.ownRelayUrls ?? (previous.ownRelayUrl ? [previous.ownRelayUrl] : [])
@@ -8911,6 +8972,22 @@ export class AgentHost {
     this.options.send({ type: 'host:artifact-content', requestId, result })
   }
 
+  /** `host:bot-file-request`: where a file in a Bot's folder lies, for main to copy or drag. */
+  async botFile(requestId: number, botId: string, path: string): Promise<void> {
+    let result: BotFileResult
+    try {
+      result = { kind: 'found', path: await this.bots.workspaceFilePath(botId, path) }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') {
+        result = { kind: 'not_found' }
+      } else {
+        this.diagnostics.log('warn', `Could not find a Bot's file: ${(error as Error).message}`)
+        result = { kind: 'failed' }
+      }
+    }
+    this.options.send({ type: 'host:bot-file', requestId, result })
+  }
+
   /** `host:artifact-runtime`: a page's message main relayed from an artifact origin it serves. */
   artifactRuntime(requestId: number, artifactId: string, message: unknown): void {
     this.runtimeRequests.fromMain(requestId, artifactId, message, (answer: RuntimeAnswer) =>
@@ -10268,8 +10345,8 @@ export class AgentHost {
   }
 
   /** `host:plugin-port`: the plugin host is ready and this is its port. */
-  connectPluginHost(port: PortChannel<AgentToPluginHost>): void {
-    this.pluginHost.attach(port)
+  connectPluginHost(port: PortChannel<AgentToPluginHost>, hungIn?: string): void {
+    this.pluginHost.attach(port, hungIn)
   }
 
   /** `device-result`: the device host's answer to a call this host forwarded. */
@@ -10508,6 +10585,7 @@ export class AgentHost {
         this.registryListing.flush(),
         this.harnessManifest.flush(),
         this.star.flush(),
+        this.letter.stop(), // yuyu: ours
         this.trees.close(),
         this.agentOptions.flush(),
         this.preparedRecords.flush(),
@@ -11968,6 +12046,7 @@ export class AgentHost {
         if (!this.personalAgentV1) throw personalAgentV1DisabledError()
         return this.bots.setPersonal(params)
       },
+      'bots.setOrder': ({ order, ifUnset }) => this.bots.setOrder(order, ifUnset),
       'bots.reassign': (params) => {
         if (!this.personalAgentV1) throw personalAgentV1DisabledError()
         return this.bots.reassign(params)
@@ -12228,6 +12307,8 @@ export class AgentHost {
       'plugins.jobCheckStatus': async ({ pluginId, job }, { portId }) => ({
         job: await this.pluginJobs.hostCheckStatus(pluginId, job, portId),
       }),
+      'plugins.jobImage': ({ pluginId, job, index }, { portId }) =>
+        this.pluginJobs.readOutputImage(pluginId, job, index, portId),
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
@@ -12619,6 +12700,17 @@ export class AgentHost {
       },
       'star.dismiss': () => this.star.dismiss(),
       'star.opened': () => this.star.opened(),
+      // yuyu: the letter New session's pet brings
+      'letter.state': async ({ providerId }) => {
+        await this.env.ready()
+        return this.letter.state(providerId ?? null)
+      },
+      'letter.claim': async ({ id }) => {
+        await this.env.ready()
+        return this.letter.claim(id)
+      },
+      'letter.mark': ({ id, mark }) => this.letter.mark(id, mark),
+      'letter.year': ({ id }) => this.letterYear(id),
       'attachments.add': ({ source, thumb }) =>
         'projectPath' in source
           ? this.filesCall(source.projectPath, async (root) => {
@@ -13475,7 +13567,7 @@ export class AgentHost {
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.startRun(params)
+        return this.teamIsolation.startRun(withLocalProvider(params, this.providers))
       },
       'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
         if (device) {
@@ -13514,6 +13606,15 @@ export class AgentHost {
         }
         return this.teamIsolation.answerToolConfirmation(runId, requestId, decision)
       },
+      'teamIsolation.hold': ({ runId, hold }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.hold(runId, hold)
+      },
       'teamIsolation.emergencyStop': ({ runId, reason }, { device }) => {
         if (device) {
           throw new HostError(
@@ -13541,6 +13642,18 @@ export class AgentHost {
         }
         return this.teamIsolation.inspectWorktree(runId)
       },
+      'teamIsolation.openWorktree': async ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        const folder = await this.teamIsolation.worktreeFolder(runId)
+        if (!(await this.revealPath(folder, true))) {
+          throw new HostError('unavailable', 'The folder could not be opened.')
+        }
+      },
       'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
         if (device) {
           throw new HostError(
@@ -13549,6 +13662,15 @@ export class AgentHost {
           )
         }
         return this.teamIsolation.cleanupWorktree(runId, confirmed)
+      },
+      'teamIsolation.lockWorktree': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.lockWorktree(runId)
       },
     }
   }

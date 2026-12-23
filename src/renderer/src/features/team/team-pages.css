@@ -405,6 +405,15 @@
   color: var(--muted);
 }
 
+.yy-team-ends-soon {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--muted);
+}
+
 .yy-team-steps {
   display: grid;
   margin: 0;
@@ -509,6 +518,10 @@
   font-size: var(--text-small);
   line-height: 19px;
   color: var(--muted);
+}
+
+.yy-team-remove-box > .yy-team-remove-box__keys {
+  color: var(--ink);
 }
 
 .yy-team-details {

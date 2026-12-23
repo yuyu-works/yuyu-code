@@ -20,6 +20,7 @@ import {
   HOME_FOLDER,
   RELAY_COMMAND,
 } from './brand'
+import { withMacPermissions } from './mac-permissions'
 import { YUYU_STRINGS } from './strings'
 
 export const PRODUCT_NAME = 'Yuyu Code'
@@ -234,16 +235,26 @@ function withText(value: unknown, keys: readonly string[], text: string): unknow
 }
 
 /** A catalog with Yuyu Code's own text for `namespace` in `locale` set over upstream's. */
-function withOwnText(catalog: unknown, locale: string, namespace: string): unknown {
+function withOwnText(
+  catalog: unknown,
+  locale: string,
+  namespace: string,
+  macVersion?: string,
+): unknown {
   const strings = Object.entries(YUYU_STRINGS[locale]?.[namespace] ?? {})
-  return strings.reduce((result, [path, text]) => withText(result, path.split('.'), text), catalog)
+  return strings.reduce(
+    (result, [path, text]) =>
+      withText(result, path.split('.'), withMacPermissions(text, locale, macVersion)),
+    catalog,
+  )
 }
 
 /**
  * The catalogs with Yuyu Code's name in every string but those of our own namespace, and with the
- * text Yuyu Code says otherwise in place of upstream's.
+ * text Yuyu Code says otherwise in place of upstream's. `macVersion` is this Mac's, whose own names
+ * for its permissions the text then gives.
  */
-export function brandResources(resources: Resource): Resource {
+export function brandResources(resources: Resource, macVersion?: string): Resource {
   return Object.fromEntries(
     Object.entries(resources).map(([locale, namespaces]) => [
       locale,
@@ -252,7 +263,7 @@ export function brandResources(resources: Resource): Resource {
           namespace,
           namespace === OWN_NAMESPACE
             ? catalog
-            : withOwnText(brandValue(catalog, locale), locale, namespace),
+            : withOwnText(brandValue(catalog, locale), locale, namespace, macVersion),
         ]),
       ) as ResourceLanguage,
     ]),

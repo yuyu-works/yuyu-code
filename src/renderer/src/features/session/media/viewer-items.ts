@@ -20,6 +20,8 @@ export type ViewerSource =
   // a picture the thread store keeps, by the hash of its bytes
   | { kind: 'stored'; hash: string }
   | { kind: 'attachment'; attachment: Attachment } // the user's, from the thread store or a draft
+  // a picture a plugin's managed job drew, which the host keeps for a short while
+  | { kind: 'job'; pluginId: string; job: string; index: number }
 
 export interface ViewerItem {
   /** The item's place in the thread carries the same key, as `data-viewer-key`. */

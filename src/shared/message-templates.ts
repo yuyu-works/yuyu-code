@@ -14,8 +14,40 @@ export const templateRoots = {
     'workflowFile',
     'tasks',
     'routines',
+    'planLimitNotice',
+    'planWindow',
+    'planWindowInText',
+    'claude.option',
+    'claude.mode',
+    'codex.mode',
+    'codex.option.mode',
+    'codex.option.modeDescription',
+    'codex.option.collaboration',
+    'codex.option.collaborationDescription',
+    'codex.collaboration',
+    'codex.plan',
     'codex.approval',
-    'codex.notice.configWarning',
+    'codex.notice',
+    'dsh.mode',
+    'dsh.plan',
+    'dsh.notice',
+    'opencode.notice',
+    'pi.mode',
+    'pi.notice',
+    'antigravity.mode',
+    'antigravity.fullAccess',
+    'grok.option',
+    'grok.mode',
+    'omp.mode',
+    'zcode.mode',
+    'commands.added',
+    'roles.started',
+    'elicitation.formTitle',
+    'elicitation.urlTitle',
+    'joined',
+    'bot.work.waitsForHost',
+    'bot.work.reviewPlan',
+    'bot.work.computerSetup',
     'bot.work.queueExpiredError',
     'bot.channel.needsUpdate',
     'bot.channel.connectFirst',
@@ -86,9 +118,11 @@ export function desktopReason(reason: Extract<TemplateKey, `rd_${string}`>, erro
 }
 
 export type TemplateParams = Record<string, string | number>
+/** A template as a param fills in its words. A viewer that cannot read one shows the host's text. */
+export type TemplateValue = string | number | MessageTemplate
 export interface MessageTemplate {
   key: TemplateKey
-  params?: TemplateParams
+  params?: Record<string, TemplateValue>
 }
 
 export type NotificationTemplates = {
@@ -123,9 +157,31 @@ export interface ReviewReason {
   reasonParams?: TemplateParams
 }
 
-export function template<K extends TemplateKey>(
-  key: K,
-  params?: TemplateParams,
-): MessageTemplate & { key: K } {
+export function template<
+  K extends TemplateKey,
+  P extends Record<string, TemplateValue> = TemplateParams,
+>(key: K, params?: P): { key: K; params?: P } {
   return params ? { key, params } : { key }
+}
+
+/** Templates in a row as one, in halves, so that a long row nests no deeper than viewers read. */
+export function joinTemplates(
+  key: 'joined.lines' | 'joined.comma',
+  parts: readonly MessageTemplate[],
+): MessageTemplate {
+  if (parts.length < 2) return parts[0]!
+  const half = Math.ceil(parts.length / 2)
+  return template(key, {
+    first: joinTemplates(key, parts.slice(0, half)),
+    rest: joinTemplates(key, parts.slice(half)),
+  })
+}
+
+/** Templates as a list the reader's language writes: `a, b, and c`. */
+export function listTemplate(items: readonly MessageTemplate[]): MessageTemplate {
+  if (items.length < 2) return items[0]!
+  return template(items.length === 2 ? 'joined.pair' : 'joined.last', {
+    first: joinTemplates('joined.comma', items.slice(0, -1)),
+    last: items.at(-1)!,
+  })
 }

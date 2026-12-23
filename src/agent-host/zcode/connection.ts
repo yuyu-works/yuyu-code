@@ -27,7 +27,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { deleteEnv, getEnv, type Env } from '../find-command'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import { createPrivateRun, PRIVATE_DIR_TOKEN, type PrivateRun } from '../providers/private-run'
 import {
   formatZCodeError,
@@ -151,24 +151,16 @@ function redactSessionSecrets(text: string, session: SessionState): string {
 function modeConfigOption(current: ZCodeMode): ConfigOption {
   return {
     id: 'mode',
-    name: t('zcode.mode.name'),
+    ...named('zcode.mode.name'),
     category: 'mode',
     type: 'select',
     value: current,
     choices: [
-      {
-        value: 'build',
-        name: t('zcode.mode.build'),
-        description: t('zcode.mode.buildDescription'),
-      },
-      { value: 'edit', name: t('zcode.mode.edit'), description: t('zcode.mode.editDescription') },
-      { value: 'plan', name: t('zcode.mode.plan'), description: t('zcode.mode.planDescription') },
-      {
-        value: 'guarded',
-        name: t('zcode.mode.guarded'),
-        description: t('zcode.mode.guardedDescription'),
-      },
-      { value: 'yolo', name: t('zcode.mode.yolo'), description: t('zcode.mode.yoloDescription') },
+      { value: 'build', ...named('zcode.mode.build', 'zcode.mode.buildDescription') },
+      { value: 'edit', ...named('zcode.mode.edit', 'zcode.mode.editDescription') },
+      { value: 'plan', ...named('zcode.mode.plan', 'zcode.mode.planDescription') },
+      { value: 'guarded', ...named('zcode.mode.guarded', 'zcode.mode.guardedDescription') },
+      { value: 'yolo', ...named('zcode.mode.yolo', 'zcode.mode.yoloDescription') },
     ],
   }
 }

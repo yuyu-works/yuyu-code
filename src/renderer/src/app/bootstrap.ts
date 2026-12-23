@@ -129,6 +129,7 @@ import {
   clearLocalPluginJobs,
   loadPendingPluginJobConsents,
   receivePluginJobEvent,
+  reloadPluginJobs,
 } from '@renderer/stores/plugin-jobs'
 import {
   clearHostPluginProjectAdds,
@@ -150,9 +151,11 @@ import {
   botsHostClosed,
   botsHostOpened,
   followBotHosts,
+  followBotOrders,
   resolveShownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
+import { receiveBotOrder } from '@renderer/stores/bot-order'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
@@ -167,6 +170,7 @@ import {
   hostShortageOpened,
   receiveShortage,
 } from '@renderer/stores/host-shortage' // yuyu: ours
+import { receiveLetter } from '@renderer/stores/letter' // yuyu: ours
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import {
   forgetInboxSession,
@@ -269,8 +273,11 @@ export function refreshHostPlugins(
 ): void {
   void loadYuyuCommands(hostId)
   void loadYuyuRoles(hostId)
-  if (options.loadSurfaces) void loadPluginSurfaces(hostId)
-  else pluginSurfacesChanged(hostId)
+  if (options.loadSurfaces) {
+    void loadPluginSurfaces(hostId)
+    // A host that started again knows none of the pages this window shows.
+    pluginPageInvalidated(hostId)
+  } else pluginSurfacesChanged(hostId)
   void loadPluginRefs(hostId, { retryFailed: true })
   // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
   if (hostId === null) void leaveUninstalledPluginTheme()
@@ -427,6 +434,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           hostId,
         )
       return
+    case 'bot.orderChanged':
+      receiveBotOrder(hostId, event.order)
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
@@ -473,6 +483,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'host.shortage': // yuyu: ours
       receiveShortage(hostId, event)
+      return
+    case 'letter.changed': // yuyu: ours
+      receiveLetter(hostId, event.state)
       return
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)
@@ -643,7 +656,7 @@ export async function loadHostState(): Promise<void> {
     loadHostModelProviders(null),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
-    ...(isWeb ? [] : [loadPendingPluginJobConsents()]),
+    ...(isWeb ? [] : [loadPendingPluginJobConsents(), reloadPluginJobs()]),
   ])
   scheduleMarketplaceWarmup()
 }
@@ -1142,6 +1155,7 @@ export function bootstrap(): Promise<unknown> {
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
   refreshLocalArtifacts()
+  followBotOrders(receiveBotOrder)
   const sessionState = loadSessionState()
   void loadAgents()
   void loadGitTools()

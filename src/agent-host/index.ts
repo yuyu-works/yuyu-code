@@ -54,7 +54,7 @@ const host = startAgentHost({
         return
       }
       if (message.type === 'host:plugin-port') {
-        if (ports[0]) host.connectPluginHost(channel(ports[0]))
+        if (ports[0]) host.connectPluginHost(channel(ports[0]), message.hungIn)
         return
       }
       if (message.type !== 'host:connect') return listener(message)

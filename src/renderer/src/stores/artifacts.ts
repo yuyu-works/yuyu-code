@@ -29,6 +29,11 @@ interface ArtifactsStore {
    * of its sessions is gone.
    */
   hostsRead: readonly string[]
+  /**
+   * The hosts whose artifacts changed since their lists were last read, this computer as null. One
+   * missing from their lists may be one the lists do not have yet.
+   */
+  behind: ReadonlySet<string | null>
   /** The lists last read from each other host that is away now, for a window narrowed to it. */
   awayLists: Readonly<Record<string, ArtifactSummary[]>>
   /** Why the last read failed, until a read succeeds. */
@@ -127,6 +132,7 @@ export const useArtifactsStore = create<ArtifactsStore>()(() => ({
   deleted: null,
   hidden: new Set(),
   hostsRead: [],
+  behind: new Set([null]),
   awayLists: {},
   error: null,
   filter: '',
@@ -175,6 +181,15 @@ const stale = new Set<string | null>([null])
 const reading = new Set<string | null>()
 const readAgain = new Set<string | null>()
 const hiddenListeners = new Set<(hidden: ReadonlySet<string>) => void>()
+
+function setBehind(hostId: string | null, on: boolean): void {
+  const { behind } = useArtifactsStore.getState()
+  if (behind.has(hostId) === on) return
+  const next = new Set(behind)
+  if (on) next.add(hostId)
+  else next.delete(hostId)
+  useArtifactsStore.setState({ behind: next })
+}
 
 /** Registers a listener invoked whenever the set of account-hidden artifact ids is published. */
 export function onHiddenArtifacts(listener: (hidden: ReadonlySet<string>) => void): () => void {
@@ -233,6 +248,7 @@ function read(hostId: string | null): void {
         if (hostId === null) useArtifactsStore.setState({ error: null })
         else forgetAway(hostId)
         publish()
+        if (!readAgain.has(hostId)) setBehind(hostId, false)
       },
       (error: unknown) => {
         stale.add(hostId)
@@ -262,6 +278,7 @@ export function artifactListShown(on: boolean): void {
  */
 export function artifactsChanged(hostId: string | null = null): void {
   if (!hosts.has(hostId)) return
+  setBehind(hostId, true)
   if (shown > 0) read(hostId)
   else stale.add(hostId)
 }
@@ -273,6 +290,7 @@ export function artifactsChanged(hostId: string | null = null): void {
  */
 export function artifactsAccountChanged(): void {
   lists.delete(null)
+  setBehind(null, true)
   useArtifactsStore.setState((s) => ({
     list: null,
     deleted: null,
@@ -308,6 +326,7 @@ export function artifactsHostClosed(hostId: string): void {
   hosts.delete(hostId)
   stale.delete(hostId)
   readAgain.delete(hostId)
+  setBehind(hostId, false)
   const last = lists.get(hostId)
   if (!last) return
   lists.delete(hostId)

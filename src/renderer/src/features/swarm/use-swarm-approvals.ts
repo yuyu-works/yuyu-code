@@ -2,9 +2,10 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import type { SwarmPendingApproval, SwarmSnapshot } from '@shared/swarm'
+import { swarmApprovalWords, type SwarmPendingApproval, type SwarmSnapshot } from '@shared/swarm'
 import {
   askedAccessOf,
+  type BotWorkRequestEntry,
   type PermissionOption,
   type ThreadEntry,
   type ThreadState,
@@ -40,12 +41,10 @@ interface MemberSessionBinding {
 
 const inFlightRequests = new Map<string, string>()
 
-/** None for a request that lists the access it asks for, which only its card shows. */
-function pickAllowOption(
-  options: readonly PermissionOption[],
-  content: ToolEntry['content'] | undefined,
-): PermissionOption | null {
-  if (askedAccessOf(content).length > 0) return null
+/** None for a request that asks for access, which only its card shows. */
+function pickAllowOption(entry: ToolEntry | BotWorkRequestEntry): PermissionOption | null {
+  if (!entry.permission || askedAccessOf(entry) !== null) return null
+  const { options } = entry.permission
   return (
     options.find((o) => o.kind === 'allow_once') ??
     options.find((o) => o.kind === 'allow_always') ??
@@ -82,12 +81,7 @@ function extractEntryApproval(
     const label = toolLabel(entry, binding.summary.projectPath)
     const title =
       labelText(label).trim() || inbox?.title.trim() || entry.title.trim() || fallbackTitle
-    const rawDetail =
-      entry.permission.reason?.trim() ||
-      (entry.toolKind === 'execute' ? entry.rawInput?.trim() : undefined) ||
-      undefined
-    const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options, entry.content)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,
@@ -95,7 +89,8 @@ function extractEntryApproval(
       entryId: entry.id,
       requestId: entry.permission.requestId,
       title,
-      ...(ask ? { ask } : {}),
+      // A command's label is a verb and the command, whatever the agent calls it.
+      ...swarmApprovalWords(entry, label.kind === 'command' ? (label.target ?? '') : title),
       requestedAt,
       approveOptionId: allow?.id ?? null,
       rejectOptionId: reject?.id ?? null,
@@ -110,10 +105,7 @@ function extractEntryApproval(
     !entry.permission.questions
   ) {
     const title = inbox?.title.trim() || entry.toolTitle.trim() || fallbackTitle
-    const rawDetail =
-      entry.permission.reason?.trim() || entry.reason?.trim() || entry.rawInput?.trim() || undefined
-    const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options, entry.content)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,
@@ -121,7 +113,7 @@ function extractEntryApproval(
       entryId: entry.id,
       requestId: entry.permission.requestId,
       title,
-      ...(ask ? { ask } : {}),
+      ...swarmApprovalWords(entry, title),
       requestedAt,
       approveOptionId: allow?.id ?? null,
       rejectOptionId: reject?.id ?? null,

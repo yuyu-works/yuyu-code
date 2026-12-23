@@ -5,7 +5,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
-import type { HostEvent } from '@shared/agent-host'
+import type { AttachmentBytes, HostEvent } from '@shared/agent-host'
 import { PluginCallError } from '@shared/plugin-host'
 import {
   givenName,
@@ -29,6 +29,7 @@ import {
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
 import type { PlatformOperation, PlatformProfile, PluginPlatform } from '@shared/plugin-platform'
 import { hasPermission, type PluginSource } from '@shared/plugins'
+import { toArrayBuffer } from '../attachments'
 import { corruptName, renameWithRetry } from '../storage'
 import type { PluginCallContext } from './call'
 import type { MediaOrigin } from './media'
@@ -1076,6 +1077,22 @@ export class PluginJobs {
     return bytes && { mime, bytes }
   }
 
+  /** The full picture of a ready output, for the user of a local window to open, copy or save. */
+  async readOutputImage(
+    pluginId: string,
+    jobId: string,
+    index: number,
+    portId: string,
+  ): Promise<AttachmentBytes | null> {
+    if (!this.deps.isLocalWindow(portId)) return null
+    const job = this.jobs.get(jobId)
+    if (!job || job.pluginId !== pluginId) return null
+    const item = job.items.find((i) => i.index === index && i.state === 'ready')
+    const entry = item?.ref ? this.outputFiles.get(item.ref) : undefined
+    const bytes = entry && (await readFile(entry.path).catch(() => null))
+    return bytes ? { mimeType: entry.mime, bytes: toArrayBuffer(bytes) } : null
+  }
+
   /** Called when a plugin is disabled, updated, or uninstalled. */
   async pluginChanged(pluginId: string, activeRevision: string | null): Promise<void> {
     let changed = false
@@ -1583,12 +1600,16 @@ export class PluginJobs {
     this.finalizeJobFromItems(job)
   }
 
+  /** Gives what a settled job fetched its time to live, unless it is a library's. */
+  private keepForNow(job: StoredJob): void {
+    if (job.collection || !job.items.some((item) => item.state === 'ready')) return
+    job.tempExpiresAt = this.now() + PLUGIN_JOB_LIMITS.tempResultMs
+  }
+
   private finalizeJobFromItems(job: StoredJob, silent = false): void {
     const readyCount = job.items.filter((i) => i.state === 'ready').length
     const totalCount = job.items.length
-    if (!job.collection && readyCount > 0) {
-      job.tempExpiresAt = this.now() + PLUGIN_JOB_LIMITS.tempResultMs
-    }
+    this.keepForNow(job)
     if (totalCount > 0 && readyCount === totalCount) {
       this.setState(job, 'succeeded', { failureCode: undefined }, silent)
     } else if (readyCount > 0) {
@@ -1654,6 +1675,7 @@ export class PluginJobs {
         // Best-effort abort if the worker already exited.
       }
     }
+    this.keepForNow(job)
     this.setState(job, 'cancelled', {
       outcome: 'cancelled',
       failureCode: 'cancelled',
@@ -1937,6 +1959,7 @@ export class PluginJobs {
       return !item || item.state !== 'ready'
     })
     const pollable = Boolean(job.serverJobId && job.operationSpec.poll)
+    const resultsEnd = this.resultsEnd(job)
     return {
       job: job.job,
       pluginId: job.pluginId,
@@ -1965,6 +1988,7 @@ export class PluginJobs {
         job.state === 'unknown',
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
+      ...(resultsEnd !== Infinity ? { resultsExpireAt: resultsEnd } : {}),
     }
   }
 }

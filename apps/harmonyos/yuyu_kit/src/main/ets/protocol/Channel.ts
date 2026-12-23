@@ -61,6 +61,8 @@ export type ChannelMessage =
 export interface ChannelHandlers {
   write: (frame: Uint8Array) => void | Promise<void>;
   message: (message: ChannelMessage) => void | Promise<void>;
+  /** A part of a message came, and more of it follows. */
+  part?: () => void;
   end: (error: Error) => void;
 }
 
@@ -286,6 +288,7 @@ export class EncryptedChannel {
     partial.parts.push(frame.subarray(HEADER, end));
     if ((flags & MORE_FLAG) !== 0) {
       this.partial = partial;
+      this.handlers.part?.();
       return;
     }
     this.partial = null;

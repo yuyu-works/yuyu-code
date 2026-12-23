@@ -44,7 +44,8 @@ function base64DecodedLength(base64: string): number {
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding)
 }
 
-function sniffSourceMime(bytes: Uint8Array): ProjectIconSourceMimeType | null {
+/** What an image file is by its content, whatever its name says; null for any other file. */
+export function sniffSourceMime(bytes: Uint8Array): ProjectIconSourceMimeType | null {
   if (bytes.length >= 24 && PNG_MAGIC.every((b, i) => bytes[i] === b)) {
     return 'image/png'
   }
@@ -85,7 +86,8 @@ function sniffSourceMime(bytes: Uint8Array): ProjectIconSourceMimeType | null {
   return null
 }
 
-function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+/** An image ready to draw, or null when the browser cannot read it. */
+export function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image()
     img.decoding = 'async'

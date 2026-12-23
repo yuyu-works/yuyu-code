@@ -277,6 +277,11 @@ export interface RoundView {
   merge?: RoundMerge;
 }
 
+/** Whether a round waits for a review with only a note to read, as a step that hands in a note does. */
+export function isNoteOnlyReview(round: RoundView | undefined): boolean {
+  return round !== undefined && round.state === 'reviewing' && round.document === undefined;
+}
+
 export type BlockedReasonKind = 'limit' | 'unusable' | 'no_agent' | 'no_picker' | 'picking' | 'unknown';
 
 export interface BlockedReason {

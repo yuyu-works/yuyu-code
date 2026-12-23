@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 270" width="420" height="270">
+  <!-- The envelope's back, lined with waves. -->
+  <defs>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf6e6" />
+      <stop offset="1" stop-color="#efe1c5" />
+    </linearGradient>
+    <pattern id="waves" width="40" height="20" patternUnits="userSpaceOnUse">
+      <rect width="40" height="20" fill="#14265f" />
+      <g fill="#14265f" stroke="#d9b468">
+        <circle cx="0" cy="0" r="19.4" />
+        <circle cx="0" cy="0" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="0" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="0" r="19.4" />
+        <circle cx="40" cy="0" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="0" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="-20" cy="10" r="19.4" />
+        <circle cx="-20" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="-20" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="20" cy="10" r="19.4" />
+        <circle cx="20" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="20" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="60" cy="10" r="19.4" />
+        <circle cx="60" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="60" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="0" cy="20" r="19.4" />
+        <circle cx="0" cy="20" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="20" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="20" r="19.4" />
+        <circle cx="40" cy="20" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="20" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="-20" cy="30" r="19.4" />
+        <circle cx="-20" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="-20" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="20" cy="30" r="19.4" />
+        <circle cx="20" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="20" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="60" cy="30" r="19.4" />
+        <circle cx="60" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="60" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="0" cy="40" r="19.4" />
+        <circle cx="0" cy="40" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="40" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="40" r="19.4" />
+        <circle cx="40" cy="40" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="40" r="7.8" fill="none" stroke-opacity=".5" />
+      </g>
+    </pattern>
+  </defs>
+  <rect width="420" height="270" rx="9" fill="url(#cream)" />
+  <rect x="9" y="7" width="402" height="256" rx="4" fill="url(#waves)" />
+  <rect x="9" y="7" width="402" height="110" fill="#060d2b" opacity=".34" />
+</svg>

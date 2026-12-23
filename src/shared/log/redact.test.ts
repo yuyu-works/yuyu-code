@@ -17,6 +17,17 @@ describe('createRedactor', () => {
     expect(out.split(REDACTED)).toHaveLength(6)
   })
 
+  it('masks Yuyu access and refresh tokens, and the proof that goes with them', () => {
+    const token = 'Zm9vYmFyLWJhel9xdXV4LTAxMjM0NTY3ODkwMTIzNDU'
+    for (const secret of [`yca_${token}`, `ycr_${token}`]) {
+      expect(redact(`sent ${secret} twice`)).toBe(`sent ${REDACTED} twice`)
+      expect(redact(`grant_type=refresh_token&refresh_token=${secret}`)).not.toContain(token)
+    }
+    expect(redact('Yuyu-Session-Proof: pgBQAZ+/8A==.XmgSwlyO+/M=')).toBe(
+      `Yuyu-Session-Proof: ${REDACTED}`,
+    )
+  })
+
   it('masks authorization headers and bearer tokens', () => {
     expect(redact('Authorization: Bearer abc.def.ghi123')).toBe(`Authorization: Bearer ${REDACTED}`)
     expect(redact('authorization=token-value-123')).toBe(`authorization=${REDACTED}`)

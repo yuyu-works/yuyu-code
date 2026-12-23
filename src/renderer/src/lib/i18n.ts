@@ -28,7 +28,9 @@ function resources(): Resource {
 // Tests run without the preload.
 export const systemLocale: Locale = globalThis.window?.kettu?.systemLocale ?? 'en'
 
-void i18next.use(initReactI18next).init(i18nOptions(systemLocale, resources(), 'common'))
+void i18next
+  .use(initReactI18next)
+  .init(i18nOptions(systemLocale, resources(), 'common', globalThis.window?.kettu?.macVersion))
 addLocaleFormats(i18next)
 
 export const i18n = i18next

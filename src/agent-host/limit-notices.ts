@@ -3,9 +3,11 @@
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { template, type NotificationTemplates } from '@shared/message-templates'
 import {
   limitLevel,
   shownPercent,
+  windowTemplate,
   type LimitView,
   type PlanLimitNoticeLevel,
 } from '@shared/plan-limits'
@@ -118,39 +120,43 @@ export function limitNoticeText(
   sessionTitle: string | null,
   now: number,
   limitView: LimitView = 'used',
-): { title: string; body: string } {
+): { title: string; body: string } & NotificationTemplates {
   const { limit, account } = notice
+  const { resetsAt } = limit
   const used = Math.min(100, Math.max(0, Math.round(limit.usedPercent ?? 100)))
+  const percent = String(shownPercent(used, limitView))
   const params = {
     limit: windowName(limit),
-    percent: String(shownPercent(used, limitView)),
+    percent,
     account,
-    time: limit.resetsAt !== null ? resetTime(limit.resetsAt, now) : '',
+    time: resetsAt !== null ? resetTime(resetsAt, now) : '',
   }
-  const until = limit.resetsAt !== null
+  // For viewers in another language, which name the window and tell the time themselves.
+  const facts = {
+    limit: windowTemplate(limit),
+    percent,
+    account,
+    ...(resetsAt !== null
+      ? { time: template('planLimitNotice.resetTime', { time: resetsAt }) }
+      : {}),
+  }
   if (sessionTitle !== null) {
-    return {
-      title: sessionTitle,
-      body:
-        notice.level === 'reset'
-          ? t('planLimitNotice.sessionReset', params)
-          : t(
-              until ? 'planLimitNotice.sessionReached' : 'planLimitNotice.sessionReachedNoReset',
-              params,
-            ),
-    }
+    const key =
+      notice.level === 'reset'
+        ? 'planLimitNotice.sessionReset'
+        : resetsAt !== null
+          ? 'planLimitNotice.sessionReached'
+          : 'planLimitNotice.sessionReachedNoReset'
+    return { title: sessionTitle, body: t(key, params), bodyTemplate: template(key, facts) }
   }
-  const title =
-    notice.level === 'near'
-      ? t(limitView === 'left' ? 'planLimitNotice.nearLeft' : 'planLimitNotice.near', params)
-      : notice.level === 'reached'
-        ? t('planLimitNotice.reached', params)
-        : t('planLimitNotice.reset', params)
-  const body =
-    notice.level === 'reset'
-      ? t('planLimitNotice.goOn', params)
-      : until
-        ? t('planLimitNotice.resets', params)
-        : account
-  return { title, body }
+  const titleKey =
+    notice.level !== 'near'
+      ? (`planLimitNotice.${notice.level}` as const)
+      : limitView === 'left'
+        ? 'planLimitNotice.nearLeft'
+        : 'planLimitNotice.near'
+  const title = { title: t(titleKey, params), titleTemplate: template(titleKey, facts) }
+  if (notice.level !== 'reset' && resetsAt === null) return { ...title, body: account }
+  const bodyKey = notice.level === 'reset' ? 'planLimitNotice.goOn' : 'planLimitNotice.resets'
+  return { ...title, body: t(bodyKey, params), bodyTemplate: template(bodyKey, facts) }
 }

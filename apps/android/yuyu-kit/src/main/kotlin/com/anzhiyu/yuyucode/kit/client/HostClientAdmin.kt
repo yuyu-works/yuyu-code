@@ -632,6 +632,19 @@ suspend fun HostClient.retryAgent(agentId: String) {
     send("agents.retry", buildJsonObject { put("agentId", agentId) })
 }
 
+/** Runs what failed again the way it ran. `agents.retry` only clears a failed start and installs nothing. */
+suspend fun HostClient.retryFailed(status: AgentStatus) {
+    val task = status.task
+    // A failed install of Kettu's own package leaves no task, only the package missing.
+    val packageMissing = status.state == "failed" && status.pkg?.installed == false
+    when {
+        // An update with a way is the program's own.
+        task?.kind == "update" -> if (task.method != null) updateProgram(status.id) else updateAgent(status.id)
+        task != null || packageMissing -> installAgent(status.id, if (status.canReinstall) null else task?.method)
+        else -> retryAgent(status.id)
+    }
+}
+
 suspend fun HostClient.cancelAgentTask(agentId: String) {
     send("agents.cancelTask", buildJsonObject { put("agentId", agentId) })
 }

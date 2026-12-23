@@ -1,8 +1,13 @@
 // The notice a session shows when it could not keep values it was meant to have, such as a fork
 // whose agent refused its source's mode, or a session whose agent would not take its own back.
 
+import { joinTemplates, template, type MessageTemplate } from '@shared/message-templates'
 import type { ConfigOption } from '@shared/thread'
-import { MAX_THREAD_NOTICE_ITEMS, type ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
+import {
+  MAX_THREAD_NOTICE_ITEMS,
+  type ThreadNoticeCopy,
+  type ThreadNoticeLostValue,
+} from '@shared/yuyu/thread-notices'
 import { isValueOf } from './agent-options'
 import { isStandardTier, SERVICE_TIER_ID } from './codex/config'
 import { t } from './i18n'
@@ -24,7 +29,7 @@ export function isInactiveWhenMissing(
 }
 
 /** A value a session could not keep: `actual` is null when it has no such option. */
-export type LostValue =
+export type LostValue = (
   | {
       type: 'select'
       /** The option's name, such as "Mode". */
@@ -34,6 +39,12 @@ export type LostValue =
       actual: string | null
     }
   | { type: 'boolean'; option: string; wanted: boolean; actual: boolean | null }
+) & {
+  // Of the names that Kettu wrote, for viewers in another language
+  optionTemplate?: MessageTemplate
+  wantedTemplate?: MessageTemplate
+  actualTemplate?: MessageTemplate
+}
 
 // The mode matters most, since a looser one runs commands the source would have refused.
 const RANK: Record<ConfigOption['category'], number> = {
@@ -46,14 +57,18 @@ const RANK: Record<ConfigOption['category'], number> = {
 
 /** What a user reads for a choice of `option`: its name, or the raw value for an unknown one. */
 export function valueName(option: ConfigOption, value: string): string {
-  return option.choices?.find((choice) => choice.value === value)?.name ?? value
+  return choiceOf(option, value)?.name ?? value
 }
+
+const choiceOf = (option: ConfigOption, value: ConfigOption['value']) =>
+  option.choices?.find((choice) => choice.value === value)
 
 function lostValue(option: ConfigOption, now: ConfigOption | undefined): LostValue {
   if (option.type === 'boolean' && typeof option.value === 'boolean') {
     return {
       type: 'boolean',
       option: option.name,
+      optionTemplate: option.nameTemplate,
       wanted: option.value,
       actual: typeof now?.value === 'boolean' ? now.value : null,
     }
@@ -61,8 +76,11 @@ function lostValue(option: ConfigOption, now: ConfigOption | undefined): LostVal
   return {
     type: 'select',
     option: option.name,
+    optionTemplate: option.nameTemplate,
     wanted: valueName(option, String(option.value)),
+    wantedTemplate: choiceOf(option, option.value)?.nameTemplate,
     actual: now && typeof now.value === 'string' ? valueName(now, now.value) : null,
+    actualTemplate: now && choiceOf(now, now.value)?.nameTemplate,
   }
 }
 
@@ -105,16 +123,37 @@ export type NoticeSubject = 'fork' | 'session' | 'start'
 
 // A switch has a sentence for each case, not its value in a slot: "on" and "off" would be
 // translated words glued into the sentence. A switch that was off and is missing lost nothing.
-function line(lost: LostValue, subject: NoticeSubject): string | null {
-  const { option } = lost
+function line(
+  lost: LostValue,
+  subject: NoticeSubject,
+): { text: string; template: MessageTemplate } | null {
+  const { option, optionTemplate = option } = lost
   if (lost.type === 'boolean') {
-    if (lost.actual === null)
-      return lost.wanted ? t(`notice.lostValues.${subject}.cannotTurnOn`, { option }) : null
-    return t(lost.wanted ? 'notice.lostValues.isOff' : 'notice.lostValues.isOn', { option })
+    if (lost.actual === null && !lost.wanted) return null
+    const key =
+      lost.actual === null
+        ? (`notice.lostValues.${subject}.cannotTurnOn` as const)
+        : lost.wanted
+          ? 'notice.lostValues.isOff'
+          : 'notice.lostValues.isOn'
+    return { text: t(key, { option }), template: template(key, { option: optionTemplate }) }
   }
-  return lost.actual === null
-    ? t(`notice.lostValues.${subject}.missing`, { option, wanted: lost.wanted })
-    : t('notice.lostValues.differs', { option, wanted: lost.wanted, actual: lost.actual })
+  const { wanted, wantedTemplate = wanted, actual, actualTemplate } = lost
+  if (actual === null) {
+    const key = `notice.lostValues.${subject}.missing` as const
+    return {
+      text: t(key, { option, wanted }),
+      template: template(key, { option: optionTemplate, wanted: wantedTemplate }),
+    }
+  }
+  return {
+    text: t('notice.lostValues.differs', { option, wanted, actual }),
+    template: template('notice.lostValues.differs', {
+      option: optionTemplate,
+      wanted: wantedTemplate,
+      actual: actualTemplate ?? actual,
+    }),
+  }
 }
 
 /**
@@ -125,7 +164,7 @@ export function lostValuesMessage(
   lost: readonly LostValue[],
   subject: NoticeSubject = 'start',
 ): string | null {
-  const lines = lost.map((value) => line(value, subject)).filter((text) => text !== null)
+  const lines = lost.flatMap((value) => line(value, subject)?.text ?? [])
   return lines.length === 0 ? null : lines.join(' ')
 }
 
@@ -139,27 +178,34 @@ export function lostValuesNotice(
 ): {
   severity: 'warning'
   title: string
+  titleTemplate: MessageTemplate
   description: string
+  descriptionTemplate: MessageTemplate
   noticeCopy?: Extract<ThreadNoticeCopy, { kind: 'lost_values' }>
 } | null {
-  const shown: LostValue[] = []
-  const lines: string[] = []
+  const shown: ThreadNoticeLostValue[] = []
+  const lines: NonNullable<ReturnType<typeof line>>[] = []
   for (const value of lost) {
-    const text = line(value, subject)
-    if (text !== null) {
-      shown.push(value)
-      lines.push(text)
+    const worded = line(value, subject)
+    if (worded !== null) {
+      const { type, option, wanted, actual } = value
+      shown.push({ type, option, wanted, actual } as ThreadNoticeLostValue)
+      lines.push(worded)
     }
   }
   if (lines.length === 0) return null
+  const ending = held
+    ? (['notice.lostValues.next', 'notice.lostValues.held'] as const)
+    : (['notice.lostValues.next'] as const)
   return {
     severity: 'warning',
     title: t(`notice.lostValues.${subject}.title`),
-    description: [
-      ...lines,
-      t('notice.lostValues.next'),
-      ...(held ? [t('notice.lostValues.held')] : []),
-    ].join('\n'),
+    titleTemplate: template(`notice.lostValues.${subject}.title`),
+    description: [...lines.map(({ text }) => text), ...ending.map((key) => t(key))].join('\n'),
+    descriptionTemplate: joinTemplates('joined.lines', [
+      ...lines.map((each) => each.template),
+      ...ending.map((key) => template(key)),
+    ]),
     ...(shown.length <= MAX_THREAD_NOTICE_ITEMS
       ? {
           noticeCopy: {

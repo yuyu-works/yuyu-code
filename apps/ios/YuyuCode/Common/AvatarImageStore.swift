@@ -48,6 +48,12 @@ final class AvatarImageStore {
     return cache.phase(for: key)
   }
 
+  /// Whether a picture for `key` can draw now, subscribing the calling view to that key.
+  func hasImage(for key: AvatarKey) -> Bool {
+    if case .ready = phase(for: key) { return true }
+    return false
+  }
+
   /// Whether a disk-only hydration for `key` has already completed without finding a cached file.
   func isKnownDiskMiss(for key: AvatarKey) -> Bool {
     _ = revisions[key]

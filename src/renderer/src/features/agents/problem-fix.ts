@@ -49,8 +49,12 @@ export function fixAction(
     case 'uv':
       return { label: i18n.t(`agents:problem.fix.${fix}`), href: FIX_URLS[fix], run: null }
     case 'install':
+    case 'reinstall':
       return {
-        label: i18n.t('agents:problem.fix.install'),
+        label:
+          fix === 'install'
+            ? i18n.t('agents:problem.fix.install')
+            : i18n.t('yuyu:harnesses.reinstall.open'),
         href: null,
         run: () => {
           onLeave?.()

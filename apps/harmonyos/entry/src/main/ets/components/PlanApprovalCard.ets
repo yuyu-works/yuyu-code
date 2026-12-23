@@ -9,6 +9,7 @@ import {
   planDiffStats,
   planFeedbackOption,
   preferredPlanOptionId,
+  wordedText,
 } from '@yuyu/kit';
 import type { PermissionOption, PermissionRequest, PlanDiffLine } from '@yuyu/kit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -135,12 +136,17 @@ export struct PlanApprovalCard {
     return false;
   }
 
+  /** The mode the plan is built in. */
+  private settledMode(): string {
+    return wordedText(this.request.resultMessage, this.request.resultLabel ?? '', this.strings.language);
+  }
+
   private settledSummaryText(): string {
     const s = requestStrings(this.strings.language);
     if (this.request.resultKind === 'cancelled') return s.cancelled;
     if (this.request.resultKind === 'withdrawn') return s.withdrawn;
     if (this.settledApproved()) {
-      const mode = this.request.resultLabel ?? '';
+      const mode = this.settledMode();
       return mode.length > 0 ? `${s.planApproved} · ${mode}` : s.planApproved;
     }
     if (this.request.answeredNote !== undefined && this.request.answeredNote.length > 0) {
@@ -273,8 +279,8 @@ export struct PlanApprovalCard {
           onTrailingClick: (): void => { this.expandedSettled = !this.expandedSettled; },
         });
 
-        if (this.settledApproved() && (this.request.resultLabel?.length ?? 0) > 0) {
-          Text(requestStrings(this.strings.language).planModeChanged.replace('{mode}', this.request.resultLabel ?? ''))
+        if (this.settledApproved() && this.settledMode().length > 0) {
+          Text(requestStrings(this.strings.language).planModeChanged.replace('{mode}', this.settledMode()))
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontColor(this.palette.threadFaint)
             .padding({ left: 21 });
@@ -403,7 +409,7 @@ export struct PlanApprovalCard {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
                   if (opt.description !== undefined && opt.description.length > 0) {
-                    Text(opt.description)
+                    Text(wordedText(opt.descriptionMessage, opt.description, this.strings.language))
                       .fontSize(scaledFont(12, this.textSizeIndex))
                       .fontColor(this.palette.ink3);
                   }

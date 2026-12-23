@@ -13,6 +13,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
+  activeChoice,
   activeSpeed,
   canDisplaySuggestion,
   composerControls,
@@ -28,6 +29,7 @@ import {
   shownEffortName,
   ultracodeOn,
   waitingPermission,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   ComposerControls,
@@ -753,6 +755,13 @@ export struct ComposerBar {
     if (option === undefined) return '';
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
     return choice?.name ?? String(option.value);
+  }
+
+  /** The name as shown; the icon and full access go by the computer's own. */
+  private modeChipLabel(): string {
+    const option = this.modeOption();
+    const message = option === undefined ? undefined : activeChoice(option)?.nameMessage;
+    return wordedText(message, this.modeChipName(), this.strings.language);
   }
 
   private hasSessionTurns(): boolean {
@@ -1540,7 +1549,8 @@ export struct ComposerBar {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
         });
-        Text(shortPermissionModeLabel(this.modeChipValue(), this.modeChipName(), this.strings.language))
+        Text(shortPermissionModeLabel(
+          this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel()))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)

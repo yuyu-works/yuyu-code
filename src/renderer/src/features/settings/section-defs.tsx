@@ -35,7 +35,7 @@ import {
 import { hostDisplayName } from '@shared/remote/hosts'
 import { localizeUpstreamTitlesState, orderAgentSessionRows } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
 import { updatePreferenceAccess } from '@shared/yuyu/update-preferences'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -1139,7 +1139,7 @@ export function useUsageSection(): SectionDef {
 }
 
 export function useAgentsSection(): SectionDef {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const onHost = useHostContext()
   const { useAgentsStore, useSettingsStore } = useHostScope()
   const sessionTitles = useSettingsStore(
@@ -1297,6 +1297,21 @@ export function useAgentsSection(): SectionDef {
       render: () => <AgentListItemById agentId={item.id} />,
       open: () => openAgentSettings(item.id),
     })
+    // The icon is on each agent's page. The agents of one harness share it, so the first stands for
+    // them.
+    const iconRow = (item: (typeof agentMeta)[number]): RowDef => ({
+      id: `icon:${item.id}`,
+      setting: 'agents.icon',
+      item: {
+        name: t('yuyu:agentIcon.of', { name: item.name }),
+        description: t('yuyu:agentIcon.description'),
+        keywords: item.keywords,
+      },
+      group: list,
+      searchOnly: true,
+      render: () => null,
+      open: () => openSettingsRow('agents', item.id, 'icon'),
+    })
     return {
       id: 'agents',
       title: t('sections.agents'),
@@ -1316,6 +1331,12 @@ export function useAgentsSection(): SectionDef {
             ] satisfies RowDef[])
           : ([
               ...agentMeta.map(row),
+              ...agentMeta
+                .filter(
+                  ({ id }, at) =>
+                    agentMeta.findIndex((other) => harnessOf(other.id) === harnessOf(id)) === at,
+                )
+                .map(iconRow),
               {
                 // Search still finds it; the list's head carries the one Add agent.
                 id: 'add-agent',

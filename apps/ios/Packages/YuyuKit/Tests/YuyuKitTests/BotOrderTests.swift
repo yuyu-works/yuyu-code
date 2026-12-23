@@ -1,5 +1,6 @@
-import YuyuKit
+import Foundation
 import Testing
+import YuyuKit
 
 @Suite("BotOrder")
 struct BotOrderTests {
@@ -130,6 +131,55 @@ struct BotOrderTests {
     // Move h1/a right -> [h1/b, h1/c, h1/a] with h2/x still preserved at index 1.
     let movedRight = BotOrder.shift("h1/a", by: 1, shownIds: ["h1/b", "h1/a", "h1/c"], saved: movedLeft!)
     #expect(movedRight == "h1/b\nh2/x\nh1/c\nh1/a")
+  }
+
+  @Test func aComputersOwnOrderFillsTheSlotsItsBotsHold() {
+    let entries = [
+      BotOrder.Entry(id: "h1/a", createdAt: 1),
+      BotOrder.Entry(id: "h2/x", createdAt: 2),
+      BotOrder.Entry(id: "h1/b", createdAt: 3),
+      BotOrder.Entry(id: "h2/y", createdAt: 4),
+      BotOrder.Entry(id: "h1/new", createdAt: 5),
+    ]
+    func shown(_ saved: String, _ kept: [String: [String]]) -> [String] {
+      BotOrder.ordered(
+        entries, id: \.id, createdAt: \.createdAt, saved: saved,
+        hostId: { String($0.id.prefix(2)) }, kept: kept
+      ).map(\.id)
+    }
+
+    // A Bot the computer's order does not name comes last among its own.
+    #expect(shown("", ["h1": ["h1/b", "h1/gone", "h1/a"]]) == ["h1/b", "h2/x", "h1/a", "h2/y", "h1/new"])
+    // How the computers' Bots mix stays this device's, whatever it saved of their own order.
+    let saved = "h2/y\nh1/a\nh1/b\nh1/new\nh2/x"
+    #expect(
+      shown(saved, ["h1": ["h1/new", "h1/b", "h1/a"], "h2": ["h2/x", "h2/y"]])
+        == ["h2/x", "h1/new", "h1/b", "h1/a", "h2/y"])
+    // Until a computer has an order, this device's own stands.
+    #expect(shown(saved, ["h1": []]) == ["h2/y", "h1/a", "h1/b", "h1/new", "h2/x"])
+  }
+
+  @Test func hostCacheFollowsTheOrderTheHostKeeps() throws {
+    func list(_ json: String) throws -> BotList {
+      try JSONDecoder().decode(BotList.self, from: Data(json.utf8))
+    }
+    var cache = HostCache()
+    // Unset and from before the host kept one are apart.
+    cache.load(bots: try list(#"{"bots":[],"requests":[]}"#))
+    #expect(cache.botOrder == nil)
+    cache.load(bots: try list(#"{"bots":[],"requests":[],"order":[]}"#))
+    #expect(cache.botOrder == [])
+    cache.load(bots: try list(#"{"bots":[],"requests":[],"order":["bot-b","bot-a"]}"#))
+    #expect(cache.botOrder == ["bot-b", "bot-a"])
+
+    let event = #"{"type":"bot.orderChanged","order":["bot-a","bot-b"]}"#
+    cache.apply(try HostEvent(json: try JSONValue(parsing: Data(event.utf8))))
+    #expect(cache.botOrder == ["bot-a", "bot-b"])
+
+    let saved = try JSONEncoder().encode(cache.cached(at: Date(timeIntervalSince1970: 1000)))
+    var restored = HostCache()
+    restored.load(try JSONDecoder().decode(CachedLists.self, from: saved))
+    #expect(restored.botOrder == ["bot-a", "bot-b"])
   }
 
   @Test func invalidIndexAndUnknownIdMovesReturnNil() {

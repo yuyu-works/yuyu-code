@@ -35,6 +35,8 @@ export const PLUGIN_LOG_BUFFER_LIMIT = 200
 /** This many crashes within the window disable a plugin until it is enabled again. */
 export const PLUGIN_CRASH_LIMIT = 3
 export const PLUGIN_CRASH_WINDOW_MS = 60_000
+/** The same for a script the process hangs in, which takes up to 25 s to notice each time. */
+export const PLUGIN_HANG_WINDOW_MS = 60 * 60_000
 /** How long the process stays once no plugin is active, so a plugin woken again finds it. */
 export const PLUGIN_HOST_IDLE_STOP_MS = 30_000
 export const PLUGIN_HOST_PING_INTERVAL_MS = 15_000
@@ -167,7 +169,7 @@ export interface PluginLogEntry {
   source?: PluginLogSource
 }
 
-export type PluginCrashReason = 'deadline' | 'memory' | 'calls' | 'load'
+export type PluginCrashReason = 'deadline' | 'memory' | 'calls' | 'load' | 'hang'
 
 export interface PluginStatus {
   id: string
@@ -205,8 +207,14 @@ export type AgentToPluginHost =
     }
   | { type: 'deactivate'; requestId: number; pluginId: string }
   | { type: 'enable'; requestId: number; pluginId: string }
-  // The plugins disabled before this process started, which a restart must not enable.
-  | { type: 'restore'; disabled: { id: string; reason: PluginCrashReason | null }[] }
+  // The plugins disabled before this process started, which a restart must not enable. `hung` is
+  // the one whose script the process before it hung in, with the time of every hang in it, that
+  // one last.
+  | {
+      type: 'restore'
+      disabled: { id: string; reason: PluginCrashReason | null }[]
+      hung?: { id: string; at: number[] }
+    }
   // Every secret the plugin's script holds, which the process masks in what it writes. Sent before
   // the answer that brings the script another, and with none once the script is unloaded.
   | { type: 'log-secrets'; pluginId: string; values: string[] }
@@ -255,6 +263,9 @@ export type MainToPluginHost =
 export type PluginHostToMain =
   | { type: 'plugin-host:ready' }
   | { type: 'plugin-host:pong'; id: number }
+  // The plugin whose script is about to run, and null once none is: until a script is done, the
+  // process answers nothing.
+  | { type: 'plugin-host:running'; pluginId: string | null }
   | { type: 'plugin-host:stopped' }
 
 /**

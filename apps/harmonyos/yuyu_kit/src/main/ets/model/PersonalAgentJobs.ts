@@ -3,7 +3,7 @@
 import { botChatForSessionId, defaultBotChat } from './BotModels';
 import type { BotHandoffEntry, BotRequest, BotRequestStatus, BotView } from './BotModels';
 import type { BotGrantLevel, BotHandoffDispatchRef, BotHandoffView, BotHandoffViewStatus, BotReceiptJob } from './BotModelsV2';
-import { resolveBotWorkExecutionLevel } from './BotWorkApproval';
+import { isBotRequestCutOff, resolveBotWorkExecutionLevel } from './BotWorkApproval';
 import type { ThreadEntry } from './DomainModels';
 import type { HostMessage } from '../yuyu/HostMessage';
 import { resolveEffectiveDeliverables } from './PersonalAgentModels';
@@ -156,6 +156,8 @@ export interface BotJob {
   handoffId: string;
   title: string;
   status: BotJobStatus;
+  /** A restart took what the job asked, so it is resumed instead of answered. */
+  cutOff: boolean;
   /** The assistant's own work was cancelled after it had begun. One that was handed off is only cancelled. */
   stopped: boolean;
   /** The user retried it, so another run has the job. */
@@ -176,6 +178,7 @@ export interface BotJob {
   sessionHostId: string;
   /** What it waits for the user for, in the agent's words. */
   waitingTitle: string;
+  waitingTitleMessage?: HostMessage;
   /** The Bot whose work it is that waits, and its chat to answer in; empty when that is this chat. */
   requestBotId: string;
   answerChatId: string;
@@ -231,7 +234,7 @@ export function botAnswerChat(bot: BotView, request: BotRequest): BotAnswerChat 
 
 /** Empty when the chat shown is the one: the question is at its foot already. */
 function answerChatIdOf(status: BotJobStatus, request: BotRequest | undefined, context: BotJobContext): string {
-  if (status !== 'waiting_user' || request === undefined) return '';
+  if (status !== 'waiting_user' || request === undefined || isBotRequestCutOff(request)) return '';
   const bot = botIn(context, request.botId);
   const chat = bot !== undefined ? botAnswerChat(bot, request) : undefined;
   return chat === undefined || chat.sessionId === context.sessionId ? '' : chat.chatId;
@@ -291,6 +294,7 @@ function describeHandoff(
     handoffId,
     title: firstText([entry.title, entry.prompt]),
     status: state.status,
+    cutOff: state.status === 'waiting_user' && isBotRequestCutOff(request),
     stopped: false,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
@@ -306,6 +310,7 @@ function describeHandoff(
     sessionId: firstText([workSession, entry.botSessionId]),
     sessionHostId: workSession.length > 0 ? (request?.targetHostId ?? '') : '',
     waitingTitle: firstText([request?.waitingTitle]),
+    waitingTitleMessage: request?.waitingTitleMessage,
     requestBotId: request?.botId ?? '',
     answerChatId: answerChatIdOf(state.status, request, context),
     failures: failuresOf(state.status, request, said),
@@ -364,6 +369,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     handoffId: '',
     title: firstText([job.title, request?.title, job.projectName]),
     status,
+    cutOff: isBotRequestCutOff(request),
     stopped: status === 'cancelled' && request?.startedAt !== undefined,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: request?.reassignedTo ?? job.reassignedTo,
@@ -378,6 +384,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     sessionId: firstText([request?.sessionId, job.sessionId]),
     sessionHostId: targetHostId,
     waitingTitle: firstText([request?.waitingTitle]),
+    waitingTitleMessage: request?.waitingTitleMessage,
     requestBotId: request?.botId ?? originBotId,
     answerChatId: answerChatIdOf(status, request, context),
     failures: failuresOf(status, request, ''),

@@ -148,7 +148,7 @@ async function main() {
       await writeBundle(out, pkg.files)
       await writeFile(join(out, 'inventory.json'), json(inventory), { flag: 'wx' })
     }
-    console.log(json({ ...inventory, ...report, capabilities: pluginCapabilities(false) }))
+    console.log(json({ ...inventory, ...report, capabilities: pluginCapabilities(true) }))
     if (project && values.watch) {
       await watchChanges(dir, async () => {
         const next = await prepare(dir, api, values.app)

@@ -6,7 +6,7 @@ export interface OrientationWindow<T> {
   write: (orientation: T) => void;
 }
 
-// The orientation belongs to the whole window. The desktop page borrows it and gives back the one it found.
+// The orientation belongs to the whole window. A page borrows it and gives back the one it found.
 export class RemoteDesktopOrientation<T> {
   private readonly window: OrientationWindow<T>;
   private found: T | undefined = undefined;

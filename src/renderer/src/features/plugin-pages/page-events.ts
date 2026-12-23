@@ -1,13 +1,17 @@
 // The windows' word that a plugin's page should be read again, from the host it is on.
 
-type Listener = (pluginId: string, page: string) => void
+type Listener = (pluginId?: string, page?: string) => void
 
 const listeners = new Map<string, Set<Listener>>()
 
 const keyOf = (hostId: string | null) => hostId ?? ''
 
-/** The host asked the windows showing one of a plugin's pages to read it again. */
-export function pluginPageInvalidated(hostId: string | null, pluginId: string, page: string): void {
+/** One page has to be read again, or without `page` all of a plugin's, or without either all. */
+export function pluginPageInvalidated(
+  hostId: string | null,
+  pluginId?: string,
+  page?: string,
+): void {
   for (const listener of listeners.get(keyOf(hostId)) ?? []) listener(pluginId, page)
 }
 

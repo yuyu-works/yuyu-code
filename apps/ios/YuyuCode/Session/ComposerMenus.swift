@@ -26,8 +26,8 @@ enum ModeIcon {
   }
 
   /// Short composer pill label (`Ask`, `Auto-edit`, `Plan`, `Auto`, `Bypass`) matching the hi-fi design;
-  /// falls back to the mode's full name for custom harness modes.
-  static func shortLabel(_ value: String, name: String) -> String {
+  /// falls back to the mode's full name, as shown, for custom harness modes.
+  static func shortLabel(_ value: String, name: String, shownName: String) -> String {
     let raw = value.lowercased()
     let lower = "\(value) \(name)".lowercased()
     if isFullAccess(value, name: name) {
@@ -45,7 +45,7 @@ enum ModeIcon {
     if lower.contains("ask") || raw == "default" {
       return String(localized: "Ask")
     }
-    return name
+    return shownName
   }
 }
 
@@ -57,7 +57,7 @@ struct ModeChipLabel: View {
   var body: some View {
     let raw = mode.stringValue ?? ""
     let full = ModeIcon.isFullAccess(raw, name: mode.valueName)
-    let label = ModeIcon.shortLabel(raw, name: mode.valueName)
+    let label = ModeIcon.shortLabel(raw, name: mode.valueName, shownName: mode.shownValueName)
     HStack(spacing: 5) {
       Image(icon: ModeIcon.icon(raw, name: mode.valueName))
         .font(Typography.icon(17))
@@ -214,10 +214,10 @@ struct ModeMenu: View {
           .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
-          Text(choice.name)
+          Text(choice.shownName)
             .font(Typography.body.weight(selected ? .medium : .regular))
             .foregroundStyle(tint)
-          if let description = choice.description, !description.isEmpty {
+          if let description = choice.shownDescription, !description.isEmpty {
             Text(description)
               .font(Typography.scaled(13, relativeTo: .footnote))
               .foregroundStyle(full ? AnyShapeStyle(Palette.dangerStrong.opacity(0.85)) : AnyShapeStyle(Palette.ink3))
@@ -239,6 +239,6 @@ struct ModeMenu: View {
     }
     .buttonStyle(MenuCardRowStyle())
     .disabled(locked)
-    .accessibilityHint(Text(choice.description ?? ""))
+    .accessibilityHint(Text(choice.shownDescription ?? ""))
   }
 }

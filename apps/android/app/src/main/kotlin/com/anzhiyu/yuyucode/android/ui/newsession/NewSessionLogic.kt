@@ -484,6 +484,10 @@ internal object NewSessionAgentFormat {
         return null
     }
 
+    /** Install runs from here, with no way to choose: Kettu's package, or a program installed again as it was. */
+    fun installsInPlace(status: AgentStatus): Boolean =
+        status.canReinstall || installKind(status) == InstallKind.PACKAGE
+
     fun outdatedReason(status: AgentStatus): String {
         if (status.state == "node-outdated") return YuyuStrings.t("Node.js is too old")
         val range = status.unusedProgram?.why?.range?.takeIf { it.isNotBlank() }
@@ -543,7 +547,10 @@ internal object NewSessionAgentFormat {
     ): Subtitle {
         if (isOutdatedForNewSession(status)) return Subtitle(outdatedReason(status), warning = true)
         if (isTurnedOff(status)) return Subtitle(YuyuStrings.t("Turned off"))
-        if (isNotInstalled(status)) return Subtitle(YuyuStrings.t("Not installed"))
+        if (isNotInstalled(status)) {
+            return if (status.isBroken) Subtitle(YuyuStrings.t("Can't run"), warning = true)
+            else Subtitle(YuyuStrings.t("Not installed"))
+        }
         val harness = harnessLabel(status, fallbackHarnessName)
         fun withHarness(detail: String): Subtitle = Subtitle(
             if (harness != null) "$harness · $detail" else detail,

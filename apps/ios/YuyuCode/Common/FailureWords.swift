@@ -38,30 +38,30 @@ enum FailureWords {
   }
 
   private static func host(_ error: HostRequestError, computer: String?) -> String {
-    switch error.code {
-    case "offline":
+    switch error.failureDisplay {
+    case .offline:
       computer.map { String(localized: "\($0) isn't connected. Try again once it's back.") }
         ?? String(localized: "The computer isn't connected. Try again once it's back.")
-    case "host_restarted":
+    case .hostRestarted:
       computer.map { String(localized: "The connection to \($0) dropped. Try again once it's back.") }
         ?? String(localized: "The connection to the computer dropped. Try again once it's back.")
-    case "timeout":
+    case .timeout:
       computer.map { String(localized: "\($0) didn't answer in time. Try again in a moment.") }
         ?? String(localized: "The computer didn't answer in time. Try again in a moment.")
-    case "restricted" where error.isOfficialRelayRestricted:
+    case .officialRelayRestricted:
       String(
         localized: "Remote Desktop needs a direct connection, P2P or a supported relay.", table: "Yuyu"
       )
-    case "unknown_method":
+    case .unknownMethod:
       computer.map { String(localized: "\($0) can't do this yet. Update Kettu on it, then try again.") }
         ?? String(localized: "The computer can't do this yet. Update Kettu on it, then try again.")
-    case "busy" where error.message.isEmpty:
+    case .busyEmpty:
       computer.map { String(localized: "\($0) is busy with this right now. Try again in a moment.") }
         ?? String(localized: "The computer is busy with this right now. Try again in a moment.")
-    case "not_found" where error.message.isEmpty:
+    case .notFoundEmpty:
       computer.map { String(localized: "This is no longer on \($0). It may have changed on another device.") }
         ?? String(localized: "This is no longer on the computer. It may have changed on another device.")
-    default:
+    case .hostMessage:
       error.localizedDescription
     }
   }

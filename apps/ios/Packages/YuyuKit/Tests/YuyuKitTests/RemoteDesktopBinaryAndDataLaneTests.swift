@@ -543,9 +543,11 @@ private final class RDOfficialRelayTestSocket: RelaySocket {
             state.1 = NoiseChannel(ciphers: try hs.split())
             return resp
           }
-          if var channel = state.1, case .json(let value)? = try channel.open(frame),
-            value["type"]?.stringValue == "hello"
-          {
+          guard var channel = state.1 else { return nil }
+          // Each frame read moves the channel on, whatever it says.
+          let message = try channel.open(frame)
+          state.1 = channel
+          if case .json(let value)? = message, value["type"]?.stringValue == "hello" {
             let welcome: JSONValue = [
               "type": "welcome",
               "protocol": 4,

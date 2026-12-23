@@ -29,6 +29,7 @@ import { AgentModelPicker } from '@renderer/features/agents/agent-model-picker'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import type { BotAgentChoice } from '@renderer/lib/bot-ui-state'
+import { nameWords } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -309,7 +310,7 @@ function PermissionModePanelBody({
                 <Glyph icon={MODE_GLYPH[look]} size={15} />
               </span>
               <span className="kettu-assign-mode-panel__text">
-                <span className="kettu-assign-mode-panel__name">{choice.name}</span>
+                <span className="kettu-assign-mode-panel__name">{nameWords(choice)}</span>
                 {isInherited && !disabled && (
                   <span className="kettu-assign-mode-panel__note">
                     {t('mentions.modelAssignInherited')}
@@ -625,7 +626,7 @@ export function ModelAssignPopover({
         </span>
         <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
         <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
-          {effectiveMode?.name ?? ''}
+          {effectiveMode ? nameWords(effectiveMode) : ''}
         </span>
         <span className="kettu-assign-mode-chev" aria-hidden="true">
           <Glyph icon={ArrowRight01Icon} size={13} />
@@ -641,7 +642,7 @@ export function ModelAssignPopover({
       modeIsFull,
       modeLookKind,
       t,
-      effectiveMode?.name,
+      effectiveMode,
     ],
   )
 

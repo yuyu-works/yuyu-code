@@ -6,7 +6,7 @@ import { hasUsableEffortLevels } from '@shared/agent-providers'
 import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import type {
   ApprovalsReviewer,
   AskForApproval,
@@ -700,30 +700,26 @@ export function buildConfig(
   const options: ConfigOption[] = [
     {
       id: MODE_ID,
-      name: t('codex.option.mode'),
-      description: t('codex.option.modeDescription'),
+      ...named('codex.option.mode', 'codex.option.modeDescription'),
       category: 'mode',
       type: 'select',
       value: settings.mode,
       choices: MODES.map((mode) => ({
         value: mode.id,
-        name: t(`codex.mode.${mode.id}.name`),
-        description: t(`codex.mode.${mode.id}.description`),
+        ...named(`codex.mode.${mode.id}.name`, `codex.mode.${mode.id}.description`),
       })),
     },
     {
       id: COLLABORATION_ID,
-      name: t('codex.option.collaboration'),
-      description: t('codex.option.collaborationDescription'),
+      ...named('codex.option.collaboration', 'codex.option.collaborationDescription'),
       category: 'other',
       type: 'select',
       value: settings.collaboration,
       choices: [
-        { value: 'default', name: t('codex.collaboration.default') },
+        { value: 'default', ...named('codex.collaboration.default') },
         {
           value: 'plan',
-          name: t('codex.collaboration.plan'),
-          description: t('codex.collaboration.planDescription'),
+          ...named('codex.collaboration.plan', 'codex.collaboration.planDescription'),
         },
       ],
     },

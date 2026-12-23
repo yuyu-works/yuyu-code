@@ -48,6 +48,7 @@ import {
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
+  RELAY_WAITING_EARLY_COMPARE_MS,
   type KeepaliveTimings,
   type Ping,
   type Pong,
@@ -55,9 +56,11 @@ import {
 import {
   CompareTimer,
   MOVE_RATIO,
+  PathPings,
   PathTimes,
   PROBE_TIMEOUT_MS,
   RECENT_DROP_COOLDOWN_MS,
+  clearlyBetter,
   effectiveRtt,
   failurePenalty,
   rankPaths,
@@ -136,6 +139,7 @@ import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote
 import {
   REGIONS_CHANNEL_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
+  SPONSOR_HANDICAP_MS,
   parseRelayOwn,
   parseRelayPreference,
   serializeRelayPreference,
@@ -555,6 +559,8 @@ export interface HostClientOptions {
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
+  /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
+  compareAgainMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
   /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
@@ -605,8 +611,9 @@ class HostSession {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** From version 3, notices a host that stopped answering on an open connection. */
   private keepalive: Keepalive | null = null
+  /** Times the path by this connection's pings, once a link has the session. */
+  private pings: PathPings | null = null
   private waitingRequests = false
-  private pingedAt: number | null = null
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
   private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
@@ -621,8 +628,6 @@ class HostSession {
     private readonly timings: KeepaliveTimings = 'relay' in via
       ? DEVICE_RELAY_KEEPALIVE
       : DEVICE_KEEPALIVE,
-    /** A ping's round trip on this connection. */
-    private readonly rtt?: (ms: number) => void,
     /** Early non-destructive path compare callback for waiting relay requests. */
     private readonly earlyCompare?: () => void,
   ) {}
@@ -633,6 +638,17 @@ class HostSession {
 
   get removedOnClose(): boolean {
     return this.over && this.reason === 'removed'
+  }
+
+  /** Has `pings` time the path from the welcome on, or from now when that came before. */
+  timePath(pings: PathPings): void {
+    this.pings = pings
+    if (this.keepalive) pings.begin()
+  }
+
+  /** Resolves once the path's last round trip is not being checked. */
+  async pathChecked(): Promise<void> {
+    await this.pings?.checked()
   }
 
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
@@ -664,9 +680,13 @@ class HostSession {
     this.channel.onMessage((value) => this.receive(value))
     this.channel.onBytes((stream, data) => {
       this.keepalive?.heard()
+      this.pings?.hold()
       this.pass({ kind: 'bytes', stream, data })
     })
-    this.channel.onPart(() => this.keepalive?.coming())
+    this.channel.onPart(() => {
+      this.keepalive?.coming()
+      this.pings?.hold()
+    })
     void this.channel.closed.then(() => this.end())
   }
 
@@ -738,6 +758,10 @@ class HostSession {
     this.channel.close()
   }
 
+  ping(): void {
+    this.send({ type: 'ping' } satisfies Ping)
+  }
+
   /** Pings now, as after the network changed, so a connection that went is noticed soon. */
   pingNow(): void {
     this.keepalive?.pingNow()
@@ -752,6 +776,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.handlers = IGNORED
     return this.channel
@@ -762,11 +787,11 @@ class HostSession {
     if (this.keepalive) {
       this.keepalive.heard()
       const own = keepaliveMessage(value)
-      if (own === 'ping') this.send({ type: 'pong' } satisfies Pong)
-      if (own === 'pong' && this.pingedAt !== null) {
-        this.rtt?.(Date.now() - this.pingedAt)
-        this.pingedAt = null
+      if (own === 'ping') {
+        this.send({ type: 'pong' } satisfies Pong)
+        this.pings?.hold()
       }
+      if (own === 'pong') this.pings?.pong()
       if (own) return
     }
     const type = (value as { type?: unknown } | null)?.type
@@ -793,11 +818,8 @@ class HostSession {
       if (welcome.protocol >= KEEPALIVE_VERSION) {
         this.keepalive = new Keepalive({
           ...this.timings,
-          ping: () => {
-            this.pingedAt = Date.now()
-            this.send({ type: 'ping' } satisfies Ping)
-          },
-          beat: () => this.send({ type: 'ping' } satisfies Ping),
+          ping: () => (this.pings ? this.pings.ping() : this.ping()),
+          beat: () => this.ping(),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -807,6 +829,7 @@ class HostSession {
             this.end()
           },
         })
+        this.pings?.begin()
         if (this.waitingRequests) this.keepalive.setWaiting(true)
       }
       return this.handlers.welcomed(welcome)
@@ -864,6 +887,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.returnCommit?.resolve(false)
     this.returnCommit = null
@@ -945,8 +969,16 @@ class HostLink {
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
+  /** The remote desktops open on relays of their own, which end with the session's connection. */
+  private desktops = 0
+  /** A comparison waits until nothing in use would end with a move, and when to look again. */
+  private putOff = false
+  private useTimer: ReturnType<typeof setTimeout> | null = null
   private joining = false
-  private readonly compares = new CompareTimer(() => void this.compare())
+  private readonly compares = new CompareTimer((again) => {
+    // A relay picked meanwhile makes it a comparison like any other.
+    void this.compare(false, undefined, again && !this.asked)
+  })
   private joinTimer: ReturnType<typeof setTimeout> | null = null
   private daemonAttaching = false
   private lastDaemonAttempt?: number
@@ -981,6 +1013,7 @@ class HostLink {
       ...(client.options.isForwardPortReserved
         ? { isPortReserved: client.options.isForwardPortReserved }
         : {}),
+      released: () => this.useEnded(),
       log: client.options.log,
     })
     this.requests = new LinkRequests({
@@ -1295,6 +1328,9 @@ class HostLink {
     const preConsumed = session.consumePreCount()
     // Welcomed first, so what came after the welcome counts on the new session.
     if (session.open) {
+      // Nothing timed its path while it was a pairing's.
+      this.times.sample(pathKey(session.via), session.channel.handshakeMs)
+      this.timePath(session)
       this.welcomed(session, session.welcome!, false)
       if (session.welcome!.protocol >= RESUME_VERSION) {
         for (let i = 0; i < preConsumed; i++) this.acks.counted(0)
@@ -1409,6 +1445,7 @@ class HostLink {
     this.joinTimer = null
     if (this.pickTimer) clearTimeout(this.pickTimer)
     this.pickTimer = null
+    this.stopPutOff()
     this.clearFailbackTimer()
     if (this.wslKeepalive) {
       this.wslKeepalive.stop()
@@ -1510,25 +1547,34 @@ class HostLink {
   /** A connection past its handshake, whose pings time its path. */
   private newSession(channel: DeviceChannel, via: Via): HostSession {
     const { options } = this.client
-    const key = pathKey(via)
     const session: HostSession = new HostSession(
       channel,
       via,
       options.log,
       options.keepalive,
-      (ms) => {
-        // A ping far slower than before: another path may do better now.
-        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
-          this.compares.slow()
-        }
-      },
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
         }
       },
     )
+    this.timePath(session)
     return session
+  }
+
+  /** Has the session's pings time its path, whose last sample is the session's handshake. */
+  private timePath(session: HostSession): void {
+    session.timePath(
+      new PathPings(
+        this.times,
+        pathKey(session.via),
+        () => session.ping(),
+        (since) => {
+          // Far slower than before: another path may do better now.
+          if (this.session === session && !this.closed) this.compares.slow(since)
+        },
+      ),
+    )
   }
 
   /** Server-reported load penalty in ms for an official relay URL, or 0 for own/unknown relays. */
@@ -1542,7 +1588,12 @@ class HostLink {
 
   private pathRefOf(via: Via): PathRef {
     if (!('relay' in via)) return { key: pathKey(via), relay: false }
-    return { key: pathKey(via), relay: true, penaltyMs: this.relayPenalty(via.relay) }
+    return {
+      key: pathKey(via),
+      relay: true,
+      penaltyMs: this.relayPenalty(via.relay),
+      handicapMs: this.client.isOrdinarySponsor(via.relay) ? SPONSOR_HANDICAP_MS : 0,
+    }
   }
 
   /** Compares the paths after `delay`, once, however often it is asked meanwhile, the soonest. */
@@ -1550,10 +1601,65 @@ class HostLink {
     if (!this.closed) this.compares.soon(delay)
   }
 
+  /** A remote desktop runs on a relay of its own until `ended`, bound to this session. */
+  useDesktop(ended: AbortSignal): void {
+    if (ended.aborted) return
+    this.desktops++
+    ended.addEventListener(
+      'abort',
+      () => {
+        this.desktops--
+        this.useEnded()
+      },
+      { once: true },
+    )
+  }
+
+  /** Whether a move would cut off something in use: a remote desktop, or a forward's transfer. */
+  private get inUse(): boolean {
+    return this.desktops > 0 || this.forwards.usedFor() > 0
+  }
+
+  /**
+   * Has the paths compared once nothing is in use, rather than now. No path is tried meanwhile,
+   * however often a comparison is asked for.
+   */
+  private putOffCompare(session: HostSession): void {
+    this.putOff = true
+    this.useEnded()
+    if (!session.pingPending) return
+    // As after the network changed: a connection that went is left before its ping is given up.
+    const timer = setTimeout(() => {
+      if (this.session === session && session.pingPending) void this.compareEarly(session)
+    }, RELAY_WAITING_EARLY_COMPARE_MS)
+    timer.unref?.()
+  }
+
+  /** Something in use may have ended: a comparison put off begins, or waits for the rest. */
+  private useEnded(): void {
+    if (!this.putOff || this.closed || !this.session?.open || this.desktops > 0) return
+    if (this.useTimer) clearTimeout(this.useTimer)
+    this.useTimer = null
+    const ms = this.forwards.usedFor()
+    if (ms > 0) {
+      this.useTimer = setTimeout(() => this.useEnded(), ms)
+      this.useTimer.unref?.()
+      return
+    }
+    this.putOff = false
+    this.compareSoon(0)
+  }
+
+  private stopPutOff(): void {
+    this.putOff = false
+    if (this.useTimer) clearTimeout(this.useTimer)
+    this.useTimer = null
+  }
+
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: HostSession): Promise<boolean> {
+  private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession).finally(() => {
+    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
@@ -1570,9 +1676,17 @@ class HostLink {
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
    * when it is clearly better by composite score. Respects manual relay preference while always
-   * allowing direct LAN routes to win over relays.
+   * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
+   * While a move would cut off something in use, only a failing path is left, or one for the relay
+   * somebody just picked; any other comparison waits.
    */
-  private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
+  private async compareNow(
+    failing: boolean,
+    earlySession: HostSession | undefined,
+    again: boolean,
+  ): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (!suspect) await this.session?.pathChecked()
     const session = this.session
     const host = this.host
     if (this.taking) return false
@@ -1580,9 +1694,14 @@ class HostLink {
     this.asked = false
     if (this.closed || !session?.open || !host || host.ssh || host.wsl) return false
     if (!this.resumable || this.resumeToken === null) return false
+    if (!suspect && !asked && this.inUse) {
+      this.putOffCompare(session)
+      return false
+    }
     const preferred = this.preferredRelayUrl(host)
-    const suspect = failing || earlySession !== undefined
-    const candidates = this.candidates(host, session.via, suspect, asked)
+    const candidates = this.candidates(host, session.via, suspect, asked).filter(
+      ({ key }) => !again || this.times.inDoubt(key),
+    )
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -1673,36 +1792,48 @@ class HostLink {
       }
       // Within the same tier, allow RTT-based improvement via MOVE_RATIO without downgrading tiers.
       if (!target) {
-        const sameTier = opened.filter(
+        const better = opened.filter(
           (path) =>
             'relay' in path.via &&
-            this.client.relayTierFor(host.relay, this.id, path.via.relay) === currentTier,
+            this.client.relayTierFor(host.relay, this.id, path.via.relay) === currentTier &&
+            shouldMove(current, path, this.times, false),
         )
-        if (sameTier.length > 0) {
-          const rankedSame = rankPaths([current, ...sameTier], this.times)
-          const best = rankedSame[0]
-          if (best && shouldMove(current, best, this.times, false)) {
-            move = best
-            target = sameTier.find((path) => path === best) ?? null
-          }
-        }
+        target = rankPaths(better, this.times)[0] ?? null
+        move = target
       }
     } else {
-      const ranked = rankPaths([current, ...kept, ...opened], this.times)
       // Off a failing or unresponsive path, the best of the others will do.
-      const best = effectiveFailing ? ranked.find((path) => path !== current) : ranked[0]
-      move = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
+      const better = [...kept, ...opened].filter((path) =>
+        shouldMove(current, path, this.times, effectiveFailing),
+      )
+      move = rankPaths(better, this.times)[0] ?? null
       target = opened.find((path) => path === move) ?? null
     }
-    for (const path of opened) if (path !== target) path.channel.close()
+    // The path answered after all, or its use began during the handshakes.
+    const waits = move !== null && !effectiveFailing && !asked && this.inUse
+    if (waits) {
+      move = null
+      target = null
+    }
+    for (const path of opened) {
+      if (path === target) continue
+      path.channel.close()
+      if (!again && this.times.doubt(path, move ?? current)) {
+        this.compares.again(this.client.options.compareAgainMs)
+      }
+    }
     if (target) {
       this.move(target.channel, target.via)
       return true
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
-    if (!move || !standby || move !== kept[0]) return false
-    this.promote(standby)
-    return true
+    if (move && standby && move === kept[0]) {
+      this.promote(standby)
+      return true
+    }
+    if (waits) this.putOffCompare(session)
+    else this.times.settled(current.key)
+    return false
   }
 
   /**
@@ -1779,6 +1910,7 @@ class HostLink {
       ]
     }
     const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    let others = routes.filter(({ url }) => url !== current)
     if (!failing && effective.mode === 'priority') {
       const currentTier = this.client.relayTierFor(host.relay, this.id, current)
       if (currentTier !== null) {
@@ -1828,42 +1960,9 @@ class HostLink {
         }
         if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
-        const sameTierRoutes = routes.filter(
-          (entry) =>
-            entry.url !== current &&
-            this.client.relayTierFor(host.relay, this.id, entry.url) === currentTier,
+        others = others.filter(
+          ({ url }) => this.client.relayTierFor(host.relay, this.id, url) === currentTier,
         )
-        const currentKey = pathKey({ relay: current })
-        const currentPenalty = this.relayPenalty(current)
-        const currentScore = this.times.score({
-          key: currentKey,
-          relay: true,
-          penaltyMs: currentPenalty,
-        })
-        const currentDegraded =
-          currentPenalty > 0 ||
-          this.times.recentFailureCount(currentKey) > 0 ||
-          this.times.jitterPenalty(currentKey) > 0 ||
-          this.times.isCoolingDown(currentKey)
-        return sameTierRoutes
-          .filter(({ url, rtt, penaltyMs }) => {
-            if (currentDegraded || rtt === null || currentScore === null) return true
-            const candKey = pathKey({ relay: url })
-            const candScore =
-              effectiveRtt(rtt) +
-              penaltyMs +
-              this.times.jitterPenalty(candKey) +
-              failurePenalty(this.times.recentFailureCount(candKey))
-            return candScore <= currentScore * MOVE_RATIO
-          })
-          .slice(0, MAX_REGION_CANDIDATES)
-          .map(({ url, route }) => ({
-            key: pathKey({ relay: url }),
-            open: async (signal) => {
-              const joined = await route(signal)
-              return { transport: joined.transport, via: relayViaOf(joined) }
-            },
-          }))
       }
     }
     const currentKey = pathKey({ relay: current })
@@ -1879,29 +1978,39 @@ class HostLink {
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.jitterPenalty(currentKey) > 0 ||
       this.times.isCoolingDown(currentKey)
-    const regions = this.client.options.relay?.regions
-    const preferredPool = regions?.proPool?.(current) !== 'sponsor'
-    return routes
-      .filter(({ url, rtt, penaltyMs }) => {
-        if (url === current) return false
-        if (!currentDegraded && preferredPool && regions?.proPool?.(url) === 'sponsor') return false
-        if (currentDegraded || rtt === null || currentScore === null) return true
-        const candKey = pathKey({ relay: url })
-        const candScore =
-          effectiveRtt(rtt) +
-          penaltyMs +
-          this.times.jitterPenalty(candKey) +
-          failurePenalty(this.times.recentFailureCount(candKey))
-        return candScore <= currentScore * MOVE_RATIO
-      })
-      .slice(0, MAX_REGION_CANDIDATES)
-      .map(({ url, route }) => ({
-        key: pathKey({ relay: url }),
-        open: async (signal) => {
-          const joined = await route(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      }))
+    const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
+      if (rtt === null) return null
+      const candKey = pathKey({ relay: url })
+      return (
+        effectiveRtt(rtt) +
+        penaltyMs +
+        this.times.jitterPenalty(candKey) +
+        failurePenalty(this.times.recentFailureCount(candKey))
+      )
+    }
+    const worthMoving = (entry: (typeof routes)[number]): boolean => {
+      const score = scoreOf(entry)
+      return score !== null && currentScore !== null && clearlyBetter(score, currentScore)
+    }
+    return (
+      others
+        .filter((entry) => {
+          const score = scoreOf(entry)
+          if (currentDegraded || score === null || currentScore === null) return true
+          return score <= currentScore * MOVE_RATIO
+        })
+        // Only a few are tried, so a node worth the move goes before those that rank higher only by
+        // its handicap. Off a failing relay any will do, and the rank decides.
+        .sort((a, b) => (failing ? 0 : Number(worthMoving(b)) - Number(worthMoving(a))))
+        .slice(0, MAX_REGION_CANDIDATES)
+        .map(({ url, route }) => ({
+          key: pathKey({ relay: url }),
+          open: async (signal) => {
+            const joined = await route(signal)
+            return { transport: joined.transport, via: relayViaOf(joined) }
+          },
+        }))
+    )
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
@@ -2332,6 +2441,7 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
+    this.stopPutOff()
     this.client.clearHealedRelays(this.id)
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
@@ -5076,12 +5186,7 @@ export class HostClient {
       return idx >= 0 ? idx : order.length
     }
     const idx = order.indexOf('community')
-    const tier = idx >= 0 ? idx : order.length
-    const regions = this.options.relay?.regions
-    const pref = this.relayPreference
-    if (pref.kind === 'official' && regions?.regionId?.(url) === pref.id) return tier
-    // Keep the fallback in the same policy slot, after its preferred nodes and before the next slot.
-    return regions?.proPool?.(url) === 'sponsor' ? tier + 0.25 : tier
+    return idx >= 0 ? idx : order.length
   }
 
   /** Resolves the URL of an official region id from ranked entries, signed list, or main origin. */
@@ -5302,12 +5407,13 @@ export class HostClient {
         (!entry.own && client.regions?.isCoolingDown?.(entry.url) === true)
       const healthTier = drained ? 2 : coolingDown ? 1 : 0
       const failPen = failurePenalty(failures)
-      const score = entry.rtt !== null ? effectiveRtt(entry.rtt) + entry.penaltyMs + failPen : null
+      const handicap = !entry.own && this.isOrdinarySponsor(entry.url) ? SPONSOR_HANDICAP_MS : 0
+      const score =
+        entry.rtt !== null ? effectiveRtt(entry.rtt + handicap) + entry.penaltyMs + failPen : null
       return {
         entry,
         order,
         healthTier,
-        fallback: !entry.own && client.regions?.proPool?.(entry.url) === 'sponsor',
         coolingDown: coolingDown || drained,
         score,
         unknownPenalty: entry.penaltyMs + failPen,
@@ -5318,7 +5424,6 @@ export class HostClient {
       b: ReturnType<typeof enrich>,
     ): number => {
       if (a.healthTier !== b.healthTier) return a.healthTier - b.healthTier
-      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -5916,9 +6021,7 @@ export class HostClient {
           return []
         }
         const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor =
-          regions?.isSponsor?.(endpoint.url) === true &&
-          regions.proPool?.(endpoint.url) !== 'premium'
+        const sponsor = this.isOrdinarySponsor(endpoint.url)
         return [
           {
             ...endpoint,
@@ -6013,6 +6116,12 @@ export class HostClient {
       }
     }
     return false
+  }
+
+  /** Whether `url` is a sponsor node that counts as slower: any but one that is premium to Pro. */
+  isOrdinarySponsor(url: string): boolean {
+    const regions = this.options.relay?.regions
+    return regions?.isSponsor?.(url) === true && regions.proPool?.(url) !== 'premium'
   }
 
   private isOfficialRelayUrl(url: string): boolean {
@@ -7131,6 +7240,7 @@ export class HostClient {
     const lifetime = new AbortController()
     const active = AbortSignal.any([signal, lifetime.signal, session.rd.signal])
     const binding = { viewerId: meta.viewerId, regionId: grant.id, generation: grant.generation }
+    link?.useDesktop(active)
     let streamOpened = false
     let dropped: 'busy' | 'account-limit' | 'failed' | 'forbidden' | undefined
     relay.watch(grant, () => lifetime.abort(), active)

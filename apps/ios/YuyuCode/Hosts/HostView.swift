@@ -756,18 +756,22 @@ private struct HostPageContent: View {
   @ViewBuilder private var cloudSyncValue: some View {
     if let sync = admin.syncState {
       let pending = sync.pendingAttentionCount
+      let standing = sync.standing
       if pending > 0 {
         Pill(Text("\(pending) pending"), tone: .fox)
-      } else if !sync.keyInitialized {
-        Text("Not set up")
-      } else if !sync.enabled {
-        Text("Off")
-      } else if sync.status == "error" {
-        Pill("Error", tone: .bad)
       } else {
-        HStack(spacing: 5) {
-          Circle().fill(Palette.online).frame(width: 6, height: 6)
-          Text(sync.status == "syncing" ? "Syncing" : "Synced")
+        switch standing {
+        case .synced, .syncing:
+          HStack(spacing: 5) {
+            Circle().fill(Palette.online).frame(width: 6, height: 6)
+            Text(standing == .syncing ? "Syncing" : "Synced")
+          }
+        case .notSynced: Text("Not synced", tableName: "Yuyu")
+        case .waiting: Pill(Text("Waiting for you", tableName: "Yuyu"), tone: .warn)
+        case .off: Text("Off")
+        case .noKey: Text("Not set up")
+        case .failed: Pill("Error", tone: .bad)
+        case .unknown: Text("Unknown")
         }
       }
     }

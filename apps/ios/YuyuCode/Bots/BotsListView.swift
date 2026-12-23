@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Bots 主列表页与按主机推入的 Bots 页（对齐高保真设计稿帧 02 / 03 / 04）：
 /// - 顶栏右侧增加 `+` 按钮，直接拉起 `BotEditorSheet` 新建 Bot；
@@ -113,7 +113,7 @@ struct BotsListView: View {
       let homeHost = item.host
       for req in homeHost.requests(forBot: bot.id) where req.isAwaitingApproval {
         let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? homeHost : nil)
-        let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
+        let target = BotWorkApprovalTarget.resolve(bot: bot, request: req, bots: homeHost.bots)
         let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"
         guard seen.insert(key).inserted else { continue }
         let summary = req.sessionId.flatMap { targetHost?.summary($0) }
@@ -121,7 +121,7 @@ struct BotsListView: View {
         out.append(
           WaitingBotWork(
             id: key,
-            botId: bot.id,
+            botId: target.botId,
             botName: bot.name,
             request: req,
             homeHost: homeHost,
@@ -150,7 +150,7 @@ struct BotsListView: View {
 
   private var askSources: [AskSource] {
     waitingItems.compactMap { item in
-      guard let approvalSessionId = item.approvalSessionId else { return nil }
+      guard !item.interrupted, let approvalSessionId = item.approvalSessionId else { return nil }
       let chatUpdated = item.homeHost.summary(approvalSessionId)?.updatedAt ?? 0
       return AskSource(
         host: item.homeHost,
@@ -623,13 +623,14 @@ private struct BotNeedsApprovalCard: View {
 
   var body: some View {
     if let item = current {
-      let ask = item.approvalSessionId.flatMap {
+      let approvalSessionId = item.interrupted ? nil : item.approvalSessionId
+      let ask = approvalSessionId.flatMap {
         asks.ask(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let answerer = item.approvalSessionId.map {
+      let answerer = approvalSessionId.map {
         asks.answerer(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let failure = item.approvalSessionId.flatMap {
+      let failure = approvalSessionId.flatMap {
         asks.failure(item.homeHost, $0, entryId: item.approvalEntryId)
       }
       let answers = (ask != nil && answerer != nil) ? (ask?.answers(answerer!) ?? []) : []
@@ -658,10 +659,11 @@ private struct BotNeedsApprovalCard: View {
 
         VStack(alignment: .leading, spacing: 3) {
           if let ask {
-            ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 12.5)
-              .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(2)
+            RequestScroll {
+              ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 12.5)
+                .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+            }
             if !item.title.isEmpty {
               Text(verbatim: item.title)
                 .font(Typography.scaled(11.5, relativeTo: .caption2))
@@ -673,6 +675,11 @@ private struct BotNeedsApprovalCard: View {
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
               .lineLimit(2)
+            if item.interrupted {
+              Text(verbatim: BotV2Labels.interruptedNote)
+                .font(Typography.scaled(12, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+            }
           }
         }
         .padding(.horizontal, 11)
@@ -688,8 +695,14 @@ private struct BotNeedsApprovalCard: View {
           .transition(.opacity)
         }
 
+        if item.interrupted {
+          InterruptedWorkButtons(item: item)
+        }
+
         HStack(spacing: 8) {
-          if let approve {
+          if item.interrupted {
+            EmptyView()
+          } else if let approve {
             Button(action: approve.action) {
               Label("Approve", image: .check)
             }
@@ -733,7 +746,7 @@ private struct BotNeedsApprovalCard: View {
   }
 
   private func headerLine(_ item: WaitingBotWork) -> String {
-    [item.botName, item.hostName, item.projectName]
+    [item.interrupted ? String(localized: "Interrupted") : "", item.botName, item.hostName, item.projectName]
       .filter { !$0.isEmpty }
       .joined(separator: " · ")
   }

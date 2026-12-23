@@ -253,6 +253,36 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     expect(new WebSettings(storage, 10).current().appearance.pet).toBe('yu')
   })
 
+  it("keeps the agents' icons in browser storage, and only those it can draw", async () => {
+    const picture =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const storage = memoryStorage()
+    await new WebSettings(storage, 10).update({
+      appearance: { agentIcons: { codex: 'openai' }, agentIconImages: { pi: picture } },
+    })
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance).toMatchObject({
+      agentIcons: { codex: 'openai' },
+      agentIconImages: { pi: picture },
+    })
+    const restored = await reloaded.update({ appearance: { agentIcons: {}, agentIconImages: {} } })
+    expect(restored.appearance).toMatchObject({ agentIcons: {}, agentIconImages: {} })
+    expect(new WebSettings(storage, 10).current().appearance.agentIconImages).toEqual({})
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        appearance: {
+          agentIcons: { codex: 'claude', pi: 'openai' },
+          agentIconImages: { pi: picture, codex: 'data:image/svg+xml;base64,PHN2Zy8+' },
+        },
+      }),
+    )
+    const { agentIcons, agentIconImages } = new WebSettings(storage, 10).current().appearance
+    expect(agentIcons).toEqual({})
+    expect(agentIconImages).toEqual({ pi: picture })
+  })
+
   it('persists and sanitizes client-local hostWorkspaces in browser storage (#5003)', async () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)

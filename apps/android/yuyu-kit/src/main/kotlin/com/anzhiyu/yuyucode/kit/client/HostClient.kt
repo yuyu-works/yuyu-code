@@ -47,6 +47,8 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 class HostClient(
     val channel: HostChannel,
     internal val cloudSharing: Boolean = YuyuBrand.CLOUD_SHARING,
+    /** Whether the policies in force let content go online from this phone. */
+    internal val maySharePublicly: () -> Boolean = { true },
 ) {
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(

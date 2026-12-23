@@ -1,5 +1,6 @@
 // A connection that is slow but works while it carries what takes longer than either side waits for
-// a sign of life: it stays, with the desktop's client and the browser's, and carries it once.
+// a sign of life: it stays, with the desktop's client and the browser's, and carries it once. Each
+// has another path, which neither tries: pings that wait behind something long tell nothing.
 
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -13,7 +14,7 @@ import {
   HOST_KEEPALIVE,
   type KeepaliveTimings,
 } from '@shared/remote/keepalive'
-import { hello, HostLink } from '@shared/remote/link'
+import { hello, HostLink, type LinkRoute } from '@shared/remote/link'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import type { Transport } from '@shared/remote/transport'
 import { ActivityLog } from './activity'
@@ -37,6 +38,7 @@ const faster = (timings: KeepaliveTimings): KeepaliveTimings => ({
   ...(timings.waitingQuietMs ? { waitingQuietMs: timings.waitingQuietMs / FASTER } : {}),
   ...(timings.waitingAnswerMs ? { waitingAnswerMs: timings.waitingAnswerMs / FASTER } : {}),
   beatMs: BEAT_MS / FASTER,
+  ...(timings.steady ? { steady: true } : {}),
 })
 
 /** On its way for 25 s, longer than either side waits. */
@@ -65,14 +67,15 @@ interface ClientOptions {
 
 async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<Client> {
   const hosts = await HostStore.load(path.join(dir, 'client'), log)
-  await hosts.add({
+  const address = { host: '192.168.1.8', port: 47821 }
+  const { id: hostId } = (await hosts.add({
     publicKey: base64(hostKey),
     name: 'Studio',
     platform: 'darwin',
     version: '1.0.0-test',
-    addresses: [{ host: '192.168.1.8', port: 47821 }],
+    addresses: [address],
     deviceName: 'Laptop',
-  })
+  }))!
   const [port, main] = memoryPorts()
   const events: unknown[] = []
   const answers = new Map<unknown, (message: Record<string, unknown>) => void>()
@@ -100,6 +103,7 @@ async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<C
     start: async () => {
       client.start()
       await expect.poll(() => client.list()[0]?.connection.state).toBe('online')
+      hosts.update(hostId, { addresses: [address, { ...address, host: '192.168.1.9' }] })
     },
     stop: () => client.stop(),
     request: (method, params) =>
@@ -113,8 +117,14 @@ async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<C
 }
 
 async function browser({ key, hostKey, connect }: ClientOptions): Promise<Client> {
-  const link = new HostLink({
+  const routes = ['relay here', 'relay there'].map((key): LinkRoute => ({
+    key,
+    relay: true,
     dial: connect,
+  }))
+  const link: HostLink = new HostLink({
+    dial: connect,
+    routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
     hostKey,
     key,
     hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'Chrome' }),
@@ -214,6 +224,16 @@ describe.each([
     const result = await client.request('test.long', {})
     expect(client.events).toEqual([short])
     expect(result).toEqual({ text })
+    expect(connections()).toBe(1)
+  })
+
+  it.concurrent('carries a picture once', { timeout: 20_000 }, async (context) => {
+    const picture = new Uint8Array(randomBytes(LONG))
+    const { client, connections } = await connect(context, make, (agent, { id }) => {
+      agent.send({ type: 'response', id, result: { data: picture.slice().buffer } })
+    })
+    const { data } = (await client.request('test.picture', {})) as { data: ArrayBuffer }
+    expect(digest(new Uint8Array(data))).toBe(digest(picture))
     expect(connections()).toBe(1)
   })
 

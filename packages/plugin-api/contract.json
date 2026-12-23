@@ -8,7 +8,7 @@
       "type": "PluginManifest"
     },
     "2": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "type": "PluginManifestV2",
       "required": ["app", "platform", "requires"]
@@ -16,26 +16,26 @@
   },
   "capabilities": {
     "yuyu.manifest@1": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "platform": 2,
       "type": "YuyuPluginExtensionV2"
     },
     "yuyu.pages@1": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "platform": 2,
       "type": "YuyuPagesCapability"
     },
     "yuyu.profiles@1": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "platform": 2,
       "type": "PlatformProfile",
       "host": "desktop"
     },
     "yuyu.jobs@1": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "platform": 2,
       "type": "PluginJobSnapshot",
@@ -44,174 +44,174 @@
   },
   "components": {
     "text": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "icon": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "badge": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "button": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "empty": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "error": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "skeleton": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "section": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "stack": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "toolbar": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "tabs": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "form": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "fieldRow": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "list": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "detail": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "menu": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "dialog": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "textInput": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "textArea": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "numberField": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "select": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "switch": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "segmented": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "mediaPicker": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "optionsPopover": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "profilePicker": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "submitSummary": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "imageComposer": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "ideaCards": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "mediaGrid": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "mediaViewer": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "batchRow": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     },
     "progress": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "capability": "yuyu.pages@1"
     }
   },
   "policies": {
     "marketplace.review": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "activation": "builtInPublicKey",
       "withoutKey": "platform1Only",
@@ -224,19 +224,19 @@
       "rollback": "reject"
     },
     "development.reload": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "addedAccess": "reinstall",
       "optionalGrants": "reset"
     },
     "optionalPermissions": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "grant": "firstUse",
       "scope": "script"
     },
     "yuyu.settings": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "when": {
         "inject": {
@@ -245,7 +245,7 @@
       }
     },
     "yuyu.profiles.secret": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "require": {
         "access": "inject",
@@ -253,32 +253,32 @@
       }
     },
     "yuyu.pages": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "scope": "window",
       "maxInvalidatesPerSecond": 2
     },
     "yuyu.profiles.list": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "scope": "installation",
       "limit": "platform.profileInstances"
     },
     "yuyu.profiles.manage": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "scope": "installation",
       "confirmation": "localProtectedWindow"
     },
     "yuyu.settings.secret": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "scope": "installation",
       "require": { "access": "read" },
       "limit": "settings.secretBytes"
     },
     "yuyu.jobs.submit": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "allOf": ["yuyu.profiles.use"],
       "when": {
@@ -290,7 +290,7 @@
   },
   "permissions": {
     "yuyu.pages": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "risk": "normal",
       "platform": 2,
@@ -311,14 +311,14 @@
       "capability": "yuyu.media@1"
     },
     "yuyu.profiles.use": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "risk": "high",
       "platform": 2,
       "capability": "yuyu.profiles@1"
     },
     "yuyu.jobs.submit": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "risk": "high",
       "platform": 2,
@@ -414,7 +414,7 @@
       "risk": "high"
     },
     "providers.read": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "risk": "normal"
     },
@@ -431,12 +431,12 @@
   },
   "calls": {
     "providers.list": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "providers.read"
     },
     "quota.invalidate": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": null
     },
@@ -646,61 +646,61 @@
       "permission": null
     },
     "yuyu.pages.invalidate": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
     "yuyu.profiles.list": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "permission": "yuyu.profiles.use",
       "args": "ProfileListInput",
       "result": "ProfileRow[]"
     },
     "yuyu.profiles.manage": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "permission": "yuyu.profiles.use",
       "args": "ProfileManageInput",
       "result": "ProfilePending"
     },
     "yuyu.settings.secret": {
-      "since": "unreleased",
+      "since": "0.2.6",
       "stability": "trial",
       "permission": null,
       "args": "ProfileSecretInput",
       "result": "string | null"
     },
     "yuyu.jobs.submit": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobSubmitInput",
       "result": "PluginJobSubmitResult"
     },
     "yuyu.jobs.get": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobGetInput",
       "result": "PluginJobSnapshot"
     },
     "yuyu.jobs.list": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobListInput",
       "result": "PluginJobListResult"
     },
     "yuyu.jobs.cancel": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobCancelInput",
       "result": "PluginJobCancelResult"
     },
     "yuyu.jobs.retryDownload": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobRetryDownloadInput",
@@ -824,12 +824,12 @@
       "permission": "bots.bridge"
     },
     "botChannel.send": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "bots.bridge"
     },
     "quota.read": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": null
     },
@@ -929,22 +929,22 @@
       "permission": null
     },
     "yuyu.page.data": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
     "yuyu.page.action": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
     "yuyu.page.closed": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
     "yuyu.job.changed": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit"
     }
@@ -1094,7 +1094,7 @@
         "stability": "stable"
       },
       "quotaSource": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "memoryBackend": {
@@ -1104,39 +1104,39 @@
     },
     "com.anzhiyu.yuyucode": {
       "platform": {
-        "since": "unreleased",
+        "since": "0.2.5",
         "stability": "trial"
       },
       "requires": {
-        "since": "unreleased",
+        "since": "0.2.5",
         "stability": "trial"
       },
       "optional": {
-        "since": "unreleased",
+        "since": "0.2.5",
         "stability": "trial"
       },
       "permissions": {
-        "since": "unreleased",
+        "since": "0.2.5",
         "stability": "trial"
       },
       "optionalPermissions": {
-        "since": "unreleased",
+        "since": "0.2.5",
         "stability": "trial"
       },
       "pages": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "sidebar": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "settings": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "profiles": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "tools": {
@@ -1150,149 +1150,149 @@
     },
     "yuyu.pages": {
       "id": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "title": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "icon": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       }
     },
     "yuyu.sidebar": {
       "id": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "page": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "title": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       },
       "icon": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       }
     },
     "yuyu.profiles": {
       "id": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "kind": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "auth": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "secret": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "secretKey": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "downloadDomains": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "operations": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       }
     },
     "yuyu.profiles.secret": {
       "key": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "type": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "title": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "required": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial",
         "default": false
       },
       "sync": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "access": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       }
     },
     "yuyu.settings": {
       "key": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "type": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "title": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "required": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial",
         "default": false
       },
       "sync": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial",
         "default": true
       },
       "access": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial",
         "default": "read"
       }
     },
     "yuyu.profiles.operations": {
       "id": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "method": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "path": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "body": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "parameters": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "result": {
-        "since": "unreleased",
+        "since": "0.2.6",
         "stability": "trial"
       },
       "poll": {
-        "since": "unreleased",
+        "since": "0.2.7",
         "stability": "trial"
       }
     },
@@ -1769,7 +1769,7 @@
   },
   "limits": {
     "platform": {
-      "since": "unreleased",
+      "since": "0.2.5",
       "stability": "trial",
       "direction": "maximum",
       "values": {
@@ -2038,7 +2038,7 @@
       }
     },
     "pages": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "direction": "maximum",
       "values": {
@@ -2058,7 +2058,7 @@
       }
     },
     "jobs": {
-      "since": "unreleased",
+      "since": "0.2.7",
       "stability": "trial",
       "values": {
         "runningPerPlugin": 2,

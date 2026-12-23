@@ -100,6 +100,14 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// True for a Bot dispatched work session (`bot_work`).
   public var isBotWork: Bool { origin == .botWork || bot?.role == .work }
 
+  /// Its worktree and branch are gone and no message can go on from there. The host makes a new
+  /// worktree for the next message, but never from a record it could not read, and Bot work and
+  /// sub-agents take no messages.
+  public var goneWorktreeHidesComposer: Bool {
+    guard let worktree, worktree.state == "gone" else { return false }
+    return worktree.isUnreadable || isBotWork || origin == .subagent
+  }
+
   /// True when this non-archived session should appear under a registered project:
   /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
   /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
@@ -168,6 +176,8 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
+  /// What it says when Kettu wrote it, for `shownError`.
+  public var errorTemplate: HostMessage?
   public var switchAgentNoticeId: String?
   public var limit: Limit?
 }
@@ -188,7 +198,8 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
 
   /// Gone with a record the host could not read, which it never makes a worktree from again, so
-  /// nothing can run in the session any more. A readable one is made again on Retry.
+  /// nothing can run in the session any more. A readable one is made again on the next message or
+  /// on Retry.
   public var isUnreadable: Bool { state == "gone" && (path.isEmpty || branch.isEmpty) }
 
   /// The session menu offers Remove worktree: not while it is being made or prepared.
@@ -303,8 +314,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
   public var name: String
   /// True when `name` is a user-defined display name rather than the folder basename.
   public var customName: Bool?
-  /// Custom sidebar icon (built-in icon with optional preset color, or emoji); nil uses the
-  /// default folder icon.
+  /// Custom sidebar icon (built-in icon with optional preset color, emoji, or cached custom image);
+  /// nil uses the default folder icon.
   public var icon: ProjectIcon?
   /// Every source folder, `path` first, when the project has more than one.
   public var folders: [String]?
@@ -591,6 +602,9 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     /// How it was installed, such as `brew` or `npm`; nil when the host cannot tell.
     public var method: String?
     public var update: Update?
+    /// It is there, does not run, and can be installed again the way it was; nil otherwise, and from
+    /// older hosts.
+    public var canReinstall: Bool?
   }
 
   /// A newer adapter or CLI than the installed one, from the host's last check.
@@ -957,6 +971,8 @@ public enum HostEvent: Sendable {
   case botChannelsChanged([BotChannelView])
   /// The host's designated Personal Agent or routing mode changed (`bot.personalChanged`).
   case botPersonalChanged(personalBotId: String?, routingMode: BotRoutingMode)
+  /// The user's order of the host's Bots changed (`bot.orderChanged`).
+  case botOrderChanged([String])
   /// 本机目标电脑元数据（如显示名称）变更。
   case botTargetsChanged
   /// A target computer reconnected with pending Bot dispatches.
@@ -1000,6 +1016,7 @@ public enum HostEvent: Sendable {
       let personalBotId = json["personalBotId"]?.stringValue
       let routingMode = json["routingMode"]?.stringValue.flatMap(BotRoutingMode.init(rawValue:)) ?? .auto
       self = .botPersonalChanged(personalBotId: personalBotId, routingMode: routingMode)
+    case "bot.orderChanged": self = .botOrderChanged(try (json["order"] ?? .null).decode())
     case "bot.targetsChanged": self = .botTargetsChanged
     case "bot.hostOnline":
       let botIds: [String] = (try? (json["botIds"] ?? .array([])).decode()) ?? []

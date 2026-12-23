@@ -2597,6 +2597,71 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     )
   })
 
+  it('sends what a job waits on for viewers in another language too', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: mainId } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Release prep',
+      prompt: 'Prepare release',
+    })
+    const waitsOn = async (
+      requestId: string,
+      asked: Pick<BotWorkPermissionSnapshot, 'toolTitle' | 'toolTitleTemplate'>,
+      permission: Partial<BotWorkPermissionSnapshot['permission']> = {},
+    ) => {
+      await h.manager.onWorkPermissionRequested(
+        makePermissionSnapshot({
+          workSessionId: work.sessionId!,
+          botId: bot.id,
+          requestId,
+          ...asked,
+          permission: { requestId, options: ALLOW_AND_DENY, ...permission },
+        }),
+      )
+      const waiting = (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+      const words = [waiting.waitingTitle, waiting.waitingTitleTemplate]
+      await h.manager.answerEscalatedWorkRequest(mainId, requestId, { optionId: 'allow-once' })
+      return words
+    }
+
+    const network = {
+      key: 'codex.approval.networkTitle',
+      params: { protocol: 'https', host: 'example.com' },
+    } as const
+    const toolTitle = 'https network access to example.com'
+    expect(await waitsOn('network', { toolTitle, toolTitleTemplate: network })).toEqual([
+      toolTitle,
+      network,
+    ])
+    const plan = { markdown: '# Plan', previous: null }
+    expect(await waitsOn('plan', { toolTitle: 'ExitPlanMode' }, { plan })).toEqual([
+      'Review plan · Release prep',
+      { key: 'bot.work.reviewPlan', params: { title: 'Release prep' } },
+    ])
+    const form = { key: 'elicitation.formTitle', params: { server: 'Linear' } } as const
+    const details = { toolTitle: 'Linear needs some details', toolTitleTemplate: form }
+    const elicitation = { kind: 'form' as const, server: 'Linear', message: 'Team?', fields: [] }
+    expect(await waitsOn('form', details, { elicitation })).toEqual([
+      'Linear · Linear needs some details',
+      { key: 'joined.dot', params: { first: 'Linear', rest: form } },
+    ])
+    // The agent's own title has none, nor the one before it.
+    expect(await waitsOn('own', { toolTitle: 'git push --force' })).toEqual([
+      'git push --force',
+      undefined,
+    ])
+  })
+
   it('answers escalated work requests inline from bot_work, syncs bot_main and badges, and guards concurrent races (#4603)', async () => {
     const h = createManagerHarness()
     await h.manager.load()

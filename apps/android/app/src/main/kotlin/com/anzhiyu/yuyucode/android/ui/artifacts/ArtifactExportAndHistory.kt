@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -401,7 +402,7 @@ internal suspend fun shareArtifactFileBytes(
     mimeType: String,
 ) {
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = File(context.serverCacheDir, "exports").apply { mkdirs() }
         File(dir, fileName).apply { writeBytes(bytes) }
     }
     val uri = FileProvider.getUriForFile(
@@ -512,7 +513,7 @@ internal suspend fun exportArtifactToFile(
         }
     }
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = File(context.serverCacheDir, "exports").apply { mkdirs() }
         File(dir, fileName).apply { writeBytes(bytes) }
     }
     val mime = if (route == ArtifactExportRoute.LOCAL_WEBVIEW_PDF) "text/html" else format.mimeType

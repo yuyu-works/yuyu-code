@@ -6,6 +6,7 @@ import {
   isPluginId,
   PLUGIN_CRASH_LIMIT,
   PLUGIN_CRASH_WINDOW_MS,
+  PLUGIN_HANG_WINDOW_MS,
   PLUGIN_SCRIPT_LIMIT_BYTES,
   PluginRequestError,
   type PluginCrashReason,
@@ -41,6 +42,8 @@ export interface PluginManagerOptions {
   ): void
   /** Called whenever a plugin's status changed. */
   onStatus?(plugins: PluginStatus[]): void
+  /** Called with the plugin whose script is about to run, and with null once none is. */
+  onRun?(pluginId: string | null): void
   now?(): number
   limits?: Partial<EnvironmentLimits>
 }
@@ -62,10 +65,11 @@ function failure(code: PluginRequestError['code'], message: string): PluginReque
 
 export class PluginManager {
   private readonly entries = new Map<string, Entry>()
-  private readonly turns = new Turns()
+  private readonly turns: Turns
   private readonly now: () => number
 
   constructor(private readonly options: PluginManagerOptions) {
+    this.turns = new Turns((pluginId) => options.onRun?.(pluginId))
     this.now = options.now ?? Date.now
   }
 
@@ -137,14 +141,26 @@ export class PluginManager {
     this.changed()
   }
 
-  /** Marks plugins as disabled that were so before this process started. */
-  restore(disabled: { id: string; reason: PluginCrashReason | null }[]): void {
+  /**
+   * Marks plugins as disabled that were so before this process started, and counts a crash of
+   * `hung`, whose script the process before it hung in; `at` has the time of each hang, that one
+   * last.
+   */
+  restore(
+    disabled: { id: string; reason: PluginCrashReason | null }[],
+    hung?: { id: string; at: number[] },
+  ): void {
     for (const { id, reason } of disabled) {
       if (!isPluginId(id)) continue
       const entry = this.entry(id)
       this.unload(entry)
       entry.disabled = true
       entry.reason = reason
+    }
+    if (hung && isPluginId(hung.id)) {
+      const entry = this.entry(hung.id)
+      entry.crashes = hung.at.slice(0, -1)
+      this.crashed(hung.id, entry, 'hang')
     }
     this.changed()
   }
@@ -223,6 +239,7 @@ export class PluginManager {
     try {
       environment = await PluginEnvironment.create(
         {
+          id,
           engine: this.options.engine,
           hostCalls: entry.hostCalls,
           turns: this.turns,
@@ -262,23 +279,26 @@ export class PluginManager {
 
   private crashed(id: string, entry: Entry, reason: PluginCrashReason): void {
     const now = this.now()
+    const hang = reason === 'hang'
+    const since = now - (hang ? PLUGIN_HANG_WINDOW_MS : PLUGIN_CRASH_WINDOW_MS)
     entry.generation++
     entry.environment = null
     entry.reason = reason
-    entry.crashes = entry.crashes.filter((at) => at > now - PLUGIN_CRASH_WINDOW_MS)
+    entry.crashes = entry.crashes.filter((at) => at > since)
     entry.crashes.push(now)
     const what = {
       deadline: 'ran past its time limit',
       memory: 'used too much memory',
       calls: 'exceeded its host call limit',
       load: 'failed to load',
+      hang: 'kept the plugin host from answering',
     }[reason]
     if (entry.crashes.length >= PLUGIN_CRASH_LIMIT) {
       entry.disabled = true
       this.options.log(
         id,
         'error',
-        `It ${what}; disabled after ${entry.crashes.length} crashes in a minute`,
+        `It ${what}; disabled after ${entry.crashes.length} crashes in ${hang ? 'an hour' : 'a minute'}`,
         'stop',
       )
     } else {

@@ -187,6 +187,8 @@ class MainActivity : AppCompatActivity() {
     private fun handleIntent(intent: Intent?) {
         appModel.externalPairing.clear()
         if (intent == null) return
+        // What is opened last wins over a link that still waits for its computer. The launcher opens nothing.
+        if (intent.action != Intent.ACTION_MAIN) appModel.cancelIncomingLink()
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
             appModel.playBenchTurn()
         }

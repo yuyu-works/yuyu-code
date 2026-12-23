@@ -27,6 +27,7 @@ import {
 import type { ModelProvider } from '@shared/providers'
 import type { ConfigOption } from '@shared/thread'
 import { host } from '@renderer/lib/host'
+import { nameWords } from '@renderer/lib/host-words'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -276,7 +277,7 @@ export function resolveModelMentionMetadata(input: {
     modelName,
     ...(effort ? { effort } : {}),
     ...(effortLabel ? { effortLabel } : {}),
-    ...(clampedMode ? { mode: clampedMode.id, modeLabel: clampedMode.name } : {}),
+    ...(clampedMode ? { mode: clampedMode.id, modeLabel: nameWords(clampedMode) } : {}),
     ...(providerId ? { providerId } : {}),
     ...(providerName ? { providerName } : {}),
   }

@@ -64,7 +64,7 @@ struct SubSessionDetail {
 
   init(thread: ThreadState, whole: Bool) {
     let entries = thread.entries
-    mode = thread.session.config.first { $0.category == .mode }?.valueName
+    mode = thread.session.config.first { $0.category == .mode }?.shownValueName
     turnStartedAt = thread.session.turnStartedAt
     ask = PendingAsk.latest(in: entries)
     if whole {
@@ -314,7 +314,7 @@ struct StartedSessionCard: View {
   }
 
   private static func mode(_ thread: ThreadState) -> String? {
-    thread.session.config.first { $0.category == .mode }?.valueName
+    thread.session.config.first { $0.category == .mode }?.shownValueName
   }
 
   /// What it waits on, with Deny and Allow once for a plain permission, else the way to its page.

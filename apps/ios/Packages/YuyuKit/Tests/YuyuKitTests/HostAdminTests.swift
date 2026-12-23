@@ -128,6 +128,16 @@ private let settings: JSONValue = [
     await #expect(throws: ReportNotSubmitted(reason: "signed_out")) { try await client.submitReport("r1") }
   }
 
+  /// Without a way the computer picks it, as for a program it installs again.
+  @Test func asksForAnInstallByTheWayItNamesOrByNone() async throws {
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    try await client.installAgent("opencode")
+    try await client.installAgent("opencode", method: "npm")
+    #expect(channel.requests.map(\.method) == ["agents.install", "agents.install"])
+    #expect(channel.requests.map(\.params) == [["agentId": "opencode"], ["agentId": "opencode", "method": "npm"]])
+  }
+
   @Test func keepsTheHostsReportQuotaMessage() async {
     let channel = RecordingChannel([
       "host.submitReport": ["ok": false, "reason": "report_quota_exceeded", "message": "No room left."]
@@ -446,6 +456,31 @@ private let sharingStatus: JSONValue = [
     }
     #expect(status.auto?.enabled == true && status.kettu.account?.email == "a@example.com")
     #expect(HostAdminEvent(json: ["type": "sharing.changed", "status": ["published": []]]) == nil)
+  }
+
+  @Test func sendsOptionalCustomAccessCodesInSharingRequests() async throws {
+    let channel = RecordingChannel([
+      "sharing.publish": ["status": sharingStatus],
+      "sharing.setAccess": ["status": sharingStatus],
+      "sharing.setCode": ["status": sharingStatus],
+    ])
+    let client = HostClient(channel: channel)
+
+    _ = try await client.publish("art_1", version: 2, access: .code, target: .kettu, code: "demo2026")
+    _ = try await client.publish("art_1", version: 2, access: .public, target: .kettu, code: "ignored")
+    _ = try await client.setShareAccess("art_1", .code, code: "launch01")
+    _ = try await client.setShareCode("art_1", code: "projectalpha2026")
+
+    #expect(
+      channel.requests.map(\.method) == ["sharing.publish", "sharing.publish", "sharing.setAccess", "sharing.setCode"])
+    #expect(
+      channel.requests[0].params
+        == ["id": "art_1", "version": 2, "target": "kettu", "access": "code", "code": "demo2026"])
+    #expect(
+      channel.requests[1].params
+        == ["id": "art_1", "version": 2, "target": "kettu", "access": "public"])
+    #expect(channel.requests[2].params == ["id": "art_1", "access": "code", "code": "launch01"])
+    #expect(channel.requests[3].params == ["id": "art_1", "code": "projectalpha2026"])
   }
 
   @Test func decodesDualRelaySettingsAndOwnConnectionWhenOfficialIsOff() throws {

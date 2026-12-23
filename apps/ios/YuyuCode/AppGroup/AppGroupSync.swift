@@ -366,7 +366,7 @@ extension AppModel {
     )]
   {
     hosts.filter { !$0.wasRemoved }.map { host in
-      let offline = if case .hostOffline = host.state { true } else { false }
+      let offline = host.state.isComputerOffline(reach: host.reach)
       guard host.loaded else { return (host.info, nil, offline) }
       let sessions = host.visibleSessions.map {
         ShareChoices.Session(hostId: host.id, summary: $0, projectName: host.projectName($0.projectPath))
@@ -522,9 +522,9 @@ extension SessionsSnapshot.Row {
 }
 
 extension OpenRequest {
-  /// What a request asks in one plain line, for a widget: a permission's command or file as the
-  /// dock words it; nil for the rest, which the widget says only waits.
-  fileprivate func widgetLine(folder: String?) -> String? {
+  /// What a request asks in one plain line, for a widget and the lock screen: a permission's command
+  /// or file as the dock words it; nil for the rest, which they say only waits.
+  func widgetLine(folder: String?) -> String? {
     guard case .permission(let tool) = self else { return nil }
     let subject = PermissionSubject.of(tool, folder: folder)
     if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }

@@ -5,6 +5,7 @@
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
+import { template } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -51,7 +52,7 @@ import {
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import {
   stripSuggestionMarker,
   SuggestionMarkerStripper,
@@ -4502,18 +4503,21 @@ export class CodexConnection implements AgentConnection {
     const entryId = findToolEntryId(ctx, itemId)
     const entry = entryId ? ctx.thread.byId[entryId] : undefined
     if (!entryId || entry?.kind !== 'tool') return
-    const mode = t(`codex.mode.${record.settings.mode}.name`)
+    const modeKey = `codex.mode.${record.settings.mode}.name` as const
     const options: PermissionOption[] = [
       {
         id: PLAN_OPTION.implement,
-        name: t('codex.plan.implement'),
-        description: t('codex.plan.implementDescription', { mode }),
+        ...named('codex.plan.implement'),
+        description: t('codex.plan.implementDescription', { mode: t(modeKey) }),
+        descriptionTemplate: template('codex.plan.implementDescription', {
+          mode: template(modeKey),
+        }),
         kind: 'allow_once',
         preferred: true,
       },
       {
         id: PLAN_OPTION.keepPlanning,
-        name: t('codex.plan.keepPlanning'),
+        ...named('codex.plan.keepPlanning'),
         kind: 'reject_once',
         note: true,
       },

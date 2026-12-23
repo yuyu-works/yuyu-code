@@ -13,8 +13,11 @@ export interface PluginHostOptions {
   /** The engine's WebAssembly file, which the build puts beside the bundles. */
   wasmPath: string
   env: NodeJS.ProcessEnv
-  /** Tells the agent host the socket of a plugin host that is ready. */
-  ready(socketPath: string): void
+  /**
+   * Tells the agent host the socket of a plugin host that is ready, and the plugin whose script
+   * the process before it hung in.
+   */
+  ready(socketPath: string, hungIn?: string): void
   inspector?(url: string | null): void
   timings?: HostTimings
 }
@@ -24,8 +27,13 @@ export class PluginHost {
   private readonly log = createLogger('plugin-host')
   private readonly watch = new PluginHostWatch(
     (id) => this.host?.post({ type: 'plugin-host:ping', id }),
-    () => this.host?.kill(),
+    (hungIn) => {
+      this.hungIn = hungIn
+      this.host?.kill(hungIn !== null)
+    },
   )
+  /** The plugin whose script a process was killed in, until the agent host is told. */
+  private hungIn: string | null = null
 
   constructor(private readonly options: PluginHostOptions) {}
 
@@ -58,9 +66,7 @@ export class PluginHost {
       shutdownMessage: { type: 'plugin-host:shutdown' },
       readyType: 'plugin-host:ready',
       stoppedType: 'plugin-host:stopped',
-      onMessage: (message) => {
-        if (message.type === 'plugin-host:pong') this.watch.pong(message.id)
-      },
+      onMessage: (message) => this.watch.receive(message),
       onReady: () => {
         if (this.host !== host) return
         this.watch.start()
@@ -83,6 +89,8 @@ export class PluginHost {
   }
 
   private announce(host: Host): void {
-    if (host.socketPath) this.options.ready(host.socketPath)
+    if (!host.socketPath) return
+    this.options.ready(host.socketPath, this.hungIn ?? undefined)
+    this.hungIn = null
   }
 }

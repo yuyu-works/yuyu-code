@@ -33,7 +33,7 @@ const host = startAgentHost({
       if (message.type === 'host:plugin-port') {
         if (typeof message.socketPath !== 'string') return
         connectPort<AgentToPluginHost>(message.socketPath).then(
-          (port) => host.connectPluginHost(port),
+          (port) => host.connectPluginHost(port, message.hungIn),
           (error: unknown) => console.error('Cannot connect to the plugin host:', error),
         )
         return

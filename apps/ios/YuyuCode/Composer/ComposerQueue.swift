@@ -208,10 +208,23 @@ struct ComposerQueue: View {
           }
         }
         if paused {
-          Button("Resume") { model.resumeQueue() }
-            .fontWeight(.semibold)
-            .foregroundStyle(Palette.control)
-            .buttonStyle(.asking)
+          Button {
+            model.resumeQueue()
+          } label: {
+            // The word alone is too small to hit, so a press counts on 44 points around it: over the
+            // badge's end and past the capsule, which stays as it is.
+            Text("Resume")
+              .fontWeight(.semibold)
+              .foregroundStyle(Palette.control)
+              .padding(.leading, 12)
+              .padding(.trailing, 9)
+              .frame(height: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.asking)
+          .padding(.leading, -12)
+          .padding(.trailing, -9)
+          .padding(.vertical, -10)
         }
       }
       .font(.system(size: 11.5, weight: .medium))
@@ -245,7 +258,8 @@ struct ComposerQueue: View {
         .accessibilityLabel("Collapse")
       }
     }
-    .contentShape(Rectangle())
+    // Behind the buttons, so that the whole bar takes the swipe without cutting off what they take.
+    .background { Color.clear.contentShape(Rectangle()) }
     .gesture(
       DragGesture(minimumDistance: 12).onEnded { drag in
         if effectiveOpen && drag.translation.height > 20 {
@@ -886,10 +900,14 @@ private struct QueueStackCard: View {
             } label: {
               AskingIcon { Image(icon: .more).font(Typography.icon(15)) }
                 .foregroundStyle(Palette.ink2)
-                .frame(width: 28, height: 44)
-                .contentShape(Rectangle().inset(by: -8))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .menuOrder(.fixed)
+            // Takes 28 points in the row as the buttons beside it do. A menu ignores a content shape
+            // past its label, and those buttons' reach past theirs, so it goes over them.
+            .padding(.horizontal, -8)
+            .zIndex(1)
             .accessibilityLabel(Text("Reorder", tableName: "Yuyu"))
           }
           action(.close, label: "Remove", disabled: isPendingConfirmation) { Task { await remove() } }

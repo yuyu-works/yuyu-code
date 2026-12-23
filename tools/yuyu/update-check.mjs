@@ -1,6 +1,6 @@
 // Installs a released version of the app, gives it data, moves it to a newer version and checks
-// that the newer one starts with the same sessions, projects, settings and memory. The update check
-// workflow runs it on each platform:
+// that the newer one starts with the same sessions, projects, settings, memory, usage and costs. The
+// update check workflow runs it on each platform:
 //
 //   node tools/yuyu/update-check.mjs --old <installer> --new <installer> --from <version>
 //     --to <version> --agent <fake agent, bundled> --out <folder> [--feed <folder>] [--fault <name>]
@@ -13,11 +13,16 @@
 //
 // --fault breaks the run on purpose, to show that the check fails: `lose-session` deletes a session
 // after the move, `wrong-package` installs the old package again, or with --feed changes a byte of
-// every package the server sends.
+// every package the server sends, and `lose-usage`, `change-cost` and `change-currency` do as they
+// say to one usage record after the move.
+//
+// When everything passes, the last line names what was compared, for other tools to read:
+//
+//   Checked after the update: sessions, projects, settings, usage, cost
 //
 // Only for a throwaway machine, such as a CI runner: it installs the app where users have it, uses
 // the default data folder, which an update reopens the app on, and stops every copy of the app.
-// Writes summary.md, before.json and after.json into --out. No dependencies; Node.js 22 or newer.
+// Writes summary.md, before.json and after.json into --out. No dependencies; Node.js 22.13 or newer.
 
 import { execFileSync, spawn } from 'node:child_process'
 import {
@@ -37,13 +42,15 @@ import {
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Transform } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 
 const PRODUCT = 'Yuyu Code'
 const DOWNLOAD_HOST = 'yuyu-code-download.anzhiyu.com'
-const FAULTS = ['none', 'lose-session', 'wrong-package']
+const USAGE_FAULTS = ['lose-usage', 'change-cost', 'change-currency']
+const FAULTS = ['none', 'lose-session', 'wrong-package', ...USAGE_FAULTS]
 // What the check sets on the old version and expects on the new one, by path in the settings.
 const SETTINGS = {
   'general.language': 'zh-CN',
@@ -51,6 +58,8 @@ const SETTINGS = {
   'appearance.theme': 'dark',
   'terminal.fontSize': 14,
   'updates.automatic': 'notify',
+  // A suggestion after a turn counts as usage too, at a moment nobody can wait for.
+  'general.promptSuggestions': false,
 }
 // Fake agent scenarios that only answer in text, so no turn waits for a permission.
 const PROMPTS = ['/tables', '/chinese', '/tables']
@@ -60,6 +69,27 @@ const MEMORY_DRAFT = {
   description: 'A memory entry used by the upgrade smoke test.',
   body: 'This memory must survive an upgrade without changing its text.',
 }
+
+/**
+ * Usage of earlier days, as Yuyu Code records it: a subscription's turns have no cost and are shown
+ * at list prices, a provider's own price gives the others theirs. Each is in a quarter hour of its
+ * own, which the database sums by.
+ */
+const USAGE = [
+  { agent: 'claude-code', daysAgo: 3, model: 'claude-sonnet-4-5', tokens: [1200, 340, 5600, 780] },
+  { agent: 'claude-code', daysAgo: 3, model: 'claude-sonnet-4-5', tokens: [2100, 450, 7800, 0] },
+  { agent: 'claude-code', daysAgo: 1, model: 'claude-sonnet-4-5', tokens: [900, 210, 3400, 120] },
+  { agent: 'codex', daysAgo: 3, model: 'gpt-5', tokens: [4000, 800, 1000, 0], cost: 1.25 },
+  { agent: 'codex', daysAgo: 2, model: 'deepseek-chat', tokens: [6000, 900, 2000, 0], cost: 8.4 },
+  { agent: 'codex', daysAgo: 1, model: 'gpt-5', tokens: [3000, 500, 0, 0], cost: 0.75 },
+  { agent: 'codex', daysAgo: 1, model: 'deepseek-chat', tokens: [5000, 700, 0, 0], cost: 3.2 },
+].map((row, i) => ({
+  ...row,
+  key: `ob:update-check:${i}:${row.model}`,
+  currency: row.model === 'deepseek-chat' ? 'CNY' : 'USD',
+  at: dayStart(-row.daysAgo) + (48 + i) * 900_000,
+}))
+const COUNTS = ['requests', 'turns', 'input', 'output', 'reasoning', 'cacheRead', 'cacheWrite']
 
 const { values: args } = parseArgs({
   options: {
@@ -103,6 +133,9 @@ const program =
     : platform === 'win32'
       ? path.join(installed, `${PRODUCT}.exe`)
       : installed
+
+/** What was compared, for the line at the end. */
+const checked = new Set()
 
 const say = (...line) => console.log(new Date().toISOString().slice(11, 19), ...line)
 
@@ -434,6 +467,244 @@ function screen(name) {
   }
 }
 
+// --- Usage ----------------------------------------------------------------------------------
+
+/** The local midnight some days from today. */
+function dayStart(days) {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + days).getTime()
+}
+
+const usageFile = path.join(data, 'state', 'usage.db')
+// Fixed for the whole run, and past tomorrow in case it goes on over midnight.
+const dayStarts = [-4, -3, -2, -1, 0, 1, 2].map(dayStart)
+const dayName = (at) => {
+  const day = new Date(at)
+  const two = (n) => `${n}`.padStart(2, '0')
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`
+}
+
+/** Each agent's usage by day, as the usage page asks for it, with a cost per currency. */
+async function readUsage(url) {
+  const summary = await host(url, 'usage.summary', {
+    dayStarts,
+    from: dayStarts[0],
+    to: dayStarts.at(-1),
+    scope: 'kettu',
+  })
+  const days = summary.days.map((sum) => ({
+    agent: sum.agentId,
+    day: dayName(dayStarts[sum.day]),
+    ...Object.fromEntries(COUNTS.map((name) => [name, sum[name]])),
+    // A sum that names no currency is all in dollars.
+    costs: Object.fromEntries(
+      (sum.currencies ?? [{ currency: 'USD', cost: sum.cost }])
+        .map(({ currency, cost }) => [currency, cost])
+        .sort(([a], [b]) => (a < b ? -1 : 1)),
+    ),
+  }))
+  days.sort((a, b) => (`${a.day} ${a.agent}` < `${b.day} ${b.agent}` ? -1 : 1))
+  return { pricesAsOf: summary.pricesAsOf, days }
+}
+
+/** Puts USAGE into the old version's database, in the columns it has, and returns what it took. */
+function seedUsage() {
+  const db = new DatabaseSync(usageFile)
+  try {
+    db.exec('PRAGMA busy_timeout = 10000')
+    const columns = (table) =>
+      new Set(
+        db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all()
+          .map((column) => column.name),
+      )
+    const known = { usage: columns('usage'), buckets: columns('buckets') }
+    const insert = (table, values) => {
+      const names = Object.keys(values).filter((name) => known[table].has(name))
+      db.prepare(
+        `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`,
+      ).run(...names.map((name) => values[name]))
+    }
+    // An older database keeps dollars alone, or no cost at all.
+    const taken = USAGE.filter((row) => row.currency === 'USD' || known.usage.has('currency')).map(
+      (row) => ({ ...row, cost: known.usage.has('cost') ? (row.cost ?? null) : null }),
+    )
+    db.exec('BEGIN IMMEDIATE')
+    for (const { key, agent, model, at, tokens, cost, currency } of taken) {
+      const [input, output, cache_read, cache_write] = tokens
+      const shared = {
+        source: 'kettu',
+        agent_id: agent,
+        project: '',
+        model,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h: 0,
+        currency,
+      }
+      const saved = cost === null ? null : 0
+      insert('usage', { ...shared, key, at, project: null, turn: 1, cost, saved })
+      insert('buckets', {
+        ...shared,
+        quarter: Math.floor(at / 900_000),
+        reported: cost === null ? 0 : known.usage.has('saved') ? 2 : 1,
+        rows: 1,
+        reasoning: 0,
+        turns: 1,
+        cost: cost ?? 0,
+        saved: 0,
+      })
+    }
+    db.exec('COMMIT')
+    return taken
+  } finally {
+    db.close()
+  }
+}
+
+/** What the usage page has to show for the seeded rows; a list price's cost is left undefined. */
+function expectedUsage(taken) {
+  const days = new Map()
+  for (const row of taken) {
+    const day = dayName(row.at)
+    const id = `${day} ${row.agent}`
+    const none = Object.fromEntries(COUNTS.map((name) => [name, 0]))
+    const sum = days.get(id) ?? { agent: row.agent, day, ...none, costs: {} }
+    days.set(id, sum)
+    const [input, output, cacheRead, cacheWrite] = row.tokens
+    const add = { requests: 1, turns: 1, input, output, cacheRead, cacheWrite }
+    for (const [name, count] of Object.entries(add)) sum[name] += count
+    sum.costs[row.currency] =
+      row.cost === null ? undefined : (sum.costs[row.currency] ?? 0) + row.cost
+  }
+  return [...days.values()]
+}
+
+/** What differs in the days of `before`: which agent, day and figure, from what to what. */
+function usageChanges(before, after, sameCost) {
+  const changes = []
+  for (const old of before) {
+    const found = after.find((sum) => sum.agent === old.agent && sum.day === old.day)
+    const of = `Usage of ${old.agent} on ${old.day}`
+    if (!found) {
+      changes.push({ what: of, before: `${old.requests} requests`, after: 'gone' })
+      continue
+    }
+    for (const name of COUNTS) {
+      if (old[name] !== found[name]) {
+        changes.push({ what: `${of}, ${name}`, before: old[name], after: found[name] })
+      }
+    }
+    const currencies = [old, found].map((sum) => Object.keys(sum.costs).sort().join(' and '))
+    if (currencies[0] !== currencies[1]) {
+      changes.push({ what: `${of}, currency`, before: currencies[0], after: currencies[1] })
+      continue
+    }
+    for (const [currency, cost] of Object.entries(old.costs)) {
+      const now = found.costs[currency]
+      if (!sameCost(old, currency, cost, now)) {
+        changes.push({ what: `${of}, cost in ${currency}`, before: cost, after: now })
+      }
+    }
+  }
+  return changes
+}
+
+const equalCost = (a, b) =>
+  a === b || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 1e-9)
+
+/** Reads the usage until `ok` takes it, since the app counts in the background; else the last. */
+async function untilUsage(url, ok, ms = 30_000) {
+  let usage = await readUsage(url)
+  for (const end = Date.now() + ms; !ok(usage) && Date.now() < end;) {
+    await delay(1000)
+    usage = await readUsage(url)
+  }
+  return usage
+}
+
+const turnsOf = (days, agent) =>
+  days.filter((sum) => sum.agent === agent).reduce((turns, sum) => turns + sum.turns, 0)
+
+/** Breaks one record of the stopped app's database, in its row and in the sum the app reads. */
+function breakUsage() {
+  const db = new DatabaseSync(usageFile)
+  try {
+    const row = USAGE[args.fault === 'lose-usage' ? 0 : args.fault === 'change-cost' ? 3 : 4]
+    const change = {
+      'lose-usage': (table) => `DELETE FROM ${table}`,
+      'change-cost': (table) => `UPDATE ${table} SET cost = cost + 1`,
+      'change-currency': (table) => `UPDATE ${table} SET currency = 'USD'`,
+    }[args.fault]
+    const changed =
+      Number(db.prepare(`${change('usage')} WHERE key = ?`).run(row.key).changes) +
+      Number(
+        db
+          .prepare(`${change('buckets')} WHERE quarter = ? AND agent_id = ?`)
+          .run(Math.floor(row.at / 900_000), row.agent).changes,
+      )
+    if (changed !== 2) throw new Error(`${args.fault} changed ${changed} rows instead of 2`)
+  } finally {
+    db.close()
+  }
+}
+
+/** Compares the usage with the old version's, then takes another turn and compares again. */
+async function checkUsage(url, before, taken, sessionId) {
+  const billed = expectedUsage(taken)
+  let samePrices = true
+  // A list price may change with the version; a cost that was billed may not.
+  const sameCost = (sum, currency, old, now) => {
+    const seeded = billed.find((s) => s.agent === sum.agent && s.day === sum.day)
+    if (samePrices || seeded?.costs[currency] !== undefined) return equalCost(old, now)
+    return old === null || typeof now === 'number'
+  }
+  const changesIn = (usage, days = before.days) => {
+    samePrices = usage.pricesAsOf === before.pricesAsOf
+    return usageChanges(days, usage.days, sameCost)
+  }
+  const after = await untilUsage(url, (usage) => !changesIn(usage).length)
+  const changes = changesIn(after)
+  const said = (sum) => {
+    const costs = Object.entries(sum.costs).map(([c, cost]) =>
+      cost === null ? 'no price' : `${cost} ${c}`,
+    )
+    return `${sum.requests} requests, ${sum.input + sum.output + sum.reasoning + sum.cacheRead + sum.cacheWrite} tokens, ${costs.join(' and ')}`
+  }
+  for (const old of before.days) {
+    const of = `Usage of ${old.agent} on ${old.day}`
+    if (changes.some((change) => change.what.startsWith(of))) continue
+    const kept = after.days.find((sum) => sum.agent === old.agent && sum.day === old.day)
+    expect(of, true, said(old), said(kept))
+  }
+  for (const change of changes) expect(change.what, false, change.before, change.after)
+  if (!samePrices) {
+    say(`list prices are of ${after.pricesAsOf}, not ${before.pricesAsOf}: estimates may differ`)
+  }
+  checked.add('usage')
+  if (taken.some((row) => row.cost !== null)) checked.add('cost')
+
+  await takeTurn(url, sessionId, PROMPTS[0])
+  const turns = turnsOf(after.days, 'fake-agent')
+  const later = await untilUsage(url, ({ days }) => turnsOf(days, 'fake-agent') > turns)
+  const now = turnsOf(later.days, 'fake-agent')
+  expect('A new turn is recorded', now === turns + 1, `${turns} turns`, `${now} turns`)
+  const others = after.days.filter((sum) => sum.agent !== 'fake-agent')
+  const lost = usageChanges(others, later.days, (_sum, _currency, old, next) =>
+    equalCost(old, next),
+  )
+  expect(
+    'The new turn leaves earlier usage alone',
+    lost.length === 0,
+    '',
+    lost.map((c) => `${c.what}: ${c.before} -> ${c.after}`).join('; ') || 'all kept',
+  )
+  return { after, later }
+}
+
 // --- What the check compares ----------------------------------------------------------------
 
 const valueAt = (object, key) => key.split('.').reduce((o, k) => o?.[k], object)
@@ -498,6 +769,19 @@ async function untilSession(url, id, ok, what, ms = 90_000) {
   throw new Error(`session ${id} did not ${what}: it is ${status}`)
 }
 
+/** Sends a prompt and waits for the turn to end. */
+async function takeTurn(url, sessionId, prompt) {
+  await host(url, 'sessions.prompt', { sessionId, content: [{ type: 'text', text: prompt }] })
+  await untilSession(
+    url,
+    sessionId,
+    (s) => s.status === 'running',
+    'take the prompt',
+    30_000,
+  ).catch(() => {})
+  await untilSession(url, sessionId, (s) => s.status === 'ready', 'finish its turn')
+}
+
 /** Sets the settings, adds projects and fills a fake-agent session with several messages. */
 async function seed(url) {
   const patch = {}
@@ -522,20 +806,7 @@ async function seed(url) {
     await host(url, 'sessions.open', { sessionId: session.id })
     await untilSession(url, session.id, (s) => s.status === 'ready', 'start')
     const prompts = i === 0 ? PROMPTS : [PROMPTS[i]]
-    for (const prompt of prompts) {
-      await host(url, 'sessions.prompt', {
-        sessionId: session.id,
-        content: [{ type: 'text', text: prompt }],
-      })
-      await untilSession(
-        url,
-        session.id,
-        (s) => s.status === 'running',
-        'take the prompt',
-        30_000,
-      ).catch(() => {})
-      await untilSession(url, session.id, (s) => s.status === 'ready', 'finish its turn')
-    }
+    for (const prompt of prompts) await takeTurn(url, session.id, prompt)
     await host(url, 'sessions.rename', { sessionId: session.id, title: `Upgrade check ${i + 1}` })
     ids.push(session.id)
   }
@@ -687,9 +958,28 @@ async function main() {
       screen('old-start.png')
       throw error
     })
+    await readUsage(app.page) // answered once the app has made its database
+    const taken = seedUsage()
     const seeded = await seed(app.page)
     const before = await snapshot(app.page)
-    writeFileSync(path.join(out, 'before.json'), `${JSON.stringify(before, null, 2)}\n`)
+    const expected = expectedUsage(taken)
+    const unlike = (usage) =>
+      usageChanges(expected, usage.days, (_sum, _currency, cost, shown) =>
+        cost === undefined ? typeof shown === 'number' : equalCost(cost, shown),
+      )
+    // Every prompt is a turn; the first session takes them all and the other two one each.
+    const turns = PROMPTS.length + 2
+    const usage = await untilUsage(
+      app.page,
+      (u) => !unlike(u).length && turnsOf(u.days, 'fake-agent') === turns,
+    )
+    writeFileSync(
+      path.join(out, 'before.json'),
+      `${JSON.stringify({ ...before, usage }, null, 2)}\n`,
+    )
+    const wrong = unlike(usage).map((c) => `${c.what}: ${c.before} -> ${c.after}`)
+    if (turnsOf(usage.days, 'fake-agent') !== turns) wrong.push(`not ${turns} turns of fake-agent`)
+    if (wrong.length) throw new Error(`${from} does not show the usage made: ${wrong.join('; ')}`)
     expect('The old version starts', before.version === from, from, before.version)
     for (const [key, value] of Object.entries(SETTINGS)) {
       if (before.settings[key] !== value) throw new Error(`${key} did not take ${value} on ${from}`)
@@ -697,6 +987,8 @@ async function main() {
     say(
       `made ${before.sessions.length} session(s), ${before.projects.length} project(s) and ${before.memory.length} memory entr(y/ies)`,
     )
+    if (taken.length < USAGE.length)
+      say(`${from} keeps no currency: usage was made in dollars only`)
 
     if (feed) {
       await update(app.page)
@@ -705,6 +997,7 @@ async function main() {
       install(/** @type {string} */ (args.fault === 'wrong-package' ? args.old : args.new))
     }
     await stopAll(null)
+    if (USAGE_FAULTS.includes(args.fault)) breakUsage()
     launch(server.port)
     app = await ready().catch((error) => {
       screen('new-start.png')
@@ -725,6 +1018,7 @@ async function main() {
         after.settings[key],
       )
     }
+    checked.add('settings')
     expect(
       'Projects',
       before.projects.length === after.projects.length,
@@ -733,6 +1027,7 @@ async function main() {
     )
     const lost = before.projects.filter((p) => !after.projects.includes(p))
     expect('Every project is kept', lost.length === 0, '', lost.join(', ') || 'all kept')
+    checked.add('projects')
     expect(
       'Sessions',
       before.sessions.length === after.sessions.length,
@@ -753,6 +1048,7 @@ async function main() {
         JSON.stringify(kept.messages) === JSON.stringify(session.messages)
       expect(`Session ${session.id.slice(0, 8)}`, same, said(session), said(kept))
     }
+    checked.add('sessions')
     expect(
       'Memory entries',
       before.memory.length === after.memory.length,
@@ -767,6 +1063,11 @@ async function main() {
       missingMemory.length === 0,
       '',
       missingMemory.map((m) => m.id).join(', ') || 'all kept',
+    )
+    const read = await checkUsage(app.page, usage, taken, seeded.at(-1))
+    writeFileSync(
+      path.join(out, 'after.json'),
+      `${JSON.stringify({ ...after, usage: read.after, usageAfterTurn: read.later }, null, 2)}\n`,
     )
     const migrationFailures = migrationErrors()
     expect(
@@ -818,6 +1119,11 @@ function report() {
     if (existsSync(requests)) console.log(`--- requests\n${readFileSync(requests, 'utf8')}`)
   }
   console.log(lines.join('\n'))
+  if (!failed.length) {
+    const order = ['sessions', 'projects', 'settings', 'usage', 'cost']
+    const names = order.filter((name) => checked.has(name))
+    console.log(`Checked after the update: ${names.join(', ')}`)
+  }
   return failed.length ? 1 : 0
 }
 

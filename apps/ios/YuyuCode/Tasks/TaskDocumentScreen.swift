@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The document a round of a task handed in, read and reviewed over the task's page: the words
 /// commented on marked with their comment's number and its card under them, the version compared
@@ -41,6 +41,10 @@ struct TaskDocumentScreen: View {
     Group {
       if let view = model.view, let round, let document = round.document {
         page(view, round, document)
+      } else if let view = model.view, let round, round.document == nil,
+        reviewing || round.note?.noteValue != nil
+      {
+        notePage(view, round)
       } else if model.removed {
         ContentUnavailableView("This task is gone", image: .flowchart)
       } else if let failure = model.failure ?? failure {
@@ -70,6 +74,48 @@ struct TaskDocumentScreen: View {
       Button("OK", role: .cancel) {}
     } message: {
       Text(model.actionError ?? "")
+    }
+  }
+
+  /// A round that handed in a note and no document: the note is read, and the review bar answers it.
+  @ViewBuilder
+  private func notePage(_ view: TaskView, _ round: RoundView) -> some View {
+    let agent = round.by.map { model.host.agentName($0.agentId) } ?? String(localized: "You")
+    let outcome = Text(round.outcome ?? String(localized: "Done")).fontWeight(.medium).foregroundStyle(Palette.ink)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 10) {
+        Text(verbatim: TaskWords.step(view, round.stepId))
+          .font(Typography.scaled(22, relativeTo: .title2).weight(.semibold))
+          .foregroundStyle(Palette.ink)
+        Text(
+          verbatim: [view.title, round.by.map { model.host.agentName($0.agentId) }].compactMap(\.self).joined(
+            separator: " · ")
+        )
+        .font(Typography.scaled(12.5, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+        if let said = round.note?.noteValue {
+          Text("\(agent) reported \(outcome): \(TaskText.inline(said))")
+        } else {
+          Text("\(agent) reported \(outcome).")
+        }
+      }
+      .font(Typography.scaled(14.5, relativeTo: .callout))
+      .foregroundStyle(Palette.ink2)
+      .textSelection(.enabled)
+      .padding(.horizontal, 20)
+      .padding(.vertical, 16)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .background(Palette.app)
+    .yuyuNavigationTitle(
+      Text(verbatim: TaskWords.step(view, round.stepId)),
+      subtitle: reviewing ? String(localized: "Your review") : String(localized: "Round \(round.n)")
+    )
+    .navigationBarTitleDisplayMode(.inline)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if reviewing {
+        TaskReviewBar(view: view, round: round, model: model, comments: 0) { dismiss() }
+      }
     }
   }
 

@@ -43,7 +43,8 @@ export function yuyuAppBundlePath(): string | null {
   return normalized.toLowerCase().endsWith('.app') ? normalized : null
 }
 
-function loadDragIcon(): Electron.NativeImage {
+/** The app's own icon at the size of a dragged file; empty when it cannot be read. */
+export function loadDragIcon(): Electron.NativeImage {
   const iconDir = app.isPackaged
     ? join(process.resourcesPath, 'app-icons')
     : join(app.getAppPath(), 'resources', 'app-icons')

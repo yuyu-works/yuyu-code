@@ -12,6 +12,9 @@ import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateChangedException
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -61,6 +64,12 @@ data class SignedInAccount(
     val usage: AccountUsage? = null,
     /** Relay node groups entitled for this account (`official` and/or `community`); null defaults to `[COMMUNITY]`. */
     val relayGroups: List<RelayGroup>? = null,
+    /** Owning server installation ID for self-hosted instances; null for hosted accounts. */
+    val instanceId: String? = null,
+    /** Whether the account is an instance administrator on a self-hosted installation. */
+    val instanceAdmin: Boolean = false,
+    /** Access-token expiry timestamp for refreshless self-hosted sessions. */
+    val accessExpiresAtMs: Long? = null,
 ) {
     /** Effective relay groups entitled for this account (defaults to community-only when omitted). */
     val effectiveRelayGroups: List<RelayGroup>
@@ -81,9 +90,9 @@ data class AccountProfile(
     /** 拼接站点源地址后的绝对头像 URL，无头像时为 null。 */
     val avatarUrl: String? = null,
 ) {
-    /** 优先展示昵称，否则回退为邮箱。 */
+    /** 优先展示昵称，否则回退为邮箱，自管无邮箱时回退为账号标识。 */
     val displayName: String
-        get() = name ?: email
+        get() = name ?: email.ifBlank { id }
 }
 
 /** 账号所属套餐与配额上限。 */
@@ -125,7 +134,10 @@ enum class SignedOutReason(val rawValue: String) {
     EXPIRED("expired"),
 
     /** 服务端不再认识该登录态（如账号已注销）。 */
-    INVALID("invalid");
+    INVALID("invalid"),
+
+    /** The company lets this account use its server no more (`group_not_allowed`). */
+    NO_ACCESS("no-access");
 
     companion object {
         fun fromServiceReason(serviceReason: String?): SignedOutReason = when (serviceReason) {
@@ -138,6 +150,28 @@ enum class SignedOutReason(val rawValue: String) {
         }
     }
 }
+
+/** Why a company sign-in that is still good gives no access for now. */
+sealed interface RenewalTrouble {
+    /** The company server does not answer. */
+    data object Unreachable : RenewalTrouble
+
+    data object ServerError : RenewalTrouble
+
+    /** The company server cannot reach the company's own sign-in service. */
+    data object Unconfirmed : RenewalTrouble
+
+    /** The company server serves only newer versions of the app; [minimum] is the oldest, where it says so. */
+    data class UpdateRequired(val minimum: String?) : RenewalTrouble
+}
+
+/** What there is to say of a company sign-in that is renewed. Nothing at all, most of the time. */
+data class SignInRenewal(
+    /** Set only while it keeps the user from something: access that still lasts hides it. */
+    val trouble: RenewalTrouble? = null,
+    /** When the browser is needed again whatever happens, once that is less than an hour away. */
+    val endsSoonAtMs: Long? = null,
+)
 
 /** 登录流程失败原因分类。 */
 enum class SignInFailure(val rawValue: String) {
@@ -154,13 +188,42 @@ enum class SignInFailure(val rawValue: String) {
     DEVICE_LIMIT("device-limit"),
 
     /** 本地无法打开网页授权流程。 */
-    LOCAL("local");
+    LOCAL("local"),
+
+    /** Client version is below the instance's minimumClientVersion (HTTP 426). */
+    UPGRADE_REQUIRED("upgrade-required"),
+
+    /** Server TLS certificate changed unexpectedly during sign-in. */
+    CERTIFICATE_CHANGED("certificate-changed"),
+
+    /** Blocked by active instance policy or egress guard. */
+    POLICY_BLOCKED("policy-blocked"),
+
+    /** Company account is not in an allowed sign-in group (`group_not_allowed`). */
+    NOT_ALLOWED("not-allowed"),
+
+    /** The company's own sign-in service did not vouch for the user (`provider_failed`). */
+    PROVIDER_FAILED("provider-failed"),
+
+    /** Something is wrong at the company server, so no sign-in was begun there. */
+    SERVER_ERROR("server-error");
 
     companion object {
         fun fromError(error: Throwable): SignInFailure = when (error) {
-            is AccountNetworkException -> NETWORK
+            is InstanceEgressBlockedException -> POLICY_BLOCKED
+            is InstanceCertificateChangedException -> CERTIFICATE_CHANGED
+            is AccountNetworkException -> {
+                if (InstanceDiscoveryClient.findCertificateChangedCause(error) != null) {
+                    CERTIFICATE_CHANGED
+                } else {
+                    NETWORK
+                }
+            }
             is AccountServiceException -> when {
+                error.status == 426 || error.code == "client_upgrade_required" -> UPGRADE_REQUIRED
                 error.code == "device_limit" -> DEVICE_LIMIT
+                error.code == "group_not_allowed" -> NOT_ALLOWED
+                error.code == "provider_failed" -> PROVIDER_FAILED
                 error.code == "account_disabled" || error.reason == "account_disabled" -> DISABLED
                 else -> SERVICE
             }
@@ -182,10 +245,55 @@ data class AccountReading(
     val nameAuthoritative: Boolean = true,
 ) {
     companion object {
-        /** 从 `/api/v1/me` JSON 解析账号档案，并将相对头像路径基于 [baseUrl] 转为绝对 URL。 */
-        fun fromJson(json: JsonElement?, baseUrl: String): AccountReading? {
+        /**
+         * Parses `GET /api/v1/me`.
+         * In hosted mode, requires `account.id`, `account.email`, and `subscription.status`.
+         * In self-hosted mode, requires `instanceId` matching [expectedInstanceId] and `account.id`,
+         * reads `account.instanceAdmin`, and treats email/subscription as optional without ever
+         * exposing undisclosed `.invalid` placeholders.
+         */
+        fun fromJson(
+            json: JsonElement?,
+            baseUrl: String,
+            expectedInstanceId: String? = null,
+            selfHosted: Boolean = false,
+        ): AccountReading? {
             val accountObj = json.obj("account") ?: return null
             val id = accountObj.str("id")?.takeIf { it.isNotEmpty() } ?: return null
+
+            if (selfHosted) {
+                val reportedInstanceId = json.str("instanceId")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                if (expectedInstanceId != null && reportedInstanceId != expectedInstanceId) return null
+                val rawEmail = accountObj.str("email")?.trim()?.takeIf {
+                    it.isNotEmpty() && !it.endsWith(".invalid", ignoreCase = true)
+                }.orEmpty()
+                val hasNameField = "name" in accountObj
+                val hasAvatarField = "avatarUrl" in accountObj
+                val nameElem = accountObj["name"]
+                val avatarElem = accountObj["avatarUrl"]
+                val nameValid = nameElem == null || nameElem is JsonNull || (nameElem.primOrNull()?.isString == true)
+                val avatarValid = avatarElem == null || avatarElem is JsonNull || (avatarElem.primOrNull()?.isString == true)
+                if (!nameValid || !avatarValid) return null
+                val name = sanitizeSelfHostedDisplayName(accountObj.str("name"))
+                val avatarRaw = accountObj.str("avatarUrl")?.trim()?.takeIf { it.isNotEmpty() }
+                val avatarUrl = avatarRaw?.let { resolveSameOriginUrl(baseUrl, it) }
+                val avatarUrlAuthoritative = hasAvatarField && (avatarRaw == null || avatarUrl != null)
+                val instanceAdmin = accountObj.bool("instanceAdmin") == true
+                return AccountReading(
+                    account = SignedInAccount(
+                        profile = AccountProfile(id = id, email = rawEmail, name = name, avatarUrl = avatarUrl),
+                        subscription = "none",
+                        plan = null,
+                        usage = null,
+                        relayGroups = null,
+                        instanceId = reportedInstanceId,
+                        instanceAdmin = instanceAdmin,
+                    ),
+                    avatarUrlAuthoritative = avatarUrlAuthoritative,
+                    nameAuthoritative = hasNameField,
+                )
+            }
+
             val email = accountObj.str("email")?.takeIf { it.isNotEmpty() } ?: return null
             val subscription = json.obj("subscription")?.str("status")?.takeIf { it.isNotEmpty() } ?: return null
 
@@ -214,6 +322,44 @@ data class AccountReading(
                 avatarUrlAuthoritative = avatarUrlAuthoritative,
                 nameAuthoritative = hasNameField,
             )
+        }
+
+        private fun sanitizeSelfHostedDisplayName(raw: String?): String? {
+            val trimmed = raw?.trim() ?: return null
+            if (trimmed.isEmpty() || '@' in trimmed) return null
+            val sb = StringBuilder(minOf(trimmed.length, 100))
+            var i = 0
+            while (i < trimmed.length) {
+                val cp = trimmed.codePointAt(i)
+                val count = Character.charCount(cp)
+                i += count
+                val type = Character.getType(cp)
+                if (type == Character.CONTROL.toInt() ||
+                    type == Character.FORMAT.toInt() ||
+                    type == Character.LINE_SEPARATOR.toInt() ||
+                    type == Character.PARAGRAPH_SEPARATOR.toInt()
+                ) {
+                    continue
+                }
+                if (sb.length + count > 100) break
+                sb.appendCodePoint(cp)
+            }
+            return sb.toString().trim().takeIf { it.isNotEmpty() && '@' !in it }
+        }
+
+        private fun resolveSameOriginUrl(baseUrl: String, relative: String): String? {
+            val resolved = resolveUrl(baseUrl, relative) ?: return null
+            val baseOrigin = runCatching {
+                val u = URI(baseUrl)
+                val p = if (u.port > 0) u.port else if (u.scheme.equals("http", true)) 80 else 443
+                "${u.scheme?.lowercase()}://${u.host?.lowercase()}:$p"
+            }.getOrNull() ?: return null
+            val targetOrigin = runCatching {
+                val u = URI(resolved)
+                val p = if (u.port > 0) u.port else if (u.scheme.equals("http", true)) 80 else 443
+                "${u.scheme?.lowercase()}://${u.host?.lowercase()}:$p"
+            }.getOrNull() ?: return null
+            return if (baseOrigin == targetOrigin) resolved else null
         }
 
         internal fun parseRelayGroups(json: JsonElement?): List<RelayGroup>? {
@@ -384,11 +530,25 @@ data class RelayToken(
             ?: listOf(RelayGroup.COMMUNITY)
 }
 
-/** OAuth 令牌交换/刷新返回的访问令牌与轮换刷新令牌。 */
+/** OAuth token response holding the access token and optional rotating refresh token. */
 data class TokenSet(
     val accessToken: String,
-    val refreshToken: String,
+    val refreshToken: String?,
     val accessExpiresAtMs: Long,
+) {
+    val hasRefreshToken: Boolean
+        get() = !refreshToken.isNullOrEmpty()
+}
+
+/** What a company server that renews sign-ins gives for a code or a refresh token. */
+internal class SessionTokens(
+    val accessToken: String,
+    /** Null when the server does not renew this sign-in. */
+    val refreshToken: String?,
+    /** How long the access lasts. */
+    val lifetimeMs: Long,
+    /** How long until the user has to sign in with the browser again, whatever happens. */
+    val endsInMs: Long?,
 )
 
 /** 账号服务返回的结构化业务错误（携带稳定错误码、HTTP 状态码与可选 reason / 设备限额详情）。 */
@@ -399,7 +559,37 @@ class AccountServiceException(
     val reason: String? = null,
     val devices: Int? = null,
     val maxDevices: Int? = null,
-) : Exception(message)
+    /** How long the service asks to wait before another try. */
+    val retryAfterMs: Long? = null,
+    /** The service's clock in seconds since 1970, with a proof it refused for its time. */
+    val serverTime: Long? = null,
+    /** The oldest version of the app the server takes, with `client_upgrade_required`. */
+    val minimumClientVersion: String? = null,
+    /** How the server's own log calls the request. */
+    val requestId: String? = null,
+    /**
+     * Nothing in the answer was the service's own, as from a proxy on the way, so what became of the
+     * request is unknown.
+     */
+    val isUnread: Boolean = false,
+) : Exception(message) {
+    /**
+     * What a log may say of it: codes and the id of the request, which no token looks like. Anything
+     * else a server says can hold secrets.
+     */
+    internal val forLog: String
+        get() {
+            fun code(text: String) = if (CODE.matches(text)) text else "?"
+            val why = reason?.let { " (${code(it)})" }.orEmpty()
+            val id = requestId?.let { ", request ${if (REQUEST_ID.matches(it)) it else "?"}" }.orEmpty()
+            return "$status ${code(code)}$why$id"
+        }
+
+    private companion object {
+        val CODE = Regex("[a-z0-9_]{1,40}")
+        val REQUEST_ID = Regex("[A-Za-z0-9-]{1,64}")
+    }
+}
 
 /** 代签发 daemon 凭证的请求模式：`NEW` 严格校验设备额度，`EXISTING` 用于存量已配对设备平滑补登。 */
 enum class DaemonDelegationMode(val rawValue: String) {
@@ -548,6 +738,10 @@ data class AccountClientInfo(
     val normalizedOs: String = cut(os, 40)
     val normalizedArch: String = cut(arch, 40)
     val normalizedVersion: String? = version?.take(40)
+
+    /** What a company server gets to hear, which refuses versions below the oldest it takes. */
+    internal val versionForServer: String
+        get() = normalizedVersion?.takeIf { it.isNotBlank() } ?: "0.0.0"
 
     /** 序列化为网页授权参数 `client_info` 的 JSON 字符串。 */
     val json: String

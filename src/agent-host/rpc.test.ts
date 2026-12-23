@@ -395,6 +395,15 @@ describe('a port that takes only some events', () => {
     ])
   })
 
+  it("is one of this computer's own, which a paired device's never is", () => {
+    const { hub: h } = hub()
+    const main = h.add(new FakePort(), null, ['teamIsolation.changed'])
+    const window = h.add(new FakePort())
+    h.add(new FakePort(), DEVICE)
+    expect(h.localPorts()).toEqual([main, window])
+    expect(h.interactivePorts()).not.toContain(main)
+  })
+
   it('still gets the answers to its requests', async () => {
     const { hub: h, release } = hub()
     const panel = new FakePort()

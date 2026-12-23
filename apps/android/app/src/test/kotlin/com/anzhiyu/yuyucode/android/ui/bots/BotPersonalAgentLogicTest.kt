@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.kit.model.BotTargetMode
+import com.anzhiyu.yuyucode.kit.model.BotAuthorizedHost
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.artifacts.ArtifactExportFormat
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.ZoneOffset
 
 class BotPersonalAgentLogicTest {
 
@@ -199,12 +202,14 @@ class BotPersonalAgentLogicTest {
             ),
         )
 
-        // Try again is only allowed on self-done Failed jobs, never WaitingHost, timed-out questions, or handed-off jobs.
+        // Try again is only allowed on self-done jobs that failed or expired, never while one still waits, nor on
+        // handed-off jobs.
         assertTrue(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = true))
+        assertTrue(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.ApprovalTimeout, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = false))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = false))
         assertFalse(canRetryPersonalJob(BotRequestStatus.WaitingHost, null, isSelfRun = true))
-        assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
     }
 
     private fun handedOffRequest(status: BotRequestStatus, id: String = "req-1", updatedAt: Double = 1.0) = BotRequest(
@@ -289,12 +294,68 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun handedOffJobs_areListedByHowTheyReallyStand() {
+        val now = 1_800_000_000_000.0
+        val requests = listOf(
+            "ask" to BotRequestStatus.WaitingUser,
+            "timed-out" to BotRequestStatus.ApprovalTimeout,
+            "run" to BotRequestStatus.Running,
+            "queue" to BotRequestStatus.Queued,
+            "away" to BotRequestStatus.WaitingHost,
+        ).map { (id, status) ->
+            handedOffRequest(status, id = "req-$id")
+                .copy(source = BotRequestSource(kind = BotRequestSourceKind.Handoff, handoffId = id))
+        }
+        val handoffs = requests.map { BotHandoffView(id = it.source.handoffId!!, toBotId = "b-finance") } + listOf(
+            BotHandoffView(id = "no-request-yet", toBotId = "b-finance"),
+            BotHandoffView(id = "done", toBotId = "b-finance", status = BotHandoffStatus.COMPLETED, endedAt = now - 60_000),
+            BotHandoffView(id = "done-before", toBotId = "b-finance", status = BotHandoffStatus.COMPLETED, endedAt = now - 2 * 86_400_000.0),
+            BotHandoffView(id = "failed", toBotId = "b-finance", status = BotHandoffStatus.FAILED, endedAt = now - 60_000),
+            // Its own work, and a job listed where it went.
+            BotHandoffView(id = "to-itself", toBotId = "b-assistant"),
+            BotHandoffView(id = "passed", toBotId = "b-ops", reassignedTo = BotReassignRef(kind = "bot", botId = "b-finance", botName = "Finance")),
+        )
+        val jobs = handedOffJobs(bot("b-assistant", "Assistant", handoffs = handoffs), requests, now, ZoneOffset.UTC)
+        assertEquals(listOf("ask", "timed-out"), jobs.needsYou.map { it.id })
+        assertEquals(listOf("run", "no-request-yet"), jobs.running.map { it.id })
+        assertEquals(listOf("queue"), jobs.queued.map { it.id })
+        assertEquals(listOf("away"), jobs.waitingHost.map { it.id })
+        assertEquals(listOf("done"), jobs.todayDone.map { it.id })
+    }
+
+    @Test
     fun timedOutQuestion_stillWaitsForTheUser() {
         val timedOut = handedOffRequest(BotRequestStatus.ApprovalTimeout, id = "req-ask", updatedAt = 1.0)
         val running = handedOffRequest(BotRequestStatus.Running, id = "req-run", updatedAt = 2.0)
         assertEquals("req-ask", resolveLinkedHandoffRequest(listOf(running, timedOut), "ho-1")?.id)
         assertTrue(timedOut.status.waitsForUser)
         assertFalse(BotRequestStatus.Failed.waitsForUser)
+    }
+
+    @Test
+    fun interruptedWork_isResumedInsteadOfAnswered() {
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser)
+        val asking = interrupted.copy(waitingTitle = "Run pnpm test")
+        assertEquals(YuyuStrings.t("Interrupted"), BotV2Labels.requestStatusLabel(interrupted.status, interrupted))
+        assertEquals(YuyuStrings.t("Needs you"), BotV2Labels.requestStatusLabel(asking.status, asking))
+        // A receipt still written as waiting follows its request once that runs again.
+        assertEquals(
+            YuyuStrings.t("Needs you"),
+            BotV2Labels.requestStatusLabel(BotRequestStatus.WaitingUser, interrupted.copy(status = BotRequestStatus.Running)),
+        )
+
+        fun dockMode(isOnline: Boolean, interruptedRequestId: String?) = resolveBotWorkDockMode(
+            isOnline = isOnline,
+            isViewingBotMainChat = true,
+            bot = bot("b-finance", "Finance"),
+            matchedRequest = null,
+            isLoading = true,
+            fetchError = null,
+            interruptedRequestId = interruptedRequestId,
+        )
+        assertEquals(BotWorkDockMode.Interrupted("req-1"), dockMode(isOnline = true, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Offline, dockMode(isOnline = false, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Loading, dockMode(isOnline = true, interruptedRequestId = null))
     }
 
     @Test
@@ -329,6 +390,20 @@ class BotPersonalAgentLogicTest {
         // The computer already wrote this one in the user's language.
         assertEquals("排了 24 小时还没轮到", expiredJobReason(expired.copy(errorCode = "bot.work.queueExpiredError", error = "排了 24 小时还没轮到")))
         assertNull(expiredJobReason(null))
+    }
+
+    @Test
+    fun failureLine_namesTheComputerThatStayedAwayOnOneLine() {
+        val expired = handedOffRequest(BotRequestStatus.Expired).copy(targetHostName = "Office Mac mini")
+        assertEquals(
+            YuyuStrings.tf("%@ stayed offline", "Office Mac mini"),
+            expired.copy(errorCode = "bot_offline", error = "The computer did not come back online within 24 hours.").failureLine,
+        )
+        val failed = handedOffRequest(BotRequestStatus.Failed)
+        val long = failed.copy(errorCode = null, error = "Build failed:\n  2 errors\n")
+        assertEquals("Build failed:\n  2 errors", long.failureText)
+        assertEquals("Build failed: 2 errors", long.failureLine)
+        assertNull(failed.copy(errorCode = null, error = " \n").failureLine)
     }
 
     @Test
@@ -509,5 +584,64 @@ class BotPersonalAgentLogicTest {
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.SLIDES))
         assertTrue(ArtifactExportFormat.EXCEL in forwardFormatsForKind(ArtifactKind.SHEET))
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.WEB))
+    }
+
+    @Test
+    fun interruptedWork_isNamedOnTheBotsPage() {
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser).copy(projectName = "api", targetHostName = "Studio")
+        val asking = interrupted.copy(waitingTitle = "Run pnpm test")
+        val label = YuyuStrings.t("Interrupted")
+        assertEquals("$label · api · Studio", waitingJobSubtitle(interrupted))
+        assertEquals("api · Studio", waitingJobSubtitle(asking))
+        assertEquals(label, waitingJobSubtitle(handedOffRequest(BotRequestStatus.WaitingUser)))
+        assertEquals("$label · Handoff", waitingHandoffSubtitle("Handoff", interrupted))
+        assertEquals("Handoff", waitingHandoffSubtitle("Handoff", asking))
+        assertEquals("Handoff", waitingHandoffSubtitle("Handoff", null))
+    }
+
+    @Test
+    fun botsPage_saysInterruptedOnlyWhenNothingAsks() {
+        val finance = bot("b-finance", "Finance")
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser)
+        val asking = interrupted.copy(id = "req-2", waitingTitle = "Run pnpm test")
+        val handoff = BotHandoffView(id = "ho-1", toBotId = "b-finance")
+        val label = YuyuStrings.t("Interrupted")
+        val waiting = YuyuStrings.t("Waiting for you")
+        assertEquals(label, botWaitingLabel(finance, listOf(interrupted), emptyList(), emptyList()))
+        assertEquals(label, botWaitingLabel(finance, emptyList(), listOf(handoff), listOf(interrupted)))
+        assertEquals(waiting, botWaitingLabel(finance, listOf(interrupted, asking), emptyList(), emptyList()))
+        assertEquals(waiting, botWaitingLabel(finance, listOf(interrupted), listOf(handoff), listOf(asking)))
+        assertEquals(waiting, botWaitingLabel(finance, emptyList(), listOf(handoff), emptyList()))
+    }
+
+    @Test
+    fun todayOnTheTasksPage_countsTheJobsHandedOnToo() {
+        val now = System.currentTimeMillis().toDouble()
+        val assistant = bot(
+            "b-me",
+            "Assistant",
+            handoffs = (1..5).map {
+                BotHandoffView(id = "ho-$it", toBotId = "b-dev", status = BotHandoffStatus.COMPLETED, createdAt = now, endedAt = now)
+            },
+        )
+        val own = (1..4).map {
+            handedOffRequest(BotRequestStatus.Delivered, id = "req-$it", updatedAt = now)
+                .copy(botId = "b-me", createdAt = now, endedAt = now)
+        }
+        val handedOff = handedOffJobs(assistant, emptyList())
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff))
+        // Jobs still under way count as the computer counts them.
+        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), own, handedOff))
+        assertEquals(9, jobsToday(assistant, own, handedOff))
+    }
+
+    @Test
+    fun botWithNoProject_worksInItsOwnWorkspace() {
+        val own = YuyuStrings.tf("%@’s workspace", "Finance")
+        val finance = bot("b-finance", "Finance")
+        assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = emptyList())))
+        assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = listOf(BotAuthorizedHost(hostId = "h1")))))
+        assertEquals(own, botProjectsChipText(finance.copy(targetMode = BotTargetMode.Selected)))
+        assertEquals(YuyuStrings.t("This computer"), botProjectsChipText(finance.copy(targetMode = BotTargetMode.Local)))
     }
 }

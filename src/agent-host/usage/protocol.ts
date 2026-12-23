@@ -29,6 +29,12 @@ export interface ScanResult {
   error: string | null
 }
 
+/** yuyu: A turn this app recorded: its session here, and when it ended. */
+export interface OwnTurn {
+  sessionId: string
+  at: number
+}
+
 export type UsageRequest =
   | { id: number; op: 'write'; rows: UsageRow[] }
   | {
@@ -42,6 +48,7 @@ export type UsageRequest =
       filter?: DbSummaryFilter
     }
   | { id: number; op: 'projects' }
+  | { id: number; op: 'ownTurns'; from: number; to: number } // yuyu: ours
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }
   | { id: number; op: 'subagentTurnUsage'; agentId: AgentId; acpSessionId: string }

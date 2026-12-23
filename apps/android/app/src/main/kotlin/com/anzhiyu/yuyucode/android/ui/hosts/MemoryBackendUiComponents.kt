@@ -1,8 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -129,11 +128,7 @@ internal fun openMemoryBackendPlugin(
 }
 
 internal fun openExternalMemoryUrl(context: Context, url: String?) {
-    if (!isValidExternalMemoryUrl(url)) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        context.startActivity(intent)
-    }
+    if (url != null && isValidExternalMemoryUrl(url)) openExternalUrl(context, url)
 }
 
 /** Subtle clickable provider source pill shown beside layer headers, Bot memory, and entry details. */

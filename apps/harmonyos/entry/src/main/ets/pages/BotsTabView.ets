@@ -440,6 +440,7 @@ export struct BotsTabView {
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            interactive: true,
             reduceMotion: this.store.reduceMotion,
             ownerTab: 1,
           });
@@ -453,6 +454,7 @@ export struct BotsTabView {
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            interactive: true,
             reduceMotion: this.store.reduceMotion,
             ownerTab: 1,
           });
@@ -470,6 +472,7 @@ export struct BotsTabView {
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            interactive: true,
             reduceMotion: this.store.reduceMotion,
             ownerTab: 1,
           });

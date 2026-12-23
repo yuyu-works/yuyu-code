@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRelayConsent
 import com.anzhiyu.yuyucode.android.ui.settings.applySecureScreen
@@ -190,6 +191,11 @@ fun ComputerLiveScreen(
             stream.stop()
         }
     }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = hostUi.name.takeIf { it.isNotBlank() },
+    )
 
     Column(
         modifier = Modifier

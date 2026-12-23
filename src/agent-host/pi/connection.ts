@@ -50,7 +50,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import {
   addTokenTotals,
   toolEntryId,
@@ -301,15 +301,14 @@ function buildPiPlanOptions(preferred: 'default' | 'accept-edits' | 'auto'): Per
       const key = PI_MODE_KEYS[mode]
       return {
         id,
-        name: t(`pi.mode.${key}.name`),
-        description: t(`pi.mode.${key}.description`),
+        ...named(`pi.mode.${key}.name`, `pi.mode.${key}.description`),
         kind: mode === 'default' ? 'allow_once' : 'allow_always',
         ...(mode === preferred ? { preferred: true } : {}),
       }
     }),
     {
       id: KEEP_PLANNING_OPTION_ID,
-      name: t('permission.exitPlan.keepPlanning'),
+      ...named('permission.exitPlan.keepPlanning'),
       kind: 'reject_once',
       note: true,
     },

@@ -16,6 +16,13 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
 - `relay.Stats` counts bytes in and out apart, and `Relay.SetRate` caps the total rate.
 - The webhook sockets of a relay in account token mode take account tokens only, no relay tokens.
 - `KETTU_RELAY_REGIONS=on` lists the `regions` feature for a proxy that serves the list.
+- Computers that want more than the rate cap allows get equal parts of it, and so do each one's
+  connections. A connection that uses less than its part, as for small messages, no longer waits
+  behind file transfers.
+- A connection whose answer to a ping is late because the relay has yet to read the messages before
+  it is no longer dropped.
+- A node whose heartbeat got no answer sends it again after about 10 seconds, three times at most,
+  instead of a minute later, and gives up on one after 10 seconds instead of 30.
 
 ## [0.1.8] - 2026-12-13
 

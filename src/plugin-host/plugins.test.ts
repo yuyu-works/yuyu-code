@@ -1435,6 +1435,21 @@ describe('crashes', () => {
     expect(state(manager, 'rare')?.state).toBe('idle')
   })
 
+  it('disables a plugin its process hung in three times in an hour', () => {
+    const { manager, logs, clock } = setup()
+    const minutesAgo = (...minutes: number[]): number[] =>
+      minutes.map((ago) => clock.now - ago * 60_000)
+    manager.restore([], { id: 'rare', at: minutesAgo(61, 30, 0) })
+    manager.restore([], { id: 'often', at: minutesAgo(59, 30, 0) })
+    expect(state(manager, 'rare')).toMatchObject({ state: 'idle', reason: 'hang' })
+    expect(state(manager, 'often')).toMatchObject({ state: 'disabled', reason: 'hang' })
+    const what = 'It kept the plugin host from answering'
+    expect(logs.map(({ pluginId, text }) => [pluginId, text])).toEqual([
+      ['rare', `${what} and was stopped`],
+      ['often', `${what}; disabled after 3 crashes in an hour`],
+    ])
+  })
+
   it('keeps a restored plugin disabled', async () => {
     const { manager, wake } = setup()
     manager.restore([{ id: 'old', reason: 'memory' }])

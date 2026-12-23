@@ -82,6 +82,7 @@ class HostCache {
     private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
     private var _personalBotId: String? = null
     private var _botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO
+    private var _botOrder: List<String>? = null
     private var _supportsPersonalAgent: Boolean = false
     private val archiving = hashMapOf<String, Double>()
     private val leaving = hashMapOf<String, LeavingSubSession>()
@@ -127,6 +128,8 @@ class HostCache {
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
     val personalBotId: String? get() = _personalBotId
     val botRoutingMode: BotRoutingMode get() = _botRoutingMode
+    /** The user's order of the Bots by ID, empty until they set one; null on a host from before it kept one. */
+    val botOrder: List<String>? get() = _botOrder
     val supportsPersonalAgent: Boolean get() = _supportsPersonalAgent
     /** 当前连接专属的预热会话。 */
     var prepared: SessionSummary? = null
@@ -313,6 +316,12 @@ class HostCache {
         _botChannels = list.channels
         _personalBotId = list.personalBotId?.takeIf { it in _bots }
         _botRoutingMode = list.routingMode ?: BotRoutingMode.AUTO
+        _botOrder = list.order
+    }
+
+    /** Takes the order the host answered a move with. */
+    fun loadBotOrder(order: List<String>?) {
+        _botOrder = order
     }
 
     /** Updates cached Personal Agent configuration from `bots.setPersonal` or `bot.personalChanged`. */
@@ -443,6 +452,9 @@ class HostCache {
             }
             is HostEventMessage.BotPersonalChanged -> {
                 updatePersonalBot(event.personalBotId, event.routingMode)
+            }
+            is HostEventMessage.BotOrderChanged -> {
+                loadBotOrder(event.order)
             }
             is HostEventMessage.BotRequestUpdated -> {
                 _botRequests[event.request.id] = event.request
@@ -725,6 +737,7 @@ class HostCache {
         botChannels = _botChannels,
         personalBotId = _personalBotId,
         botRoutingMode = _botRoutingMode,
+        botOrder = _botOrder,
         supportsPersonalAgent = _supportsPersonalAgent,
     )
 
@@ -746,6 +759,7 @@ class HostCache {
                 channels = cached.botChannels ?: emptyList(),
                 personalBotId = if (_supportsPersonalAgent) cached.personalBotId else null,
                 routingMode = cached.botRoutingMode,
+                order = cached.botOrder,
             ),
         )
     }
@@ -765,6 +779,7 @@ class HostCache {
         _botMemoryProposals.clear()
         _personalBotId = null
         _botRoutingMode = BotRoutingMode.AUTO
+        _botOrder = null
         _supportsPersonalAgent = false
         archiving.clear()
         leaving.clear()
@@ -952,6 +967,7 @@ data class CachedLists(
     val botChannels: List<BotChannelView>? = null,
     val personalBotId: String? = null,
     val botRoutingMode: BotRoutingMode? = null,
+    val botOrder: List<String>? = null,
     val supportsPersonalAgent: Boolean? = null,
 )
 
@@ -1014,6 +1030,7 @@ class DeviceCache(
     private var firstDirtyAtMs: Long = 0L
     private val generations = hashMapOf<String, Int>()
     private var cleared = 0
+    private var isStopped = false
 
     /** 按条目 ID 缓存已完成条目（引用不变）的 UTF-8 字节数，避免每次写盘重复序列化未变动条目。 */
     private val sizeCacheLock = Any()
@@ -1146,6 +1163,13 @@ class DeviceCache(
         }.get()
     }
 
+    /** Keeps what is yet to be written, and all that comes later, off the disk, as the folder is about to go. */
+    fun stopWriting() {
+        synchronized(lock) { isStopped = true }
+        // A write under way ends first.
+        executor.submit {}.get()
+    }
+
     /** 计算缓存目录当前占用的总字节数。 */
     fun size(): Long {
         if (!folder.exists()) return 0L
@@ -1162,7 +1186,7 @@ class DeviceCache(
         val work: List<Pair<File, Pending>> = synchronized(lock) {
             scheduledTask = null
             firstDirtyAtMs = 0L
-            val snapshot = pending.entries.map { it.key to it.value }
+            val snapshot = if (isStopped) emptyList() else pending.entries.map { it.key to it.value }
             pending.clear()
             snapshot
         }

@@ -41,7 +41,7 @@ export class RestartPolicy {
     return { kind: 'restart', delayMs }
   }
 
-  /** Forgets every crash, for a restart the user asked for. */
+  /** Forgets every crash, for a restart the user asked for or one that is not the process's fault. */
   reset(): void {
     this.attempt = 0
     this.crashes = []

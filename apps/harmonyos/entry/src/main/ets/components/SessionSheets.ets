@@ -47,6 +47,7 @@ import {
   parseDetailedOutlineEntries,
   parseSessionBranchesResult,
 } from '../state/RequestProtocol';
+import type { LimitBackupAccount } from '../state/LimitBackupAccount';
 import { usageLimitsResetTime, usageLimitsText } from '../state/UsageLimitsFormat';
 import { usageLimitsForAgent } from '../state/UsageLimitsModel';
 import type { UsageLimitsCredit, UsageLimitsHost, UsageLimitsWindow } from '../state/UsageLimitsModel';
@@ -57,6 +58,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import {
+  limitCardNoteText,
   noticeRetryWithBackupText,
   noticeSwitchAgentText,
   noticeViewUsageText,
@@ -1340,13 +1342,13 @@ export struct RateLimitCard {
   @Prop limit: UsageLimitsWindow;
   @Prop continuesAt: number = 0;
   @Prop canSwitchAgent: boolean = true;
-  @Prop backupName: string = '';
+  @Prop backup: LimitBackupAccount | null = null;
   @Prop retrying: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSwitchAgent: () => void = () => {};
-  onRetryWithBackup: () => void = () => {};
+  onRetryWithBackup: (backup: LimitBackupAccount) => void = () => {};
   onViewUsage: () => void = () => {};
   onContinueCancelled: () => void = () => {};
 
@@ -1379,6 +1381,11 @@ export struct RateLimitCard {
       if ((list[i].until ?? Number.POSITIVE_INFINITY) > now) return list[i];
     }
     return undefined;
+  }
+
+  /** One button of the card stands out: the reset when the account holds one, else the retry. */
+  private retryInk(): string {
+    return this.availableResetCredit() === undefined ? this.palette.primaryInk : this.palette.ink;
   }
 
   private async cancelContinue(): Promise<void> {
@@ -1510,6 +1517,15 @@ export struct RateLimitCard {
         .borderRadius(11)
         .backgroundColor(this.palette.subtle);
       } else {
+        Text(limitCardNoteText(
+          this.lang,
+          this.canSwitchAgent,
+          this.backup?.name ?? '',
+          this.backup?.remainingPercent ?? null,
+        ))
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .width('100%');
         Flex({ wrap: FlexWrap.Wrap }) {
           if (this.availableResetCredit() !== undefined) {
             Button({ type: ButtonType.Normal }) {
@@ -1529,24 +1545,24 @@ export struct RateLimitCard {
             .onClick((): void => { this.confirmResetOpen = true; });
           }
 
-          if (this.backupName.length > 0) {
+          if (this.backup !== null) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
-                YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.primaryInk });
-                Text(noticeRetryWithBackupText(this.lang, this.backupName))
+                YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.retryInk() });
+                Text(noticeRetryWithBackupText(this.lang, this.backup?.name ?? ''))
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
+                  .fontColor(this.retryInk());
               }
             }
             .height(32)
             .padding({ left: 10, right: 10 })
             .margin({ right: 6, bottom: 4 })
             .borderRadius(9)
-            .backgroundColor(this.palette.primaryBg)
+            .backgroundColor(this.availableResetCredit() === undefined ? this.palette.primaryBg : this.palette.subtle)
             .enabled(!this.retrying)
             .opacity(this.retrying ? 0.55 : 1)
-            .onClick((): void => this.onRetryWithBackup());
+            .onClick((): void => { if (this.backup !== null) this.onRetryWithBackup(this.backup); });
           }
 
           Button({ type: ButtonType.Normal }) {

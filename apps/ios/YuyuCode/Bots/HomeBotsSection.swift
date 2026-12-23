@@ -28,18 +28,62 @@ struct HostBot: Identifiable, Equatable {
   }
 }
 
-/// Where each Bot sits in Home's row, kept on this iPhone: the Bots the user moved in that order,
-/// then the others, the oldest first. Saved as one `hostId/botId` a line.
+/// Where each Bot sits in Home's row: each computer's in the order it keeps for every device, mixed
+/// with the other computers' as the user moved them on this iPhone, then those in no order, the
+/// oldest first. Saved as one `hostId/botId` a line, which is also all the order there is for a
+/// computer from before it kept one.
 enum HomeBotOrder {
   static let key = "homeBotOrder"
+  /// The computers that have not taken the last move made here, by ID.
+  private static let unsentKey = "homeBotOrderUnsent"
+
+  static func isUnsent(for hostId: String) -> Bool {
+    (UserDefaults.standard.stringArray(forKey: unsentKey) ?? []).contains(hostId)
+  }
+
+  static func setUnsent(_ unsent: Bool, for hostId: String) {
+    let others = (UserDefaults.standard.stringArray(forKey: unsentKey) ?? []).filter { $0 != hostId }
+    UserDefaults.standard.set(unsent ? others + [hostId] : others, forKey: unsentKey)
+  }
 
   @MainActor static func personalIds(in bots: [HostBot]) -> Set<String> {
     Set(bots.filter(\.isPersonal).map(\.id))
   }
 
   @MainActor static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
-    let base = BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+    var kept: [String: [String]] = [:]
+    for host in bots.map(\.host) where kept[host.id] == nil {
+      kept[host.id] = (host.botOrder ?? []).map { "\(host.id)/\($0)" }
+    }
+    let base = BotOrder.ordered(
+      bots, id: \.id, createdAt: \.bot.createdAt, saved: saved, hostId: \.host.id, kept: kept)
     return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personalIds(in: base))
+  }
+
+  /// A computer's Bots in the order Home shows them.
+  @MainActor static func bots(
+    on host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
+  ) -> [BotView] {
+    ordered(host.bots.map { HostBot(host: host, bot: $0) }, saved: saved).map(\.bot)
+  }
+
+  /// A computer's Bots by ID in this iPhone's own order.
+  @MainActor static func own(
+    _ host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
+  ) -> [String] {
+    let bots = host.bots.map { HostBot(host: host, bot: $0) }
+    let base = BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+    let personal = personalIds(in: base)
+    return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personal).map(\.bot.id)
+  }
+
+  /// Tells the computer whose Bots `saved` puts in another order than the one `shown`.
+  @MainActor static func send(_ saved: String, shown: [HostBot]) {
+    for (_, bots) in Dictionary(grouping: shown, by: \.host.id) {
+      guard let host = bots.first?.host else { continue }
+      let ids = own(host, saved: saved)
+      if ids != bots.map(\.bot.id) { host.setBotOrder(ids) }
+    }
   }
 
   /// What to save once `moving` takes `target`'s place among those `shown`: the Bots of other
@@ -691,9 +735,8 @@ struct BotCompactRow: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let requests = host.requests(forBot: bot.id)
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
-    let subtitle = rowSubtitle(requests: requests)
+    let subtitle = rowSubtitle
     let needsCount = max(bot.needsYouCount, host.waitingBotWorkCount(for: bot.id))
     let isWorking = bot.activeCount > 0 || bot.status == .running
     let scope = BotDisplay.managedProjectsSummary(for: bot, host: host)
@@ -875,7 +918,7 @@ struct BotCompactRow: View {
       .offset(x: 4, y: 4)
   }
 
-  private func rowSubtitle(requests: [BotRequest]) -> (lead: String?, leadColor: Color, detail: String) {
+  private var rowSubtitle: (lead: String?, leadColor: Color, detail: String) {
     if host.isOffline {
       if bot.pendingHostCount > 0 {
         return (
@@ -894,7 +937,7 @@ struct BotCompactRow: View {
       }
       return (nil, Palette.ink3, String(localized: "Paused"))
     }
-    let base = BotDisplay.contactSubtitle(for: bot, requests: requests)
+    let base = BotDisplay.contactSubtitle(for: bot, requests: host.botRequests, bots: host.bots)
     if let prefix = base.prefix {
       let color: Color =
         if base.attention {

@@ -53,14 +53,15 @@ struct PermissionCard: View {
             .foregroundStyle(Palette.control)
             .buttonStyle(.plain)
         } else {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(icon: tool.kindIcon).font(Typography.icon(15)).accessibilityHidden(true)
-              .foregroundStyle(.secondary)
-            Text(verbatim: subject)
-              .font(Typography.mono(14, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(4)
-            Spacer(minLength: 0)
+          RequestScroll {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Image(icon: tool.kindIcon).font(Typography.icon(15)).accessibilityHidden(true)
+                .foregroundStyle(.secondary)
+              Text(verbatim: subject)
+                .font(Typography.mono(14, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+              Spacer(minLength: 0)
+            }
           }
           .padding(.horizontal, 12)
           .padding(.vertical, 10)
@@ -365,7 +366,7 @@ struct AnsweredLine: View {
       optionId: answer?.optionId, isEdit: tool.toolKind == .edit, hasDetailsName: answer?.details?.name != nil)
     {
       words = localized
-    } else if let name = answer?.details?.name {
+    } else if let name = answer?.details?.shownName {
       words = name
     } else {
       switch answer?.kind {

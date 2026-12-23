@@ -10,13 +10,21 @@ interface Waiting {
   entries: (() => void)[]
 }
 
+interface Plugin {
+  readonly id: string | null
+}
+
 export class Turns {
   /** What waits, in the order the plugins get their share. */
-  private readonly plugins = new Map<object, Waiting>()
+  private readonly plugins = new Map<Plugin, Waiting>()
   private scheduled = false
+  private running: string | null = null
+
+  /** `onRun` gets the id of each plugin before its turn, and null once none waits for one. */
+  constructor(private readonly onRun?: (pluginId: string | null) => void) {}
 
   /** Runs an entry into the script of `plugin` once its turn comes. */
-  enter(plugin: object, run: () => void): void {
+  enter(plugin: Plugin, run: () => void): void {
     this.waiting(plugin).entries.push(run)
   }
 
@@ -25,11 +33,11 @@ export class Turns {
    * own: a parsed answer may need many times the memory of its text, and its reader is done with
    * it by the next one.
    */
-  pass(plugin: object, run: () => void): void {
+  pass(plugin: Plugin, run: () => void): void {
     this.waiting(plugin).answers.push(run)
   }
 
-  private waiting(plugin: object): Waiting {
+  private waiting(plugin: Plugin): Waiting {
     let waiting = this.plugins.get(plugin)
     if (!waiting) {
       waiting = { answers: [], entries: [] }
@@ -54,6 +62,7 @@ export class Turns {
     // Goes behind the others if anything is left.
     this.plugins.delete(plugin)
     this.plugins.set(plugin, waiting)
+    this.runs(plugin.id)
     const answer = answers.shift()
     if (answer) answer()
     else {
@@ -63,5 +72,12 @@ export class Turns {
     }
     if (answers.length === 0 && entries.length === 0) this.plugins.delete(plugin)
     if (this.plugins.size > 0) this.schedule()
+    else this.runs(null)
+  }
+
+  private runs(pluginId: string | null): void {
+    if (pluginId === this.running) return
+    this.running = pluginId
+    this.onRun?.(pluginId)
   }
 }

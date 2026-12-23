@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import JSZip from 'jszip'
 import type { AgentDiagnostics, DiagnosticsBundle, SessionSummary } from '../agent-host'
+import { withoutAgentPictures } from '../agent-icon'
 import type { DeviceReport } from '../remote/host-admin'
 import {
   rangeBounds,
@@ -74,12 +75,13 @@ function redactProxyObject(value: unknown): unknown {
 
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
- * computer's name and own addresses, the own relay's address, the agents' given names and a
- * proxy's credentials. Paths stay, as they show how things are set up. Takes the whole file or a
- * patch of it, as a settings change in the log holds, and changes only the keys it has.
+ * computer's name and own addresses, the own relay's address, the agents' given names, the pictures
+ * picked for them and a proxy's credentials. Paths stay, as they show how things are set up. Takes
+ * the whole file or a patch of it, as a settings change in the log holds, and changes only the keys
+ * it has.
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
-  const copy = structuredClone(settings) as Record<string, unknown>
+  const copy = structuredClone(withoutAgentPictures(settings)) as Record<string, unknown>
   const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }

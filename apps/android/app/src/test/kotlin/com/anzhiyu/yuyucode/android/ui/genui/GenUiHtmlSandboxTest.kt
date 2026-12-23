@@ -11,6 +11,8 @@ import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.answerCall
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
+import com.anzhiyu.yuyucode.android.theme.ThemeFontPreference
+import com.anzhiyu.yuyucode.android.theme.toCssFontFamily
 import com.anzhiyu.yuyucode.kit.model.GenUiEntry
 import com.anzhiyu.yuyucode.kit.model.GenUiMode
 import com.anzhiyu.yuyucode.kit.model.GenUiStatus
@@ -45,6 +47,26 @@ class GenUiHtmlSandboxTest {
         assertTrue(darkDoc.contains("color-scheme: dark"))
         assertTrue(darkDoc.contains("readOnly: true"))
         assertTrue(darkDoc.contains("<title>App</title>"))
+        assertTrue(darkDoc.contains("font-family: ${ThemeFontPreference.Default.toCssFontFamily()};"))
+
+        val serifDoc = buildSandboxedGenUiDocument(
+            rawHtml = "<div>Serif preview</div>",
+            colors = LightYuyuColors,
+            initialStateJson = "{}",
+            readOnly = false,
+            fontPreference = ThemeFontPreference.Serif,
+        )
+        assertTrue(serifDoc.contains("font-family: ${ThemeFontPreference.Serif.toCssFontFamily()};"))
+        assertTrue(serifDoc.contains("serif"))
+
+        val monoDoc = buildSandboxedGenUiDocument(
+            rawHtml = "<div>Mono preview</div>",
+            colors = LightYuyuColors,
+            initialStateJson = "{}",
+            readOnly = false,
+            fontPreference = ThemeFontPreference.Monospace,
+        )
+        assertTrue(monoDoc.contains("font-family: ${ThemeFontPreference.Monospace.toCssFontFamily()};"))
     }
 
     @Test

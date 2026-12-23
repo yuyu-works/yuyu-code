@@ -21,6 +21,7 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { HostError } from '../errors'
+import type { BotWorkPermissionSnapshot } from '../sessions'
 import { BotManager, type BotSessionBridge } from './manager'
 
 function makeHostSettings(bots: BotGlobalSettings): HostSettings {
@@ -102,6 +103,43 @@ function claudeCode(): AgentStatus {
   }
 }
 
+/** A question a job's work session asks the user. */
+function question(
+  workSessionId: string,
+  botId: string,
+  requestId: string,
+): BotWorkPermissionSnapshot {
+  return {
+    workSessionId,
+    botId,
+    requestId,
+    toolEntryId: `tool-${requestId}`,
+    toolTitle: 'Question',
+    toolKind: 'other',
+    agentId: 'claude-code',
+    hostId: null,
+    hostName: null,
+    projectPath: '',
+    locations: [],
+    permission: {
+      requestId,
+      options: [{ id: 'without', name: 'Without shipping', kind: 'allow_once' }],
+      questions: [
+        {
+          header: 'Shipping',
+          question: 'Is shipping included?',
+          multiSelect: false,
+          options: [{ label: 'Without shipping' }],
+          allowsText: false,
+          secret: false,
+        },
+      ],
+    },
+    reason: 'question',
+    requiresUser: true,
+  }
+}
+
 describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
   let dir: string
   let projectDir: string
@@ -114,12 +152,21 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     draft: { title: string; description: string; body: string }
   }>
   let saveMemoryBehavior: 'ok' | 'null' | 'throw'
+  let latestReply: string
+  let workPrompts: string[]
   let sendMessageSpy: ReturnType<typeof vi.fn<BotSessionBridge['sendMessage']>>
   let stopSessionSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['stopSession']>>>
   let deliverReportSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['deliverReport']>>>
+  let awaitsTurnSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['awaitsTurn']>>>
   let upsertReceiptJobSpy: ReturnType<typeof vi.fn<BotSessionBridge['upsertReceiptJob']>>
   let addHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['addHandoffEntry']>>
   let updateHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['updateHandoffEntry']>>
+  let addWorkRequestSpy: ReturnType<
+    typeof vi.fn<NonNullable<BotSessionBridge['addBotWorkRequestEntry']>>
+  >
+  let settleWorkRequestSpy: ReturnType<
+    typeof vi.fn<NonNullable<BotSessionBridge['settleBotWorkRequestEntry']>>
+  >
   let markBotContextDirtySpy: ReturnType<
     typeof vi.fn<NonNullable<BotSessionBridge['markBotContextDirty']>>
   >
@@ -133,16 +180,27 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     sendMessageSpy = vi.fn<BotSessionBridge['sendMessage']>(async () => {})
     stopSessionSpy = vi.fn<NonNullable<BotSessionBridge['stopSession']>>(async () => {})
     deliverReportSpy = vi.fn<NonNullable<BotSessionBridge['deliverReport']>>(async () => true)
+    awaitsTurnSpy = vi.fn<NonNullable<BotSessionBridge['awaitsTurn']>>(() => false)
     upsertReceiptJobSpy = vi.fn<BotSessionBridge['upsertReceiptJob']>()
     addHandoffEntrySpy = vi.fn<BotSessionBridge['addHandoffEntry']>(() => `handoff-entry-${seq++}`)
     updateHandoffEntrySpy = vi.fn<BotSessionBridge['updateHandoffEntry']>()
+    addWorkRequestSpy = vi.fn<NonNullable<BotSessionBridge['addBotWorkRequestEntry']>>(
+      async () => `card-${seq++}`,
+    )
+    settleWorkRequestSpy = vi.fn<NonNullable<BotSessionBridge['settleBotWorkRequestEntry']>>(
+      () => true,
+    )
     markBotContextDirtySpy = vi.fn<NonNullable<BotSessionBridge['markBotContextDirty']>>()
     const sessions: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
-      createWorkSession: vi.fn(async () => ({ sessionId: `work-${seq++}`, branch: null })),
+      createWorkSession: vi.fn(async ({ prompt }) => {
+        workPrompts.push(prompt)
+        return { sessionId: `work-${seq++}`, branch: null }
+      }),
       sendMessage: sendMessageSpy,
       deliverReport: deliverReportSpy,
-      readLatestReply: vi.fn(async () => 'done'),
+      awaitsTurn: awaitsTurnSpy,
+      readLatestReply: vi.fn(async () => latestReply),
       stopSession: stopSessionSpy,
       archiveSession: vi.fn(async () => {}),
       deleteSession: vi.fn(async () => {}),
@@ -151,6 +209,13 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       upsertReceiptJob: upsertReceiptJobSpy,
       addHandoffEntry: addHandoffEntrySpy,
       updateHandoffEntry: updateHandoffEntrySpy,
+      addBotWorkRequestEntry: addWorkRequestSpy,
+      settleBotWorkRequestEntry: settleWorkRequestSpy,
+      respondWorkPermission: vi.fn(async (_sessionId, _requestId, answer) =>
+        'optionId' in answer
+          ? { optionId: answer.optionId, kind: 'allow_once' as const }
+          : ('cancelled' as const),
+      ),
       addBotEvent: vi.fn(),
       markBotContextDirty: markBotContextDirtySpy,
     }
@@ -191,6 +256,8 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     events = []
     savedMemories = []
     saveMemoryBehavior = 'ok'
+    latestReply = 'done'
+    workPrompts = []
     botSettings = { maxConcurrent: 6, allowAgentHandoff: true }
     await startManager()
   })
@@ -1180,6 +1247,89 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     })
   })
 
+  it('names a finished job in the notice of the turn that reports it, not of the turn still running', async () => {
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const helper = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Quote January for East' })
+    const finish = async (sessionId: string, artifactId: string): Promise<void> => {
+      await manager.recordWorkArtifact(sessionId, {
+        artifactId,
+        action: 'create',
+        version: 1,
+        title: artifactId,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+      })
+    }
+    const nothing = { botId: personal.id, botName: 'My Assistant' }
+
+    // The user has written again, so what comes back waits in line behind the turn that answers.
+    awaitsTurnSpy.mockReturnValue(true)
+    const handed = await manager.handoff({
+      botId: helper.id,
+      sessionId: main.sessionId,
+      title: 'January quote',
+      text: 'Write the January quote.',
+    })
+    const job = (await manager.list()).requests.find((r) => r.id === handed.requestId)!
+    await finish(job.sessionId!, 'art_quote')
+    await vi.waitFor(() => expect(deliverReportSpy).toHaveBeenCalledOnce())
+    const own = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Weekly report',
+      prompt: 'Write the weekly report.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+    const sent = sendMessageSpy.mock.calls.length
+    await finish(own.sessionId!, 'art_weekly')
+    await vi.waitFor(() => expect(sendMessageSpy.mock.calls.length).toBeGreaterThan(sent))
+    await manager.recordWorkArtifact(main.sessionId, {
+      artifactId: 'art_answer',
+      action: 'create',
+      version: 1,
+      title: 'art_answer',
+    })
+
+    // The turn still running ends: its notice names only what that turn made itself.
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_answer' },
+    })
+    // A turn that fails or is muted takes nothing from the reports behind it either.
+    manager.clearPendingPushDeliveries(main.sessionId)
+
+    // The quote's report gets its turn while the weekly report's still waits.
+    const quoteText = deliverReportSpy.mock.calls[0]![1]
+    awaitsTurnSpy.mockImplementation((_, text) => text !== quoteText)
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      requestId: job.id,
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_quote' },
+    })
+    awaitsTurnSpy.mockReturnValue(false)
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      requestId: own.id,
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_weekly' },
+    })
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toEqual(nothing)
+  })
+
   it('refuses bots.reassign to non-whitelisted private Bots or Bots rejecting handoffs without cancelling source work', async () => {
     const personal = await manager.create({
       name: 'Personal',
@@ -1643,5 +1793,202 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     ])
     expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(race.filter((r) => r.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('gives the Personal Agent the words to send on apart from the result', async () => {
+    const quotes = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+    })
+    const other = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+    await manager.setPersonal({ botId: personal.id })
+    latestReply = 'The quote is ready.\n\nReply to Mr. Wang:\n> Hello, here is the quote.'
+
+    const handOut = async (botId: string): Promise<{ prompt: string; handoff: unknown }> => {
+      const { sessionId } = await manager.sendMain({ botId, text: 'Quote these models' })
+      const { requestId } = await manager.handoff({
+        botId: quotes.id,
+        sessionId,
+        title: 'Quote',
+        text: 'Quote these models.',
+      })
+      const request = (await manager.list()).requests.find((item) => item.id === requestId)!
+      deliverReportSpy.mockClear()
+      await manager.onLocalSessionUpdate({
+        sessionId: request.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+      })
+      await expect.poll(() => deliverReportSpy.mock.calls.length).toBe(1)
+      return { prompt: workPrompts.at(-1)!, handoff: deliverReportSpy.mock.calls[0]![2].handoff }
+    }
+
+    const assistant = await handOut(personal.id)
+    expect(assistant.prompt).toContain('end your answer with the words to send')
+    expect(assistant.handoff).toMatchObject({
+      result: latestReply,
+      replySuggestion: {
+        label: 'Reply to Mr. Wang',
+        text: 'Hello, here is the quote.',
+        rest: 'The quote is ready.',
+      },
+    })
+
+    // Any other Bot hands work out as before.
+    const plain = await handOut(other.id)
+    expect(plain.prompt).not.toContain('words to send')
+    expect(plain.handoff).toMatchObject({ result: latestReply })
+    expect(plain.handoff).not.toHaveProperty('replySuggestion')
+  })
+
+  /** An assistant whose chat handed a quote to Quotes, whose work asks the user something. */
+  async function handOutAndAsk(requestId: string, asked: Partial<BotWorkPermissionSnapshot> = {}) {
+    const assistant = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+    })
+    const quotes = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    await manager.setPersonal({ botId: assistant.id })
+    const own = await manager.sendMain({ botId: quotes.id, text: 'Hello' })
+    const chat = await manager.sendMain({ botId: assistant.id, text: 'Quote Acme' })
+    const handed = await manager.handoff({
+      botId: quotes.id,
+      sessionId: chat.sessionId,
+      title: 'Acme quote',
+      text: 'Quote Acme from the January price list.',
+    })
+    const job = (await manager.list()).requests.find((item) => item.id === handed.requestId)!
+    await manager.onWorkPermissionRequested({
+      ...question(job.sessionId!, quotes.id, requestId),
+      ...asked,
+    })
+    return { assistant, quotes, own: own.sessionId, chat: chat.sessionId, job }
+  }
+
+  const viewOf = async (id: string) => (await manager.list()).bots.find((bot) => bot.id === id)!
+  const requestOf = async (id: string) =>
+    (await manager.list()).requests.find((item) => item.id === id)!
+  const lastEmitted = (id: string) =>
+    events.findLast((event) => event.type === 'bot.changed' && event.bot.id === id) as Extract<
+      HostEvent,
+      { type: 'bot.changed' }
+    >
+
+  it('asks a handed-out job’s question in the assistant’s chat, and only there', async () => {
+    const { assistant, quotes, own, chat, job } = await handOutAndAsk('ask-1')
+
+    expect(addWorkRequestSpy).toHaveBeenCalledExactlyOnceWith(
+      chat,
+      expect.objectContaining({
+        kind: 'bot_work_request',
+        workSessionTitle: 'Acme quote',
+        askedBy: { botId: quotes.id, botName: 'Quotes' },
+      }),
+    )
+    expect(await requestOf(job.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedSessionId: chat,
+    })
+    // The question counts once, for the Bot whose chat it waits in.
+    expect(await viewOf(quotes.id)).toMatchObject({ needsYouCount: 0, status: 'running' })
+    expect(await viewOf(assistant.id)).toMatchObject({ needsYouCount: 1, status: 'needs_you' })
+    expect(lastEmitted(quotes.id).bot).toMatchObject({ needsYouCount: 0, status: 'running' })
+    expect(lastEmitted(assistant.id).bot).toMatchObject({ needsYouCount: 1, status: 'needs_you' })
+
+    const answer = { optionId: 'without' }
+    await expect(manager.answerEscalatedWorkRequest(own, 'ask-1', answer)).rejects.toThrow()
+    await manager.answerEscalatedWorkRequest(chat, 'ask-1', answer)
+    expect(settleWorkRequestSpy).toHaveBeenCalledExactlyOnceWith(
+      chat,
+      'ask-1',
+      expect.objectContaining(answer),
+    )
+    expect(await requestOf(job.id)).toMatchObject({ status: 'running' })
+    expect(lastEmitted(assistant.id).bot).toMatchObject({ needsYouCount: 0 })
+    expect(lastEmitted(assistant.id).bot.status).not.toBe('needs_you')
+  })
+
+  it('moves the question to the Bot’s own chat when the assistant’s chat goes', async () => {
+    const goes: Record<string, (assistantId: string) => Promise<unknown>> = {
+      archived: async (id) => manager.archiveChat(id, (await viewOf(id)).defaultChatId ?? 'main'),
+      'no longer the assistant': () => manager.setPersonal({ botId: null }),
+      deleted: (id) => manager.delete(id),
+    }
+    for (const [how, go] of Object.entries(goes)) {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+      await startManager()
+      const { assistant, quotes, own, chat, job } = await handOutAndAsk('ask-2')
+      expect(addWorkRequestSpy.mock.calls.at(-1)?.[0], how).toBe(chat)
+
+      await go(assistant.id)
+      expect(settleWorkRequestSpy, how).toHaveBeenCalledExactlyOnceWith(chat, 'ask-2', 'withdrawn')
+      const [askedIn, card] = addWorkRequestSpy.mock.calls.at(-1)!
+      expect(askedIn, how).toBe(own)
+      expect(card, how).not.toHaveProperty('askedBy')
+      expect(await requestOf(job.id), how).toMatchObject({
+        status: 'waiting_user',
+        escalatedSessionId: own,
+      })
+      expect(await viewOf(quotes.id), how).toMatchObject({ needsYouCount: 1, status: 'needs_you' })
+      await manager.answerEscalatedWorkRequest(own, 'ask-2', { optionId: 'without' })
+      expect((await requestOf(job.id)).status, how).toBe('running')
+    }
+  })
+
+  it('keeps the key of what a job waits on when its question moves', async () => {
+    const toolTitle = 'https network access to example.com'
+    const toolTitleTemplate = {
+      key: 'codex.approval.networkTitle',
+      params: { protocol: 'https', host: 'example.com' },
+    } as const
+    const options = [{ id: 'once', name: 'Allow once', kind: 'allow_once' as const }]
+    const permission = { requestId: 'ask-4', options }
+    const { own, chat, job } = await handOutAndAsk('ask-4', {
+      toolTitle,
+      toolTitleTemplate,
+      permission,
+    })
+    const waits = { waitingTitle: toolTitle, waitingTitleTemplate: toolTitleTemplate }
+    expect(await requestOf(job.id)).toMatchObject({ ...waits, escalatedSessionId: chat })
+
+    await manager.setPersonal({ botId: null })
+    expect(await requestOf(job.id)).toMatchObject({ ...waits, escalatedSessionId: own })
+    expect(addWorkRequestSpy.mock.calls.at(-1)?.[1]).toMatchObject({ toolTitle, toolTitleTemplate })
+  })
+
+  it('leaves a job another Bot handed out to the chat of the Bot doing it', async () => {
+    const lead = await manager.create({ name: 'Lead', handle: 'lead', agentId: 'claude-code' })
+    const quotes = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    const own = await manager.sendMain({ botId: quotes.id, text: 'Hello' })
+    const chat = await manager.sendMain({ botId: lead.id, text: 'Quote Acme' })
+    const handed = await manager.handoff({
+      botId: quotes.id,
+      sessionId: chat.sessionId,
+      title: 'Acme quote',
+      text: 'Quote Acme.',
+    })
+    const job = await requestOf(handed.requestId!)
+    await manager.onWorkPermissionRequested(question(job.sessionId!, quotes.id, 'ask-3'))
+    const [askedIn, card] = addWorkRequestSpy.mock.calls.at(-1)!
+    expect(askedIn).toBe(own.sessionId)
+    expect(card).not.toHaveProperty('askedBy')
+    expect(await viewOf(quotes.id)).toMatchObject({ needsYouCount: 1, status: 'needs_you' })
   })
 })

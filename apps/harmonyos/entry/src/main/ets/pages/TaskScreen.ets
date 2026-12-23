@@ -4,6 +4,7 @@
 // Ported 1:1 from Kettu for iOS TaskScreen.swift & TaskPanel.swift.
 
 import {
+  isNoteOnlyReview,
   workflowLocaleName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
@@ -26,7 +27,7 @@ import {
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
-import { TaskDock } from '../components/TaskDock';
+import { TaskDock, taskNeedKey } from '../components/TaskDock';
 import { TaskFlowchart } from '../components/TaskFlowchart';
 import { TaskTimeline } from '../components/TaskTimeline';
 import { TurnDots } from '../components/TurnDots';
@@ -60,6 +61,7 @@ export struct TaskScreen {
   @State loading: boolean = false;
   @State actionBusy: boolean = false;
   @State noteDraft: string = '';
+  @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State showDocsSheet: boolean = false;
   @State showRenameModal: boolean = false;
@@ -339,6 +341,7 @@ export struct TaskScreen {
               isDark: this.isDark,
               bottomInset: this.bottomAreaClearance(),
               onOpenSession: (sid: string): void => this.onOpenSession(sid),
+              onOpenNeed: (need: TaskNeedSummary): void => { this.dockNeed = taskNeedKey(need); },
               onPickStep: (step: WorkflowStep): void => {
                 this.pickingStep = step;
               },
@@ -371,6 +374,7 @@ export struct TaskScreen {
         Column() {
           TaskDock({
             taskView: this.taskView()!,
+            shownNeed: this.dockNeed,
             hostId: this.hostId,
             hostOnline: this.hostOnline(),
             busy: this.actionBusy,
@@ -456,7 +460,8 @@ export struct TaskScreen {
 
   private bottomAreaClearance(): number {
     if (this.taskView() !== undefined && this.taskView()!.needs.length > 0) {
-      return this.bottomInset + 185;
+      const noteOnly = (this.taskView()!.fullRounds ?? []).some((round: RoundView): boolean => isNoteOnlyReview(round));
+      return this.bottomInset + (noteOnly ? 315 : 185);
     }
     if (this.isTaskActive() && this.hostOnline()) {
       return this.bottomInset + 72;

@@ -993,6 +993,7 @@ class RelayStabilityAndKeepaliveTest {
             val known = KnownHost(name = "TrafficCancelMac", publicKey = hostKey.publicKey, relay = hostRelay)
 
             val connections = AtomicInteger(0)
+            val pings = AtomicInteger(0)
             val pingSeen = CompletableDeferred<Unit>()
             val delayReplies = AtomicBoolean(true)
 
@@ -1036,7 +1037,8 @@ class RelayStabilityAndKeepaliveTest {
                                     val m = ch.open(hostEnd.receive()) as? NoiseChannel.Message.Json ?: continue
                                     when (m.value.str("type")) {
                                         "ping" -> {
-                                            pingSeen.complete(Unit)
+                                            // The first ping only checks the handshake.
+                                            if (pings.incrementAndGet() == 2) pingSeen.complete(Unit)
                                             // Answer pong at +180ms (past 50ms early compare, before 500ms hard drop).
                                             hostScope.launch {
                                                 delay(180L)

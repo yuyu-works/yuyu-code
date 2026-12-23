@@ -2,7 +2,7 @@
 // file or folder.
 
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +14,7 @@ import {
   type ArtifactExportFormat,
   type ArtifactTypeInfo,
   EXPORT_EXTENSIONS,
+  EXPORT_FORMATS,
   type ExportedFile,
   isExportFormat,
   VIEWER_ENTRIES,
@@ -166,6 +167,18 @@ export interface ArtifactFilesDeps {
   tempDir?: string
 }
 
+/** Converts a version to a checked format; the type is null for a page printed as PDF. */
+export type ConvertVersion = (
+  wanted: { id: string; version: number },
+  type: ArtifactTypeInfo | null,
+  format: ArtifactExportFormat,
+) => Promise<ExportedFile[]>
+
+/** Whether a file made to send on is as it was written: one opened from there may have been edited. */
+async function isUntouched(made: { file: string; writtenAt: number }): Promise<boolean> {
+  return (await stat(made.file).catch(() => null))?.mtimeMs === made.writtenAt
+}
+
 interface FoundVersion {
   id: string
   version: number
@@ -175,6 +188,8 @@ interface FoundVersion {
 
 export class ArtifactFiles {
   private readonly tempDir: string
+  /** The files made to send on in this run, by where they lie. */
+  private readonly sent = new Map<string, Promise<{ file: string; writtenAt: number }>>()
 
   constructor(private readonly deps: ArtifactFilesDeps) {
     this.tempDir = deps.tempDir ?? path.join(os.tmpdir(), 'kettu-artifacts')
@@ -264,43 +279,11 @@ export class ArtifactFiles {
     id: unknown,
     version: unknown,
     format: unknown,
-    make: (
-      wanted: { id: string; version: number },
-      type: ArtifactTypeInfo | null,
-      format: ArtifactExportFormat,
-    ) => Promise<ExportedFile[]>,
+    make: ConvertVersion,
   ): Promise<string | false> {
     const wanted = parseVersion(id, version)
     const found = await this.deps.content(wanted.id, wanted.version)
-    let resolved: Extract<ArtifactContentResult, { kind: 'found' }>
-    let checkedFormat: ArtifactExportFormat
-    if (format === 'pdf') {
-      resolved = assertPdfPrintable(found, (file) => isStored(this.deps, wanted.id, file))
-      checkedFormat = 'pdf'
-    } else {
-      if (found.kind === 'failed') {
-        throw new PortRequestError({
-          code: 'unavailable',
-          message: t('artifacts.hostSilent'),
-          log: 'Agent host did not answer artifact content request',
-        })
-      }
-      if (found.kind === 'not_found') {
-        throw new PortRequestError({
-          code: 'not_found',
-          message: t('artifacts.notFound'),
-          log: 'Artifact version not found',
-        })
-      }
-      if (!found.type || !isExportFormat(found.type.name, format)) {
-        throw new PortRequestError({
-          code: 'unsupported',
-          message: 'Not a format this type exports to',
-        })
-      }
-      resolved = found
-      checkedFormat = format
-    }
+    const { resolved, checkedFormat } = this.checkFormat(wanted.id, found, format)
     const type = resolved.type ?? null
     const name = safeName(resolved.title, wanted.id)
     const folder = checkedFormat === 'md' && resolved.files.some((file) => isImagePath(file.path))
@@ -329,6 +312,73 @@ export class ArtifactFiles {
       await writeExportFileAtomic(targets[i]!, file.bytes)
     }
     return result.filePath
+  }
+
+  /**
+   * The version as the one file a person would send: its type's office format, or a page as PDF,
+   * `make` converting it. It lies in the temporary folder under the version's title. A version
+   * never changes, so the file made before is given again, unless something wrote to it since.
+   */
+  async sendable(id: unknown, version: unknown, make: ConvertVersion): Promise<string> {
+    const wanted = parseVersion(id, version)
+    const found = await this.deps.content(wanted.id, wanted.version)
+    const typed = found.kind === 'found' ? found.type : null
+    const { resolved, checkedFormat } = this.checkFormat(
+      wanted.id,
+      found,
+      typed ? EXPORT_FORMATS[typed.name][0] : 'pdf',
+    )
+    const folder = path.join(this.tempDir, `${copyOutName(wanted.id, wanted.version)}-send`)
+    const name = safeName(resolved.title, wanted.id)
+    // An agent often titles a workbook by its file, extension included.
+    const extension = `.${EXPORT_EXTENSIONS[checkedFormat]}`
+    const named = name.toLowerCase().endsWith(extension) ? name : `${name}${extension}`
+    const target = path.join(folder, named)
+    const known = this.sent.get(target)
+    if (known && (await known.then(isUntouched, () => false))) return target
+    const written = make(wanted, resolved.type ?? null, checkedFormat).then(async (files) => {
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      await writeExportFileAtomic(target, files[0]!.bytes)
+      return { file: target, writtenAt: (await stat(target)).mtimeMs }
+    })
+    this.sent.set(target, written)
+    return (await written).file
+  }
+
+  /** A version found in a format its type exports to, or a printable page for PDF; throws if not. */
+  private checkFormat(
+    id: string,
+    found: ArtifactContentResult,
+    format: unknown,
+  ): {
+    resolved: Extract<ArtifactContentResult, { kind: 'found' }>
+    checkedFormat: ArtifactExportFormat
+  } {
+    if (format === 'pdf') {
+      const resolved = assertPdfPrintable(found, (file) => isStored(this.deps, id, file))
+      return { resolved, checkedFormat: 'pdf' }
+    }
+    if (found.kind === 'failed') {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: t('artifacts.hostSilent'),
+        log: 'Agent host did not answer artifact content request',
+      })
+    }
+    if (found.kind === 'not_found') {
+      throw new PortRequestError({
+        code: 'not_found',
+        message: t('artifacts.notFound'),
+        log: 'Artifact version not found',
+      })
+    }
+    if (!found.type || !isExportFormat(found.type.name, format)) {
+      throw new PortRequestError({
+        code: 'unsupported',
+        message: 'Not a format this type exports to',
+      })
+    }
+    return { resolved: found, checkedFormat: format }
   }
 
   /**

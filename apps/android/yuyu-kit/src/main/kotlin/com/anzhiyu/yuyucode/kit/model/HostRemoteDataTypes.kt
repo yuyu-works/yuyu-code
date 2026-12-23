@@ -95,7 +95,7 @@ data class HostSyncOnlinePeer(
 @Serializable
 data class HostSyncPendingApproval(
     val id: String,
-    /** `mcp_server`, `mcp_stdio`, `native_plugin`, `workflow`, or a future kind string. */
+    /** `mcp_stdio`, `plugin_code`, `workflow`, or a future kind string. */
     val kind: String,
     val domain: String,
     val itemId: String,
@@ -132,6 +132,16 @@ data class HostSyncConflict(
     val remotePreview: String = "",
 )
 
+/** One item that did not sync while the rest did. */
+@Serializable
+data class HostSyncIssue(
+    val domain: String,
+    /** Empty when it is all of a domain. */
+    val itemId: String,
+    val title: String,
+    val reason: String,
+)
+
 @Serializable
 data class HostSyncKeyHandoffRequest(
     val requestId: String,
@@ -139,7 +149,6 @@ data class HostSyncKeyHandoffRequest(
     val direction: String,
     val peerDeviceId: String,
     val peerDeviceName: String,
-    val viaLabel: String = "",
     val sasCode: String,
     val createdAt: Double = 0.0,
     val expiresAt: Double = 0.0,
@@ -179,6 +188,8 @@ data class HostConfigSyncState(
     val conflicts: List<HostSyncConflict> = emptyList(),
     val handoff: HostSyncKeyHandoffRequest? = null,
     val onlinePeers: List<HostSyncOnlinePeer> = emptyList(),
+    /** Empty too for a computer from before this list. */
+    val issues: List<HostSyncIssue> = emptyList(),
     val error: String? = null,
 ) {
     val effectiveAutoTrustHandoff: Boolean get() = autoTrustPairedKeyHandoff ?: true

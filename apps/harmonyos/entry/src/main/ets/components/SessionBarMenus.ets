@@ -16,9 +16,9 @@ import type {
 import {
   canRemoveWorktree,
   canRetrySession,
+  goneWorktreeHidesComposer,
   isBooleanOption,
   isSessionRunning,
-  isWorktreeGone,
   isWorktreeLive,
   menuPullRequestsOf,
   panelBoardRunningCount,
@@ -812,7 +812,7 @@ export struct SessionBarMenuLayer {
               });
             }
             if (!this.isSubAgent() && !this.isStep() && !this.isRunningNow() &&
-              !isWorktreeGone(this.summary?.worktree) && this.switchableAgents().length > 0) {
+              !goneWorktreeHidesComposer(this.summary) && this.switchableAgents().length > 0) {
               GlassMenuRow({
                 icon: 'swap',
                 label: sessionStrings(this.strings.language).switchAgentAction,

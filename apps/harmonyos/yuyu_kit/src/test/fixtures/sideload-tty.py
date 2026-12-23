@@ -16,6 +16,16 @@ import tempfile
 import termios
 
 
+# The tool stops first and the CLI itself never gets the signal, so its handler cannot win the race.
+CHILD_FIRST = {
+    'install-int-first': signal.SIGINT,
+    'install-term-first': signal.SIGTERM,
+    'install-hup-first': signal.SIGHUP,
+    'sign-int-first': signal.SIGINT,
+    'sign-exit-first': signal.SIGINT,
+}
+
+
 def fake(tool, args):
     signal.alarm(4)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -87,6 +97,11 @@ def fake(tool, args):
             assert sys.stdin.readline() == '\n'
         finally:
             termios.tcsetattr(0, termios.TCSANOW, saved)
+        if scenario == 'sign-int-first':
+            os.kill(os.getpid(), signal.SIGINT)
+        if scenario == 'sign-exit-first':
+            # A JVM handles the signal and exits with 128 + its number.
+            sys.exit(128 + signal.SIGINT)
         Path(args[args.index('-outFile') + 1]).write_bytes(b'signed fixture')
     elif tool == 'hdc':
         assert args[:4] == ['-t', 'fixture', 'install', '-r']
@@ -98,6 +113,8 @@ def fake(tool, args):
         if scenario == 'nonzero':
             print('[Fail] Device rejected the update')
             sys.exit(1)
+        if scenario in CHILD_FIRST:
+            os.kill(os.getpid(), CHILD_FIRST[scenario])
         if scenario in ('stuck', 'api-stuck'):
             def refuse(*_):
                 with open('/dev/tty', 'w') as tty:
@@ -130,7 +147,7 @@ def pid_alive(pid):
 
 
 def run(root, node, preview, scenario):
-    assert scenario in ('sign', 'install', 'failure', 'nonzero', 'stuck', 'api-stuck', 'build', 'build-term', 'build-stuck')
+    assert scenario in ('sign', 'install', 'failure', 'nonzero', 'stuck', 'api-stuck', 'build', 'build-term', 'build-stuck', *CHILD_FIRST)
     scratch = root / 'tmp'
     scratch.mkdir()
     pid_file = root / 'grandchild.pid'
@@ -218,6 +235,8 @@ def run(root, node, preview, scenario):
                 expect(b'Incompatible signing identity')
             elif scenario == 'nonzero':
                 expect(b'Device rejected the update')
+            elif scenario in CHILD_FIRST:
+                expect(b'sideload interrupted')
             else:
                 if scenario in ('install', 'stuck', 'api-stuck'):
                     expect(b'Installing fixture')
@@ -243,6 +262,8 @@ def run(root, node, preview, scenario):
             expected = (1,)
         elif scenario == 'build-term':
             expected = (128 + signal.SIGTERM,)
+        elif scenario in CHILD_FIRST:
+            expected = (128 + CHILD_FIRST[scenario],)
         else:
             expected = (130,)
         assert code in expected and not leftovers, (code, leftovers)

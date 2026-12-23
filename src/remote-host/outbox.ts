@@ -905,6 +905,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'proxy.healthChanged',
   'git.tools',
   'star.changed',
+  'letter.changed', // yuyu: ours
   'usage.changed',
   'usage.status',
   'idleRelease.changed',

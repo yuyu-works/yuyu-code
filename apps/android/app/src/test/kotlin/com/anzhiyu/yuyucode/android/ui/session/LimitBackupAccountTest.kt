@@ -1,11 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -50,6 +52,47 @@ class LimitBackupAccountTest {
         agents = accounts.map { it.first },
         agentOptions = accounts.map { (agent, config) -> AgentOptions(agentId = agent.id, config = config) },
     ).limitBackupAccount("claude-code", source, null, now)
+
+    private val language = YuyuStrings.currentLocale
+
+    @AfterEach
+    fun restoreLanguage() {
+        YuyuStrings.currentLocale = language
+    }
+
+    @Test
+    fun `the limit card says what each button does and when`() {
+        fun notes(locale: String): List<String?> {
+            YuyuStrings.currentLocale = locale
+            val account = LimitBackupAccount("claude-code~b", "Claude b", remainingPercent = 80, options = emptyMap())
+            return listOf(
+                limitCardNote(account, canSwitchAgent = true),
+                limitCardNote(account.copy(remainingPercent = null), canSwitchAgent = true),
+                limitCardNote(null, canSwitchAgent = true),
+                limitCardNote(null, canSwitchAgent = false),
+            )
+        }
+        assertEquals(
+            listOf(
+                "Same-model account Claude b is ready (80% left) and can retry now. " +
+                    "Another agent takes over from your next message.",
+                "Same-model account Claude b is ready and can retry now. " +
+                    "Another agent takes over from your next message.",
+                "Another agent can carry on in this session from your next message.",
+                "Wait for the limit to reset, or view usage across your accounts.",
+            ),
+            notes("en"),
+        )
+        assertEquals(
+            listOf(
+                "检测到同模型可用账号 Claude b（剩余 80%），可以马上重试。换智能体的话，从你的下一条消息起接手。",
+                "检测到同模型可用账号 Claude b，可以马上重试。换智能体的话，从你的下一条消息起接手。",
+                "可以换一个智能体在这个会话里继续，从你的下一条消息起接手。",
+                "可等待限额重置，或打开用量查看各账号额度。",
+            ),
+            notes("zh-CN"),
+        )
+    }
 
     @Test
     fun `the account with the most quota left for the model is suggested`() {

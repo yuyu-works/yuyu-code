@@ -427,6 +427,8 @@ private fun ReviewDecisionCard(
         selected -> colors.selected
         else -> colors.card
     }
+    // A batch answers from here, so what it may allow is whole.
+    val whole = selecting && row.batchEligible
     val cardAlpha = when {
         selecting && !row.batchEligible -> 0.52f
         row.deferred -> 0.76f
@@ -473,14 +475,14 @@ private fun ReviewDecisionCard(
                     )
                 }
                 Text(
-                    text = row.title,
+                    text = if (whole) row.wholeTitle else row.title,
                     style = if (row.isTitleMono) {
                         YuyuType.code.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                     } else {
                         YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     },
                     color = colors.ink,
-                    maxLines = 2,
+                    maxLines = if (whole) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )

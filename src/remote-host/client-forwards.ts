@@ -18,6 +18,18 @@ const MAX_PENDING = 1024 * 1024
 /** How long a loopback probe waits before conservatively treating the port as occupied. */
 const PROBE_TIMEOUT_MS = 150
 
+/** How long after its last bytes a connection still counts as in use. */
+export const FORWARD_USE_MS = 30_000
+
+/**
+ * How much a connection the page only listens on carries within FORWARD_USE_MS before it counts as
+ * in use: more than the heartbeats of a dev server's live reload, which never stop.
+ */
+const LISTENING_USE_BYTES = 4096
+
+/** The request that makes a connection one to listen on: a WebSocket, or an event stream. */
+const LISTENS = /\r\n(?:upgrade: *websocket|accept: *text\/event-stream)/i
+
 const FREE_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'EADDRNOTAVAIL',
@@ -37,6 +49,8 @@ export interface ClientForwardsOptions {
   nextStream(): number
   /** Local ports owned by Kettu itself that a forward must never bind directly. */
   isPortReserved?(port: number): boolean
+  /** A connection went, so `usedFor` may be less now. */
+  released?(): void
   /**
    * Probes whether anything on this machine already accepts loopback connections on `port`.
    * Defaults to probing both 127.0.0.1 and ::1 so wildcard (0.0.0.0 / ::) and IPv6 local servers
@@ -65,6 +79,36 @@ interface Local {
   gotEnd: boolean
   quiet: boolean
   pending: number
+  /** The page only listens on it, so that it is open, or a heartbeat, is no use of it. */
+  listens: boolean
+  /** Until when what it carried counts as use, and what it carried since `countedFrom`. */
+  usedUntil: number
+  countedFrom: number
+  counted: number
+}
+
+/** Notes bytes that went either way over a connection. */
+function carried(local: Local, bytes: number): void {
+  const now = Date.now()
+  if (local.listens) {
+    if (now - local.countedFrom >= FORWARD_USE_MS) {
+      local.countedFrom = now
+      local.counted = 0
+    }
+    local.counted += bytes
+    if (local.counted < LISTENING_USE_BYTES) return
+  }
+  local.usedUntil = now + FORWARD_USE_MS
+}
+
+/** Reads from the start of a request whether the page listens for the answer from here on. */
+function noteRequest(local: Local, data: Buffer): void {
+  if (!/^[A-Z]{3,7} /.test(data.toString('latin1', 0, 8))) return
+  const head = data.toString('latin1', 0, 8192)
+  if (!/^\S+ \S+ HTTP\/1\.[01]\r\n/.test(head)) return
+  local.listens = LISTENS.test(head.split('\r\n\r\n', 1)[0]!)
+  // The page that loaded over the connection before is no use of what it listens to now.
+  if (local.listens) local.usedUntil = 0
 }
 
 function listenerKey(sessionId: string, forward: BrowserForward): string {
@@ -175,6 +219,7 @@ export class ClientForwards {
     const local = this.locals.get(stream)
     if (!local) return false
     if (local.gotEnd) return true
+    carried(local, data.byteLength)
     if (!local.rewriter) {
       local.socket.write(data)
       return true
@@ -203,6 +248,21 @@ export class ClientForwards {
       this.drop(stream as number, local)
     }
     return true
+  }
+
+  /**
+   * How long the connections open now stay in use if they carry nothing more, in ms; 0 when none
+   * is. One with bytes still to hand over is, however long ago they came.
+   */
+  usedFor(): number {
+    const now = Date.now()
+    let ms = 0
+    for (const local of this.locals.values()) {
+      const waits = local.pending > 0 || local.socket.writableLength > 0
+      ms = Math.max(ms, waits ? FORWARD_USE_MS : local.usedUntil - now)
+    }
+    // A clock set back makes it no longer.
+    return Math.min(ms, FORWARD_USE_MS)
   }
 
   /** The link's connection dropped: the bytes on their way are lost, so the connections go. */
@@ -331,6 +391,10 @@ export class ClientForwards {
       gotEnd: false,
       quiet: false,
       pending: 0,
+      listens: false,
+      usedUntil: 0,
+      countedFrom: 0,
+      counted: 0,
     }
     this.locals.set(stream, local)
 
@@ -354,6 +418,8 @@ export class ClientForwards {
     }
 
     socket.on('data', (data: Buffer) => {
+      noteRequest(local, data)
+      carried(local, data.byteLength)
       const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
       if (!local.rewriter) {
         sendChunk(bytes)
@@ -380,6 +446,7 @@ export class ClientForwards {
       if (!local.quiet && !(local.sentEnd && local.gotEnd)) {
         this.options.send({ type: 'stream.cancel', stream })
       }
+      this.options.released?.()
     })
   }
 
@@ -387,6 +454,7 @@ export class ClientForwards {
     local.quiet = true
     this.locals.delete(stream)
     local.socket.destroy()
+    this.options.released?.()
   }
 
   private stop(listener: Listener): void {

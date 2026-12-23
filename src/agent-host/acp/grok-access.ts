@@ -9,7 +9,7 @@
 
 import { isFullAccessMode } from '@shared/agents'
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 
 /** Grok 托管权限模式配置项 ID，与其它已分级智能体保持一致。 */
 export const GROK_MODE_OPTION = 'mode'
@@ -69,15 +69,13 @@ export function hasNativeGrokFullMode(config: readonly ConfigOption[]): boolean 
 export function grokModeOption(current: GrokMode): ConfigOption {
   return {
     id: GROK_MODE_OPTION,
-    name: t('grok.option.mode'),
-    description: t('grok.option.modeDescription'),
+    ...named('grok.option.mode', 'grok.option.modeDescription'),
     category: 'mode',
     type: 'select',
     value: current,
     choices: GROK_MODES.map((value) => ({
       value,
-      name: t(`grok.mode.${value}.name`),
-      description: t(`grok.mode.${value}.description`),
+      ...named(`grok.mode.${value}.name`, `grok.mode.${value}.description`),
     })),
   }
 }

@@ -42,13 +42,21 @@ export function resolveLocale(language: LanguageSetting, systemLocale: Locale): 
   return language === 'system' ? systemLocale : language
 }
 
-/** The i18next options every process shares; each passes the namespaces it shows. */
-export function i18nOptions(locale: Locale, resources: Resource, defaultNS: string): InitOptions {
+/**
+ * The i18next options every process shares; each passes the namespaces it shows. The window passes
+ * its Mac's version too, for the names that version gives its permissions.
+ */
+export function i18nOptions(
+  locale: Locale,
+  resources: Resource,
+  defaultNS: string,
+  macVersion?: string,
+): InitOptions {
   return {
     lng: locale,
     fallbackLng: 'en',
     supportedLngs: LOCALES,
-    resources: brandResources(resources),
+    resources: brandResources(resources, macVersion),
     defaultNS,
     ns: Object.keys(resources.en ?? {}),
     // Resources are bundled, so init and language changes finish synchronously.

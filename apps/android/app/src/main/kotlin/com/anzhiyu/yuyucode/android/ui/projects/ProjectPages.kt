@@ -171,6 +171,7 @@ import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -1685,7 +1686,7 @@ private fun ProjectTreeNodeItem(
                                 }
                                 session?.lastTurn?.reason == LastTurn.Reason.FAILED -> {
                                     Text(
-                                        text = session.lastTurn?.error?.takeIf { it.isNotBlank() }
+                                        text = session.lastTurn?.shownError?.takeIf { it.isNotBlank() }
                                             ?: YuyuStrings.t("Failed"),
                                         style = YuyuType.facts,
                                         color = colors.danger,

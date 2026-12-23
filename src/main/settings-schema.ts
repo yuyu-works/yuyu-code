@@ -8,6 +8,14 @@ import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
 import {
+  AGENT_ICON_MAX_BYTES,
+  AGENT_ICON_PX,
+  isAgentIconImages,
+  isAgentIcons,
+  readAgentIconImages,
+  readAgentIcons,
+} from '@shared/agent-icon'
+import {
   isStartMode,
   START_MODE_CHARS,
   takesOptionalPermissionModes,
@@ -524,6 +532,14 @@ const isUserFonts: Check = (value, path) => {
   return null
 }
 
+const isAgentIconChoices: Check = (value, path) =>
+  isAgentIcons(value) ? null : `"${path}" must map agents to icons they have`
+
+const isAgentPictures: Check = (value, path) =>
+  isAgentIconImages(value)
+    ? null
+    : `"${path}" must map agents to PNGs of at most ${AGENT_ICON_PX} pixels and ${AGENT_ICON_MAX_BYTES} bytes`
+
 const SOUND_PRESET_LIST = NOTIFICATION_SOUND_PRESETS.map((preset) => JSON.stringify(preset)).join(
   ', ',
 )
@@ -676,6 +692,8 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
+    agentIcons: readAgentIcons,
+    agentIconImages: readAgentIconImages,
   },
   usage: {
     indicators: readUsageIndicators,
@@ -905,6 +923,8 @@ const SECTION_FIELDS = {
     toolbarHidden: isToolbarHidden,
     trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
+    agentIcons: isAgentIconChoices,
+    agentIconImages: isAgentPictures,
   },
   notifications: {
     permission: isBoolean,
@@ -3288,8 +3308,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         continue
       }
       const lenient = LENIENT_FIELDS[section]?.[key]
-      if (lenient && Array.isArray(value[key])) {
-        target[key] = lenient(value[key])
+      const stored = value[key]
+      if (lenient && (Array.isArray(stored) || (isRecord(stored) && isRecord(target[key])))) {
+        target[key] = lenient(stored)
         continue
       }
       const problem = check(value[key], `${section}.${key}`)

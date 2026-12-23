@@ -21,7 +21,7 @@ export async function localInstall(app = '0.0.0') {
   let id: string | undefined
   const service = new PluginsService({
     userDataPath: home,
-    appVersion: { kettu: KETTU_VERSION, app },
+    appVersion: { kettu: KETTU_VERSION, app, profiles: true },
     file: {
       load: async () => structuredClone(state),
       save: (value) => void (state = structuredClone(value)),

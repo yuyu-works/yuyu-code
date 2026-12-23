@@ -14,7 +14,7 @@ import type {
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { patchFiles } from '../cline/mapper'
 import { fenced } from '../codex/mapper'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { extractPatchInputPaths } from '../patch-paths'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import {
@@ -407,10 +407,7 @@ export class SessionMapper {
             kind: 'notice',
             id: ctx.nextId(),
             severity: 'warning',
-            title: t('dsh.notice.retry', {
-              retry: data.retry,
-              max: data.maxRetries ?? '?',
-            }),
+            ...titled('dsh.notice.retry', { retry: data.retry, max: data.maxRetries ?? '?' }),
             description: data.failure.message,
             noticeCopy: {
               kind: 'model_retry',

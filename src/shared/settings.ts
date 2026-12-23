@@ -1,4 +1,5 @@
 import { PRO_RELAY } from '@shared/yuyu/features'
+import type { AgentIconImages, AgentIcons } from './agent-icon'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -357,6 +358,8 @@ export interface SettingsFile {
     toolbarHidden: ToolbarHideableItem[] // toolbar entries the user turned off (history allowed); replaced whole
     trayWidgets: TrayWidgetItem[] // menu bar panel widgets in order with sizes; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
+    agentIcons: AgentIcons // presets shown for harnesses' own marks; replaced whole
+    agentIconImages: AgentIconImages // the user's pictures over those, which never sync; replaced whole
   }
   notifications: {
     permission: boolean
@@ -1221,6 +1224,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     toolbarHidden: [...DEFAULT_TOOLBAR_HIDDEN],
     trayWidgets: cloneTrayWidgets(DEFAULT_TRAY_WIDGETS),
     fonts: {},
+    agentIcons: {},
+    agentIconImages: {},
   },
   notifications: {
     permission: true,

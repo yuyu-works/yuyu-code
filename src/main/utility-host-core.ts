@@ -285,10 +285,14 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     return true
   }
 
-  /** Kills a process that stopped answering; it restarts as after a crash. */
-  kill(): void {
+  /**
+   * Kills a process that stopped answering; it restarts as after a crash. With `blameless`, for
+   * one that hung in what it was given to run, it never counts as crashing too often.
+   */
+  kill(blameless = false): void {
     if (this.status !== 'ready' || !this.child) return
     this.log.error('It stopped answering; killing it')
+    if (blameless) this.policy.reset()
     const pid = this.child.pid
     // kill() sends SIGTERM on macOS and Linux, which a stuck process never handles.
     if (pid && process.platform !== 'win32') process.kill(pid, 'SIGKILL')

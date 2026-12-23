@@ -1034,9 +1034,12 @@ export interface WorktreeInspection {
   head: string | null
   /** Changed, staged and untracked files in the worktree; 0 when it is gone. */
   uncommitted: number
-  /** Commits on the branch that no remote branch has. */
+  /** Commits on the branch, or on what the worktree has checked out, that no remote branch has. */
   unpushed: number
-  /** Every change of the branch is already in its base, by ancestry or as a squash merge. */
+  /**
+   * Every change of the branch, and of what the worktree has checked out, is already in its base,
+   * by ancestry or as a squash merge.
+   */
   merged: boolean
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]

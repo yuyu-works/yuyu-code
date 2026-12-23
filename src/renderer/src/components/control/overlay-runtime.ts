@@ -45,6 +45,8 @@ type OverlayAppearance = Pick<
   | 'reduceMotion'
   | 'zoom'
   | 'fonts'
+  | 'agentIcons'
+  | 'agentIconImages'
 >
 
 export interface OverlaySettings {
@@ -62,6 +64,8 @@ const FALLBACK_APPEARANCE: OverlayAppearance = {
   reduceMotion: 'system',
   zoom: 1,
   fonts: {},
+  agentIcons: {},
+  agentIconImages: {},
 }
 
 const FALLBACK_SETTINGS: OverlaySettings = {

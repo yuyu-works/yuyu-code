@@ -320,9 +320,20 @@ export interface AssistantMessage {
   session_id: string
 }
 
+/** Who wrote a user message that is not the user's own. */
+export interface MessageOrigin {
+  /** `peer` is another agent; `coordinator` the main agent, writing to a subagent. */
+  kind: string
+  /** The task id of the subagent that wrote it. */
+  senderTaskId?: string
+  /** What it wrote, without the words Claude Code puts around it. */
+  body?: string
+}
+
 export interface UserMessage {
   type: 'user'
   message: { role: 'user'; content: string | ContentBlock[] }
+  origin?: MessageOrigin
   parent_tool_use_id: string | null
   agent_id?: string
   tool_use_result?: unknown
@@ -392,6 +403,14 @@ export interface PromptSuggestionMessage {
   session_id: string
 }
 
+/** Where a message sent to Claude Code stands: `queued`, `started`, `completed` or `cancelled`. */
+export interface CommandLifecycleMessage {
+  type: 'command_lifecycle'
+  command_uuid: string
+  state: string
+  session_id: string
+}
+
 export type SdkMessage =
   | AssistantMessage
   | UserMessage
@@ -401,6 +420,7 @@ export type SdkMessage =
   | RateLimitEvent
   | ToolUseSummaryMessage
   | PromptSuggestionMessage
+  | CommandLifecycleMessage
   | { type: string; subtype?: string; session_id?: string }
 
 export interface ModelInfo {
@@ -477,6 +497,11 @@ export interface SideQuestionAnswer {
 
 export interface Query extends AsyncIterable<SdkMessage> {
   interrupt(): Promise<void>
+  /**
+   * Takes back a message still in Claude Code's queue; false when it is no longer there. Present in
+   * the SDK Kettu pins, though not in its published types.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>
   setPermissionMode(mode: PermissionMode): Promise<void>
   setModel(model?: string): Promise<void>
   applyFlagSettings(settings: FlagSettings): Promise<void>
@@ -532,6 +557,7 @@ export interface StoredMessage {
   session_id: string
   message: unknown
   parent_tool_use_id: string | null
+  origin?: MessageOrigin
 }
 
 export interface ResolvedSettings {

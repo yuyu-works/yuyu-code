@@ -6,6 +6,7 @@ import {
   parseCreateProjectInput,
   parseCreateTeamInput,
   parsePublishResourceInput,
+  parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
   parseWithdrawResourceInput,
@@ -65,6 +66,19 @@ describe('team IPC field-level validators', () => {
     ).toThrow(TypeError)
   })
 
+  it('takes no request to recover a team without a new recovery code', () => {
+    const asked = { teamId: VALID_UUID, recoveryCode: 'YTRK-OLD' }
+    const fresh = { newRecoveryDraftToken: 'draft-1', confirmedGroups: VALID_GROUPS }
+    expect(parseRecoverTeamInput({ ...asked, ...fresh })).toEqual({ ...asked, ...fresh })
+    expect(() => parseRecoverTeamInput(asked)).toThrow(TypeError)
+    expect(() => parseRecoverTeamInput({ ...asked, newRecoveryDraftToken: 'draft-1' })).toThrow(
+      TypeError,
+    )
+    expect(() => parseRecoverTeamInput({ ...asked, confirmedGroups: VALID_GROUPS })).toThrow(
+      TypeError,
+    )
+  })
+
   it('validates CreateInviteInput, approveDeviceRequest, and removeOrSuspendMember', () => {
     expect(
       parseCreateInviteInput({ teamId: VALID_UUID, targetAccountId: VALID_UUID_2 }).teamId,
@@ -80,8 +94,16 @@ describe('team IPC field-level validators', () => {
         requestId: VALID_UUID_2,
         method: 'admin-sas',
         confirmedSafetyCodeGroups: ['12345', '67890', '54321'],
-      }).method,
-    ).toBe('admin-sas')
+      }),
+    ).toMatchObject({ method: 'admin-sas', projectId: null })
+    expect(() =>
+      parseApproveDeviceInput({
+        teamId: VALID_UUID,
+        requestId: VALID_UUID_2,
+        method: 'admin-sas',
+        projectId: 'not-a-uuid',
+      }),
+    ).toThrow(TypeError)
     expect(() =>
       parseApproveDeviceInput({
         teamId: VALID_UUID,

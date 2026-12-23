@@ -7,8 +7,11 @@ import { i18n } from '@renderer/lib/i18n'
 
 export { harnessReason, isHarnessInstalled, programHere }
 
-/** What fixes it: installing the harness, a tool it needs, updating or choosing its program. */
-export type ProblemFix = 'install' | 'node' | 'npm' | 'uv' | 'update' | 'choose'
+/**
+ * What fixes it: installing the harness, a tool it needs, updating or choosing its program, yuyu: or
+ * installing that program again.
+ */
+export type ProblemFix = 'install' | 'node' | 'npm' | 'uv' | 'update' | 'choose' | 'reinstall'
 
 export interface HarnessProblem {
   reason: HarnessReason
@@ -78,6 +81,7 @@ function fixOf(status: AgentStatus, reason: HarnessReason): ProblemFix | null {
     case 'too-old':
       return 'update'
     case 'cannot-run':
+      if (status.cli?.canReinstall) return 'reinstall'
       return status.program || status.binaryCommand ? 'choose' : null
     case 'no-version':
       return null

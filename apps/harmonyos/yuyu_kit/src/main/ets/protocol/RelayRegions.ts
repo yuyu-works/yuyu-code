@@ -36,7 +36,10 @@ export const SPONSORS_CHANNEL_FEATURE = 'relay-sponsors';
 export const REGIONS_CONTEXT = 'kettu-regions/1\n';
 /** Signing context of the sponsors' list so neither list can pass for the other. */
 export const SPONSOR_LIST_CONTEXT = 'yuyu-sponsor-regions/1\n';
-/** An official region goes first unless an ordinary sponsor node's RTT is this much shorter. */
+/**
+ * An ordinary sponsor node counts as this much slower than it is, so that an official region, and
+ * for Pro a premium node, goes before one about as fast. The pool decides nothing beyond that.
+ */
 export const SPONSOR_HANDICAP_MS = 30;
 export const MAX_LISTED_REGIONS = 48;
 /** A device tells its host this many of its fastest regions. */
@@ -125,10 +128,6 @@ export interface RegionOperatorIdentity {
 
 export function isSponsorRegion(region: RegionOperatorIdentity): boolean {
   return region.operator === 'sponsor';
-}
-
-export function isPoolFallback(proPool: ProSponsorPool | undefined): boolean {
-  return proPool === 'sponsor';
 }
 
 /** Returns a copy of `list` with all Pro pool preferences cleared, or `list` when none are set. */
@@ -577,7 +576,6 @@ export interface HostLegRegion {
 
 interface RankedLegEntry {
   region: ListedRegion;
-  fallback: boolean;
   fullScore: number | null;
   deviceScore: number | null;
   unknownPenalty: number;
@@ -586,7 +584,6 @@ interface RankedLegEntry {
 
 interface MeasuredFastestEntry {
   id: string;
-  fallback: boolean;
   score: number;
   coolingDown: boolean;
   order: number;
@@ -595,7 +592,6 @@ interface MeasuredFastestEntry {
 interface ScoredEndpointEntry {
   origin: string;
   tier: number;
-  fallback: boolean;
   fullScore: number | null;
   deviceScore: number | null;
   unknownPenalty: number;
@@ -606,11 +602,16 @@ function safePenaltyMs(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/** How much slower a region counts than its round trip: an ordinary sponsor node alone does. */
+function regionHandicapMs(region: ListedRegion): number {
+  return region.operator === 'sponsor' && region.proPool !== 'premium' ? SPONSOR_HANDICAP_MS : 0;
+}
+
 /**
- * The host's regions in the order to try them: by Pro pool, then composite stability score
- * (sweet-spot compressed whole-path RTT with sponsor handicap + load penalty + failure penalty),
- * falling back to device-leg composite score when the host leg is unknown, then penalty, then
- * the host's order.
+ * The host's regions in the order to try them: by composite stability score (sweet-spot
+ * compressed whole-path RTT with sponsor handicap + load penalty + failure penalty), falling
+ * back to device-leg composite score when the host leg is unknown, then penalty, then the
+ * host's order.
  */
 export function rankRegions(
   regions: HostLegRegion[],
@@ -622,14 +623,11 @@ export function rankRegions(
     const total = device !== null && leg.hostRtt !== null ? device + leg.hostRtt : null;
     const penalty = safePenaltyMs(leg.penaltyMs !== undefined ? leg.penaltyMs : leg.region.penaltyMs);
     const failPenalty = failures !== undefined ? failurePenalty(failures(leg.region)) : 0;
-    const handicap = leg.region.operator === 'sponsor' && leg.region.proPool !== 'premium'
-      ? SPONSOR_HANDICAP_MS
-      : 0;
+    const handicap = regionHandicapMs(leg.region);
     const fullScore = total !== null ? effectiveRtt(total + handicap) + penalty + failPenalty : null;
     const deviceScore = device !== null ? effectiveRtt(device + handicap) + penalty + failPenalty : null;
     return {
       region: leg.region,
-      fallback: leg.region.proPool === 'sponsor',
       fullScore,
       deviceScore,
       unknownPenalty: penalty + failPenalty,
@@ -637,9 +635,6 @@ export function rankRegions(
     };
   });
   whole.sort((a: RankedLegEntry, b: RankedLegEntry): number => {
-    if (a.fallback !== b.fallback) {
-      return a.fallback ? 1 : -1;
-    }
     if (a.fullScore !== null && b.fullScore !== null && a.fullScore !== b.fullScore) {
       return a.fullScore - b.fullScore;
     }
@@ -667,8 +662,9 @@ export function rankRegions(
 }
 
 /**
- * This device's best active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`, excluding
- * regions currently in repeated-failure cooldown unless all measured active regions are cooling down.
+ * This device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs` with the sponsor
+ * handicap, excluding regions currently in repeated-failure cooldown unless all measured active
+ * regions are cooling down.
  */
 export function fastestRegions(
   list: RegionList,
@@ -685,11 +681,10 @@ export function fastestRegions(
     }
     const rtt = deviceRtt(region);
     if (rtt !== null) {
-      const score = effectiveRtt(rtt) + safePenaltyMs(region.penaltyMs);
+      const score = effectiveRtt(rtt + regionHandicapMs(region)) + safePenaltyMs(region.penaltyMs);
       const coolingDown = isCoolingDown !== undefined ? isCoolingDown(region) : false;
       measured.push({
         id: region.id,
-        fallback: region.proPool === 'sponsor',
         score,
         coolingDown,
         order: measured.length,
@@ -698,12 +693,8 @@ export function fastestRegions(
   }
   const healthy = measured.filter((entry: MeasuredFastestEntry): boolean => !entry.coolingDown);
   const pool = healthy.length > 0 ? healthy : measured;
-  pool.sort((a: MeasuredFastestEntry, b: MeasuredFastestEntry): number => {
-    if (a.fallback !== b.fallback) {
-      return a.fallback ? 1 : -1;
-    }
-    return a.score !== b.score ? a.score - b.score : a.order - b.order;
-  });
+  pool.sort((a: MeasuredFastestEntry, b: MeasuredFastestEntry): number =>
+    a.score !== b.score ? a.score - b.score : a.order - b.order);
   return pool.slice(0, limit).map((entry: MeasuredFastestEntry): string => entry.id);
 }
 
@@ -1089,6 +1080,46 @@ export interface RankedEndpointsInput {
   proRelay?: boolean;
 }
 
+/** What this device and the host each take to reach a relay in milliseconds, null while unknown. */
+interface RelayLegs {
+  device: number | null;
+  host: number | null;
+}
+
+function relayLegs(input: RankedEndpointsInput, origin: string, isOwn: boolean): RelayLegs {
+  if (isOwn) {
+    const isOnly = input.own?.url === origin;
+    return {
+      device: input.ownDeviceRttOf !== undefined
+        ? input.ownDeviceRttOf(origin) : (isOnly ? (input.ownDeviceRtt ?? null) : null),
+      host: input.ownHostRttOf !== undefined
+        ? input.ownHostRttOf(origin) : (isOnly ? (input.ownHostRtt ?? null) : null),
+    };
+  }
+  let host: number | null = null;
+  if (input.hostRegions !== null) {
+    for (const leg of input.hostRegions) {
+      if (leg.region.origin === origin) {
+        host = leg.hostRtt;
+        break;
+      }
+    }
+  }
+  return { device: input.deviceRtt(origin), host };
+}
+
+/**
+ * What a round trip through a relay to the host takes in milliseconds; null before both legs are
+ * known, and for a relay being drained.
+ */
+export function relayRoundTrip(input: RankedEndpointsInput, origin: string, isOwn: boolean): number | null {
+  if (input.isDrained(origin)) {
+    return null;
+  }
+  const legs = relayLegs(input, origin, isOwn);
+  return legs.device !== null && legs.host !== null ? legs.device + legs.host : null;
+}
+
 /**
  * The official relay endpoints to try for a host in priority order: the host's regions
  * ranked by the whole path, the host's own urls as fallbacks, draining regions last,
@@ -1341,31 +1372,17 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   };
   const scored: ScoredEndpointEntry[] = official.map((origin: string, order: number): ScoredEndpointEntry => {
     const isOwn = ownSet.has(origin);
-    const device = isOwn
-      ? (input.ownDeviceRttOf !== undefined ? input.ownDeviceRttOf(origin) : (input.own?.url === origin ? (input.ownDeviceRtt ?? null) : null))
-      : input.deviceRtt(origin);
-    let hostLeg: number | null = isOwn
-      ? (input.ownHostRttOf !== undefined ? input.ownHostRttOf(origin) : (input.own?.url === origin ? (input.ownHostRtt ?? null) : null))
-      : null;
-    if (!isOwn && input.hostRegions !== null) {
-      for (const leg of input.hostRegions) {
-        if (leg.region.origin === origin) {
-          hostLeg = leg.hostRtt;
-          break;
-        }
-      }
-    }
-    const full = device !== null && hostLeg !== null ? device + hostLeg : null;
+    const legs = relayLegs(input, origin, isOwn);
+    const device = legs.device;
+    const full = device !== null && legs.host !== null ? device + legs.host : null;
     const penalty = penaltyOf(origin, isOwn);
     const failPenalty = input.recentFailures !== undefined ? failurePenalty(input.recentFailures(origin)) : 0;
-    const pool = proPoolOf(origin, isOwn);
-    const handicap = isSponsorOf(origin, isOwn) && pool !== 'premium' ? SPONSOR_HANDICAP_MS : 0;
+    const handicap = isSponsorOf(origin, isOwn) && proPoolOf(origin, isOwn) !== 'premium' ? SPONSOR_HANDICAP_MS : 0;
     const fullScore = full !== null ? effectiveRtt(full + handicap) + penalty + failPenalty : null;
     const deviceScore = device !== null ? effectiveRtt(device + handicap) + penalty + failPenalty : null;
     return {
       origin,
       tier: tierOf(origin),
-      fallback: pool === 'sponsor',
       fullScore,
       deviceScore,
       unknownPenalty: penalty + failPenalty,
@@ -1383,9 +1400,6 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   const compareScore = (a: ScoredEndpointEntry, b: ScoredEndpointEntry): number => {
     if (a.tier !== b.tier) {
       return a.tier - b.tier;
-    }
-    if (a.fallback !== b.fallback) {
-      return a.fallback ? 1 : -1;
     }
     if (a.fullScore !== null && b.fullScore !== null && a.fullScore !== b.fullScore) {
       return a.fullScore - b.fullScore;

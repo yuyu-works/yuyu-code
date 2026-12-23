@@ -14,7 +14,7 @@ export { subagentRunning }
 /** A sub-agent's tool call, as its block lists it. */
 export type SubagentStep = Pick<
   ToolEntry,
-  'id' | 'status' | 'toolKind' | 'title' | 'locations' | 'rawInput'
+  'id' | 'status' | 'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput'
 > & {
   /** It waits for the user's answer. */
   waiting: boolean
@@ -58,6 +58,7 @@ export function digestOf(
         status: entry.status,
         toolKind: entry.toolKind,
         title: entry.title,
+        ...(entry.titleTemplate ? { titleTemplate: entry.titleTemplate } : {}),
         locations: entry.locations.slice(0, 1),
         ...(entry.rawInput === undefined ? {} : { rawInput: entry.rawInput }),
         waiting: entry.permission !== null,

@@ -3,6 +3,46 @@
   "airdrop": "Share01Icon",
   "alert": "Alert02Icon",
   "alert-circle": "AlertCircleIcon",
+  "all-windows": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M4.8 4H11.7A1.8 1.8 0 0 1 13.5 5.8V9.2A1.8 1.8 0 0 1 11.7 11H4.8A1.8 1.8 0 0 1 3 9.2V5.8A1.8 1.8 0 0 1 4.8 4Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M18.3 4H19.2A1.8 1.8 0 0 1 21 5.8V9.2A1.8 1.8 0 0 1 19.2 11H18.3A1.8 1.8 0 0 1 16.5 9.2V5.8A1.8 1.8 0 0 1 18.3 4Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M4.8 14H5.7A1.8 1.8 0 0 1 7.5 15.8V18.2A1.8 1.8 0 0 1 5.7 20H4.8A1.8 1.8 0 0 1 3 18.2V15.8A1.8 1.8 0 0 1 4.8 14Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M12.3 14H19.2A1.8 1.8 0 0 1 21 15.8V18.2A1.8 1.8 0 0 1 19.2 20H12.3A1.8 1.8 0 0 1 10.5 18.2V15.8A1.8 1.8 0 0 1 12.3 14Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
   "appearance": "PaintBrush01Icon",
   "apps": "DashboardSquare01Icon",
   "archive": "Archive01Icon",
@@ -125,6 +165,111 @@
   "inbox": "InboxIcon",
   "info": "InformationCircleIcon",
   "key": "Key01Icon",
+  "key-backspace": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M9 6H18.5A2 2 0 0 1 20.5 8V16A2 2 0 0 1 18.5 18H9L3.5 12L9 6Z",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M12 9.7L16.6 14.3M16.6 9.7L12 14.3",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
+  "key-command": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M9 9H15V15H9V9Z",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M9 9V6.5A2.5 2.5 0 1 0 6.5 9H9M15 9H17.5A2.5 2.5 0 1 0 15 6.5V9M15 15V17.5A2.5 2.5 0 1 0 17.5 15H15M9 15H6.5A2.5 2.5 0 1 0 9 17.5V15",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
+  "key-control": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M6 14.5L12 8.5L18 14.5",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
+  "key-option": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M4 7H9L15 17H20M14 7H20",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
+  "key-return": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M19 6.5V11A3 3 0 0 1 16 14H5",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M8.5 10.5L5 14L8.5 17.5",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
+  "key-shift": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M12 4.5L4.5 12H8.5V18.5H15.5V12H19.5L12 4.5Z",
+          "strokeWidth": "1.7",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
   "keyboard": "KeyboardIcon",
   "language": "TranslateIcon",
   "laptop": "LaptopIcon",
@@ -195,6 +340,37 @@
   "safari": "SafariIcon",
   "save": "FloppyDiskIcon",
   "scan": "QrCodeIcon",
+  "screen-keyboard": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M3 8C3 6.34315 4.34315 5 6 5H18C19.6569 5 21 6.34315 21 8V16C21 17.6569 19.6569 19 18 19H6C4.34315 19 3 17.6569 3 16V8Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M7 9.5H7.01M10.5 9.5H10.51M13.5 9.5H13.51M17 9.5H17.01M7 12.5H7.01M17 12.5H17.01",
+          "strokeWidth": "1.8",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M8.5 15.5H15.5",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
   "screen-rotate": "ScreenRotationIcon",
   "screenshot": "Camera01Icon",
   "search": "Search01Icon",
@@ -209,6 +385,28 @@
   "shield-check": "SecurityCheckIcon",
   "ship": "Rocket01Icon",
   "shortcut": "CommandIcon",
+  "show-desktop": {
+    "elements": [
+      [
+        "path",
+        {
+          "d": "M5.5 4H18.5A3 3 0 0 1 21.5 7V17A3 3 0 0 1 18.5 20H5.5A3 3 0 0 1 2.5 17V7A3 3 0 0 1 5.5 4Z",
+          "strokeWidth": "1.5",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ],
+      [
+        "path",
+        {
+          "d": "M7.5 16.2H16.5",
+          "strokeWidth": "2.2",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    ]
+  },
   "shrink": "ArrowShrink01Icon",
   "side-chat": "AiChat02Icon",
   "sidebar": "SidebarLeftIcon",

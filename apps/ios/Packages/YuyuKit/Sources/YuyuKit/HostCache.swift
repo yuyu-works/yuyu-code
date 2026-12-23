@@ -31,6 +31,9 @@ public struct HostCache: Sendable {
   public private(set) var personalBotId: String?
   /// Routing mode for the Personal Agent (`auto` or `confirm`).
   public private(set) var botRoutingMode: BotRoutingMode = .auto
+  /// The user's order of the host's Bots by ID, empty until they set one; nil on a host from
+  /// before it kept one.
+  public private(set) var botOrder: [String]?
   /// 按 Bot ID 索引的外部会话待确认记忆提议列表。
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
@@ -340,6 +343,12 @@ public struct HostCache: Sendable {
     botChannels = list.channels
     personalBotId = list.personalBotId
     botRoutingMode = list.routingMode ?? .auto
+    botOrder = list.order
+  }
+
+  /// The order the host answered a move with.
+  public mutating func load(botOrder: [String]?) {
+    self.botOrder = botOrder
   }
 
   /// Updates the cached Personal Agent selection and routing mode from `bots.setPersonal`.
@@ -610,6 +619,8 @@ public struct HostCache: Sendable {
     case .botPersonalChanged(let id, let mode):
       personalBotId = id
       botRoutingMode = mode
+    case .botOrderChanged(let order):
+      botOrder = order
     case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break

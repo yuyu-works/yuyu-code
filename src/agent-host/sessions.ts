@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import {
+  listTemplate,
   template,
   type NoticeTemplateFields,
   type NoticeTemplates,
@@ -157,7 +158,7 @@ import {
   type FileAccessStatus,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
+import { CONTEXT_REFRESH_MS, type ContextEstimates, type ContextReport } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
@@ -637,6 +638,8 @@ import {
   type SideQuestion,
   type SideQuestionOverrides,
   type SideTurnSteerHandle,
+  type SteerOutcome,
+  type SteerReceipt,
 } from './connection'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
@@ -645,6 +648,7 @@ import {
   MAX_THREAD_NOTICE_ITEMS,
   PROTOCOL_BRIDGE_REASONS,
   type ProtocolBridgeReasonCode,
+  type ThreadNoticeAddedTool,
   type ThreadNoticeCopy,
   type ThreadNoticeWorkItem,
 } from '@shared/yuyu/thread-notices'
@@ -654,7 +658,16 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, isHostError, notFound } from './errors'
-import { currentLocale, listOf, t, tYuyu, translate, type HostMessage, type HostKey } from './i18n'
+import {
+  currentLocale,
+  listOf,
+  t,
+  titled,
+  tYuyu,
+  translate,
+  type HostMessage,
+  type HostKey,
+} from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -769,6 +782,7 @@ import {
   localizeModeChoices,
   modeLabel,
   modeRank,
+  modeWords,
   normalizeModeAlias,
   resolveStartedScope,
   safeUnrankedModeFrom,
@@ -1413,6 +1427,7 @@ export interface BotWorkPermissionSnapshot {
   remoteRequestId?: string
   toolEntryId: string
   toolTitle: string
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolEntry['toolKind']
   agentId: AgentId
   hostId: string | null
@@ -1811,6 +1826,10 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** The app stopped it to send a message, not the user, which the next prompt tells the agent. */
+  stoppedForMessage?: boolean
+  /** The turn before was `stoppedForMessage`, so this one's prompt says so. */
+  explainsStop?: boolean
   /** The user resumed a paused queue before this cancellation settled. */
   resumeQueueAfterCancel?: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
@@ -2381,6 +2400,12 @@ interface Live {
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
+  /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */
+  heldInterSession: Set<string>
+  /** The agent has yet to be told that the app, not the user, stopped its last turn. */
+  stopUnexplained: boolean
+  /** The last turn was stopped and nothing went on from it, so what is pending waits for a prompt. */
+  stopped: boolean
   /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
   setAside: PositionedEntry[] | null
   /** The set-aside entries changed since the last checkpoint, which writes them whole. */
@@ -2983,6 +3008,21 @@ function effectiveRecordTitle(
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
 function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
+}
+
+/**
+ * The scope Kettu answers a reopened Bot work session within, the one it had before. An agent Kettu
+ * does not gate asks the user about work dispatched to it here, and the stored scope only bounds an
+ * agent that takes the work over, which leaves a permission policy as well.
+ */
+function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
+  const harness = harnessOf(record.agentId)
+  const asksUser =
+    !BOT_GATED_HARNESSES.has(harness) &&
+    !isRanked(harness) &&
+    !record.bot?.homeHostId &&
+    !record.permissionPolicy
+  return asksUser ? null : (record.botWorkScope ?? null)
 }
 
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
@@ -6176,7 +6216,10 @@ export class SessionManager {
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
-    if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
+    if (live.deliveringInterSession) return true
+    // After a stop, what is pending goes with the next prompt, if one ever comes.
+    const rests = live.stopped && this.interSessionRests(live)
+    if (live.pendingInterSession.length > 0 && !rests) return true
     if (live.agentTurn) return true
     if (this.hasActiveBackgroundWork(live)) return true
     return this.workingSubagents(live).length > 0
@@ -16348,7 +16391,7 @@ export class SessionManager {
       routineMode: null,
       routineScope:
         record.origin === 'bot_work' && !record.botModeChosen
-          ? (record.botWorkScope ?? null)
+          ? reopenedWorkScope(record)
           : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
             ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
             : null,
@@ -16401,6 +16444,9 @@ export class SessionManager {
       pendingInterSession: record.pendingInterSession ? [...record.pendingInterSession] : [],
       interSessionTimer: null,
       deliveringInterSession: false,
+      heldInterSession: new Set(),
+      stopUnexplained: false,
+      stopped: record.lastTurn?.reason === 'cancelled',
       setAside: null,
       setAsideDirty: false,
       cutAt: null,
@@ -25614,10 +25660,7 @@ export class SessionManager {
         entry: {
           kind: 'notice',
           id: this.nextId(live),
-          severity: notice.severity,
-          title: notice.title,
-          description: notice.description,
-          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
+          ...notice,
           after: agentEntryBefore(live.thread),
         },
       },
@@ -26313,7 +26356,7 @@ export class SessionManager {
               live,
               `${notice.title}: ${notice.description}`,
               this.now(),
-              { allowLimit: false },
+              { allowLimit: false, template: noticeLine(notice) },
             )
             this.persist(live)
           }
@@ -26338,6 +26381,7 @@ export class SessionManager {
             live,
             notice.description ? `${notice.title}: ${notice.description}` : notice.title,
             now,
+            { template: noticeLine(notice) },
           )
           const cutFailure = classifySessionFailure({
             lastTurn: cutLastTurn,
@@ -30750,7 +30794,10 @@ export class SessionManager {
     }
   }
 
-  /** `session/load` with its replay going nowhere, since the thread is already here. */
+  /**
+   * `session/load` with its replay going nowhere, since the thread is already here. An agent that
+   * still has the session open may go on with it without one.
+   */
   private async loadQuietly(
     live: Live,
     connection: AgentConnection,
@@ -30778,7 +30825,10 @@ export class SessionManager {
     }
     connection.register(record.acpSessionId, quiet)
     try {
-      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
+      return await connection.loadSession(record.acpSessionId, workDir(record), {
+        ...attach,
+        quiet: true,
+      })
     } finally {
       connection.unregister(record.acpSessionId, quiet)
       // Updates after the replay wait for the session, which attaches once its values are set.
@@ -30864,7 +30914,7 @@ export class SessionManager {
         if (live && this.contextCurrent(live)) {
           live.contextFailures++
           const previous = live.thread.session.context
-          this.update(live, {
+          this.showRead(live, {
             context: {
               key: previous?.key ?? '',
               breakdown: previous?.breakdown ?? null,
@@ -30903,7 +30953,13 @@ export class SessionManager {
     if (status === 'starting') throw busyError(status)
     const revision = live?.contextRevision
     const usageVersionAtStart = live?.usageVersion
-    if (live && this.contextCurrent(live)) {
+    // A running session is read every second or two, so what its viewers have stands until an
+    // answer differs from it. Any other read may take a while, and says that it has begun.
+    if (
+      live &&
+      this.contextCurrent(live) &&
+      !(this.contextActive(live) && live.connection?.readContext)
+    ) {
       const previous = live.thread.session.context
       this.update(live, {
         context: {
@@ -30970,11 +31026,11 @@ export class SessionManager {
         )
       }
     }
-    if (breakdown) {
+    if (breakdown && breakdown.size > 0) {
       this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
       const previous = live.thread.session.context
-      this.update(live, {
+      this.showRead(live, {
         context: {
           key: previous?.key ?? '',
           breakdown: previous?.breakdown ?? null,
@@ -30984,6 +31040,16 @@ export class SessionManager {
       })
     }
     return breakdown
+  }
+
+  /**
+   * Sends the session's viewers what a read of its context found. A report is several kilobytes,
+   * so one that differs from theirs only in when it was read is left out.
+   */
+  private showRead(live: Live, changes: Partial<SessionView>): void {
+    const { context, ...rest } = changes
+    if (!sameContextReport(live.thread.session.context, context)) this.update(live, changes)
+    else if (Object.keys(rest).length > 0) this.update(live, rest)
   }
 
   private assertRegistered(sessionId: string): void {
@@ -31054,7 +31120,7 @@ export class SessionManager {
         ...(usage?.cache ? { cache: usage.cache } : {}),
       }
     }
-    this.update(live, changes)
+    this.showRead(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
       observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
       if (live.agyAutoCompact.eligibleTurn !== null) {
@@ -31231,8 +31297,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('commands.added.title', { command }),
+          ...titled('commands.added.title', { command }),
           description: listOf(items),
+          descriptionTemplate: addedTemplate(structuredItems),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? { noticeCopy: { kind: 'command_added' as const, command, items: structuredItems } }
             : {}),
@@ -31292,8 +31359,10 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('roles.started', { role: title }),
-          ...(items.length > 0 ? { description: listOf(items) } : {}),
+          ...titled('roles.started', { role: title }),
+          ...(items.length > 0
+            ? { description: listOf(items), descriptionTemplate: addedTemplate(structuredItems) }
+            : {}),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? {
                 noticeCopy: {
@@ -32704,6 +32773,34 @@ export class SessionManager {
       ...(failure.statusCode !== null ? { statusCode: failure.statusCode } : {}),
       ...(bridgeReason ? { bridgeReason } : detail ? { detail } : {}),
     }
+  }
+
+  /** Its title and description as the one line a failed session shows, for viewers in another language. */
+  private conversionFailureLine(failure: {
+    statusCode: number | null
+    detail: string
+    stage: string | null
+  }): MessageTemplate {
+    const { stage, bridgeReason, detail } = this.conversionFailureNoticeCopy(failure)
+    const why = bridgeReason
+      ? template(`notice.protocolBridgeReason.${bridgeReason}`)
+      : detail
+        ? firstLine(detail)
+        : template(
+            stage === 'upstream'
+              ? 'notice.protocolBridgeUpstreamFallback'
+              : 'notice.protocolConversionFallback',
+          )
+    return template('joined.detail', {
+      title: template(this.conversionFailureTitle(failure)),
+      detail:
+        failure.statusCode === null
+          ? why
+          : template('notice.protocolConversionDetailWithStatus', {
+              status: failure.statusCode,
+              detail: why,
+            }),
+    })
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -34476,7 +34573,7 @@ export class SessionManager {
       }
       live.sendNext = itemId
       try {
-        await this.cancel(live.id)
+        await this.cancel(live.id, true)
       } catch (error) {
         if (live.sendNext === itemId) live.sendNext = null
         throw error
@@ -34491,7 +34588,7 @@ export class SessionManager {
     this.persist(live)
     live.sendNext = itemId
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, true)
     } catch (error) {
       // The stop did not go out, so the turn's end pauses the queue as before.
       if (live.sendNext === itemId) live.sendNext = null
@@ -34739,6 +34836,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    live.stopped = false
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
@@ -37150,6 +37248,10 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        if (live.stopUnexplained && !slash) {
+          live.stopUnexplained = false
+          turn.explainsStop = true
+        }
         if (harnessOf(live.record.agentId) === 'codex') {
           turn.codexModel = this.activeCodexModelOf(live)
         }
@@ -37193,10 +37295,12 @@ export class SessionManager {
           }
         }
         const sending = (
-          turn.interSession
+          turn.interSession || turn.explainsStop
             ? connection.prompt(live.record.acpSessionId, wire, sent, {
-                interSession: true,
-                interSessionKind: turn.interSession,
+                ...(turn.interSession
+                  ? { interSession: true, interSessionKind: turn.interSession }
+                  : {}),
+                ...(turn.explainsStop ? { stoppedForMessage: true } : {}),
               })
             : connection.prompt(live.record.acpSessionId, wire, sent)
         )
@@ -37972,12 +38076,12 @@ export class SessionManager {
    * Steers `/compact` into an open prompt waiting on background work before delivering queued
    * follow-ups when context has reached or exceeded 100%.
    */
-  private async steerAutoCompact(live: Live): Promise<'injected' | 'promptRequired'> {
+  private async steerAutoCompact(live: Live): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (!live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
-    let outcome: 'injected' | 'promptRequired'
+    let outcome: SteerOutcome
     try {
       outcome = await live.connection.steer(live.record.acpSessionId, [
         { type: 'text', text: '/compact' },
@@ -38798,10 +38902,20 @@ export class SessionManager {
     live: Live,
     message: string,
     now: number,
-    options: { allowLimit?: boolean; rateLimited?: boolean } = {},
+    options: {
+      allowLimit?: boolean
+      rateLimited?: boolean
+      /** What `message` says, when Kettu wrote it. */
+      template?: MessageTemplate
+    } = {},
   ): LastTurn {
-    const error = firstLine(message)
     const exitCode = extractExitCode(message)
+    const failure = {
+      endedAt: now,
+      error: firstLine(message),
+      ...(options.template ? { errorTemplate: options.template } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    }
     if (
       options.rateLimited ||
       live.record.provider ||
@@ -38811,9 +38925,7 @@ export class SessionManager {
       return {
         reason: 'failed',
         ...(options.rateLimited ? { rateLimited: true } : {}),
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...failure,
       }
     }
     const { agentId } = live.record
@@ -38822,24 +38934,11 @@ export class SessionManager {
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
       cachedLimit ?? (status ? inferredAgentQuotaLimit(status.limits, model, message, now) : null)
-    if (!limit || !status) {
-      return {
-        reason: 'failed',
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-    }
+    if (!limit || !status) return { reason: 'failed', ...failure }
     if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
       void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
-    return {
-      reason: 'limit',
-      endedAt: now,
-      error,
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      limit: lastTurnLimit(status, limit),
-    }
+    return { reason: 'limit', ...failure, limit: lastTurnLimit(status, limit) }
   }
 
   /**
@@ -39386,6 +39485,13 @@ export class SessionManager {
       live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
+    // One stopped before its prompt went out left the agent nothing to be told about.
+    if (stopReason === 'cancelled' && turn.promptDispatched) {
+      live.stopUnexplained = turn.stoppedForMessage === true
+    }
+    // A turn stopped for a message goes on with it, so its work is still open.
+    live.stopped =
+      stopReason === 'cancelled' && !chosen && !chosenInterSession && !turn.resumeQueueAfterCancel
     const now = this.now()
     const usageModel = usageModelOf(live.thread.session.config)
     const agentStatus = this.deps.agents.has(live.record.agentId)
@@ -40290,7 +40396,21 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
     }
-    const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit, rateLimited })
+    const failureTemplate = conversionFailure
+      ? this.conversionFailureLine(conversionFailure)
+      : cutNotice
+        ? noticeLine(cutNotice)
+        : error instanceof BotReportStallError
+          ? template('joined.detail', {
+              title: template('notice.botReportStalled.title', { agent: agentName }),
+              detail: template('notice.botReportStalled.description'),
+            })
+          : undefined
+    const rawLastTurn = this.failedTurn(live, failureText, now, {
+      allowLimit,
+      rateLimited,
+      template: failureTemplate,
+    })
     const classifiedFailure = classifySessionFailure({
       error,
       mapped,
@@ -40748,6 +40868,7 @@ export class SessionManager {
       live.failure = null
       live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {
         allowLimit: false,
+        template: this.conversionFailureLine(conversionFailure),
       })
       this.emit(live, [
         {
@@ -41900,7 +42021,8 @@ export class SessionManager {
     )
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  /** Stops the running turn, for the user or, with `forMessage`, to send a message at once. */
+  async cancel(sessionId: string, forMessage = false): Promise<void> {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
@@ -41956,6 +42078,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    turn.stoppedForMessage = forMessage
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
       dispatchedAt: null,
@@ -44040,7 +44163,7 @@ export class SessionManager {
     const decision =
       live.permissions.get(requestId)?.workDecision ??
       this.classifyBotWorkPermission(live, tool, permission)
-    const access = askedAccessOf(tool?.content)
+    const access = askedAccessOf({ permission, content: tool?.content })
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -44048,6 +44171,7 @@ export class SessionManager {
       requestId,
       toolEntryId: tool?.id ?? '',
       toolTitle: tool?.title ?? t('attention.permission'),
+      ...(tool?.titleTemplate ? { toolTitleTemplate: tool.titleTemplate } : {}),
       toolKind: tool?.toolKind ?? 'other',
       agentId: live.record.agentId,
       hostId: this.deps.hostId ?? null,
@@ -44055,7 +44179,7 @@ export class SessionManager {
       projectPath: live.record.projectPath,
       locations: tool?.locations ?? [],
       ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
-      ...(access.length > 0 ? { content: access } : {}),
+      ...(access?.length ? { content: access } : {}),
       permission,
       ...decision,
       ...(mcpTool ? { mcpTool } : {}),
@@ -45300,6 +45424,7 @@ export class SessionManager {
         optionId,
         kind: option.kind,
         ...(named ? { name: option.name } : {}),
+        ...(named && option.nameTemplate ? { nameTemplate: option.nameTemplate } : {}),
         ...(note ? { note } : {}),
         ...(device ? { device } : {}),
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
@@ -48259,7 +48384,10 @@ export class SessionManager {
       return dropped
     }
     let dropped = 0
-    const nextPending = target.pendingInterSession.filter((item) => !shouldDrop(item))
+    // One the agent holds already is on its way, and stays until the agent reads it.
+    const nextPending = target.pendingInterSession.filter(
+      (item) => target.heldInterSession.has(item.id) || !shouldDrop(item),
+    )
     if (nextPending.length !== target.pendingInterSession.length) {
       dropped += target.pendingInterSession.length - nextPending.length
       target.pendingInterSession = nextPending
@@ -48797,7 +48925,8 @@ export class SessionManager {
           defaultId = startedMode(harness, configured, ceiling, { allowFullAccess })
         }
         const allowed = startableModes(harness, ceiling, { allowFullAccess })
-        const modes = allowed.map((id) => ({ id, ...modeLabel(harness, id, t) }))
+        const modes = allowed.map((id) => ({ id, ...modeWords(harness, id) }))
+        const { name, nameTemplate } = modeWords(harness, defaultId)
         return {
           id: status.id,
           name: status.name,
@@ -48806,7 +48935,7 @@ export class SessionManager {
           isCurrent: status.id === record.agentId,
           status: state,
           modes,
-          inheritedMode: { id: defaultId, name: modeLabel(harness, defaultId, t).name },
+          inheritedMode: { id: defaultId, name, nameTemplate },
         }
       }),
     )
@@ -49014,6 +49143,14 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /** Whether `text` sent to a session still waits for a later turn, so its agent has not read it. */
+  awaitsTurn(sessionId: string, text: string): boolean {
+    const queue = this.live.get(sessionId)?.thread.session.queue ?? []
+    return [...this.pendingInterSessionOf(sessionId), ...queue].some(({ content }) =>
+      content.some((item) => item.type === 'text' && item.text === text),
+    )
+  }
+
   /** Projects queued inter-session items into read-only task previews for SessionView. */
   private pendingInterSessionTasksFor(
     items: readonly QueuedPrompt[] | undefined,
@@ -49130,7 +49267,9 @@ export class SessionManager {
    * `pendingInterSession`, while explicit caller `send_message` tasks keep FIFO priority.
    */
   private shouldPrioritizeUserQueueOverInterSession(live: Live): boolean {
-    return this.hasRunnableUserQueue(live) && this.isAutoReportItem(live.pendingInterSession[0])
+    return (
+      this.hasRunnableUserQueue(live) && this.isAutoReportItem(this.unsentInterSession(live)[0])
+    )
   }
 
   /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
@@ -49147,13 +49286,36 @@ export class SessionManager {
     if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
   }
 
+  /** The pending inter-session items the agent does not hold already. */
+  private unsentInterSession(live: Live): QueuedPrompt[] {
+    return live.pendingInterSession.filter((item) => !live.heldInterSession.has(item.id))
+  }
+
+  /**
+   * Whether the pending inter-session items only go with the next prompt, as after a stop: the
+   * session is idle, and nothing under way delivers them by itself.
+   */
+  private interSessionRests(live: Live): boolean {
+    const { status } = live.thread.session
+    return (
+      status !== 'starting' &&
+      status !== 'running' &&
+      status !== 'awaiting_permission' &&
+      live.interSessionTimer === null &&
+      live.applyingPendingSwitch === null &&
+      !this.hasActiveTransition(live) &&
+      !this.isTeardownPending(live.id) &&
+      !this.waitsForWorktree(live)
+    )
+  }
+
   /**
    * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
    * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
    * model turn/steer, while explicit `send_message` prompts are delivered individually in FIFO order.
    */
   private takeInterSessionBatch(live: Live): QueuedPrompt[] {
-    const pending = live.pendingInterSession
+    const pending = this.unsentInterSession(live)
     if (pending.length === 0) return []
     const first = pending[0]!
     if (!first.from?.ended) return [first]
@@ -49189,7 +49351,12 @@ export class SessionManager {
 
   /** Schedules delivery of pending inter-session items with short micro-batch coalescing. */
   private scheduleInterSessionDelivery(live: Live, immediate = false): void {
-    if (this.stopped || live.closing || live.removing || live.pendingInterSession.length === 0) {
+    if (
+      this.stopped ||
+      live.closing ||
+      live.removing ||
+      this.unsentInterSession(live).length === 0
+    ) {
       return
     }
     if (immediate) {
@@ -49304,11 +49471,14 @@ export class SessionManager {
   /**
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
+   * Unless it goes `now` it stops none of the turn's calls: an agent that would stop them holds it
+   * instead, and it stays pending until the agent reads it.
    */
   private async steerInterSessionBatch(
     live: Live,
     batch: readonly QueuedPrompt[],
-  ): Promise<'injected' | 'promptRequired'> {
+    now = false,
+  ): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
@@ -49328,13 +49498,45 @@ export class SessionManager {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
-    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
-      interSession: true,
-      interSessionKind,
-      ...(requeueContent ? { requeueContent } : {}),
-    })
-    if (outcome === 'promptRequired') return 'promptRequired'
+    const release = (): void => {
+      for (const item of batch) live.heldInterSession.delete(item.id)
+    }
+    const behindCalls: SteerReceipt = {
+      read: () => {
+        release()
+        this.interSessionInjected(live, batch, resolved, false)
+      },
+      unread: () => {
+        release()
+        if (botContext) this.dirtyBotContextSessions.add(live.id)
+      },
+    }
+    for (const item of batch) live.heldInterSession.add(item.id)
+    let outcome: SteerOutcome = 'promptRequired'
+    try {
+      outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
+        interSession: true,
+        interSessionKind,
+        ...(requeueContent ? { requeueContent } : {}),
+        // An agent that only waits on background work runs no call to wait for.
+        ...(now || fromWaiting ? {} : { behindCalls }),
+      })
+    } finally {
+      if (outcome !== 'held') release()
+    }
+    if (outcome === 'promptRequired') return outcome
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
+    if (outcome === 'injected') this.interSessionInjected(live, batch, resolved, fromWaiting)
+    return outcome
+  }
+
+  /** Moves an inter-session batch the running turn has got from the pending items to the thread. */
+  private interSessionInjected(
+    live: Live,
+    batch: readonly QueuedPrompt[],
+    resolved: { shown: UserContent[]; written: UserContent[]; blobs: StoredBlob[]; ids: string[] },
+    fromWaiting: boolean,
+  ): void {
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
@@ -49367,8 +49569,8 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
-      live.turn.interSession = interSessionKind
-      live.turn.content = wireContent
+      live.turn.interSession = this.interSessionKindOfBatch(batch)
+      live.turn.content = this.interSessionWireContent(batch)
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
@@ -49404,7 +49606,6 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
-    return 'injected'
   }
 
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
@@ -49446,7 +49647,7 @@ export class SessionManager {
       )
     if (batch.length === 0 || waitsForOwnBotTurn) return
     live.deliveringInterSession = true
-    let outcome: 'injected' | 'promptRequired' = 'promptRequired'
+    let outcome: SteerOutcome = 'promptRequired'
     try {
       outcome = await this.steerInterSessionBatch(live, batch)
     } catch (error) {
@@ -49558,17 +49759,17 @@ export class SessionManager {
     if (this.canSteerInterSession(live)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
-      let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+      let outcome: SteerOutcome | 'error' = 'error'
       let steerReason: string | undefined
       try {
-        outcome = await this.steerInterSessionBatch(live, [item])
+        outcome = await this.steerInterSessionBatch(live, [item], now)
       } catch (error) {
         steerReason = (error as Error).message
         this.deps.diagnostics.log('warn', `Could not send a session's message now: ${steerReason}`)
       } finally {
         live.deliveringInterSession = false
       }
-      if (outcome === 'injected') {
+      if (outcome === 'injected' || outcome === 'held') {
         if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
         return { delivered: 'steered' }
       }
@@ -49643,7 +49844,7 @@ export class SessionManager {
     }
     live.sendNextInterSession = true
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, true)
       return { delivered: 'interrupted' }
     } catch (error) {
       live.sendNextInterSession = false
@@ -49711,10 +49912,10 @@ export class SessionManager {
       if (plan.mode === null && this.canSteerInterSession(live)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
-        let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+        let outcome: SteerOutcome | 'error' = 'error'
         let steerReason: string | undefined
         try {
-          outcome = await this.steerInterSessionBatch(live, [item])
+          outcome = await this.steerInterSessionBatch(live, [item], true)
         } catch (error) {
           steerReason = (error as Error).message
           this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${steerReason}`)
@@ -53954,7 +54155,7 @@ export class SessionManager {
    * approval/input, or waiting on background tasks/subagents. Covers all session origins (`user`,
    * `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while excluding unsaved sessions,
    * prepared drafts, archived/closing/removing sessions, and idle ready sessions only holding
-   * finished-turn background shell commands.
+   * finished-turn background shell commands or messages that go with the next prompt.
    */
   private activeRunningState(
     live: Live,
@@ -53991,7 +54192,9 @@ export class SessionManager {
     const hasActiveTurn = live.turn !== null || live.agentTurn
     const startingWithPendingWork =
       status === 'starting' && (live.first !== null || live.heldFirst !== null)
-    const pendingInterSession = live.pendingInterSession.length > 0 || live.deliveringInterSession
+    const pendingInterSession =
+      live.deliveringInterSession ||
+      (live.pendingInterSession.length > 0 && !this.interSessionRests(live))
     const botWorkPending =
       live.record.origin === 'bot_work' && this.workPending(live.record, status)
     const waitingForUser =
@@ -55686,6 +55889,31 @@ function stoppedNotice(
   }
 }
 
+/** A notice as the one line a failed session shows of it, for viewers in another language. */
+function noticeLine(
+  notice: NoticeTemplates & { description?: string },
+): MessageTemplate | undefined {
+  const { titleTemplate: title, description, descriptionTemplate: why } = notice
+  if (!title || description === undefined) return title
+  return template('joined.detail', { title, detail: why ? oneLine(why) : firstLine(description) })
+}
+
+function oneLine({ key, params }: MessageTemplate): MessageTemplate {
+  // What a full disk stopped is on the notice's second line.
+  if (key === 'notice.stopped.diskFullWithDetail') return template('notice.stopped.diskFull')
+  if (!params) return { key }
+  const cut = Object.entries(params).map(([name, value]) => [
+    name,
+    typeof value === 'string' ? firstLine(value) : value,
+  ])
+  return template(key, Object.fromEntries(cut) as MessageTemplate['params'])
+}
+
+/** What a command or a role added to a session, for viewers in another language. */
+function addedTemplate(items: readonly ThreadNoticeAddedTool[]): MessageTemplate {
+  return listTemplate(items.map(({ kind, name }) => template(`commands.added.${kind}`, { name })))
+}
+
 /**
  * Builds the `not_archived_by_agent` busy notice payload, omitting `noticeCopy` when the work list
  * exceeds `MAX_THREAD_NOTICE_ITEMS` so persisted thread pages stay readable with full text intact.
@@ -56103,6 +56331,13 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
       category.name === b.categories[index]?.name &&
       category.tokens === b.categories[index]?.tokens,
   )
+}
+
+/** Whether two reports look the same to a viewer, whenever each was read. */
+function sameContextReport(a: ContextReport | undefined, b: ContextReport | undefined): boolean {
+  const untimed = (report: ContextReport | undefined): unknown =>
+    report && { ...report, breakdown: report.breakdown && { ...report.breakdown, observedAt: 0 } }
+  return isDeepStrictEqual(untimed(a), untimed(b))
 }
 
 const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()

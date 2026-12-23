@@ -222,8 +222,10 @@ class RelayAndChannelFlowTest {
         repeat(5) { times.sample(direct.key, 10.0) }
         assertTrue(times.shouldMove(from = relay, to = direct, failing = false))
 
-        // Sudden slow ping (> 2x median) triggers a re-compare signal.
-        assertTrue(times.sample(direct.key, 50.0))
+        // A ping over 2x the median is slow, and one within that is not.
+        assertTrue(times.isSlow(direct.key, 21.0))
+        assertFalse(times.isSlow(direct.key, 20.0))
+        times.sample(direct.key, 50.0)
 
         // Two recent failures add fixed-step penalty (+240) so relay overtakes direct.
         times.failed(direct.key, atMs = now)

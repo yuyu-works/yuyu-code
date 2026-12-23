@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { template } from '@shared/message-templates'
 import { DEFAULT_CHOICES, LIVE_ACTIVITY_V2, type DevicePush } from '@shared/remote/push'
+import { templateText } from '@shared/template-text'
 import type { RoundView, TaskStepSummary, TaskView, Workflow } from '@shared/workflow'
 import { parseHostActivity } from '../remote-host/notifications'
 import { Notifier, type PushJob } from '../remote-host/notifier'
@@ -757,9 +759,56 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
         title: 'Fix Live Activity',
         endedAt: BASE_NOW - 10_000,
         body: 'Branch merge conflict',
+        bodyTemplate: { key: 'tasks.liveMergeFailed' },
         project: 'Kettu',
       },
     ])
+  })
+
+  it('sends the words of a task and of a failure for viewers in another language', () => {
+    const asking = makeTask({ rounds: [makeRound({ asking: true })] })
+    const reviewing = makeTask({ rounds: [makeRound({ state: 'reviewing' })] })
+    const remote = makeTask({
+      rounds: [makeRound({ hostId: 'host-linux', hostName: 'Linux Box' })],
+    })
+    const stuck = makeTask({
+      error: true,
+      unread: true,
+      running: false,
+      rounds: [makeRound({ state: 'stuck' })],
+      needs: [
+        { kind: 'stuck', stepId: 'design', roundId: 'r-1', reason: 'no_report', detail: null },
+      ],
+    })
+    const done = makeTask({ status: 'done', end: 'done', unread: true, endedAt: BASE_NOW - 1_000 })
+    const shown = (sessions: SessionSummary[], tasks: TaskView[]) => {
+      const { running, error, ended } = buildHostActivitySnapshot({
+        now: BASE_NOW,
+        sessions,
+        tasks,
+      })
+      const [row] = [...running, ...error, ...ended]
+      expect(templateText(row!.bodyTemplate, 'en')).toBe(row!.body)
+      return templateText(row!.bodyTemplate, 'zh-CN')
+    }
+    expect([asking, reviewing, remote, stuck, done].map((task) => shown([], [task]))).toEqual([
+      '等待确认',
+      '等待审阅',
+      '正在 Linux Box 上运行',
+      'Design 执行失败',
+      'Feature Flow · 3 步',
+    ])
+    const failed = makeSession({
+      status: 'failed',
+      attention: 'error',
+      lastTurn: {
+        endedAt: BASE_NOW - 1_000,
+        reason: 'failed',
+        error: 'Codex exited before finishing this turn',
+        errorTemplate: template('notice.stopped.title', { agent: 'Codex' }),
+      },
+    })
+    expect(shown([failed], [])).toBe('Codex 在本轮对话完成前退出了')
   })
 
   it('任务取消、丢弃或归档后彻底清空，不进入任何快照槽位', () => {

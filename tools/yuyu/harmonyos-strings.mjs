@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { brand } from './ios-strings.mjs'
+import { brand, MAC_CONTROL, MAC_SCREEN } from './ios-strings.mjs'
 import { renamedTree } from './rename-upstream.mjs'
 
 export const HARMONYOS = fileURLToPath(new URL('../../apps/harmonyos/', import.meta.url))
@@ -237,6 +237,20 @@ for (const [key, en, zh] of [
   OWN_BY_KEY.set(`entry/src/main/ets/theme/RelayComboStrings.ets:en:${key}`, en)
   OWN_BY_KEY.set(`entry/src/main/ets/theme/RelayComboStrings.ets:zh:${key}`, zh)
 }
+
+for (const [table, key, en, zh] of [
+  ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
+  ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
+  ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:en:${key}`, en)
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
+}
+OWN_BY_KEY.set(
+  'entry/src/main/ets/theme/TerminalDevicesStrings.ets:zh:computerOwnerFootnote',
+  '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',
+)
 
 function hash16(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)

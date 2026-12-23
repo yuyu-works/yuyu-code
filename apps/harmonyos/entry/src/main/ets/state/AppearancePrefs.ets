@@ -19,6 +19,7 @@ export const APPEARANCE_KEY_RUNNING_SEND_MODE: string = 'runningSendMode';
 export const APPEARANCE_KEY_STAR_RECORD: string = 'githubStar';
 export const APPEARANCE_KEY_HOST_FILTER: string = 'hostFilter';
 export const APPEARANCE_KEY_HOME_BOT_ORDER: string = 'homeBotOrder';
+export const APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: string = 'homeBotOrderUnsent';
 export const APPEARANCE_KEY_HOME_PROJECT_STYLE: string = 'homeProjectStyle';
 export const APPEARANCE_KEY_OVERVIEW_MODE: string = 'overviewMode';
 export const APPEARANCE_KEY_READING_FONT: string = 'readingFont';

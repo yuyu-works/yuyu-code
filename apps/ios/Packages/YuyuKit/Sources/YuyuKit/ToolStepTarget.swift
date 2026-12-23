@@ -18,12 +18,13 @@ public enum ToolStepTarget {
   ///   - verb: The localized base verb for file operations (used to skip redundant titles like "Read File").
   /// - Returns: A trimmed single-line target, or an empty string when the verb alone suffices.
   public static func target(for tool: ToolEntry, verb: String = "") -> String {
+    let title = tool.titleTemplate?.text ?? tool.title
     switch tool.toolKind {
     case .read, .edit, .delete, .move:
       if let path = tool.locations.first?.path, !path.isEmpty {
         return (path as NSString).lastPathComponent
       }
-      let trimmedTitle = singleLine(tool.title)
+      let trimmedTitle = singleLine(title)
       if !verb.isEmpty, trimmedTitle.lowercased().hasPrefix(verb.lowercased()) {
         return ""
       }
@@ -32,13 +33,13 @@ public enum ToolStepTarget {
       if let command = resolveExecuteInput(tool.rawInput) {
         return command
       }
-      return singleLine(stripLeadingRun(tool.title))
+      return singleLine(stripLeadingRun(title))
     case .search:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: searchKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: searchKeys)
     case .fetch:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: fetchKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: fetchKeys)
     case .think:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: thinkKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: thinkKeys)
     case .switchMode, .other:
       return ""
     }
@@ -46,20 +47,21 @@ public enum ToolStepTarget {
 
   /// Resolves a semantic single-line subject from `rawInput` or falls back to `title`.
   public static func semanticInputOrTitle(for tool: ToolEntry) -> String {
+    let title = tool.titleTemplate?.text ?? tool.title
     switch tool.toolKind {
     case .search:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: searchKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: searchKeys)
     case .fetch:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: fetchKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: fetchKeys)
     case .think:
-      return resolveSemanticTarget(rawInput: tool.rawInput, title: tool.title, keys: thinkKeys)
+      return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: thinkKeys)
     case .execute:
       if let command = resolveExecuteInput(tool.rawInput) {
         return command
       }
-      return singleLine(stripLeadingRun(tool.title))
+      return singleLine(stripLeadingRun(title))
     case .read, .edit, .delete, .move, .switchMode, .other:
-      return singleLine(tool.title)
+      return singleLine(title)
     }
   }
 

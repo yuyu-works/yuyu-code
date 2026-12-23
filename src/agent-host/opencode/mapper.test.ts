@@ -663,6 +663,21 @@ describe('a request', () => {
   })
 })
 
+it('says that a failed request is tried again, for viewers in another language too', () => {
+  const event = {
+    type: 'session.retry.scheduled',
+    data: { sessionID: 's', attempt: 2, error: { message: 'HTTP 502' } },
+  } as ServerEvent
+  expect(play([event]).root.entries).toMatchObject([
+    {
+      kind: 'notice',
+      title: 'The model request failed; retrying (attempt 2)',
+      titleTemplate: { key: 'opencode.notice.retry', params: { attempt: 2 } },
+      description: 'HTTP 502',
+    },
+  ])
+})
+
 describe('a command’s own answer', () => {
   it('reads as a reply of the agent’s, whole and timed', () => {
     const thread = new TestThread()

@@ -443,8 +443,12 @@ test('own endpoints rank by full path, respect draining and preserve manual choi
   await f.store.adoptHostRegions('host', f.message(f.answer, [{ id: 'primary', rtt: 30 }]));
   await f.store.adoptHostOwn('host', { type: 'relay.own', own: { ...own, rtt: 1 } });
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
+  // What each takes from this device to the host.
+  const roundTrips = () => f.store.resolveTargets(relay).map(target => [target.origin, target.rttMs]);
+  assert.deepEqual(roundTrips(), [[own.url, 8], [main, 33]]);
   await f.store.adoptHostOwn('host', { type: 'relay.own', own: { ...own, rtt: 100 } });
   assert.equal(f.store.resolveEndpoints(relay)[0], main);
+  assert.deepEqual(roundTrips(), [[main, 33], [own.url, 107]]);
   f.store.setPreference({ kind: 'own', origin: own.url });
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
   assert.equal(f.store.resolveEndpoints({ id: 'other', urls: [main] }).includes(own.url), false);
@@ -453,6 +457,7 @@ test('own endpoints rank by full path, respect draining and preserve manual choi
   f.store.setPreference({ kind: 'auto' });
   f.store.noteDrain(main);
   assert.equal(f.store.resolveEndpoints(relay)[0], own.url);
+  assert.deepEqual(roundTrips(), [[own.url, 107], [main, undefined]]);
 });
 
 test('withdrawing or unpairing a pushed own endpoint removes its row and timing', async () => {
@@ -1793,6 +1798,38 @@ test('RelayRegionStore tracks 90s/15m failure cooldowns, 3-tier ordering, penalt
   f.store.dialed(sg.origin, 'unreachable');
   assert.equal(f.store.isCoolingDown(sg.origin), true);
   assert.equal(f.store.recentFailureCount(sg.origin), 1);
+});
+
+test('a network change forgets which relays failed and tells the hosts once', async () => {
+  const f = setup();
+  const hk = region('hk-1');
+  const sh = region('sh-1');
+  f.answer = f.signed(1, [hk, sh, region('primary', { origin: main })]);
+  const rttByOrigin = { [hk.origin]: 10, [sh.origin]: 20, [main]: 120 };
+  f.store.ping = async origin => rttByOrigin[origin] ?? null;
+  await f.start();
+  const relay = { id: 'host-network', urls: [main] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [
+    { id: 'hk-1', rtt: 10 }, { id: 'sh-1', rtt: 20 }, { id: 'primary', rtt: 20 },
+  ]));
+  const order = f.store.resolveEndpoints(relay);
+  const preferred = f.store.preferredRegions();
+  assert.equal(order[0], hk.origin);
+
+  // Twice, which holds it back for 15 minutes and leaves it out of relay.prefer.
+  f.store.failed(hk.origin);
+  f.store.failed(hk.origin);
+  assert.equal(f.store.resolveEndpoints(relay).at(-1), hk.origin);
+  assert.equal(f.store.preferredRegions().includes('hk-1'), false);
+
+  let changes = 0;
+  f.store.onStateChange = () => { changes++; };
+  f.store.networkChanged();
+  assert.deepEqual(f.store.resolveEndpoints(relay), order);
+  assert.deepEqual(f.store.preferredRegions(), preferred);
+  assert.equal(changes, 1);
+  f.store.networkChanged();
+  assert.equal(changes, 1);
 });
 
 // Use the same signed sponsor catalog and grants as Android and iOS.

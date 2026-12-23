@@ -483,22 +483,56 @@ export function buildHomeProjects(
   return loose.concat(placed);
 }
 
-// MARK: - Local Home Bot ordering (persisted as newline-delimited `hostId/botId`)
+// MARK: - Home Bot ordering (this device's own is persisted as newline-delimited `hostId/botId`)
 
 export function homeBotOrderId(hostId: string, botId: string): string {
   return `${hostId}/${botId}`;
 }
 
-export function orderHomeBots(bots: ReadonlyArray<BotView>, saved: string): BotView[] {
+/**
+ * Orders Home's Bots. Each computer keeps the order of its own, in `kept` by host ID, which every
+ * device follows. How several computers' Bots mix is this device's own, from `saved`, as is the
+ * whole order of a computer that has none in `kept`.
+ */
+export function orderHomeBots(
+  bots: ReadonlyArray<BotView>,
+  saved: string,
+  kept?: Map<string, string[]>,
+): BotView[] {
   const ids = saved.split('\n').filter((line: string): boolean => line.length > 0);
+  const mixed = botsInOrder(bots, ids, (bot: BotView): string => homeBotOrderId(bot.hostId, bot.id));
+  if (kept === undefined) return mixed;
+  kept.forEach((order: string[], hostId: string): void => {
+    if (order.length === 0) return;
+    const own = botsInOrder(
+      mixed.filter((bot: BotView): boolean => bot.hostId === hostId),
+      order,
+      (bot: BotView): string => bot.id,
+    );
+    let next = 0;
+    for (let i = 0; i < mixed.length; i++) {
+      if (mixed[i].hostId !== hostId) continue;
+      mixed[i] = own[next];
+      next++;
+    }
+  });
+  return mixed;
+}
+
+/** Bots `ids` names first, in its order; the rest follow, oldest first. */
+function botsInOrder(
+  bots: ReadonlyArray<BotView>,
+  ids: ReadonlyArray<string>,
+  keyOf: (bot: BotView) => string,
+): BotView[] {
   const rank = new Map<string, number>();
   for (let i = 0; i < ids.length; i++) {
     if (!rank.has(ids[i])) rank.set(ids[i], i);
   }
   const copy = bots.slice();
   copy.sort((a: BotView, b: BotView): number => {
-    const keyA = homeBotOrderId(a.hostId, a.id);
-    const keyB = homeBotOrderId(b.hostId, b.id);
+    const keyA = keyOf(a);
+    const keyB = keyOf(b);
     const rx = rank.get(keyA);
     const ry = rank.get(keyB);
     if (rx !== undefined && ry !== undefined) return rx - ry;

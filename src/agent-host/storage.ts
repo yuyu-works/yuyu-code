@@ -35,6 +35,7 @@ import {
 } from '@shared/bots'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import type { MessageTemplate } from '@shared/message-templates'
 import {
   isTaskPermissionPolicy,
   isWorkflowPermissionMode,
@@ -947,6 +948,8 @@ export interface AgentUpdatesFile {
         skipped?: AgentUpdate
         /** The version of the user's CLI whose notice the user dismissed. */
         skippedCli?: string
+        /** yuyu: Until when pnpm leaves `skippedCli` out, when that is why it is not offered. */
+        skippedCliUntil?: number
         /** The version of Kettu's own install that last started and answered. */
         ran?: string
         /** With automatic updates off, the version the user last moved to. */
@@ -1499,6 +1502,10 @@ const LAST_TURN_REASONS: ReadonlySet<unknown> = new Set<LastTurn['reason']>([
   'limit',
 ])
 
+/** Whether it may be read as a template; one a viewer does not know shows the text beside it. */
+const isTemplate = (value: unknown): value is MessageTemplate =>
+  isRecord(value) && isString(value.key) && (value.params === undefined || isRecord(value.params))
+
 function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   if (!isRecord(value) || !LAST_TURN_REASONS.has(value.reason) || !isTime(value.endedAt)) return {}
   const limit = value.limit
@@ -1531,6 +1538,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
         ? { exitCode: value.exitCode }
         : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
+      ...(isString(value.error) && isTemplate(value.errorTemplate)
+        ? { errorTemplate: value.errorTemplate }
+        : {}),
       ...(value.reason === 'failed' && value.rateLimited === true ? { rateLimited: true } : {}),
       ...(value.reason === 'failed' &&
       isString(value.switchAgentNoticeId) &&
@@ -2490,6 +2500,8 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
           }
         : null
     const skippedCli = isVersion(entry.skippedCli) ? entry.skippedCli : null
+    const skippedCliUntil =
+      skippedCli && isTime(entry.skippedCliUntil) ? entry.skippedCliUntil : null
     const versions = parseRunVersions(entry)
     if (attemptedAt === null && Object.keys(versions).length === 0) continue
     agents[id] = {
@@ -2499,6 +2511,7 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
       ...(cli ? { cli } : {}),
       ...(skipped ? { skipped } : {}),
       ...(skippedCli ? { skippedCli } : {}),
+      ...(skippedCliUntil !== null ? { skippedCliUntil } : {}),
       ...versions,
     }
   }

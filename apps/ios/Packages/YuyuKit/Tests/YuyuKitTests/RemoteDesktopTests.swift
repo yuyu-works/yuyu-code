@@ -565,6 +565,27 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(cursorScreenAfter.x <= container.width)
   }
 
+  @Test func aTabletsVideoShrinksOutFromUnderTheToolbarAndStillTakesTheFinger() {
+    let video = RemoteDesktopViewport.Size(width: 1512, height: 982)
+    let tablet = RemoteDesktopViewport.Size(width: 1133, height: 744)
+    var viewport = RemoteDesktopViewport()
+    viewport.covers = .init(top: 24, bottom: 84, shrinksVideo: true)
+
+    let fit = viewport.videoRect(videoSize: video, containerSize: tablet)
+    #expect(abs(fit.y - 24) < 0.01)
+    #expect(abs(fit.y + fit.height - 660) < 0.01)
+    #expect(abs(fit.x + fit.width / 2 - 566.5) < 0.01)
+
+    // The bottom right corner, where a Dock ends, is where it is seen.
+    let corner = viewport.normalizedPoint(
+      for: .init(x: fit.x + fit.width - 1, y: 659), videoSize: video, containerSize: tablet, clampToBounds: false)
+    #expect(corner.map { $0.x > 0.99 && $0.y > 0.99 } == true)
+
+    // Zoomed, it uses the whole screen again.
+    viewport.zoom(to: 2, anchor: .init(x: 566, y: 342), videoSize: video, containerSize: tablet)
+    #expect(viewport.videoRect(videoSize: video, containerSize: tablet).height > 744)
+  }
+
   @Test func requestKeyframeSendsViewerIdAndOpenEventBufferReplaysMatchingPreOpenEvents() async throws {
     let channel = RemoteDesktopStubChannel { _, _ in ["ok": true] }
     let client = RemoteDesktopClient(channel: channel)

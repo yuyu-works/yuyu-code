@@ -2,7 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
-import type { ErrorTemplate } from './message-templates'
+import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
 import type { ArtifactExportFormat } from './artifact-types'
@@ -743,7 +743,7 @@ export interface BotGlobalSettings {
   excludeArchivedWorkFromSearch?: boolean
   /**
    * Retention window in days before archived `bot_work` history becomes eligible for cleanup
-   * (1-365). Omitted uses `DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS` (14); null disables cleanup.
+   * (1-365). Omitted or null keeps it until the user deletes it.
    */
   archivedWorkRetentionDays?: number | null
   /** Bot ID designated as the default Personal Agent; null or absent means unset. */
@@ -1490,8 +1490,6 @@ export const BOT_INACTIVITY_LIMIT_MIN = 1
 export const BOT_INACTIVITY_LIMIT_MAX = 240
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
-/** Default retention window (days) before archived `bot_work` history may be pruned. */
-export const DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS = 14
 export const BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS = 1
 export const BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS = 365
 
@@ -1506,18 +1504,15 @@ export function isArchivedBotWorkRetentionDays(value: unknown): value is number 
   )
 }
 
-/** Resolves the effective retention window in days (null disables retention pruning). */
+/**
+ * Resolves the effective retention window in days (null disables retention pruning). A setting that
+ * is absent or not valid resolves to null, so only days the user set ever delete a session.
+ */
 export function resolveArchivedBotWorkRetentionDays(
   bots?: Pick<BotGlobalSettings, 'archivedWorkRetentionDays'> | null,
 ): number | null {
-  if (bots?.archivedWorkRetentionDays === null) return null
-  if (
-    typeof bots?.archivedWorkRetentionDays === 'number' &&
-    isArchivedBotWorkRetentionDays(bots.archivedWorkRetentionDays)
-  ) {
-    return bots.archivedWorkRetentionDays
-  }
-  return DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS
+  const days = bots?.archivedWorkRetentionDays
+  return isArchivedBotWorkRetentionDays(days) ? days : null
 }
 
 /** Whether archived `bot_work` sessions are excluded from full-text search indexing (default true). */
@@ -2391,9 +2386,6 @@ export const BOT_QUEUE_MAX = 20
 /** How long a request waits in line before it expires without its turn. */
 export const BOT_QUEUE_EXPIRE_MS = 24 * 60 * 60_000
 
-/** How many sessions of triggered work each Bot keeps; older ones are removed, their rows kept. */
-export const BOT_KEPT_TRIGGERED_SESSIONS = 100
-
 export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'received',
   'queued',
@@ -2636,6 +2628,8 @@ export interface BotRequest extends ErrorTemplate {
   inPlace?: true
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
+  /** For a waiting title Kettu wrote, for viewers in another language; counts only beside one. */
+  waitingTitleTemplate?: MessageTemplate
   /** Entry id of the escalated `bot_work_request` card, while waiting. */
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
@@ -3003,6 +2997,8 @@ export interface BotList {
   personalBotId?: string | null
   /** Configured Personal Agent routing mode on this host (`'auto'` or `'confirm'`). */
   routingMode?: BotRoutingMode
+  /** The user's order of these Bots by ID, empty until they set one; absent from older hosts. */
+  order?: string[]
 }
 
 /** A file or folder in a Bot's own folder (workspace/). */

@@ -1965,6 +1965,17 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
 
 /// 工作会话向 Bot 对话上报的待审批权限卡片（`kind: "bot_work_request"`）。
 public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
+  /// The Bot whose job asks, by its name as it asked.
+  public struct AskingBot: Codable, Hashable, Sendable {
+    public var botId: String
+    public var botName: String
+
+    public init(botId: String, botName: String) {
+      self.botId = botId
+      self.botName = botName
+    }
+  }
+
   public var id: String
   public var workSessionId: String
   public var workSessionTitle: String
@@ -1972,12 +1983,18 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var workHostId: String?
   public var workHostName: String?
   public var toolTitle: String
+  /// For a title that Kettu wrote, for `shownToolTitle` to say.
+  public var toolTitleTemplate: HostMessage?
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
+  /// The lists of the access it asks for; empty where it asks for none or its computer sent no list.
+  public var content: [ToolContent]
   public var permission: PendingPermission?
   public var permissionResult: PermissionResult?
   public var reason: String?
+  /// Set in the assistant's chat, where the jobs it handed out ask; nil for the chat's own Bot.
+  public var askedBy: AskingBot?
   public var after: String?
 
   public var waits: Bool { permission != nil && permissionResult == nil }
@@ -1995,7 +2012,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       title: toolTitle,
       toolKind: toolKind,
       status: permission != nil ? .pending : .completed,
-      content: [],
+      content: content,
       locations: locations,
       permission: permission,
       permissionResult: permissionResult,
@@ -2006,7 +2023,8 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       question: nil,
       planVersion: permission?.plan != nil ? 1 : nil,
       structured: nil,
-      elicitation: askedElicitation
+      elicitation: askedElicitation,
+      titleTemplate: toolTitleTemplate
     )
   }
 
@@ -2014,8 +2032,8 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     id: String, workSessionId: String, workSessionTitle: String = "", workAgentId: String = "claude-code",
     workHostId: String? = nil, workHostName: String? = nil, toolTitle: String = "",
     toolKind: ToolEntry.Kind = .other, locations: [ToolEntry.Location] = [], rawInput: String? = nil,
-    permission: PendingPermission? = nil, permissionResult: PermissionResult? = nil,
-    reason: String? = nil, after: String? = nil
+    content: [ToolContent] = [], permission: PendingPermission? = nil, permissionResult: PermissionResult? = nil,
+    reason: String? = nil, askedBy: AskingBot? = nil, after: String? = nil
   ) {
     self.id = id
     self.workSessionId = workSessionId
@@ -2027,9 +2045,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     self.toolKind = toolKind
     self.locations = locations
     self.rawInput = rawInput
+    self.content = content
     self.permission = permission
     self.permissionResult = permissionResult
     self.reason = reason
+    self.askedBy = askedBy
     self.after = after
   }
 
@@ -2042,12 +2062,15 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     workHostId = try c.decodeIfPresent(String.self, forKey: .workHostId)
     workHostName = try c.decodeIfPresent(String.self, forKey: .workHostName)
     toolTitle = try c.decodeIfPresent(String.self, forKey: .toolTitle) ?? ""
+    toolTitleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .toolTitleTemplate)
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)
+    content = try c.decodeIfPresent([ToolContent].self, forKey: .content) ?? []
     permission = try c.decodeIfPresent(PendingPermission.self, forKey: .permission)
     permissionResult = try c.decodeIfPresent(PermissionResult.self, forKey: .permissionResult)
     reason = try c.decodeIfPresent(String.self, forKey: .reason)
+    askedBy = try? c.decodeIfPresent(AskingBot.self, forKey: .askedBy)
     after = try c.decodeIfPresent(String.self, forKey: .after)
   }
 }

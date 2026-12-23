@@ -102,6 +102,37 @@ class TrackpadViewportStateTest {
     }
 
     @Test
+    fun `a zoomed picture brings its edges into the clear area beside its place`() {
+        // Half its height is free above it, and the lowest tenth of it is covered.
+        val area = TrackpadViewportArea(top = -0.5f, bottom = 0.9f)
+        fun at(zoom: Float, pan: Float) = TrackpadViewportState(zoom = zoom, panY = pan, area = area).normalized()
+
+        assertEquals(0.5f, at(1f, 1f).panY, 1e-5f, "the whole picture stays in its place")
+        // Smaller than the area, it moves just out from under what covers it.
+        assertEquals(0.9f, at(1.2f, 0f).desktopToViewportNormalized(0f, 1f).second, 1e-4f)
+        // Larger, it covers the area, with any part of it in view.
+        assertEquals(-0.5f, at(3f, 0f).desktopToViewportNormalized(0f, 0f).second, 1e-4f)
+        assertEquals(0.9f, at(3f, 1f).desktopToViewportNormalized(0f, 1f).second, 1e-4f)
+
+        val low = at(3f, 0f).withRemoteCursor(x = 0.5f, y = 0.95f)
+        assertTrue(low.desktopToViewportNormalized(0.5f, 0.95f).second <= 0.9f, "the cursor stays in the clear")
+        assertEquals(low, low.normalized())
+    }
+
+    @Test
+    fun `touches beside where the picture fits land on a zoomed one`() {
+        val zoomed = TrackpadViewportState(zoom = 2f, area = TrackpadViewportArea(top = -1f, bottom = 2f))
+        fun desktopY(viewY: Float) =
+            zoomed.screenToDesktopNormalized(0f, viewY, videoLeft = 0f, videoTop = 100f, videoWidth = 100f, videoHeight = 100f).second
+        assertEquals(0f, desktopY(50f), 1e-4f)
+        assertEquals(0.05f, desktopY(60f), 1e-4f)
+        assertEquals(1f, desktopY(250f), 1e-4f)
+        // Fingers beside the picture zoom around its closest edge.
+        val closer = TrackpadViewportState(zoom = 2f).applyPinchZoom(1.9f, focusViewportX = 0.5f, focusViewportY = -3f)
+        assertEquals(-0.5f, closer.desktopToViewportNormalized(0f, 0f).second, 1e-4f)
+    }
+
+    @Test
     fun `direct touch coordinate transform maps letterboxed canvas accurately`() {
         val state = TrackpadViewportState(zoom = 2.0f, panX = 0.5f, panY = 0.5f)
         // Video letterboxed horizontally: left=100, width=800, top=0, height=600.

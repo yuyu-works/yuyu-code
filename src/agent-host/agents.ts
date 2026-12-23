@@ -9,7 +9,6 @@ import type {
   AgentAccount,
   AgentAuthMethod,
   AgentDetails,
-  AgentInstallMethod,
   AgentProvider,
   AgentProviderAction,
   AgentState,
@@ -195,6 +194,8 @@ import {
   fetchBrewLatest,
   fetchLatest,
   fetchProgramLatest,
+  fetchReleaseTime,
+  fetchWingetLatest,
   type LatestFound,
   type LatestOptions,
   type ProgramLatestOptions,
@@ -281,6 +282,7 @@ import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
+  bunShimTarget,
   decodePnpmNativeShimTarget,
   installedFolder,
   installMethodOf,
@@ -288,14 +290,17 @@ import {
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
+  pnpmWait,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
   updatePlan,
+  WINGET_QUIET,
   type ArchiveEntry,
   type GlobalInstall,
   type InstallPlan,
   type ProgramVersionCheck,
+  type ReinstallPlan,
   type UpdatePlan,
 } from './binary-install'
 import {
@@ -715,6 +720,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   probeCli?: CliProbe
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
+  /** yuyu: Reads the launchers package managers write; a test's own, for another platform's files. */
+  readShim?: ReadShim
   /** Optional filesystem/registry overrides for Windows NVM 2.0 proxy resolution (used in tests). */
   windowsNvmProxy?: Pick<ResolveWindowsNvmProxyOptions, 'fs' | 'readRegistry'>
   /** Where the versions of the user's CLIs are asked and kept; one of its own by default. */
@@ -821,6 +828,8 @@ class Harness {
   skipped: AgentUpdate | null = null
   /** The version of the user's own CLI whose notice the user dismissed. */
   cliSkipped: string | null = null
+  /** yuyu: Until when pnpm leaves `cliSkipped` out for being too new; null for any other skip. */
+  cliSkippedUntil: number | null = null
   /** When a check last ran for this harness, found or failed; the daily check waits from it. */
   attemptedAt: number | null = null
   rememberedUpdate = 'null'
@@ -847,6 +856,8 @@ class Harness {
   binaryVersionFailure: string | null = null
   /** The program's install routes, found at detection. */
   installPlans: InstallPlan[] = []
+  /** yuyu: What installs the user's program again, when detection found that it does not run. */
+  reinstallPlan: ReinstallPlan | null = null
   /** The size of each version of Kettu's own package, without its dependencies, as npm gave it. */
   sizes = new Map<string, number>()
   /** An install or update the user asked for, which runs beside the agents' own lifecycle. */
@@ -1531,6 +1542,7 @@ function updateEntry(h: Harness): AgentUpdatesFile['agents'][AgentId] {
     ...(h.cliLatest ? { cli: h.cliLatest } : {}),
     ...(h.skipped ? { skipped: h.skipped } : {}),
     ...(h.cliSkipped ? { skippedCli: h.cliSkipped } : {}),
+    ...(h.cliSkipped && h.cliSkippedUntil !== null ? { skippedCliUntil: h.cliSkippedUntil } : {}),
     ...runs,
   }
 }
@@ -1568,12 +1580,28 @@ function isNodeScriptArg(arg: string, platform: Platform): boolean {
 
 // npm's and pnpm's text shims are small (a few KB even in pnpm 12); a larger file is not one.
 const SHIM_LIMIT = 64 * 1024
+// yuyu: A launcher may start another: yarn's on Windows starts the one beside the package.
+const MAX_SHIM_DEPTH = 3
+
+/** yuyu: Reads a file small enough to be a shim; null for any other. */
+export type ReadShim = (file: string) => Promise<Buffer | null>
+
+const readShimFile: ReadShim = async (file) => {
+  const info = await stat(file).catch(() => null)
+  if (!info?.isFile() || info.size > SHIM_LIMIT) return null
+  return readFile(file).catch(() => null)
+}
 
 /**
  * The package file a shim at `file` starts: a pnpm 12 native shim / hard-link sidecar, a POSIX
- * shell script off Windows, or a `.cmd` / `.bat` on Windows. Null for any other file.
+ * shell script off Windows, or a `.cmd` / `.bat` on Windows, yuyu: or bun's `.exe` there. Null for
+ * any other file.
  */
-async function shimTarget(file: string, platform: Platform): Promise<string | null> {
+async function shimTarget(
+  file: string,
+  platform: Platform,
+  read: ReadShim,
+): Promise<string | null> {
   // Check pnpm 12 native shim sidecars first: the executable itself is a pnpm binary (> SHIM_LIMIT)
   // or a hard-linked `.exe` on Windows paired with `.pnpm-exe-link-v1-<name>` and `<name>.cmd`.
   const sidecars = pnpmNativeShimSidecars(file, platform)
@@ -1594,11 +1622,13 @@ async function shimTarget(file: string, platform: Platform): Promise<string | nu
       }
     }
   }
+  if (platform === 'win32' && /\.exe$/i.test(file)) {
+    const bunx = await read(file.replace(/\.exe$/i, '.bunx'))
+    return bunx && bunShimTarget(bunx, file)
+  }
   if (platform === 'win32' && !/\.(?:cmd|bat)$/i.test(file)) return null
-  const info = await stat(file).catch(() => null)
-  if (!info?.isFile() || info.size > SHIM_LIMIT) return null
-  const text = await readFile(file, 'utf8').catch(() => null)
-  if (text === null) return null
+  const text = (await read(file))?.toString('utf8')
+  if (text === undefined) return null
   return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
 }
 
@@ -2101,6 +2131,9 @@ export class AgentManager {
         if (this.has(slot.id)) await this.syncCodexConfiguredAccount(slot)
       }
     }
+    const again = await this.findReinstallPlan(h).catch(() => null)
+    // yuyu: An install that took the program away and then failed is tried again the same way.
+    if (again || h.task?.kind !== 'install') h.reinstallPlan = again
     this.emit(this.home(h))
     if (program && !alreadyProbedVersion) {
       const spec = effective.state === 'available' ? effective.spec : null
@@ -2168,27 +2201,37 @@ export class AgentManager {
         ? this.deps.windowsNvmProxy.fs.realpath
         : realpath
     const real = await resolveReal(found).catch(() => found)
-    const foundIsSymlink = (await lstat(found).catch(() => null))?.isSymbolicLink() ?? false
-    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
-    // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
-    // resolves `$0` through symlinks before anchoring relative targets, so inspect `real` first
-    // when `found` itself is a symlink; on Windows `%~dp0` follows the invoked path first.
-    const shimCandidates =
-      !foundIsSymlink || real === found
-        ? [found]
-        : platform === 'win32'
-          ? [found, real]
-          : [real, found]
-    for (const candidate of shimCandidates) {
-      const target = await shimTarget(candidate, platform)
-      if (!target) continue
-      const fromShim = routeOf(target) ?? routeOf(await resolveReal(target).catch(() => target))
-      if (fromShim) return fromShim
+    const read = this.deps.readShim ?? readShimFile
+    const launchedRoute = async (file: string): Promise<ReturnType<typeof routeOf>> => {
+      const fileReal = await resolveReal(file).catch(() => file)
+      const isSymlink = (await lstat(file).catch(() => null))?.isSymbolicLink() ?? false
+      // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+      // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
+      // resolves `$0` through symlinks before anchoring relative targets, so inspect the real file
+      // first when `file` itself is a symlink; on Windows `%~dp0` follows the invoked path first.
+      const shimCandidates =
+        !isSymlink || fileReal === file
+          ? [file]
+          : platform === 'win32'
+            ? [file, fileReal]
+            : [fileReal, file]
+      for (const candidate of shimCandidates) {
+        let next = await shimTarget(candidate, platform, read)
+        for (let depth = 0; next && depth < MAX_SHIM_DEPTH; depth++) {
+          const target = next
+          const fromShim = routeOf(target) ?? routeOf(await resolveReal(target).catch(() => target))
+          if (fromShim) return fromShim
+          next = await shimTarget(target, platform, read)
+        }
+      }
+      return platform !== 'win32' && isSymlink ? symlinkGlobalRoute(file, routeOf) : null
     }
-    if (platform !== 'win32' && foundIsSymlink) {
-      const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
-      if (fromSymlinkGlobal) return fromSymlinkGlobal
-    }
+    // yuyu: pnpm's launcher names its global folder, which the program it starts lies outside of.
+    const launcher = detection.cliLauncher
+    const fromLauncher = launcher ? await launchedRoute(launcher) : null
+    if (fromLauncher?.global && fromLauncher.global.manager !== 'npm') return fromLauncher
+    const fromFound = await launchedRoute(found)
+    if (fromFound) return fromFound
     const direct = routeOf(real)
     if (direct) return direct
     if (platform === 'win32') {
@@ -3827,11 +3870,13 @@ export class AgentManager {
       }
     }
     if (method === 'winget' && installs.winget) {
-      const args = ['uninstall', installs.winget]
+      // yuyu: Without --force WinGet keeps a program whose file has changed, as a damaged one's has.
+      const args = ['uninstall', '--id', installs.winget, '-e', '--force']
       return {
         command: formatCommand({ command: 'winget', args }, this.deps.platform),
         program: 'winget',
-        args,
+        args: [...args, ...WINGET_QUIET],
+        lookUp: true,
       }
     }
     return null
@@ -4234,6 +4279,7 @@ export class AgentManager {
         h.attemptedAt = entry.attemptedAt
         h.skipped = entry.skipped ?? null
         h.cliSkipped = entry.skippedCli ?? null
+        h.cliSkippedUntil = entry.skippedCliUntil ?? null
       }
       h.rememberedUpdate = updateJson(h)
       this.emit(this.home(h))
@@ -4397,9 +4443,9 @@ export class AgentManager {
    * Where the user's own program's newer versions are read, by how it was installed: Homebrew for
    * a formula or cask; the vendor's official HTTP release endpoint for standalone/script installs
    * that publish one; npm for a global install of npm, pnpm, bun or yarn, and for any other
-   * program its vendor also publishes on npm, at the vendor's dist-tag when its install names one.
-   * Null for one whose install route tells none, such as WinGet's, which gets new versions after
-   * npm does.
+   * program its vendor also publishes on npm, at the vendor's dist-tag when its install names one;
+   * yuyu: WinGet for its own, which gets new versions after npm does. Null for one whose install
+   * route tells none.
    */
   private async readClaudeUpdateChannel(h: Harness): Promise<ClaudeUpdateChannel | undefined> {
     if (h.def.id !== 'claude-code') return undefined
@@ -4415,6 +4461,7 @@ export class AgentManager {
   ):
     | { kind: 'npm'; package: string; tag?: string }
     | { kind: 'brew'; name: string; cask: boolean }
+    | { kind: 'winget'; id: string }
     | { kind: 'http'; check: ProgramVersionCheck; urls: readonly string[] }
     | null {
     if (!this.userProgram(h)) return null
@@ -4426,7 +4473,9 @@ export class AgentManager {
       return name ? { kind: 'brew', name, cask: !!caskName } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
-    if (h.cliMethod === 'winget') return null
+    if (h.cliMethod === 'winget') {
+      return installs?.winget ? { kind: 'winget', id: installs.winget } : null
+    }
     // Binaries bundled inside a store/desktop app package (such as WindowsApps or macOS `.app`)
     // are updated by that app rather than through Kettu or standalone self-update.
     if (h.cliExternallyManaged) return null
@@ -4795,16 +4844,17 @@ export class AgentManager {
     const channel = await this.readClaudeUpdateChannel(h)
     h.cliChannel = channel ?? null
     const source = this.programSource(h, channel)
-    const brew =
-      source?.kind === 'brew'
-        ? await findCommand('brew', {
+    // yuyu: Homebrew or WinGet, whichever installed the program.
+    const manager =
+      source?.kind === 'brew' || source?.kind === 'winget'
+        ? await findCommand(source.kind, {
             platform,
             env,
             isExecutable: (file) => isExecutableFile(file, platform),
           })
         : null
     const ownPackage = launch.kind === 'package' && !this.targeted(h) && !!npm
-    if (!ownPackage && !(source?.kind === 'npm' && npm) && !brew && source?.kind !== 'http') {
+    if (!ownPackage && !(source?.kind === 'npm' && npm) && !manager && source?.kind !== 'http') {
       return null
     }
     const shared = {
@@ -4827,12 +4877,20 @@ export class AgentManager {
         }
         return (await fetch({ ...shared, ...words })).adapterVersion
       }
-      if (source?.kind === 'brew' && brew) {
+      if (source?.kind === 'brew' && manager) {
         return fetchBrewLatest({
           ...shared,
-          brew,
+          brew: manager,
           name: source.name,
           cask: source.cask,
+          ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
+        })
+      }
+      if (source?.kind === 'winget' && manager) {
+        return fetchWingetLatest({
+          ...shared,
+          winget: manager,
+          id: source.id,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         })
       }
@@ -4868,6 +4926,11 @@ export class AgentManager {
       }
       if (cli) h.cliLatest = cli
       h.checkedAt = Date.now()
+      // yuyu: pnpm installs by now what it left out, so that is on offer again.
+      if (h.cliSkippedUntil !== null && h.cliSkippedUntil <= h.checkedAt) {
+        h.cliSkipped = null
+        h.cliSkippedUntil = null
+      }
       h.attemptedAt = h.checkedAt
       const found = [
         latest
@@ -5181,27 +5244,36 @@ export class AgentManager {
         )
       }
     }
-    const settleCliUpdate = (): void => {
+    // yuyu: Resolves with what to tell the user when the version on offer is not the one there now.
+    const settleCliUpdate = async (signal: AbortSignal): Promise<string | null> => {
       const versionAfter = this.userProgram(h)?.version ?? null
       const remaining = this.cliUpdateVersion(h)
+      const held = remaining ? await this.heldByPnpm(h, remaining, signal) : null
       // When the update command succeeds (exit 0) but the detected CLI version did not advance
       // (for example, the CLI's own update channel is already up to date behind a newer dist-tag),
       // skip this offered version so the update banner converges instead of looping endlessly.
+      // yuyu: pnpm may also have gone part of the way, to the newest version it installs today.
       if (
         remaining &&
         versionBefore &&
         versionAfter &&
-        compareVersions(versionAfter, versionBefore) <= 0
+        (held || compareVersions(versionAfter, versionBefore) <= 0)
       ) {
         h.cliSkipped = remaining
+        h.cliSkippedUntil = held?.until ?? null
         diagnostics.event(
           h.def.id,
           'update unchanged',
           `${versionAfter} (skipping offered ${remaining})`,
         )
-        return
+        const said = { version: versionAfter, next: remaining }
+        return held
+          ? tYuyu('agentInstall.heldBack', { ...said, hours: held.hours })
+          : tYuyu('agentInstall.unchanged', said)
       }
       h.cliSkipped = null
+      h.cliSkippedUntil = null
+      return null
     }
     if (plan.manifest) {
       const { spec, targetPath } = plan.manifest
@@ -5228,7 +5300,8 @@ export class AgentManager {
           })
           await this.refreshHarnesses([h], true)
           verifyAfterUpdate()
-          settleCliUpdate()
+          const unchanged = await settleCliUpdate(signal)
+          if (unchanged) throw new Error(unchanged)
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
         h.cliMethod,
@@ -5264,14 +5337,20 @@ export class AgentManager {
           return programFailure(name, result, timeoutMs)
         }
         diagnostics.event(h.def.id, 'update', plan.command)
+        if (plan.first) await attempt(plan.first)
         const failure = await attempt(run)
         if (failure && signal.aborted) throw new Error(failure)
         await this.refreshHarnesses([h], true)
         const broken = this.brokenProgram(h)
-        if (broken && undo?.run) {
+        // yuyu: pnpm takes an older version when it finds this one too new as well.
+        const now = this.userProgram(h)?.version
+        const older = !!now && !!versionBefore && compareVersions(now, versionBefore) < 0
+        if ((broken || older) && undo?.run) {
           diagnostics.event(h.def.id, 'undo update', undo.command)
           await attempt(undo.run)
           await this.refreshHarnesses([h], true)
+        }
+        if (broken && undo?.run) {
           const said = { version: versionBefore!, reason: failure ?? broken }
           throw new Error(
             this.brokenProgram(h)
@@ -5281,11 +5360,12 @@ export class AgentManager {
         }
         if (failure) throw new Error(failure)
         verifyAfterUpdate()
-        settleCliUpdate()
+        const unchanged = await settleCliUpdate(signal)
         const update = this.updateOf(h)
         if (update && h.def.cli && !this.stopped && !this.targeted(h)) {
           await this.installUpdate(h, update, signal, onOutput, root)
         }
+        if (unchanged) throw new Error(unchanged)
       },
       (message) => t('agent.updateFailed', { agent: h.def.name, message }),
       h.cliMethod,
@@ -5344,6 +5424,37 @@ export class AgentManager {
     return problem?.kind === 'failed' && !problem.inconclusive ? problem.reason : null
   }
 
+  /** yuyu: How to install the user's program again, while it is there and does not run. */
+  private reinstallPlan(h: Harness): ReinstallPlan | null {
+    return h.detection?.cli && this.brokenProgram(h) ? h.reinstallPlan : null
+  }
+
+  /**
+   * yuyu: What installs the user's program again the way it was installed, when it is there and does
+   * not run; null when that way is not known or its tool is gone.
+   */
+  private async findReinstallPlan(h: Harness): Promise<ReinstallPlan | null> {
+    const { detection, cliMethod: id } = h
+    if (!detection?.cli || !this.brokenProgram(h) || !id || id === 'archive') return null
+    const plan = await this.cliUpdatePlan(h)
+    if (!plan?.run && !plan?.manifest) return null
+    const { command, run, first, manifest } = plan
+    const { platform } = this.deps
+    const url = manifest?.spec.urls(platform, process.arch)[0]
+    const p = platform === 'win32' ? path.win32 : path.posix
+    return {
+      id,
+      label: command,
+      command,
+      available: true,
+      run,
+      tool: run?.program ?? null,
+      ...(first ? { first } : {}),
+      ...(manifest && url ? { manifest: { ...manifest, url } } : {}),
+      folder: p.dirname(detection.cliLauncher ?? detection.cli.path),
+    }
+  }
+
   /**
    * yuyu: Stops an install whose package needs its own install script while npm or pnpm is told to
    * skip them all, which no flag for one package changes: it would replace the program with one
@@ -5375,6 +5486,55 @@ export class AgentManager {
   }
 
   /**
+   * yuyu: Whether pnpm leaves `version` of the program out because it is too new, which pnpm does
+   * without a word: the hours it waits, and when they are over. Null when it does not, or when that
+   * cannot be told.
+   */
+  private async heldByPnpm(
+    h: Harness,
+    version: string,
+    signal: AbortSignal,
+  ): Promise<{ hours: string; until: number } | null> {
+    const npmPackage = this.programPackage(h)
+    const npm = this.deps.env.nodeProbe().npmPath
+    if (h.cliMethod !== 'pnpm' || !npmPackage || !npm) return null
+    const { platform } = this.deps
+    const env = this.deps.env.agentEnv()
+    const run = this.deps.runProgram ?? runProgram
+    const shared = {
+      cwd: os.homedir(),
+      env,
+      platform,
+      timeoutMs: this.timings.updateViewMs,
+      signal,
+    }
+    const isExecutable = (file: string) => isExecutableFile(file, platform)
+    const pnpm = await findCommand('pnpm', { platform, env, isExecutable })
+    if (!pnpm) return null
+    const [asked, said] = await Promise.all([
+      run({ ...shared, program: pnpm, args: ['config', 'get', 'minimumReleaseAge'] }),
+      this.askVersion(pnpm, env),
+    ])
+    if (asked.code !== 0) return null
+    const minutes = pnpmWait(asked.stdout, 'version' in said ? said.version : null)
+    if (!minutes) return null
+    const released = await fetchReleaseTime(
+      {
+        ...shared,
+        npm,
+        package: npmPackage,
+        cli: null,
+        run: ({ npm: program, ...rest }) => run({ ...rest, program }),
+      },
+      version,
+    ).catch(() => null)
+    if (released === null) return null
+    const until = released + minutes * 60_000
+    if (until <= Date.now()) return null
+    return { hours: String(Math.max(1, Math.round(minutes / 6)) / 10), until }
+  }
+
+  /**
    * The update the user's program takes, the way it was installed; null when that is unknown.
    * yuyu: `exact` is a version to install instead of the newest, which only package managers do.
    */
@@ -5392,6 +5552,7 @@ export class AgentManager {
     }
     const platform = this.deps.platform
     const method = h.cliMethod
+    const broken = this.brokenProgram(h) !== null
     if (exact && !(isVersion(exact) && method && PACKAGE_MANAGERS.has(method))) return null
     if (
       !exact &&
@@ -5420,6 +5581,7 @@ export class AgentManager {
       if (method === 'npm' && !global?.dir) {
         if (
           !exact &&
+          !broken &&
           h.def.id === 'claude-code' &&
           platform !== 'win32' &&
           isLegacyClaudeLocalPath(mine.path, os.homedir(), platform)
@@ -5448,6 +5610,7 @@ export class AgentManager {
         globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
         brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
+        ...(broken ? { broken } : {}),
         versionOf: async (tool) => {
           const said = await this.askVersion(tool, env)
           return 'version' in said ? said.version : null
@@ -5455,7 +5618,7 @@ export class AgentManager {
       })
       if (plan) return plan
     }
-    if (method === null) {
+    if (method === null && !broken) {
       // Standalone CLIs (like `agy`, `codex`, `claude`, `pi`) that live outside a package manager
       // store can self-update in place from custom paths.
       const selfPlan = selfUpdatePlan(installs, mine.path, platform, true, pinnedVersion)
@@ -5463,7 +5626,9 @@ export class AgentManager {
     }
     const manifestSpec = installs.manifestUpdate
     if (manifestSpec && (method === null || method === 'script')) {
-      const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null, pinnedVersion)
+      const selfPlan = broken
+        ? null
+        : selfUpdatePlan(installs, mine.path, platform, method === null, pinnedVersion)
       if (selfPlan) return selfPlan
       const manifestUrl = manifestSpec.urls(platform, process.arch)[0]
       if (manifestUrl) {
@@ -5489,6 +5654,7 @@ export class AgentManager {
     if (!update && !cli) return
     if (update) h.skipped = update
     if (cli) h.cliSkipped = cli
+    h.cliSkippedUntil = null
     this.emit(this.home(h))
   }
 
@@ -5505,14 +5671,15 @@ export class AgentManager {
    * Installs a harness that is missing: the user's own program by one of its routes, or a package
    * harness's pinned adapter now, without starting it. A package harness's vendor route, when one
    * is picked, installs the user's own program, which then runs in place of Kettu's. Resolves when
-   * done or cancelled.
+   * done or cancelled. yuyu: One that is there and does not run is installed again.
    */
-  async install(agentId: AgentId, method?: AgentInstallMethod['id']): Promise<void> {
+  async install(agentId: AgentId, method?: ProgramMethod): Promise<void> {
     const root = this.installRoot
     const { h } = this.slot(agentId)
     await this.detectAll()
     // The user's program an SDK runs is installed first; one found too old is updated instead.
-    const cliMissing = h.detection?.state === 'not-installed' && !h.detection.cli
+    const cliMissing =
+      h.detection?.state === 'not-installed' && (!h.detection.cli || !!this.reinstallPlan(h))
     if (h.def.cli && h.def.launch.kind === 'package' && cliMissing) {
       return this.installProgram(h, method, root)
     }
@@ -5546,7 +5713,10 @@ export class AgentManager {
     const ownPackage = (launch.kind === 'package' && !def.cli) || launch.kind === 'uvx'
     const version = ownPackage ? (this.versionChoice(h)?.wanted ?? null) : null
     const copy = version ? { version, bytes: h.sizes.get(version) ?? null } : null
-    const npmRoute = h.installPlans.some((plan) => plan.id === 'npm')
+    // yuyu: Another way would leave the program that does not run in place, and maybe in front.
+    const again = this.reinstallPlan(h)
+    const plans = again ? [again] : h.installPlans
+    const npmRoute = plans.some((plan) => plan.id === 'npm')
     const packages = [
       ...(copy && launch.kind === 'package' ? [launch.package] : []),
       ...(npmRoute && def.installs?.npm ? [def.installs.npm] : []),
@@ -5571,7 +5741,7 @@ export class AgentManager {
       platform,
       home: os.homedir(),
       root: this.installRoot,
-      plans: h.installPlans,
+      plans,
       copy,
       node,
       uv: { found: !!uvx, version: uvVersion },
@@ -5746,7 +5916,7 @@ export class AgentManager {
   /** Installs the harness's program by one of its vendor's routes, or the registry's archive. */
   private async installProgram(
     h: Harness,
-    methodId: AgentInstallMethod['id'] | undefined,
+    methodId: ProgramMethod | undefined,
     root: string,
   ): Promise<void> {
     const installs = h.def.installs
@@ -5755,9 +5925,10 @@ export class AgentManager {
     if (this.programRuns(h)) {
       throw invalidParams(t('agent.alreadyInstalled', { agent }))
     }
+    const plans = [...(h.reinstallPlan ? [h.reinstallPlan] : []), ...h.installPlans]
     const plan = methodId
-      ? h.installPlans.find((candidate) => candidate.id === methodId)
-      : h.installPlans.find((candidate) => candidate.available)
+      ? plans.find((candidate) => candidate.id === methodId)
+      : plans.find((candidate) => candidate.available)
     if (!plan) {
       throw invalidParams(
         methodId
@@ -5796,7 +5967,8 @@ export class AgentManager {
             : t('detect.programDesktopApp', { agent, path: configuredBinary }),
         )
       }
-      const targetPath = configuredBinary ?? manifest.spec.defaultTarget(env, platform, home)
+      const targetPath =
+        manifest.targetPath ?? configuredBinary ?? manifest.spec.defaultTarget(env, platform, home)
       const timeoutMs = this.timings.installMs
       await this.runTask(
         h,
@@ -5852,20 +6024,31 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         await this.assertScriptsRun(h, plan)
+        const attempt = ({ program, args }: typeof run): Promise<ProgramRun> =>
+          (this.deps.runProgram ?? runProgram)({
+            program,
+            args,
+            cwd: home,
+            env: this.deps.env.agentEnv(),
+            platform,
+            timeoutMs,
+            signal,
+            onOutput,
+          })
+        const again = 'folder' in plan ? plan : null
+        // yuyu: A process from before the program stopped working may still hold its files.
+        if (again && (platform === 'win32' || h.def.id === 'doubao')) {
+          await this.stopRunningForWindowsCliUpdate(h)
+        }
         diagnostics.event(h.def.id, 'install', plan.command)
-        const result = await (this.deps.runProgram ?? runProgram)({
-          program: run.program,
-          args: run.args,
-          cwd: home,
-          env: this.deps.env.agentEnv(),
-          platform,
-          timeoutMs,
-          signal,
-          onOutput,
-        })
+        if (again?.first) await attempt(again.first)
+        const result = await attempt(run)
         const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
         const failure = programFailure(name, result, timeoutMs)
-        if (failure) throw new Error(failure)
+        if (failure) {
+          if (again?.first) await this.refreshHarnesses([h], true)
+          throw new Error(failure)
+        }
         // The script adds its folder to PATH in shell startup files, which a new login shell reads.
         await this.deps.env.reload()
         this.cliVersions.clear()
@@ -14252,6 +14435,7 @@ export class AgentManager {
             update: cliVersion && cliCommand ? { version: cliVersion, command: cliCommand } : null,
             checkable: this.canCheckProgram(h),
             newerVersion: cliVersion,
+            ...(this.reinstallPlan(h) ? { canReinstall: true as const } : {}),
           }
         : null,
       configDir: config

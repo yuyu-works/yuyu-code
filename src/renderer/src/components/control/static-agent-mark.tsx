@@ -1,6 +1,9 @@
 import { useEffect, useState, type ComponentType } from 'react'
+import { chosenAgentIcon, isAgentPicture, type ChosenAgentIcon } from '@shared/agent-icon'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { AgentColor } from '@shared/settings'
+import { AgentPicture, PICTURE_VIEW_BOX } from '../agents/agent-picture'
+import { useOverlaySettings } from './overlay-runtime'
 
 interface MarkBodyProps {
   mono: boolean
@@ -14,13 +17,12 @@ interface AgentMarkModule {
 const markLoaders = import.meta.glob<AgentMarkModule>('../agents/marks/*.tsx')
 const markCache = new Map<string, AgentMarkModule>()
 
-function markFileKey(harness: HarnessId): string {
-  const name = harness === 'qoder-cn' ? 'qoder' : harness
-  return `../agents/marks/${name}.tsx`
+function markFileKey(harness: HarnessId, icon: ChosenAgentIcon | null): string {
+  const own = harness === 'qoder-cn' ? 'qoder' : harness
+  return `../agents/marks/${icon ?? own}.tsx`
 }
 
-function loadMark(harness: HarnessId): Promise<AgentMarkModule | null> {
-  const key = markFileKey(harness)
+function loadMark(key: string): Promise<AgentMarkModule | null> {
   const cached = markCache.get(key)
   if (cached) return Promise.resolve(cached)
   const loader = markLoaders[key]
@@ -52,8 +54,9 @@ function StaticAgentDot({ color, size }: { color: AgentColor; size: number }) {
 }
 
 /**
- * Lightweight presentational agent mark for control overlays: loads only the active harness's
- * SVG module on demand and avoids importing the agents store or host client.
+ * Lightweight presentational agent mark for control overlays: loads only the SVG module it shows,
+ * the active harness's or the one the user picked for it, and avoids importing the agents store or
+ * host client.
  */
 export function StaticAgentMark({
   agent,
@@ -69,22 +72,36 @@ export function StaticAgentMark({
   dot?: AgentColor | null
 }) {
   const harness = harnessOf(agent)
-  const key = markFileKey(harness)
+  const icon = useOverlaySettings((s) => chosenAgentIcon(s.appearance, harness))
+  const key = isAgentPicture(icon) ? null : markFileKey(harness, icon)
   const [asyncLoaded, setAsyncLoaded] = useState<{ key: string; mod: AgentMarkModule } | null>(null)
-  const loaded = markCache.get(key) ?? (asyncLoaded?.key === key ? asyncLoaded.mod : null)
+  const loaded =
+    key === null
+      ? null
+      : (markCache.get(key) ?? (asyncLoaded?.key === key ? asyncLoaded.mod : null))
 
   useEffect(() => {
-    if (markCache.has(key)) return
+    if (key === null || markCache.has(key)) return
     let active = true
-    void loadMark(harness).then((mod) => {
+    void loadMark(key).then((mod) => {
       if (active && mod) setAsyncLoaded({ key, mod })
     })
     return () => {
       active = false
     }
-  }, [harness, key])
+  }, [key])
 
-  const mark = loaded ? (
+  const mark = isAgentPicture(icon) ? (
+    <svg
+      width={size}
+      height={size}
+      aria-hidden
+      viewBox={PICTURE_VIEW_BOX}
+      className={!dot && className ? `block shrink-0 ${className}` : 'block shrink-0'}
+    >
+      <AgentPicture src={icon} />
+    </svg>
+  ) : loaded ? (
     <svg
       width={size}
       height={size}

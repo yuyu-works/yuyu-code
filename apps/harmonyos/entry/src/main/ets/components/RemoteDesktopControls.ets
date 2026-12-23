@@ -2,7 +2,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { vibrator } from '@kit.SensorServiceKit';
 import type { RemoteDesktopMouseButton } from '@yuyu/kit';
 import {
-  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, overlaps,
+  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, desktopTextScale, overlaps, within,
 } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect } from '../state/RemoteDesktopLayout';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -14,16 +14,15 @@ import { desktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { YuyuIcon } from './YuyuIcon';
 
-// Black lets the picture show through. On the black bars beside it, it could not be seen.
-const OVER_PICTURE: string = '#66000000';
-const OVER_BARS: string = '#24FFFFFF';
+// Black at 40% under white at 14%, which shows on a white window as well as on the black bars.
+const GROUND: string = '#7C4A4A4A';
 const PRESSED: string = '#8C5B9AFF';
 const EDGE: string = '#33FFFFFF';
 // Light with a dark outline, which shows on any picture.
 const MOUSE_FILL: string = '#F4F5F7';
 const MOUSE_INK: string = '#17191D';
 const MOUSE_MARK: string = resolveProtectedPalette(false).control;
-const MOUSE_SIZE: number = 30;
+const MOUSE_SIZE: number = 34;
 
 export function desktopHaptic(): void {
   try {
@@ -88,7 +87,7 @@ struct DesktopMouseKey {
   build() {
     Stack() {
       Column().width(DESKTOP_DISC).height(DESKTOP_DISC).borderRadius(DESKTOP_DISC / 2)
-        .backgroundColor(this.pressed ? PRESSED : this.floating ? OVER_PICTURE : OVER_BARS)
+        .backgroundColor(this.pressed ? PRESSED : GROUND)
         .border({ width: 0.75, color: EDGE });
       DesktopMouseGlyph({ button: this.button });
     }
@@ -154,7 +153,7 @@ struct DesktopWheelKey {
   build() {
     Stack() {
       Column().width(DESKTOP_WHEEL_WIDTH).height('100%').borderRadius(DESKTOP_WHEEL_WIDTH / 2)
-        .backgroundColor(this.held ? PRESSED : this.floating ? OVER_PICTURE : OVER_BARS)
+        .backgroundColor(this.held ? PRESSED : GROUND)
         .border({ width: 0.75, color: EDGE });
       Column() {
         YuyuIcon({ icon: 'chevron-up', iconSize: 15, tint: MOUSE_MARK });
@@ -177,6 +176,8 @@ struct DesktopBarCell {
   @Prop spot: DesktopRect;
   @Prop icon: string;
   @Prop label: string;
+  // The longest of the four names that has to stay on one line.
+  @Prop ems: number;
   @Prop active: boolean = false;
   @Prop dimmed: boolean = false;
   onTap: () => void = () => {};
@@ -189,12 +190,14 @@ struct DesktopBarCell {
   build() {
     Column({ space: 5 }) {
       YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
-      Text(this.label).fontSize(13).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
+      Text(this.label).fontSize(13).maxFontScale(desktopTextScale(this.spot.width - 6, 13, this.ems)).maxLines(2)
+        .textAlign(TextAlign.Center).fontColor(this.ink());
     }
     .width(this.spot.width).height(this.spot.height).position({ x: this.spot.x, y: this.spot.y })
     .padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.5) } })
-    .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
+    .accessibilityGroup(true).accessibilityText(this.label.replace(/\u2060/g, ''))
+    .accessibilitySelected(this.active)
     .onClick((): void => this.onTap());
   }
 }
@@ -207,6 +210,9 @@ export struct RemoteDesktopControls {
   // The keys that need the computer say why they do nothing without it.
   @Prop ready: boolean;
   @Prop buttons: boolean;
+  @Prop zoomed: boolean;
+  // The picture reaches under the toolbar.
+  @Prop shaded: boolean;
   @Prop panelOpen: boolean;
   @Prop motion: number;
   onView: (view: ToolbarView) => void = () => {};
@@ -217,12 +223,15 @@ export struct RemoteDesktopControls {
 
   private copy(): DesktopControlsStrings { return desktopControlsStrings(this.language); }
 
+  // "All windows" may take two lines at the side.
+  private ems(): number { return this.plan.sideways ? 4.45 : 6.1; }
+
   private inReach(spot: DesktopRect): boolean {
     return !this.panelOpen || !overlaps(spot, this.plan.panel);
   }
 
   private floats(spot: DesktopRect): boolean {
-    return overlaps(spot, this.plan.picture);
+    return this.zoomed || within(spot, this.plan.picture);
   }
 
   @Builder
@@ -259,28 +268,28 @@ export struct RemoteDesktopControls {
 
   build() {
     Stack() {
+      if (this.shaded) {
+        Column().width(this.plan.sideways ? this.plan.bar.width : '100%').height('100%')
+          .position({ x: this.plan.sideways ? this.plan.bar.x : 0, y: this.plan.bar.y })
+          .backgroundColor('#B3000000').hitTestBehavior(HitTestMode.None);
+      }
       if (this.buttons) {
         this.MouseKeys();
       }
-      if (this.plan.shaded) {
-        Column().width(this.plan.sideways ? this.plan.bar.width : '100%').height('100%')
-          .position({ x: this.plan.sideways ? this.plan.bar.x : 0, y: this.plan.bar.y })
-          .backgroundColor('#99000000').hitTestBehavior(HitTestMode.None);
-      }
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows,
+        palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onView('windows'),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[1], icon: 'show-desktop', label: this.copy().desktop,
+        palette: this.palette, spot: this.plan.cells[1], icon: 'show-desktop', label: this.copy().desktop, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onView('desktop'),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[2], icon: 'keyboard', label: this.copy().keyboard,
+        palette: this.palette, spot: this.plan.cells[2], icon: 'keyboard', label: this.copy().keyboard, ems: this.ems(),
         dimmed: !this.ready, onTap: (): void => this.onKeyboard(),
       });
       DesktopBarCell({
-        palette: this.palette, spot: this.plan.cells[3], icon: 'sliders', label: this.copy().controls,
+        palette: this.palette, spot: this.plan.cells[3], icon: 'sliders', label: this.copy().controls, ems: this.ems(),
         active: this.panelOpen, onTap: (): void => this.onPanel(),
       });
     }

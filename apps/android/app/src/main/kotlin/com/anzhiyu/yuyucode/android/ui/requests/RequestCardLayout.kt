@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -86,7 +87,7 @@ internal fun orderPermissionOptions(
 internal fun buildPermissionRequestPresentation(tool: ToolEntry): PermissionRequestPresentation {
     val actionTagKey = permissionActionTagKey(tool.toolKind)
     val headline = tool.label?.let { McpCall.displayTitle(it) }?.trim()?.takeIf { it.isNotEmpty() }
-        ?: McpCall.displayTitle(tool.title).trim().takeIf { it.isNotEmpty() }
+        ?: tool.displayTitle.trim().takeIf { it.isNotEmpty() }
         ?: actionTagKey
 
     val locationLines = tool.locations
@@ -95,7 +96,7 @@ internal fun buildPermissionRequestPresentation(tool: ToolEntry): PermissionRequ
         .distinct()
         .joinToString("\n")
     val rawInput = tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-    val rawTitle = McpCall.displayTitle(tool.title).trim().takeIf { it.isNotEmpty() }
+    val rawTitle = tool.displayTitle.trim().takeIf { it.isNotEmpty() }
 
     val candidateTarget = when (tool.toolKind) {
         ToolEntry.Kind.READ,

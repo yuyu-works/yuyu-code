@@ -4,20 +4,25 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { cn } from '@renderer/lib/utils'
 import { agentName as agentLabel } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ElicitationCard, ElicitationSettled } from './elicitation-card'
 import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
+import { PersonalAskCard, PersonalAsked } from './personal-ask-card'
 import { PlanCard, PlanSettled } from './plan-card'
 import { AnsweredAsk, QuestionCard } from './question-card'
+import { quickQuestion } from './question-state'
 
 /**
  * An escalated request from one of a Bot's work sessions, rendered in the Bot's main chat using
  * Kettu's native permission, question, plan, or elicitation card under a link to the work session.
+ * In the assistant's chat, the Bot whose job asks is named instead.
  */
 export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   sessionId,
@@ -26,10 +31,14 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   sessionId: string
   entryId: string
 }) {
-  const { t } = useTranslation(['bots', 'session'])
+  const { t } = useTranslation(['bots', 'session', 'yuyu'])
   const entry = useEntry(sessionId, entryId, 'bot_work_request')
   const animation = useEntryAnimation(sessionId, entryId)
   const workSummary = useSessionsStore((s) => (entry ? s.byId[entry.workSessionId] : undefined))
+  // A job the assistant handed out asks here in the name of the Bot doing it.
+  const asker = entry?.askedBy
+  const askingBot = useBotsStore((s) => (asker ? s.byId[asker.botId] : undefined))
+  const askerName = askingBot?.name ?? asker?.botName
   const ref = useRef<HTMLDivElement>(null)
   const permission = entry?.permission ?? null
 
@@ -43,6 +52,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       kind: 'tool',
       id: entry.id,
       title: entry.toolTitle,
+      titleTemplate: entry.toolTitleTemplate,
       toolKind: entry.toolKind,
       status: entry.permission ? 'pending' : 'completed',
       locations: entry.locations,
@@ -68,14 +78,62 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
 
   if (!entry || !synthetic) return null
 
-  const workAgentName = agentLabel(entry.workAgentId, entry.workHostId)
+  const workAgentName = askerName ?? agentLabel(entry.workAgentId, entry.workHostId)
   const workProjectPath = workSummary?.projectPath ?? ''
   const openWork = () => {
     openSession(entry.workSessionId, workProjectPath)
   }
 
+  const job = (
+    <button
+      type="button"
+      className="inline-flex min-w-0 items-center gap-0.5 rounded-sm font-medium text-secondary outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
+      onClick={openWork}
+    >
+      <span className="truncate">{entry.workSessionTitle}</span>
+      <HugeiconsIcon
+        icon={ArrowRight01Icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3 shrink-0 opacity-70"
+      />
+    </button>
+  )
+
   let card: React.ReactNode
   const result = entry.permissionResult
+  if (asker && askerName) {
+    const from = { id: asker.botId, name: askerName, avatar: askingBot?.avatar }
+    const asks = quickQuestion(permission?.questions)
+    const answers = !permission && typeof result === 'object' ? result?.questions : undefined
+    if (permission && asks) {
+      return (
+        <div data-entry-id={entry.id} className={cn('min-w-0', animation)}>
+          <PersonalAskCard
+            key={permission.requestId}
+            ref={ref}
+            sessionId={sessionId}
+            requestId={permission.requestId}
+            asker={from}
+            job={job}
+            question={asks}
+          />
+        </div>
+      )
+    }
+    if (answers?.length === 1 && typeof result === 'object') {
+      return (
+        <div data-entry-id={entry.id} className={cn('min-w-0', animation)}>
+          <PersonalAsked
+            ref={ref}
+            asker={from}
+            asked={answers[0]!}
+            device={result?.device?.name ?? null}
+          />
+        </div>
+      )
+    }
+  }
   if (permission) {
     const common = {
       ref,
@@ -95,6 +153,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
           {...common}
           agentIdOverride={entry.workAgentId}
           hostIdOverride={entry.workHostId}
+          askingBotId={asker?.botId}
         />
       )
     } else {
@@ -147,21 +206,23 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   return (
     <div data-entry-id={entry.id} className={cn('flex min-w-0 flex-col gap-1.5', animation)}>
       <div className="ks-from__head">
-        <AgentMark agent={entry.workAgentId} size={12} hostId={entry.workHostId} />
-        <span>{t('bots:work.escalatedFrom')}</span>
-        <button
-          type="button"
-          className="inline-flex min-w-0 items-center gap-0.5 rounded-sm font-medium text-secondary outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
-          onClick={openWork}
-        >
-          <span className="truncate">{entry.workSessionTitle}</span>
-          <HugeiconsIcon
-            icon={ArrowRight01Icon}
-            strokeWidth={1.9}
-            aria-hidden
-            className="size-3 shrink-0 opacity-70"
-          />
-        </button>
+        {asker && askerName ? (
+          <>
+            {askingBot && (
+              <BotAvatar avatar={askingBot.avatar} name={askerName} botId={asker.botId} size={16} />
+            )}
+            <span className="shrink-0">
+              <b className="font-semibold text-foreground">{askerName}</b>{' '}
+              {t('yuyu:personalAgent.asksYou')}
+            </span>
+          </>
+        ) : (
+          <>
+            <AgentMark agent={entry.workAgentId} size={12} hostId={entry.workHostId} />
+            <span>{t('bots:work.escalatedFrom')}</span>
+          </>
+        )}
+        {job}
       </div>
       {card}
     </div>

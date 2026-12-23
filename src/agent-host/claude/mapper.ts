@@ -53,6 +53,7 @@ import {
 import type {
   AssistantMessage,
   ContentBlock,
+  MessageOrigin,
   SdkMessage,
   SlashCommandInfo,
   StoredMessage,
@@ -80,6 +81,8 @@ interface RequestTiming {
 export interface Delivery {
   /** Agent 侧的会话 ID：主会话 ID 或原生子代理的 task ID。 */
   sessionId: string
+  /** The sessions above `sessionId`, nearest first, to take it when Kettu unloaded `sessionId`. */
+  above?: readonly string[]
   /** 若本条投递报告了后台运行状态切换，附带其摘要以便连接层做唤醒交接保护。 */
   backgroundRunning?: { running: boolean; listed: boolean }
   map(ctx: MapperContext): MapperOutput
@@ -154,6 +157,12 @@ const META_TEXT =
 const COMMAND_NAME = /<command-name>\s*\/?([^<]*?)\s*<\/command-name>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
 const COMPACT_SUMMARY = /^This session is being continued from a previous conversation/
+/** The words around the main agent's message to a subagent, in the subagent's history. */
+const COORDINATOR_MESSAGE =
+  /^The coordinator sent a message while you were working:\n([\s\S]*)\n\nAddress this before completing your current task\.\s*$/
+
+/** Claude Code's tool for a message to another agent. */
+const SEND_MESSAGE = 'SendMessage'
 
 function blocksOf(content: string | ContentBlock[] | undefined): ContentBlock[] {
   if (typeof content === 'string') return content === '' ? [] : [{ type: 'text', text: content }]
@@ -270,8 +279,10 @@ export class ClaudeMapper {
   private readonly tools = new Map<string, Tool>()
   /** The task id of the subagent each Agent call started, by the call's id. */
   private readonly subagents = new Map<string, string>()
-  /** The session each running subagent's state goes to, by its task id. */
-  private readonly running = new Map<string, string>()
+  /** The task ids of the running subagents. */
+  private readonly running = new Set<string>()
+  /** The session each subagent runs under, by its task id. */
+  private readonly parents = new Map<string, string>()
   private readonly tasks = new Map<string, Task>()
   private readonly taskInputs = new Map<string, Record<string, unknown>>()
   /** The commands and monitors the agent left running and those that ended since, oldest first. */
@@ -304,6 +315,8 @@ export class ClaudeMapper {
   readonly replayed: ReplayedSubagent[] = []
   /** In a subagent's replay: its parent, whose prompt its first message is. */
   private prompter: { parentId: string; messageId: string } | null = null
+  /** In a subagent's replay: the main session, whose agent Claude Code calls the coordinator. */
+  private coordinatorId: string | null = null
   /** The model of each subagent that wrote since the last `resized`, by its session. */
   private readonly subagentModels = new Map<string, string>()
   /**
@@ -925,6 +938,8 @@ export class ClaudeMapper {
       const sessionId = tool?.sessionId ?? this.route(message)
       const structured = message.tool_use_result
       deliveries.push({ sessionId, map: (ctx) => this.toolResult(ctx, block, structured) })
+      // A replayed subagent's own history has the messages it got.
+      if (!replaying) deliveries.push(...this.sentMessage(block, structured))
       const write = this.pendingWrites.get(block.tool_use_id)
       if (write) {
         this.pendingWrites.delete(block.tool_use_id)
@@ -936,16 +951,57 @@ export class ClaudeMapper {
         }
       }
     }
-    // Live, the host added the user's own message when it sent it; others are Claude Code's.
-    if (!replaying || message.parent_tool_use_id) return deliveries
+    const { uuid } = message
     const content = blocks.filter((block) => !isToolResult(block))
-    if (content.length === 0 || !message.uuid) return deliveries
-    const uuid = message.uuid
+    if (message.parent_tool_use_id || content.length === 0 || !uuid) return deliveries
+    const received = this.agentMessage(message.origin, content)
+    // Live, the host added the user's own message when it sent it; others are Claude Code's.
+    if (!replaying && !received) return deliveries
     deliveries.push({
       sessionId: this.sessionId,
-      map: (ctx) => this.replayedUser(ctx, uuid, content),
+      map: (ctx) =>
+        received
+          ? sessionMessage(ctx, uuid, ctx.sessionIdFor(received.senderId), received.text)
+          : this.replayedUser(ctx, uuid, content),
     })
     return deliveries
+  }
+
+  /** What another agent of this Claude Code session wrote in a user message, and which one. */
+  private agentMessage(
+    origin: MessageOrigin | undefined,
+    content: readonly ContentBlock[],
+  ): { senderId: string; text: string } | null {
+    const text = textOf(content)
+    if (origin?.kind === 'peer' && typeof origin.senderTaskId === 'string') {
+      return { senderId: origin.senderTaskId, text: origin.body ?? text }
+    }
+    if (origin?.kind === 'coordinator' && this.coordinatorId !== null) {
+      return { senderId: this.coordinatorId, text: COORDINATOR_MESSAGE.exec(text)?.[1] ?? text }
+    }
+    return null
+  }
+
+  /**
+   * A message sent to a subagent, for the subagent's session, where Claude Code reports only one
+   * that starts a run: as the run's prompt, under the same call.
+   */
+  private sentMessage(block: ToolResultBlock, structured: unknown): Delivery[] {
+    const call = this.tools.get(block.tool_use_id)
+    if (call?.name !== SEND_MESSAGE) return []
+    // Only the main agent's results come structured.
+    const result = inputOf(structured ?? jsonOf(resultText(block)))
+    const text = inputOf(call.input).message
+    const receiver = inputOf(result.pin).id
+    if (result.success !== true || typeof text !== 'string') return []
+    if (typeof receiver !== 'string' || !this.parents.has(receiver)) return []
+    return [
+      {
+        sessionId: receiver,
+        map: (ctx) =>
+          sessionMessage(ctx, block.tool_use_id, ctx.sessionIdFor(call.sessionId), text),
+      },
+    ]
   }
 
   private toolResult(
@@ -1148,10 +1204,7 @@ export class ClaudeMapper {
 
   private replayedUser(ctx: MapperContext, uuid: string, blocks: ContentBlock[]): MapperOutput {
     const out = output()
-    const texts = blocks.flatMap((block) =>
-      block.type === 'text' ? [(block as { text: string }).text] : [],
-    )
-    const joined = texts.join('\n')
+    const joined = textOf(blocks)
     if (COMPACT_SUMMARY.test(joined)) {
       addEntry(ctx, out, {
         kind: 'compaction',
@@ -1162,16 +1215,10 @@ export class ClaudeMapper {
       return out
     }
     const prompter = this.prompter
-    if (prompter && texts.length > 0) {
+    if (prompter && joined !== '') {
       // A subagent's first message is the prompt its parent gave it.
       this.prompter = null
-      addEntry(ctx, out, {
-        kind: 'session_message',
-        id: sessionMessageEntryId(ctx, prompter.messageId),
-        senderId: ctx.sessionIdFor(prompter.parentId),
-        content: [{ type: 'text', text: toLf(joined) }],
-      })
-      return out
+      return sessionMessage(ctx, prompter.messageId, ctx.sessionIdFor(prompter.parentId), joined)
     }
     const id = messageEntryId(ctx, 'user', uuid)!
     let content: UserContent[] = []
@@ -1610,50 +1657,58 @@ export class ClaudeMapper {
       return [...started, ...this.backgroundStarted(message, taskId), ...work]
     }
     const toolUseId = typeof message.tool_use_id === 'string' ? message.tool_use_id : null
+    // A message that waited for a step the ended run no longer took starts the next run, reported
+    // under the ended one's call; the message shows since it was sent.
+    const shown = toolUseId !== null && this.subagents.get(toolUseId) === taskId
     if (toolUseId) this.subagents.set(toolUseId, taskId)
     const parentTask = typeof message.parent_task_id === 'string' ? message.parent_task_id : null
     const parent = parentTask ?? this.sessionId
-    this.running.set(taskId, parent)
+    this.running.add(taskId)
+    this.parents.set(taskId, parent)
     const description = typeof message.description === 'string' ? message.description : null
     const kind = typeof message.subagent_type === 'string' ? message.subagent_type : null
-    const prompt = typeof message.prompt === 'string' ? message.prompt : null
-    const deliveries: Delivery[] = [
-      {
-        sessionId: parent,
-        map: () => ({
-          patches: [],
-          effects: [
-            {
-              kind: 'subagent',
-              sessionId: taskId,
-              title: description,
-              description: kind,
-              canCancel: true,
-              state: { kind: 'running' },
-            },
-          ],
-        }),
-      },
+    const deliveries = [
+      this.toParent(taskId, {
+        kind: 'subagent',
+        sessionId: taskId,
+        title: description,
+        description: kind,
+        canCancel: true,
+        state: { kind: 'running' },
+      }),
     ]
-    if (prompt) {
-      const root = this.sessionId
+    // Any agent may start a run with a message, which the run's prompt wraps in tags.
+    const call = toolUseId === null ? undefined : this.tools.get(toolUseId)
+    const text = call?.name === SEND_MESSAGE ? inputOf(call.input).message : null
+    const prompt = typeof text === 'string' ? text : message.prompt
+    if (typeof prompt === 'string' && prompt !== '' && !shown) {
+      const senderId = call?.sessionId ?? parent
       deliveries.push({
         sessionId: taskId,
-        map: (ctx) => {
-          const out = output()
-          const id = sessionMessageEntryId(ctx, toolUseId ?? taskId)
-          if (ctx.thread.byId[id]) return out
-          addEntry(ctx, out, {
-            kind: 'session_message',
-            id,
-            senderId: ctx.sessionIdFor(parent) ?? ctx.sessionIdFor(root),
-            content: [{ type: 'text', text: toLf(prompt) }],
-          })
-          return out
-        },
+        map: (ctx) =>
+          sessionMessage(
+            ctx,
+            toolUseId ?? taskId,
+            ctx.sessionIdFor(senderId) ?? ctx.sessionIdFor(this.sessionId),
+            prompt,
+          ),
       })
     }
     return [...deliveries, ...work]
+  }
+
+  /** An effect for the session a subagent runs under, or the nearest one above it Kettu has. */
+  private toParent(taskId: string, effect: MapperEffect): Delivery {
+    const above: string[] = []
+    let id = this.parents.get(taskId)
+    while (id !== undefined && !above.includes(id)) {
+      above.push(id)
+      id = this.parents.get(id)
+    }
+    // A reopened session has not seen its earlier subagents start.
+    if (!above.includes(this.sessionId)) above.push(this.sessionId)
+    const [parent = this.sessionId, ...rest] = above
+    return { sessionId: parent, above: rest, map: () => ({ patches: [], effects: [effect] }) }
   }
 
   /** A task Claude Code started in the background, or moved there: work that still runs. */
@@ -1993,11 +2048,9 @@ export class ClaudeMapper {
     stopReason: 'end_turn' | 'cancelled' | 'error',
     why = '',
   ): Delivery[] {
-    const parent = this.running.get(taskId)
-    if (parent === undefined) return []
-    this.running.delete(taskId)
+    if (!this.running.delete(taskId)) return []
     const failed = stopReason === 'error'
-    return this.subagentState(parent, taskId, {
+    return this.subagentState(taskId, {
       kind: 'idle',
       stopReason,
       error: failed ? { message: why || t('session.subagent.failed') } : null,
@@ -2005,16 +2058,14 @@ export class ClaudeMapper {
     })
   }
 
-  private subagentState(parent: string, taskId: string, state: SubagentState): Delivery[] {
-    const effect: MapperEffect = { kind: 'subagent', sessionId: taskId, state }
-    return [{ sessionId: parent, map: () => ({ patches: [], effects: [effect] }) }]
+  private subagentState(taskId: string, state: SubagentState): Delivery[] {
+    return [this.toParent(taskId, { kind: 'subagent', sessionId: taskId, state })]
   }
 
   /** A running subagent's state while a permission it asked for is open, or after. */
   waiting(taskId: string, waits: boolean): Delivery[] {
-    const parent = this.running.get(taskId)
-    if (parent === undefined) return []
-    return this.subagentState(parent, taskId, { kind: waits ? 'requires_action' : 'running' })
+    if (!this.running.has(taskId)) return []
+    return this.subagentState(taskId, { kind: waits ? 'requires_action' : 'running' })
   }
 
   /** 只要仍有运行中的原生子代理或任意后台任务（含 shell / Monitor / workflow 等），即可能延后 idle。 */
@@ -2028,19 +2079,21 @@ export class ClaudeMapper {
 
   /** Ends the subagents still running when the query that ran them ends. */
   endAll(stopReason: 'cancelled' | 'error'): Delivery[] {
-    return [...this.running.keys()].flatMap((taskId) => this.end(taskId, stopReason))
+    return [...this.running].flatMap((taskId) => this.end(taskId, stopReason))
   }
 
   /**
    * A session's history as deliveries to it, each built against the thread as the ones before it
    * left it. A subagent's history is its own: `prompter` names the parent of one replayed here,
-   * whose prompt its first message is; `replayed` lists those a parent's history started.
+   * whose prompt its first message is, and the main session; `replayed` lists those a parent's
+   * history started.
    */
   replay(
     messages: readonly StoredMessage[],
-    prompter: { parentId: string; messageId: string } | null = null,
+    prompter: { parentId: string; messageId: string; rootId: string } | null = null,
   ): Delivery[] {
     this.prompter = prompter
+    this.coordinatorId = prompter?.rootId ?? null
     const deliveries: Delivery[] = []
     for (const message of messages) {
       if (message.parent_tool_use_id && !prompter) continue
@@ -2054,7 +2107,8 @@ export class ClaudeMapper {
         deliveries.push(...this.assistant({ type: 'assistant', message: inner, ...common }, true))
       } else if (message.type === 'user') {
         const inner = message.message as UserMessage['message']
-        deliveries.push(...this.user({ type: 'user', message: inner, ...common }, true))
+        const { origin } = message
+        deliveries.push(...this.user({ type: 'user', message: inner, origin, ...common }, true))
       }
     }
     return deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
@@ -2075,6 +2129,39 @@ function inputOf(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
+}
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function textOf(blocks: readonly ContentBlock[]): string {
+  return blocks
+    .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
+    .join('\n')
+}
+
+/** A message another session sent this one, once. */
+function sessionMessage(
+  ctx: MapperContext,
+  messageId: string,
+  senderId: string | null,
+  text: string,
+): MapperOutput {
+  const out = output()
+  const id = sessionMessageEntryId(ctx, messageId)
+  if (ctx.thread.byId[id]) return out
+  addEntry(ctx, out, {
+    kind: 'session_message',
+    id,
+    senderId,
+    content: [{ type: 'text', text: toLf(text) }],
+  })
+  return out
 }
 
 function resultText(block: ToolResultBlock): string {

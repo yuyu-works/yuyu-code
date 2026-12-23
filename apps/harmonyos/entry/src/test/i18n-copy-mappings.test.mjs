@@ -324,9 +324,9 @@ test('H-06: parseBotRoutines preserves structured schedule and formatBotRoutineS
 
 test('H-08: protocol parsers omit hardcoded English fallbacks and SessionMenuModel localizes Assistant', () => {
   const syncState = parseHostConfigSyncState({
-    pendingHandoff: { id: 'h1', sasCode: '123456' },
+    handoff: { requestId: 'h1', sasCode: '123456' },
   });
-  assert.equal(syncState.handoff?.fromDeviceName, '');
+  assert.equal(syncState.handoff?.peerDeviceName, '');
 
   const genUi = parseGenUiEntry({ id: 'g1', mode: 'spec', interaction: 'blocking', status: 'waiting' });
   assert.equal(genUi?.title, '');
@@ -715,6 +715,14 @@ test('S-12: rpcFailureWords maps known RPC codes and keeps custom server message
   assert.match(rpcFailureWords(new Error('Host is offline'), 'zh-CN'), /电脑已离线/);
   assert.match(rpcFailureWords(new Error('offline'), 'en', undefined, 'Studio Mac'), /Studio Mac isn't connected/);
   assert.match(formatRpcFailure('host_restarted', undefined, '', 'zh-CN', undefined, 'Studio Mac'), /连接已断开/);
+  for (const message of ['host_restarted', 'transport']) {
+    assert.match(rpcFailureWords(new Error(message), 'zh-CN', undefined, 'Studio Mac'), /与 Studio Mac 的连接已断开/);
+    assert.match(rpcFailureWords(new Error(message), 'en'), /connection dropped/);
+  }
+  assert.match(rpcFailureWords(new Error('Request cancelled'), 'zh-CN'), /请求已取消/);
+  assert.match(rpcFailureWords(new Error('Request cancelled'), 'en'), /was cancelled\. Try again/);
+  assert.match(rpcFailureWords(new Error('Request timed out'), 'zh-CN'), /请求超时/);
+  assert.match(rpcFailureWords(new Error('Request timed out'), 'en'), /The request timed out/);
   assert.match(formatRpcFailure('timeout', undefined, '', 'zh-CN'), /超时/);
   assert.match(formatRpcFailure('unknown_method', undefined, '', 'zh-CN', undefined, 'Studio Mac'), /暂不支持/);
   assert.match(formatRpcFailure('busy', undefined, 'busy', 'zh-CN'), /正忙/);

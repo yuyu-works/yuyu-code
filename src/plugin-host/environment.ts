@@ -59,6 +59,8 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
 }
 
 export interface EnvironmentOptions {
+  /** The plugin's id, for what is told whose turn it is. */
+  id?: string
   engine: Engine
   /** Calls already sent may outlive a reload of the same plugin. */
   hostCalls?: { count: number; chars: number }
@@ -435,6 +437,7 @@ function resolveLimits(overrides?: Partial<EnvironmentLimits>): EnvironmentLimit
 }
 
 export class PluginEnvironment {
+  readonly id: string | null
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
@@ -457,6 +460,7 @@ export class PluginEnvironment {
     private vm: QuickJSContext | null,
     private entry: QuickJSHandle | null,
   ) {
+    this.id = options.id ?? null
     this.hostCalls = options.hostCalls ?? { count: 0, chars: 0 }
     this.turns = options.turns ?? new Turns()
   }

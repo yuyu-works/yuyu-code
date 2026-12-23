@@ -47,12 +47,52 @@ public struct MarketLocalizedText: Hashable, Sendable, Codable {
   public var name: String?
   public var title: String?
   public var description: String?
+  public var about: String?
 
-  public init(name: String? = nil, title: String? = nil, description: String? = nil) {
+  public init(name: String? = nil, title: String? = nil, description: String? = nil, about: String? = nil) {
     self.name = name
     self.title = title
     self.description = description
+    self.about = about
   }
+}
+
+/// A listing's text as shown, and whether it is English standing in for a missing translation.
+public struct MarketShownText: Hashable, Sendable {
+  public var text: String
+  public var englishFallback: Bool
+
+  public init(text: String, englishFallback: Bool = false) {
+    self.text = text
+    self.englishFallback = englishFallback
+  }
+}
+
+/// The interface language, read the way the desktop's `resolveCommunityAbout` reads it.
+private struct MarketTextLocale {
+  let normalized: String
+  let short: String
+  var isEnglish: Bool { short == "en" }
+
+  init(_ locale: String) {
+    normalized = locale.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "_", with: "-").lowercased()
+    short = normalized.split(separator: "-").first.map(String.init) ?? normalized
+  }
+
+  /// Whether an author's own text is already mostly in this language's script.
+  func matchesScript(of text: String) -> Bool {
+    let count =
+      switch short {
+      case "zh": text.matches(of: /\p{Script=Han}/).count
+      case "ja": text.matches(of: /[\p{Script=Hiragana}\p{Script=Katakana}]/).count
+      case "ko": text.matches(of: /\p{Script=Hangul}/).count
+      default: 0
+      }
+    return count > 0 && count >= Self.latinWords(in: text)
+  }
+
+  static func latinWords(in text: String) -> Int { text.matches(of: /[A-Za-z]+/).count }
 }
 
 /// 条目多语言元数据：既兼容语言代码列表（如 `["en", "zh-CN"]`），也兼容按语言键映射的双语标题简介对象。
@@ -120,6 +160,16 @@ public enum MarketLocales: Hashable, Sendable, Codable {
   /// 按当前界面语言优先挑选本地化简介。
   public func localizedDescription(locale: String) -> String? {
     pick(locale: locale)?.description
+  }
+
+  /// The first text that is not blank under one of `keys`, whatever their case.
+  fileprivate func text(_ field: KeyPath<MarketLocalizedText, String?>, under keys: [String]) -> String? {
+    guard case .texts(let map) = self else { return nil }
+    for key in keys {
+      let entry = map[key] ?? map.first { $0.key.lowercased() == key }?.value
+      if let text = entry?[keyPath: field]?.nilIfBlank { return text }
+    }
+    return nil
   }
 }
 
@@ -352,6 +402,34 @@ public struct MarketListing: Hashable, Sendable, Codable, Identifiable {
   /// 按当前界面语言返回展示简介。
   public func shownDescription(locale: String) -> String {
     locales?.localizedDescription(locale: locale)?.nilIfBlank ?? description
+  }
+
+  /// The long description: this locale's, its language's, English, then the author's own.
+  public func shownAbout(locale: String) -> MarketShownText? {
+    let locale = MarketTextLocale(locale)
+    if let text = locales?.text(\.about, under: [locale.normalized, locale.short]) {
+      return MarketShownText(text: text)
+    }
+    if !locale.isEnglish, let text = locales?.text(\.about, under: ["en"]) {
+      return MarketShownText(text: text, englishFallback: true)
+    }
+    guard let text = about?.nilIfBlank else { return nil }
+    let foreign =
+      !locale.isEnglish && MarketTextLocale.latinWords(in: text) > 0 && !locale.matchesScript(of: text)
+    return MarketShownText(text: text, englishFallback: foreign)
+  }
+
+  /// The one text at the top of the page: an English long description never replaces a short one the reader's
+  /// language has.
+  public func shownLead(locale: String) -> MarketShownText {
+    let about = shownAbout(locale: locale)
+    if let about, !about.englishFallback { return about }
+    let language = MarketTextLocale(locale)
+    if let text = locales?.text(\.description, under: [language.normalized, language.short]) {
+      return MarketShownText(text: text)
+    }
+    if let text = description.nilIfBlank, language.matchesScript(of: text) { return MarketShownText(text: text) }
+    return about ?? MarketShownText(text: shownDescription(locale: locale))
   }
 }
 

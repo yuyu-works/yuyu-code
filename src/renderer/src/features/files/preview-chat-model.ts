@@ -8,6 +8,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
+import { toolTitle } from '@renderer/lib/host-words'
 import { localizeThreadNotice } from '@renderer/lib/turn-failure'
 import {
   MAX_PREVIEW_CHAT_HEIGHT,
@@ -193,7 +194,7 @@ export function extractRecentChatItems(
         items.push({
           kind: 'tool',
           id: entry.id,
-          title: entry.title,
+          title: toolTitle(entry),
           status: entry.status,
           toolKind: entry.toolKind,
         })
@@ -231,7 +232,7 @@ export function latestAgentSummary(state: ThreadState | null | undefined): strin
       if (line) return line
     } else if (entry.kind === 'tool') {
       if ((entry.status === 'in_progress' || entry.status === 'pending') && entry.title.trim()) {
-        return entry.title.trim()
+        return toolTitle(entry).trim()
       }
     } else if (entry.kind === 'thought' && entry.streaming) {
       const line = plainSummaryLine(entry.markdown)

@@ -6,6 +6,7 @@ import {
   OVERSEAS_BACKUP_REGIONS,
   REGION_KEYS,
   RegionSerial,
+  asRelay,
   fastestRegions,
   hostRegionSpreadMs,
   hostRegions,
@@ -1503,6 +1504,59 @@ describe('official relay node sorting and unavailable preference fallback', () =
     expect(secondSettled).toBe(true)
     expect(pingCount).toBe(2)
     expect(times.rtt({ url: SH })).toBe(24)
+  })
+
+  it('times a failed region again after 5 minutes and a timed one after 4 hours', async () => {
+    const region = (id: string): ListedRegion => ({
+      ...EXPECTED_LIST.regions[0]!,
+      id,
+      url: `https://${id}.relay.kettu.sh`,
+      state: 'active',
+      pin: null,
+      penaltyMs: 0,
+    })
+    const near = region('near')
+    const regions = [region('far'), near]
+    const MINUTE = 60_000
+    let now = 1_000
+    let nearFails = true
+    let pinged: string[] = []
+    const times = new RegionTimes({
+      ping: async (region) => {
+        pinged.push(region.id)
+        if (region.url === near.url && nearFails) throw new Error('unreachable')
+        now += region.url === near.url ? 30 : 110
+      },
+      concurrency: 1,
+      changed: () => {},
+      now: () => now,
+    })
+    const check = async (at: number): Promise<string[]> => {
+      now = at
+      pinged = []
+      await times.measure(regions.map(asRelay))
+      return [...new Set(pinged)]
+    }
+    const order = (): string[] =>
+      fastestRegions({ ...EXPECTED_LIST, regions }, (region) => times.rtt(region), { pinned: true })
+
+    expect(await check(now)).toEqual(['far', 'near'])
+    // Near fails at the same moment far is timed.
+    const timed = now
+    expect(order()).toEqual(['far'])
+
+    expect(await check(timed + 5 * MINUTE - 1)).toEqual([])
+    expect(order()).toEqual(['far'])
+
+    nearFails = false
+    expect(await check(timed + 5 * MINUTE)).toEqual(['near'])
+    const nearTimed = now
+    expect(times.rtt(near)).toBe(30)
+    expect(order()).toEqual(['near', 'far'])
+
+    expect(await check(timed + 240 * MINUTE - 1)).toEqual([])
+    expect(await check(timed + 240 * MINUTE)).toEqual(['far'])
+    expect(await check(nearTimed + 240 * MINUTE)).toEqual(['near'])
   })
 })
 

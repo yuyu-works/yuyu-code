@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from 'vitest'
 import { parse, stringify } from 'yaml'
 import {
   buildDifferences,
@@ -69,7 +69,10 @@ const builderRequire = createRequire(
 )
 const asar = createRequire(builderRequire.resolve('app-builder-lib/package.json'))(
   '@electron/asar',
-) as { createPackage: (from: string, to: string) => Promise<void> }
+) as {
+  createPackage: (from: string, to: string) => Promise<void>
+  extractFile: (file: string, name: string) => Buffer
+}
 
 interface Build {
   version?: string
@@ -85,6 +88,10 @@ async function makeAsar(file: string, build: Build | null): Promise<void> {
   if (build) write(path.join(from, 'out/main/build-info.json'), JSON.stringify(info))
   mkdirSync(path.dirname(file), { recursive: true })
   await asar.createPackage(from, file)
+  // It resolves before the file is written out; package.json comes last in it.
+  await vi.waitFor(() => expect(String(asar.extractFile(file, 'package.json'))).toBe('{}'), {
+    timeout: 4_000,
+  })
 }
 
 const digest = (file: string, algorithm: string, encoding: 'hex' | 'base64'): string =>

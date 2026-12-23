@@ -498,6 +498,10 @@ export function parseInstanceDiscovery(
       ...(receiptVerifyKeys ? { receiptVerifyKeys } : {}),
       ...(companyRecoveryKey ? { companyRecoveryKey } : {}),
       ...(policy ? { policy } : {}),
+      // A kind of renewal this app does not know is one it cannot do, not a broken server.
+      ...(isRecord(raw.session) && raw.session.renewal === 'idp'
+        ? { session: { renewal: 'idp' } }
+        : {}),
     },
   }
 }
@@ -612,6 +616,12 @@ export function normalizeFingerprintInput(raw: string): string | null {
     .replace(/[\s:-]+/g, '')
     .toLowerCase()
   return SHA256_HEX_RE.test(stripped) ? stripped : null
+}
+
+/** The 30 digits of a company recovery key's fingerprint, in whatever way they were written down. */
+export function companyFingerprintDigits(raw: string): string | null {
+  const digits = raw.replace(/\D+/g, '')
+  return digits.length === 30 ? digits : null
 }
 
 /** The line that marks copied text as coming from a page that shows the server's fingerprint. */
@@ -799,6 +809,8 @@ export function buildInstanceOidcStartUrl(params: {
   redirectUri: string
   codeChallenge: string
   state: string
+  /** Hash of the key that will prove renewals. Only for a server that says it renews sign-ins. */
+  bindPkSha256?: string
 }): string {
   const url = new URL(params.startPath, `${params.origin}/`)
   url.search = new URLSearchParams({
@@ -808,6 +820,7 @@ export function buildInstanceOidcStartUrl(params: {
     code_challenge_method: 'S256',
     code_challenge: params.codeChallenge,
     state: params.state,
+    ...(params.bindPkSha256 ? { bind_pk_sha256: params.bindPkSha256 } : {}),
   }).toString()
   return url.toString()
 }

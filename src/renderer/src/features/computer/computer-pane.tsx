@@ -33,6 +33,7 @@ import {
   type RemoteDesktopMouseButton,
 } from '@shared/remote-desktop'
 import type { ComputerUseView } from '@shared/thread'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
 import { PillDock } from '@renderer/components/control/pill-dock'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
@@ -1110,7 +1111,11 @@ export default function ComputerPane({ panel }: { panel: string }) {
                 <SurfacePill
                   key="pill"
                   control={activeControl}
-                  agent={controlAgent}
+                  mark={
+                    controlAgent && (
+                      <AgentMark agent={controlAgent.id} size={14} dot={controlAgent.dot} />
+                    )
+                  }
                   agentName={agent}
                   scope={remoteHost ? remoteHost.hostName : tc('scope.app')}
                   nudge={nudge}

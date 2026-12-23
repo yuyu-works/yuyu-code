@@ -49,6 +49,7 @@ class SiteIconStore(
     private val validate: (ByteArray) -> Boolean = { it.isNotEmpty() },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val fetch: suspend (String) -> SiteIconFetchResult,
+    private val allowed: () -> Boolean = { true },
 ) {
     private data class CachedIcon(val bytes: ByteArray, val expiresAtMs: Long)
     private data class Failure(val atMs: Long, val count: Int)
@@ -78,6 +79,7 @@ class SiteIconStore(
      * domain when the full host has no icon. Returns null when no candidate yields an icon.
      */
     suspend fun load(link: String): ByteArray? {
+        if (!allowed()) return null
         val candidates = SiteIcon.sites(link)
         if (candidates.isEmpty()) return null
         val gen = mutex.withLock { generation }
@@ -143,6 +145,7 @@ class SiteIconStore(
                     return null
                 }
             }
+            if (!allowed()) return null
             val source = SiteIcon.serviceUrlForSite(candidate) ?: return null
             val file = folder?.let { File(it, candidate) }
 

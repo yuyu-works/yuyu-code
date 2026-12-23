@@ -5,7 +5,7 @@
 import type { ModelProvider } from '@shared/agent-host'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import type { PiModel } from './protocol'
 
 export const CONFIG = { mode: 'mode', model: 'model', level: 'thought_level' } as const
@@ -187,15 +187,13 @@ export function configOptions(choices: Choices): ConfigOption[] {
   if (choices.mode !== undefined && choices.mode !== null) {
     options.push({
       id: CONFIG.mode,
-      name: t('pi.mode.name'),
-      description: t('pi.mode.description'),
+      ...named('pi.mode.name', 'pi.mode.description'),
       category: 'mode',
       type: 'select',
       value: choices.mode,
       choices: PI_MODES.map((mode) => ({
         value: mode,
-        name: t(`pi.mode.${PI_MODE_KEYS[mode]}.name`),
-        description: t(`pi.mode.${PI_MODE_KEYS[mode]}.description`),
+        ...named(`pi.mode.${PI_MODE_KEYS[mode]}.name`, `pi.mode.${PI_MODE_KEYS[mode]}.description`),
       })),
     })
   }

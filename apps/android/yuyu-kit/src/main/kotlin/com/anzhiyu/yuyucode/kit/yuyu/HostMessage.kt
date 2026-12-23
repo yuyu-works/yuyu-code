@@ -20,9 +20,14 @@ import com.anzhiyu.yuyucode.kit.core.objOrNull
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionResult
 
 /**
  * A message that a computer sends beside its own words for it: the key of a text that both know,
@@ -36,15 +41,20 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
      * The message in the app's language. Null for one this version does not know, or that lacks
      * something to fill it in with: the computer's own words are shown then.
      */
-    val text: String?
-        get() {
-            // A pause names its plan window by id, for which Android has no names as it shows no pause.
-            if (key.startsWith("routines.paused") && "limit" in params) return null
-            val words = words() ?: return null
-            val values = SLOT.findAll(words).map { it.groupValues[1] }.toSet()
-                .associateWith { value(it) ?: return null }
-            return SLOT.replace(words) { values.getValue(it.groupValues[1]) }
-        }
+    val text: String? get() = text(depth = 0)
+
+    private fun text(depth: Int): String? {
+        // Computers nest messages far less deep, so one that goes on has no text.
+        if (depth > MAX_DEPTH) return null
+        // A pause names its plan window by id, and a limit notice says when that resets in
+        // milliseconds. Android shows neither, so it has no words for them.
+        if (key.startsWith("routines.paused") && "limit" in params) return null
+        if (key == "planLimitNotice.resetTime") return null
+        val words = words() ?: return null
+        val values = SLOT.findAll(words).map { it.groupValues[1] }.toSet()
+            .associateWith { value(it, depth) ?: return null }
+        return SLOT.replace(words) { values.getValue(it.groupValues[1]) }
+    }
 
     /** A counted message has a form for one in English, and only the other form in Chinese. */
     private fun words(): String? {
@@ -53,7 +63,9 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
         return table[key]?.get(language) ?: one ?: table["${key}_other"]?.get(language)
     }
 
-    private fun value(name: String): String? {
+    private fun value(name: String, depth: Int): String? {
+        // A message may fill in another.
+        if (params[name] is JsonObject) return fromJson(params[name])?.text(depth + 1)
         val param = params[name].primOrNull()?.takeIf { it !is JsonNull } ?: return null
         // The status of a busy session is an id too, and so is the mode an option switches to.
         if (key == "session.busy" && name == "status") return HostMessage("session.status.${param.content}").text
@@ -68,6 +80,8 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
         /** Whether the app shows Chinese now; the app sets it before it shows anything. */
         @Volatile
         var showsChinese: () -> Boolean = { false }
+
+        private const val MAX_DEPTH = 12
 
         private val SLOT = Regex("""\{\{(\w+)\}\}""")
 
@@ -116,11 +130,40 @@ val NoticeEntry.shownDescription: String?
         return listOfNotNull(steps + route, link, detail).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
+/** The option's own name, as a heading over its choices. */
+val ConfigOption.shownName: String get() = nameTemplate?.text ?: name
+
+/** [ConfigOption.choiceName] in the app's language where Kettu named the choice, such as a permission mode. */
+fun ConfigOption.shownChoiceName(choiceValue: String): String =
+    choices?.firstOrNull { it.value == choiceValue }?.shownName ?: choiceValue
+
+val ConfigOption.Choice.shownName: String get() = nameTemplate?.text ?: name
+val ConfigOption.Choice.shownDescription: String? get() = descriptionTemplate?.text ?: description
+
+/** Why the turn failed, in the app's language where Kettu wrote it. */
+val LastTurn.shownError: String? get() = errorTemplate?.text ?: error
+
+/** How the work stands. Kettu alone says that it waits for its computer, so that is worded here. */
+val BotRequest.shownSummary: String?
+    get() {
+        if (status != BotRequestStatus.WaitingHost || targetHostName.isEmpty()) return summary
+        return HostMessage("bot.work.waitsForHost", JsonObject(mapOf("host" to JsonPrimitive(targetHostName)))).text
+            ?: summary
+    }
+
+/** The option that was picked, where the computer says its name. */
+val PermissionResult.AnswerDetails.shownName: String? get() = nameTemplate?.text ?: name
+
+val PendingPermission.Option.shownDescription: String? get() = descriptionTemplate?.text ?: description
+
 /**
- * The name of an option that is remembered, with what it covers: "Always allow `pnpm test` in this
- * project". Null where the computer does not say, or says something this version does not know.
+ * The name of an option in the app's language: one that is remembered with what it covers, "Always
+ * allow `pnpm test` in this project", else what Kettu called it. Null where the computer does not
+ * say, or says something this version does not know.
  */
-val PendingPermission.Option.wordedName: String?
+val PendingPermission.Option.wordedName: String? get() = rememberedName ?: nameTemplate?.text
+
+private val PendingPermission.Option.rememberedName: String?
     get() {
         val label = HostMessage.fromJson(ruleMeta.obj("label")) ?: return null
         val changes = ruleMeta.arr("changes") ?: return label.text

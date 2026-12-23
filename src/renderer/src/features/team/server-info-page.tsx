@@ -18,6 +18,7 @@ import {
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
 import { RemoveServer } from './tasks/remove-server'
 import {
@@ -36,6 +37,7 @@ import {
   companyAccountDisplayName,
   formatShortDate,
   friendlyIssuerName,
+  isKeptSignIn,
 } from './team-status-format'
 
 export interface ServerInfoPageProps {
@@ -48,6 +50,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const instance = snapshot?.instances.find((item) => item.id === instanceId) ?? null
   const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
   const policy = snapshot?.effectivePolicy ?? null
+  const teamsSnap = useTeamsStore((s) => s.snapshot)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
@@ -92,10 +95,24 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     )
   }
 
-  const signedIn = session?.state === 'signed-in'
+  // One the app keeps going is signed in even while it waits, so signing out has to be here.
+  const signedIn = session?.state === 'signed-in' || isKeptSignIn(session)
   const accountName = companyAccountDisplayName(session, t('teamInstances.account.companyAccount'))
   const oidc = instance.identityProviders.find((p) => p.type === 'oidc')
   const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : null
+  // Removing the server deletes them, and an owner may have no other way back into the team.
+  const ownTeams = teamsSnap?.teams.filter(
+    (team) => team.instanceId === instance.id && team.myRole === 'owner',
+  )
+  const removeKeysText = ownTeams?.length
+    ? t('teamInstances.info.removeKeysOwner', {
+        teams: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+          ownTeams.map((team) => team.name),
+        ),
+      })
+    : ownTeams && session?.account
+      ? t('teamInstances.info.removeKeys')
+      : t('teamInstances.info.removeKeysUnknown')
 
   const handleCopyFp = async () => {
     if (!instance.certificate?.sha256) return
@@ -210,7 +227,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
               {t('teamInstances.account.signOut')}
             </Button>
           ) : !isWeb ? (
-            <Button size="md" variant="secondary" onClick={() => void signInInstance(instance.id)}>
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => void signInInstance(instance.id, { toast: true })}
+            >
               {t('teamInstances.common.signIn')}
             </Button>
           ) : (
@@ -219,7 +240,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             </span>
           )}
         </TeamLine>
-        {signedIn && session.account?.id && (
+        {signedIn && session?.account?.id && (
           <TeamLine
             title={t('teamInstances.info.accountId')}
             note={t('teamInstances.info.accountIdNote')}
@@ -303,12 +324,17 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                 className="yy-team-remove-box"
                 role="alertdialog"
                 aria-labelledby="yy-remove-title"
-                aria-describedby="yy-remove-body"
+                aria-describedby="yy-remove-body yy-remove-keys"
               >
                 <b id="yy-remove-title">
                   {t('teamInstances.info.removeTitle', { server: instance.name })}
                 </b>
                 <p id="yy-remove-body">{t('teamInstances.info.removeBody')}</p>
+                {!isWeb && (
+                  <p id="yy-remove-keys" className="yy-team-remove-box__keys">
+                    {removeKeysText}
+                  </p>
+                )}
                 {TEAM_TASKS && !isWeb ? (
                   <RemoveServer
                     instanceId={instance.id}

@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { template, type TemplateKey } from '@shared/message-templates'
+import { templateText } from '@shared/template-text'
 import { isThreadEntry, type ConfigOption, type ThreadEntry } from '@shared/thread'
 import { MAX_THREAD_NOTICE_ITEMS, type ThreadNoticeWorkItem } from '@shared/yuyu/thread-notices'
 import { lostValues, lostValuesNotice } from './config-notice'
@@ -117,6 +119,66 @@ describe('bounded thread noticeCopy producers', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('sends the words of lost values for a viewer in another language', () => {
+    const named = (value: string, name: string, key: TemplateKey) => ({
+      value,
+      name,
+      nameTemplate: template(key),
+    })
+    const wanted: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        nameTemplate: template('claude.option.mode'),
+        category: 'mode',
+        type: 'select',
+        value: 'plan',
+        choices: [
+          named('plan', 'Plan only', 'claude.mode.plan.name'),
+          named('default', 'Ask before edits', 'claude.mode.default.name'),
+        ],
+      },
+      { id: 'fast', name: 'Fast mode', category: 'model_config', type: 'boolean', value: true },
+      ...selectOptions(1),
+    ]
+    const now = [
+      { ...wanted[0]!, value: 'default' },
+      { ...wanted[1]!, value: false },
+    ]
+    const notice = lostValuesNotice(lostValues(wanted, now), { subject: 'session', held: true })!
+    expect(notice.description).toBe(
+      [
+        'Mode is Ask before edits instead of Plan only.',
+        'Fast mode is off instead of on.',
+        'This session has no Option 1 option, so Choice 1 is not available.',
+        'You can change them in the composer.',
+        'Your message was not sent. It waits in the queue until you resume it.',
+      ].join('\n'),
+    )
+    const words = (locale: 'en' | 'zh-CN') => [
+      templateText(notice.titleTemplate, locale),
+      templateText(notice.descriptionTemplate, locale),
+    ]
+    expect(words('en')).toEqual([notice.title, notice.description])
+    // What the agent named itself keeps its name.
+    expect(words('zh-CN')).toEqual([
+      '这个会话没能保留全部设置',
+      [
+        '模式 为 编辑前询问，而不是 仅计划。',
+        'Fast mode 已关闭，而不是开启。',
+        '这个会话没有 Option 1 选项，无法使用 Choice 1。',
+        '可以在输入框中修改。',
+        '你的消息没有发送，会留在队列中，点击「继续」后才会发出。',
+      ].join('\n'),
+    ])
+    expect(notice.noticeCopy?.items[0]).toEqual({
+      type: 'select',
+      option: 'Mode',
+      wanted: 'Plan only',
+      actual: 'Ask before edits',
+    })
   })
 
   it('keeps noticeCopy at 64 running work items and omits it at 65 while preserving full text and wire templates', () => {

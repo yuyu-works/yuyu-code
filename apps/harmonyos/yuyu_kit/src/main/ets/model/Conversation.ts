@@ -5,7 +5,9 @@ import { parseMarkdown, splitReply } from './Markdown';
 import type { MarkdownBlock } from './Markdown';
 import { kettuEventOf, stepCheckDataOf } from './OpenRequests';
 import { stripBotContextPreamble } from './SessionSanitizer';
-import { FILE_ACCESS_TOOL, isKettuDividerEvent, isKettuInlineEvent } from './ThreadRequestModels';
+import {
+  FILE_ACCESS_TOOL, isKettuDividerEvent, isKettuInlineEvent, normalizeKettuToolName,
+} from './ThreadRequestModels';
 import { allowsTurnClosingItems, collectTurnFileChanges } from './TurnSettlement';
 import type { TurnRunState } from './TurnSettlement';
 
@@ -13,6 +15,8 @@ export interface ConversationBuildContext {
   origin?: SessionOrigin;
   bot?: BotSessionRef;
   hasOlder?: boolean;
+  /** The personal assistant's own chat. */
+  assistantChat?: boolean;
 }
 
 export interface ConversationRow {
@@ -63,6 +67,30 @@ function startsTurn(entry: ThreadEntry): boolean {
     if (isKettuDividerEvent(ev) || isKettuInlineEvent(ev)) return false;
   }
   return (entry.kind === 'user' || entry.kind === 'session_message') && entry.steered !== true && entry.approval !== true;
+}
+
+/**
+ * Leaves out the calls that hand a job out while they run, and once their turn shows a receipt, which
+ * says the same and more. A call that failed, came to no receipt or asked first keeps its row.
+ */
+function withoutHandOuts(entries: ThreadEntry[]): ThreadEntry[] {
+  const kept: ThreadEntry[] = [];
+  let receipt = false;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === 'bot_handoff' || entry.kind === 'bot_receipt') {
+      receipt = true;
+    } else if (entry.kind === 'turn_end' || startsTurn(entry)) {
+      receipt = false;
+    } else if (entry.kind === 'tool' && entry.tool !== undefined) {
+      const name = normalizeKettuToolName(entry.tool.name);
+      const status = entry.tool.status;
+      if ((name === 'handoff_to_bot' || name === 'start_session') &&
+        (status === 'pending' || status === 'running' || (receipt && status === 'done'))) continue;
+    }
+    kept.push(entry);
+  }
+  return kept.length === entries.length ? entries : kept.reverse();
 }
 
 interface ReplyPart {
@@ -279,7 +307,7 @@ export class ConversationRows {
     const firstEntryId = context !== undefined && context.hasOlder !== true && entries.length > 0
       ? entries[0].id
       : undefined;
-    const turns = this.splitTurns(entries);
+    const turns = this.splitTurns(context?.assistantChat === true ? withoutHandOuts(entries) : entries);
     for (let t = 0; t < turns.length; t++) {
       const state: TurnRunState = t === turns.length - 1 ? lastTurnRunState : 'idle';
       const turnRows = this.buildTurnRows(turns[t], state, replies, firstEntryId, context);

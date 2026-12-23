@@ -4,7 +4,7 @@
 import type { TFunction } from 'i18next'
 import type { AccountStatus } from '@shared/account'
 import type { InstanceAccountSession, SavedInstanceRecord } from '@shared/instances'
-import { openSettings, openTeamServerAdd, openTeamServerInfo } from '@renderer/stores/view'
+import { openSettings, openTeamServerAdd } from '@renderer/stores/view'
 import type { TeamTranslate } from './team-i18n'
 
 export interface SignInProblem {
@@ -33,7 +33,7 @@ export function isSignInOpen(session: InstanceAccountSession | null | undefined)
 /** Null when no sign-in was tried, or it is still open or was given up here. */
 export function companySignInProblem(
   t: TeamTranslate,
-  { id, name, origin }: Pick<SavedInstanceRecord, 'id' | 'name' | 'origin'>,
+  { name, origin }: Pick<SavedInstanceRecord, 'name' | 'origin'>,
   session: InstanceAccountSession | null | undefined,
   clientVersion: string,
   returnToInvite?: string,
@@ -55,7 +55,10 @@ export function companySignInProblem(
           host: URL.parse(origin)?.host ?? origin,
         }),
         body: t('teamInstances.home.differentServerBody'),
-        fix: { text: t('teamInstances.info.removeButton'), run: () => openTeamServerInfo(id) },
+        fix: {
+          text: t('teamInstances.home.addAgain'),
+          run: () => openTeamServerAdd({ initialUrl: origin, returnToInvite }),
+        },
       }
     case 'upgrade-required':
       return {
@@ -80,6 +83,36 @@ export function companySignInProblem(
         title: t('teamInstances.home.disabledTitle', { server: name }),
         body: t('teamInstances.home.disabledBody'),
       }
+    case 'not-provisioned':
+      return {
+        title: t('teamInstances.browserSignIn.notProvisionedTitle'),
+        body: t('teamInstances.browserSignIn.notProvisionedBody'),
+      }
+    case 'no-access':
+      return {
+        title: t('teamInstances.home.noAccessTitle', { server: name }),
+        body: t('teamInstances.home.noAccessBody'),
+      }
+    case 'signed-out-for-safety':
+      return {
+        title: t('teamInstances.home.signedOutForSafetyTitle', { server: name }),
+        body: t('teamInstances.home.signedOutForSafetyBody'),
+      }
+    case 'signed-out-elsewhere':
+      return {
+        title: t('teamInstances.home.signedOutElsewhereTitle', { server: name }),
+        body: t('teamInstances.home.signedOutElsewhereBody'),
+      }
+    case 'signed-out-by-admin':
+      return {
+        title: t('teamInstances.home.signedOutByAdminTitle', { server: name }),
+        body: t('teamInstances.home.signedOutByAdminBody'),
+      }
+    case 'sign-in-unconfirmed':
+      return {
+        title: t('teamInstances.home.unconfirmedTitle'),
+        body: t('teamInstances.home.unconfirmedBody', { server: name }),
+      }
     case 'network':
       return {
         title: t('teamInstances.home.unreachableTitle', { server: name }),
@@ -100,6 +133,32 @@ export function companySignInProblem(
     default:
       return null
   }
+}
+
+/**
+ * Why a sign-in did not get as far as the browser, for a toast where no page shows it. A server that
+ * was not reached, or is in trouble, is worth another try later.
+ */
+export function signInNotStarted(
+  t: TeamTranslate,
+  instance: Pick<SavedInstanceRecord, 'name' | 'origin'>,
+  session: InstanceAccountSession,
+  clientVersion: string,
+): Pick<SignInProblem, 'title' | 'body'> | null {
+  const server = instance.name
+  if (session.failure === 'network') {
+    return {
+      title: t('teamInstances.home.unreachableTitle', { server }),
+      body: t('teamInstances.home.unreachableTryLater'),
+    }
+  }
+  if (session.failure === 'service') {
+    return {
+      title: t('teamInstances.home.serverErrorTitle', { server }),
+      body: t('teamInstances.home.serverErrorBody'),
+    }
+  }
+  return companySignInProblem(t, instance, session, clientVersion)
 }
 
 /** The same for the user's own account. */

@@ -10,9 +10,13 @@ import {
   type RefCallback,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { Exchange01Icon, Settings02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import {
+  Exchange01Icon,
+  MailOpen01Icon,
+  Settings02Icon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { create } from 'zustand'
 import type { PetChoice } from '@shared/settings'
 import { onAppEvent } from '@renderer/app/events'
 import {
@@ -28,17 +32,18 @@ import { quietPage, watchPage } from '@renderer/features/bots/yuyu/seen'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { openLetter, ownLetter, useLetterStore } from '@renderer/stores/letter'
 import { usePrefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsRow } from '@renderer/stores/view'
+import { PetLetter } from '../letter/pet-letter'
+import { useErrand, useLetter } from '../letter/use-letter'
 import { createPet } from './actor'
 import { dayOf, holidayOn, nextTurn, petOn } from './days'
 import { createFigure } from './figure'
 import { petPlace, watchScale, type PetPlace } from './place'
 import { petSheet } from './sheets'
+import { useSkipped } from './skipped'
 import './pet.css'
-
-/** Turns the menu took today while the pet changes daily. Not kept: tomorrow goes on as ever. */
-const useSkipped = create<{ day: number; turns: number }>(() => ({ day: 0, turns: 0 }))
 
 export function NewSessionPet({
   draft,
@@ -50,7 +55,8 @@ export function NewSessionPet({
   /** Something else stands where the pet would sit. */
   blocked: boolean
 }) {
-  const { t, i18n } = useTranslation(['session', 'common'])
+  const { t, i18n } = useTranslation(['session', 'common', 'yuyu'])
+  const letter = useLetter()
   const [choice, ask] = usePetChoice()
   const [day, setDay] = useState(() => dayOf(new Date()))
   const skipped = useSkipped((s) => (s.day === day ? s.turns : 0))
@@ -103,13 +109,19 @@ export function NewSessionPet({
     if (submitting) actor.sent()
     else actor.notSent()
   }, [actor, submitting])
+  useErrand(actor)
 
-  if (blocked || !(choice.showPet || leaving)) return null
+  if (blocked) return null
+  if (!(choice.showPet || leaving)) return <PetLetter place={null} />
 
   const swap = () => {
     actor.swap(next)
     if (turn.choice === 'daily') useSkipped.setState({ day, turns: turn.skipped })
     else void ask({ pet: turn.choice })
+  }
+  const readLetter = () => {
+    const read = ownLetter(useLetterStore.getState())?.read === true
+    openLetter(!read, box.current?.getBoundingClientRect() ?? null)
   }
   const comeBack = () => {
     // On the page first, so that all of its climb shows.
@@ -130,61 +142,70 @@ export function NewSessionPet({
   }
 
   return (
-    <div ref={seat} className="kettu-pet-seat" aria-hidden="true">
-      {place && (
-        <ContextMenu
-          open={menuOpen}
-          onOpenChange={(open) => {
-            setMenuOpen(open)
-            // The next one's sheet, so that it is there when it climbs out.
-            if (open) new Image().src = petSheet(next, wear)
-          }}
-        >
-          <Tooltip disabled={!holiday} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
-            <div
-              ref={box}
-              className="kettu-pet"
-              style={
-                {
-                  '--cell': `${place.cell}px`,
-                  left: place.left,
-                  top: place.top,
-                } as CSSProperties
-              }
-            >
-              <TooltipTrigger
-                delay={700}
-                render={<ContextMenuTrigger render={<span />} />}
-                className={cn('kettu-pet__hit', submitting && 'pointer-events-none')}
-                // The focus stays where it is, most often in the composer.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  if (!menuOpen) actor.pressed()
-                }}
-              />
-            </div>
-            <TooltipContent anchor={box}>
-              {holiday && t(`newSession.pet.greetings.${holiday.greeting}`)}
-            </TooltipContent>
-          </Tooltip>
-          <ContextMenuContent>
-            <ContextMenuItem onClick={swap}>
-              <MenuGlyph icon={Exchange01Icon} />
-              {t('newSession.pet.next')}
-            </ContextMenuItem>
-            <ContextMenuItem onClick={hide}>
-              <MenuGlyph icon={ViewOffSlashIcon} />
-              {t('newSession.pet.hide')}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => openSettingsRow('appearance', null, 'show-pet')}>
-              <MenuGlyph icon={Settings02Icon} />
-              {t('newSession.pet.choose')}
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-      )}
-    </div>
+    <>
+      <div ref={seat} className="kettu-pet-seat" aria-hidden="true">
+        {place && (
+          <ContextMenu
+            open={menuOpen}
+            onOpenChange={(open) => {
+              setMenuOpen(open)
+              // The next one's sheet, so that it is there when it climbs out.
+              if (open) new Image().src = petSheet(next, wear)
+            }}
+          >
+            <Tooltip disabled={!holiday} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
+              <div
+                ref={box}
+                className="kettu-pet"
+                style={
+                  {
+                    '--cell': `${place.cell}px`,
+                    left: place.left,
+                    top: place.top,
+                  } as CSSProperties
+                }
+              >
+                <TooltipTrigger
+                  delay={700}
+                  render={<ContextMenuTrigger render={<span />} />}
+                  className={cn('kettu-pet__hit', submitting && 'pointer-events-none')}
+                  // The focus stays where it is, most often in the composer.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (!menuOpen) actor.pressed()
+                  }}
+                />
+              </div>
+              <TooltipContent anchor={box}>
+                {holiday && t(`newSession.pet.greetings.${holiday.greeting}`)}
+              </TooltipContent>
+            </Tooltip>
+            <ContextMenuContent>
+              {letter && (
+                <ContextMenuItem onClick={readLetter}>
+                  <MenuGlyph icon={MailOpen01Icon} />
+                  {t('yuyu:letter.post.again')}
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem onClick={swap}>
+                <MenuGlyph icon={Exchange01Icon} />
+                {t('newSession.pet.next')}
+              </ContextMenuItem>
+              <ContextMenuItem onClick={hide}>
+                <MenuGlyph icon={ViewOffSlashIcon} />
+                {t('newSession.pet.hide')}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => openSettingsRow('appearance', null, 'show-pet')}>
+                <MenuGlyph icon={Settings02Icon} />
+                {t('newSession.pet.choose')}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
+        )}
+      </div>
+      <PetLetter place={place} />
+    </>
   )
 }
 

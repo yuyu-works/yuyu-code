@@ -13,6 +13,7 @@ import { hostModule } from './host-source.mjs';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
+import { hostRenamedText } from '../../../entry/src/main/ets/yuyu/YuyuHostText.ts';
 import { deviceActivityText, phoneMayChangeRemote } from '../../../entry/src/main/ets/yuyu/YuyuRemoteAccess.ts';
 
 const { ActivityLog } = await hostModule('remote-host/activity.ts');
@@ -68,12 +69,15 @@ function phoneStore() {
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const parts = {
     ...kit, HostCallError, SessionSendCoordinator, withSessionChanges, withThread,
-    LiveHost: { updatePairedHost: async () => {} },
+    LiveHost: { updatePairedHost: async (host) => store.keep(structuredClone(host)) },
     accountSession: { state: { status: 'signedOut' } },
-    relayRegions: {},
+    relayRegions: { signedList: () => undefined, registerOwnRelays() {} },
   };
   const Store = new Function(...Object.keys(parts), `${source}\nreturn AppStore;`)(...Object.values(parts));
-  return new Store();
+  const store = new Store();
+  store.keep = () => {};
+  store.refreshDevices = async () => {};
+  return store;
 }
 
 test('the page offers the remote settings the computer lets a phone change, and no others', async (t) => {
@@ -110,6 +114,94 @@ test('a name the computer does not save stays as it was, and says why', async (t
   mac.answers = { 'settings.update': { error: { code: 'internal', message: 'The disk is full' } } };
   await assert.rejects(mac.store.renameHost('mac', 'Studio'), /The disk is full/);
   assert.equal(mac.store.hostById('mac').name, 'Mac');
+});
+
+test('a name for a computer that is not connected stays on this phone, and the phone says so', async (t) => {
+  const mac = await computer(t);
+  const kept = [];
+  mac.store.keep = (host) => kept.push(host);
+  mac.store.showHost(mac.store.savedHosts.get('mac'), 'offline');
+  assert.equal(await mac.store.renameHost('mac', 'Desk'), 'this_device');
+  assert.deepEqual(mac.sent, []);
+  assert.equal(mac.store.hostById('mac').name, 'Desk');
+  assert.deepEqual([kept.at(-1).name, kept.at(-1).localName], ['Mac', 'Desk']);
+  assert.equal(hostRenamedText('this_device', 'zh-CN'), '只改了这台手机上的名字');
+
+  // It comes back with its own name, and this phone still shows the one given here.
+  const back = { ...mac.store.savedHosts.get('mac'), localName: undefined, name: 'Mac mini' };
+  mac.store.connected(back, true, PHONE);
+  assert.equal(mac.store.hostById('mac').name, 'Desk');
+
+  // Once the computer takes a name itself, that one shows everywhere, and so do later ones.
+  assert.equal(await mac.store.renameHost('mac', 'Studio'), 'computer');
+  assert.deepEqual([mac.store.hostById('mac').name, kept.at(-1).localName], ['Studio', undefined]);
+  mac.store.connected({ ...mac.store.savedHosts.get('mac'), name: 'Studio 2' }, true, PHONE);
+  assert.equal(mac.store.hostById('mac').name, 'Studio 2');
+});
+
+test('a name this phone could not keep is not shown as kept', async (t) => {
+  const mac = await computer(t);
+  mac.store.showHost(mac.store.savedHosts.get('mac'), 'offline');
+  mac.store.keep = () => { throw new Error('No space'); };
+  await assert.rejects(mac.store.renameHost('mac', 'Desk'), /No space/);
+  assert.equal(mac.store.hostById('mac').name, 'Mac');
+});
+
+test("a refused name leaves this phone's own name for the computer alone", async (t) => {
+  const mac = await computer(t);
+  mac.store.savedHosts.get('mac').localName = 'Desk';
+  mac.store.showHost(mac.store.savedHosts.get('mac'), 'connected');
+  mac.answers = { 'settings.update': { error: { code: 'forbidden', message: 'Not allowed' } } };
+  await assert.rejects(mac.store.renameHost('mac', 'Studio'));
+  assert.equal(mac.store.hostById('mac').name, 'Desk');
+});
+
+test('naming this phone on a computer names it for the first sign-in, unless it has a name', async (t) => {
+  const mac = await computer(t);
+  const names = [];
+  mac.store.setChosenDeviceName = (name) => { names.push(name); mac.store.chosenDeviceName = name; };
+  await mac.store.renameHostPairedDevice('mac', TABLET, 'Tablet');
+  assert.deepEqual(names, []);
+  await mac.store.renameHostPairedDevice('mac', PHONE, 'My Mate');
+  await mac.store.renameHostPairedDevice('mac', PHONE, 'Other');
+  assert.deepEqual(names, ['My Mate']);
+});
+
+test('signing in keeps a connection that belongs to no account', async (t) => {
+  const mac = await computer(t);
+  const told = [];
+  mac.store.connections.set('mac', { accountChanged: () => told.push('changed'), setForeground() {} });
+  mac.store.accountChanged();
+  assert.deepEqual(told, []);
+});
+
+test('pairing again keeps the name, the route and the relays this phone has', () => {
+  const relay = { id: 'r', urls: [], own: { url: 'https://relay.example' } };
+  const before = { id: 'a', hostKey: 'a', name: 'Mac', localName: 'Desk', relayPreference: 'own', relay };
+  const host = { id: 'a', hostKey: 'a', name: 'Mac mini' };
+  kit.keepDeviceLocalState(host, before);
+  assert.deepEqual(host, { ...before, name: 'Mac mini' });
+  const told = { id: 'a', hostKey: 'a', name: 'Mac mini', relay: { id: 'new', urls: [] } };
+  kit.keepDeviceLocalState(told, before);
+  assert.equal(told.relay.id, 'new');
+  const other = { id: 'b', hostKey: 'b', name: 'PC' };
+  kit.keepDeviceLocalState(other, before);
+  assert.deepEqual(other, { id: 'b', hostKey: 'b', name: 'PC' });
+  assert.match(read('state/LiveHost.ets'), /keepDeviceLocalState\(host, previous\);\s+await LiveHost\.savePairedHost/);
+  const store = read('state/AppStore.ets');
+  assert.match(store, /link\.pair\(resolvedLink, this\.savedHosts\.get\(id\)\)/);
+  assert.match(store, /keepDeviceLocalState\(host, this\.savedHosts\.get\(host\.id\)\);\s+try \{\s+await LiveHost\.savePairedHost/);
+});
+
+test('a welcome and the account list keep the name given here', () => {
+  const saved = { id: 'k', hostKey: 'k', name: 'Mac', localName: 'Desk', addresses: [], route: 'direct' };
+  const next = kit.parseHostWelcome({ type: 'welcome', protocol: 4,
+    host: { name: 'Mac mini', platform: 'darwin', version: '1' } }, saved);
+  assert.deepEqual([next.name, next.localName, kit.shownHostName(next)], ['Mac mini', 'Desk', 'Desk']);
+  const client = { id: 'c', kind: 'desktop', name: 'Mac', current: false, lastUsedAt: Date.now() };
+  const known = [{ id: 'k', publicKey: 'k', name: 'Mac', platform: 'darwin', account: 'me', shownName: 'Desk' }];
+  const rows = kit.mergeAccountComputers([], [client, { ...client, id: 'c2' }], known, 'me');
+  assert.deepEqual(rows.map(({ name, state }) => [name, state.kind]), [['Desk', 'added']]);
 });
 
 test("a device's activity is its own, newest first, in words", async (t) => {

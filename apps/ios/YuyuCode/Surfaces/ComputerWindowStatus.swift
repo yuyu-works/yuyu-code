@@ -48,10 +48,12 @@ extension ComputerWindowStream {
         )
       case "accessibility":
         return windowText(
-          "View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over."
+          "View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)."
         )
       case "permission_unknown":
-        return windowText("Check Screen Recording and Accessibility permissions on the computer, then try again.")
+        return windowText(
+          "In System Settings on the computer, check Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then try again."
+        )
       case "minimized": return windowText("Restore the minimized window on the computer.")
       case "not_visible": return windowText("The window is hidden or on another desktop.")
       case "window_gone": return windowText("The window has closed.")

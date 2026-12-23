@@ -12,7 +12,7 @@ import type {
   InstallSource,
 } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import { routeFolder, type InstallPlan } from './binary-install'
+import { routeFolder, type InstallPlan, type ReinstallPlan } from './binary-install'
 import type { AdapterPlan, AgentDefinition } from './catalog'
 import { followsRegistry } from './registry'
 import { satisfiesNode, type NodeProbe } from './shell-env'
@@ -33,8 +33,11 @@ export interface OfferInput {
   home: string
   /** `~/.kettu/harnesses`, where Kettu keeps the harnesses it installs. */
   root: string
-  /** The vendor's routes and the Registry's archive, as detection found them. */
-  plans: readonly InstallPlan[]
+  /**
+   * The vendor's routes and the Registry's archive, as detection found them; yuyu: or the way the
+   * program was installed, when it does not run.
+   */
+  plans: readonly (InstallPlan | ReinstallPlan)[]
   /**
    * Kettu's own copy of the harness's npm or uvx package, as a first install takes it, and the
    * package's own size when npm gave it; null for a harness Kettu installs no package of.
@@ -145,7 +148,7 @@ function copyRoute(input: OfferInput): InstallRoute | null {
 }
 
 /** One of the vendor's routes, or the Registry's archive, which Kettu installs into its folder. */
-function planRoute(input: OfferInput, plan: InstallPlan): InstallRoute {
+function planRoute(input: OfferInput, plan: InstallPlan | ReinstallPlan): InstallRoute {
   const { def, platform } = input
   const installs = def.installs ?? {}
   const p = platform === 'win32' ? path.win32 : path.posix
@@ -192,6 +195,11 @@ function planRoute(input: OfferInput, plan: InstallPlan): InstallRoute {
       return { ...base, details: { ...details, source: { kind: 'brew' }, needs: [] } }
     case 'winget':
       return { ...base, details: { ...details, source: { kind: 'winget' }, needs: [] } }
+    // yuyu: Which registry each of them asks is their own setting.
+    case 'pnpm':
+    case 'bun':
+    case 'yarn':
+      return { ...base, details: { ...details, source: npmSource(null, ''), needs: [] } }
     default: {
       const scriptUrl = platform === 'win32' ? installs.scriptWin : installs.script
       return {

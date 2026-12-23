@@ -58,12 +58,6 @@ data class SwipeRowAction(
 
 private val EmptySwipeClose: () -> Unit = {}
 
-private val SwipeActionLabelStyle = YuyuType.tag.copy(
-    fontSize = 11.sp,
-    fontWeight = FontWeight.Medium,
-    lineHeight = 13.sp,
-)
-
 private val SwipeSettleSpring = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
     stiffness = Spring.StiffnessMedium,
@@ -301,7 +295,11 @@ private fun SwipeActionButton(
             )
             Text(
                 text = action.label,
-                style = SwipeActionLabelStyle,
+                style = YuyuType.tag.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 13.sp,
+                ),
                 color = action.contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

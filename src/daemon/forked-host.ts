@@ -148,10 +148,14 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     }
   }
 
-  /** Kills a process that stopped answering; it restarts as after a crash. */
-  kill(): void {
+  /**
+   * Kills a process that stopped answering; it restarts as after a crash. With `blameless`, for
+   * one that hung in what it was given to run, it never counts as crashing too often.
+   */
+  kill(blameless = false): void {
     if (this.status !== 'ready' || !this.child) return
     this.config.log.error('It stopped answering; killing it')
+    if (blameless) this.policy.reset()
     this.child.kill('SIGKILL')
   }
 
@@ -229,6 +233,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
         // Never the daemon's own flags, such as --inspect, which a second process cannot take.
         execArgv: this.config.execArgv ? [...this.config.execArgv] : [],
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        // Structured clone, as Electron's utility processes get: JSON turns a file's bytes into {}.
+        serialization: 'advanced',
         // A group of its own, so Ctrl+C in the daemon's terminal reaches the daemon alone, which
         // stops the host in order; without the daemon the host stops when its IPC disconnects.
         detached: true,

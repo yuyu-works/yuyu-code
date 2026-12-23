@@ -30,6 +30,8 @@ import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from 
 import type { TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import type { MessageTemplate } from '@shared/message-templates'
+import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale } from '../i18n'
@@ -264,7 +266,16 @@ function pendingToolLine(tool: PendingTool, projectPath: string): string {
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: tool.title, detail }, projectPath)
+  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath)
+}
+
+/** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
+function worded(text: string, template: MessageTemplate | null | undefined): string {
+  return templateText(template, locale()) ?? text
+}
+
+function titleOf(tool: PendingTool): string {
+  return worded(tool.title, tool.titleTemplate)
 }
 
 function activityLine(activity: SessionActivity, projectPath: string): string {
@@ -336,10 +347,10 @@ function buildRequest(
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
-      // A plan's answers that go with a note are written in the window, and a request that lists
-      // the access it asks for is answered there.
-      const listed = askedAccessOf(tool.content).length > 0
-      const choices = listed
+      // A plan's answers that go with a note are written in the window, and a request for access,
+      // which the island does not list, is answered there.
+      const forAccess = askedAccessOf({ permission, content: tool.content }) !== null
+      const choices = forAccess
         ? []
         : permission.plan
           ? permission.options.filter((o) => !o.note)
@@ -355,7 +366,8 @@ function buildRequest(
         const style: IslandOptionStyle =
           permission.plan && option.preferred ? 'recommended' : OPTION_STYLE[option.kind]
         const label = permission.plan ? null : answerLabel(style)
-        return { id: optionKey, label: label ?? clip(plain(option.name)), style }
+        const name = label ?? clip(plain(worded(option.name, option.nameTemplate)))
+        return { id: optionKey, label: name, style }
       })
       if (permission.plan) {
         const lines = permission.plan.markdown
@@ -364,7 +376,7 @@ function buildRequest(
           .filter(Boolean)
         return make('plan', islandT('request.plan'), lines, false, options)
       }
-      const kind = listed ? 'kettu' : 'permission'
+      const kind = forAccess ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
       const mcp = mcpName(tool.title)
       if (mcp) {
@@ -379,14 +391,14 @@ function buildRequest(
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
-        const command = tool.rawInput ?? tool.title.replace(/^run\s+/i, '')
+        const command = tool.rawInput ?? titleOf(tool).replace(/^run\s+/i, '')
         const lines = command.split('\n').filter((l) => l.trim())
         return make(kind, title, lines.map(clip), true, options)
       }
       const files = FILE_KINDS.has(tool.toolKind)
         ? tool.locations.map((l) => shownPath(l.path, projectPath))
         : []
-      return make(kind, title, files.length ? files : [clip(tool.title)], false, options)
+      return make(kind, title, files.length ? files : [clip(titleOf(tool))], false, options)
     }
     case 'origin': {
       const options = ORIGIN_DECISIONS.map((decision) => {

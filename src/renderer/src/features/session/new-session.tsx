@@ -314,6 +314,7 @@ import {
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
+import { LetterCredit } from './letter/letter-credit' // yuyu: ours
 import { NewSessionPet } from './pet/new-session-pet'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
@@ -2231,6 +2232,7 @@ function DraftComposer({
                   align="end"
                 />
               ))}
+              <LetterCredit hostId={hostId} providerId={shownProviderId} />
             </>
           }
           modelSlot={

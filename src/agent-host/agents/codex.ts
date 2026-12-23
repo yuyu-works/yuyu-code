@@ -35,6 +35,8 @@ export const CODEX: AgentDefinition = {
   launch: { kind: 'binary', command: 'codex', args: ['app-server'] },
   install: { hint: 'detect.hint.codex', url: 'https://developers.openai.com/codex/cli' },
   // The routes https://developers.openai.com/codex/cli lists, checked on 2026-10-31.
+  // yuyu: And WinGet, which its release workflow sends every stable version, checked on 2026-12-22:
+  // https://github.com/openai/codex/blob/main/.github/workflows/rust-release.yml
   installs: {
     script: 'https://chatgpt.com/codex/install.sh',
     scriptWin: 'https://chatgpt.com/codex/install.ps1',
@@ -53,9 +55,10 @@ export const CODEX: AgentDefinition = {
       parse: parseCodexReleaseVersion,
     },
     brewCask: 'codex',
+    winget: 'OpenAI.Codex',
     npm: '@openai/codex',
     npmPlatformPackages: CODEX_PLATFORM_PACKAGES,
-    order: ['script', 'brew', 'npm'],
+    order: ['script', 'brew', 'winget', 'npm'],
   },
   pageSignIns: ['chat-gpt', 'chat-gpt-device-code'],
   reportsAccount: true,

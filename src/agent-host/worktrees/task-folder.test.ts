@@ -302,6 +302,51 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await readFile(path.join(wsReal, 'docs', 'guide.md'), 'utf8')).toBe('shared guide\n')
   })
 
+  it('starts single repositories where the request says, and never elsewhere', async () => {
+    const ws = path.join(dir, 'starts-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+    const start = git(repoB, 'rev-parse', 'main').trim()
+    git(repoB, 'commit', '-q', '--allow-empty', '-m', 'later')
+    const rootDir = path.join(dir, 'starts-root')
+    const manager = new WorktreeManager({
+      git: worktrees,
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      }),
+      root: () => rootDir,
+      projectRepositories: async () => ({ projectRoot: wsReal, repositories: [repoA, repoB] }),
+      env: async () => ({ PATH: process.env.PATH }),
+      log: () => {},
+    })
+    const create = (base: string, baseOid: string) =>
+      manager.create(wsReal, {
+        base: 'main',
+        branch: 'lane',
+        repositories: [repoA, repoB],
+        repositoryBases: [{ repo: repoB, base, baseOid }],
+        text: 'lane',
+      })
+
+    // The other repository having `main` must not hide that this start is gone.
+    await expect(create('gone', 'gone')).rejects.toMatchObject({
+      message: expect.stringContaining(repoB),
+    })
+    expect(git(repoA, 'branch', '--list', 'lane').trim()).toBe('')
+
+    const record = await create('fix/elsewhere', start)
+    expect(record.repositories).toMatchObject([
+      { repo: repoA, base: 'main', baseOid: git(repoA, 'rev-parse', 'main').trim() },
+      { repo: repoB, base: 'fix/elsewhere', baseOid: start },
+    ])
+    expect(git(record.repositories![1]!.path, 'rev-parse', 'HEAD').trim()).toBe(start)
+  })
+
   it('rolls back all created worktrees and the container when any repository fails', async () => {
     const ws = path.join(dir, 'rollback-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')
@@ -596,6 +641,56 @@ describe('multi-repository task-folder worktrees', () => {
       expected: cleanState,
     })
     expect(final).toEqual({ branchDeleted: true })
+    expect(await exists(record.path)).toBe(false)
+  })
+
+  it('keeps the task folder while any repository has unmerged work off its branch (#847)', async () => {
+    const ws = path.join(dir, 'switched-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+    const record = await worktrees.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: null,
+      base: 'main',
+      template: 'kettu/{slug}',
+      text: 'switched folder',
+    })
+    const [wtA, wtB] = record.repositories!
+    expect((await worktrees.inspect(wsReal, record)).merged).toBe(true)
+
+    git(wtB!.path, 'switch', '-q', '-c', 'fix/in-b')
+    const work = await commit(wtB!.path, 'work.txt', 'x\n')
+    const switched = await worktrees.inspect(wsReal, record)
+    expect(switched).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+    expect(switched.repositories!.map((entry) => [entry.repo, entry.merged])).toEqual([
+      [repoA, true],
+      [repoB, false],
+    ])
+
+    // It counts just as much in a repository that no longer has the task folder's branch.
+    git(repoB, 'branch', '-q', '-D', record.branch)
+    expect(await worktrees.inspect(wsReal, record)).toMatchObject({ unpushed: 1, merged: false })
+
+    // Commits on no branch at all keep the whole folder, not only their repository.
+    git(wtB!.path, 'switch', '-q', '--detach')
+    git(repoB, 'branch', '-q', '-D', 'fix/in-b')
+    const detached = await worktrees.inspect(wsReal, record)
+    expect(detached).toMatchObject({ unpushed: 1, merged: false })
+    await expect(
+      worktrees.remove(wsReal, record, { branch: 'keep', expected: detached }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    expect(await exists(wtA!.path)).toBe(true)
+    expect(git(wtB!.path, 'rev-parse', 'HEAD').trim()).toBe(work)
+
+    git(repoB, 'merge', '-q', '--ff-only', work)
+    const merged = await worktrees.inspect(wsReal, record)
+    expect(merged).toMatchObject({ unpushed: 0, merged: true })
+    expect(await worktrees.remove(wsReal, record, { branch: 'delete', expected: merged })).toEqual({
+      branchDeleted: true,
+    })
     expect(await exists(record.path)).toBe(false)
   })
 

@@ -340,10 +340,12 @@ export function nativePluginLocaleText(
   }
 }
 
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?$/
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?(?:\+([1-9]\d*))?$/
 
 /**
  * Compares two semver strings (`a` vs `b`); returns `-1`, `0`, or `1`.
+ * Unlike in semver, a build number counts: `1.1.2+2` is a new build of `1.1.2` and sorts after it.
  * Falls back to lexicographical ordering if either string is non-semver.
  */
 export function compareNativePluginVersions(a: string, b: string): number {
@@ -356,7 +358,7 @@ export function compareNativePluginVersions(a: string, b: string): number {
   }
   const pa = ma[4]
   const pb = mb[4]
-  if (pa === undefined && pb === undefined) return 0
+  if (pa === pb) return Math.sign(Number(ma[5] ?? 0) - Number(mb[5] ?? 0))
   if (pa === undefined) return 1
   if (pb === undefined) return -1
   const ia = pa.split('.')

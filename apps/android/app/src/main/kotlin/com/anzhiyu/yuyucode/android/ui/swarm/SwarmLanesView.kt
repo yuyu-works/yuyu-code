@@ -66,6 +66,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
+import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneAgent
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTask
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
@@ -990,7 +992,7 @@ private fun SwarmApprovalPopoverDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(onClick = onDismiss)
-                .padding(horizontal = 24.dp),
+                .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -1035,29 +1037,24 @@ private fun SwarmApprovalPopoverDialog(
                     }
                 }
 
-                Text(
-                    text = approval.title.ifBlank { task.title },
-                    style = YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                )
-
-                val detail = approval.ask?.takeIf { it.isNotBlank() } ?: task.ask?.takeIf { it.isNotBlank() }
-                if (detail != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.subtle)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
+                // The words scroll on their own, so that the answers under them stay on the screen.
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val command = approval.command
+                    val heading = if (command != null) approval.heading else approval.title.ifBlank { task.title }
+                    if (heading != null) {
                         Text(
-                            text = detail,
-                            style = YuyuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                            color = colors.ink2,
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis,
+                            text = heading,
+                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
                         )
                     }
+                    if (command != null) RequestCodePreviewBox(text = command, maxLines = 6)
+                    approval.ask?.takeIf { it.isNotBlank() }?.let { RequestReasonQuote(it) }
                 }
 
                 Row(

@@ -152,6 +152,25 @@ private func json(_ text: String) throws -> JSONValue {
     let failure = HostClient.sharingFailure(try json(#"{"failed":"storage_full","message":null}"#))
     #expect(failure == SharingFailure(reason: "storage_full", message: nil))
   }
+
+  @Test func validatesNormalizesAndGeneratesShareAccessCodes() {
+    #expect(ShareAccessCode.normalize("  Demo2026  ") == "demo2026")
+    #expect(ShareAccessCode.parse("i0l1") == "i0l1")
+    #expect(ShareAccessCode.parse("  Demo2026  ") == "demo2026")
+    #expect(ShareAccessCode.parse("ProjectAlpha2026") == "projectalpha2026")
+
+    for bad in ["", "   ", "abc", String(repeating: "a", count: 17), "demo-2026", "ab cd", "demo!", "测试测试"] {
+      #expect(ShareAccessCode.parse(bad) == nil, "\(bad)")
+    }
+
+    let allowed = Set("23456789abcdefghjkmnpqrstuvwxyz")
+    for _ in 0..<20 {
+      let code = ShareAccessCode.random()
+      #expect(code.count == 4)
+      #expect(code.allSatisfy { allowed.contains($0) })
+      #expect(ShareAccessCode.parse(code) == code)
+    }
+  }
 }
 
 @Suite struct ArtifactFileServing {

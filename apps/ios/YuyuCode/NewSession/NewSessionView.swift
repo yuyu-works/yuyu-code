@@ -428,7 +428,7 @@ struct NewSessionView: View {
         .frame(maxWidth: .infinity)
       }
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .onGeometryChange(for: CGFloat.self) {
       GeometrySafety.nonNegativeFinite($0.size.height)
     } action: { height in
@@ -1032,7 +1032,7 @@ struct NewSessionView: View {
     }
     .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode || choosingModePopover))
     .layoutPriority(1)
-    .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+    .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
     .popover(isPresented: $choosingModePopover) {
       ModeMenu(
         option: mode,

@@ -156,6 +156,33 @@ private struct FailingChannel: HostChannel {
     #expect(try !worktree("ready", path: "").isLive)
   }
 
+  /// #801: the computer makes a new worktree for the next message, so the composer stays.
+  @Test func aGoneWorktreeHidesTheComposerOnlyWhereNoMessageCanGoOn() throws {
+    func session(
+      _ state: String = "gone", path: String = "/w", branch: String = "b", origin: String = "user",
+      parent: String? = nil
+    ) throws -> SessionSummary {
+      var json = summary
+      json["origin"] = .string(origin)
+      json["parentId"] = parent.map { .string($0) } ?? .null
+      json["worktree"] = [
+        "path": .string(path), "branch": .string(branch), "base": "main", "baseOid": "o", "state": .string(state),
+      ]
+      return try JSONValue.object(json).decode()
+    }
+    #expect(try !session().goneWorktreeHidesComposer)
+    #expect(try !session(parent: "s0").goneWorktreeHidesComposer)
+    for origin in ["routine", "task"] { #expect(try !session(origin: origin).goneWorktreeHidesComposer) }
+    // The computer never makes one again from a record it could not read.
+    #expect(try session(path: "").goneWorktreeHidesComposer)
+    #expect(try session(branch: "").goneWorktreeHidesComposer)
+    // These take no messages.
+    for origin in ["bot_work", "subagent"] { #expect(try session(origin: origin).goneWorktreeHidesComposer) }
+    for state in ["ready", "missing", "removed"] {
+      #expect(try !session(state, path: "", origin: "bot_work").goneWorktreeHidesComposer)
+    }
+  }
+
   @Test func readsWhoUsesATerminalAndAnOlderHostsTerminal() throws {
     let terminal: JSONValue = [
       "id": "t1", "projectPath": "/p", "sessionId": "s1", "shell": "zsh", "title": "brew", "busy": true,

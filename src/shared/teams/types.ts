@@ -35,6 +35,7 @@ export type TeamErrorCode =
   | 'last_lead'
   | 'invalid_code'
   | 'wrong_device_code'
+  | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
   | 'request_expired'
@@ -44,6 +45,7 @@ export type TeamErrorCode =
   | 'device_limit'
   | 'too_many_requests'
   | 'owner_device'
+  | 'last_device'
   | 'storage_full'
   | 'validation'
   | 'needs_server'
@@ -187,10 +189,10 @@ export interface TeamEnrollmentRequestView {
   hasLinkMac: boolean
   linkMacVerified: boolean
   isOwnDevice: boolean
+  /** The project that the approval also lets a new member into. The approver has to see it. */
+  projectId: string | null
   isAllDevicesLostReset: boolean
   revealed: boolean
-  /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
-  safetyCode: string | null
   approverChallengeSent: boolean
   /** The 10 minutes of the check this device started are over; only a new request can be checked. */
   checkTimedOut: boolean
@@ -201,7 +203,8 @@ export interface MyPendingEnrollmentView {
   requestId: string
   deviceId: string
   fingerprint: string
-  qrPayload: string
+  /** What another device of the account scans. Null when only a safety code counts. */
+  qrPayload: string | null
   inviteId: string | null
   hasLinkMac: boolean
   challenges: TeamSasChallengeView[]
@@ -264,15 +267,6 @@ export interface LocalRepoBindingRecord {
   status: LocalRepoBindingStatus
   statusDetail?: string
   checkedAt: number
-}
-
-export interface LocalRepoCandidate {
-  localPath: string
-  remoteName: string | null
-  remoteUrl: string | null
-  branch: string | null
-  status: 'match' | 'fork' | 'host-disallowed' | 'needs-sync' | 'mismatch' | 'no-remote'
-  detail?: string
 }
 
 export interface TeamProjectMemberRecord {
@@ -413,7 +407,10 @@ export interface CreateTeamInput {
   instanceId: string
   name: string
   recoveryMode: TeamRecoveryMode
-  /** Must match discovery `companyRecoveryKey.fingerprint` when `recoveryMode === 'company'`. */
+  /**
+   * For `recoveryMode === 'company'`: the fingerprint that the owner got from IT. The server's
+   * company recovery key has to have it, so it never comes from what the server says.
+   */
   verifiedCompanyFingerprint?: string
   recoveryDraftToken: string
   confirmedGroups: Array<{ index: number; value: string }>
@@ -533,6 +530,8 @@ export interface TeamsApi {
     teamId: string
     requestId: string
     method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    /** The project that the approver was shown, if any. Refused when it is another one by now. */
+    projectId?: string | null
     scannedQrPayload?: string
     confirmedSafetyCodeGroups?: string[]
   }): Promise<TeamActionResult<void>>
@@ -553,13 +552,14 @@ export interface TeamsApi {
     memberAccountId: string,
     itemId: string,
   ): Promise<TeamActionResult<void>>
-  revokeDevice(teamId: string, deviceId: string): Promise<TeamActionResult<void>>
+  /** `last` says that the user knows that no approved device is left after this one. */
+  revokeDevice(teamId: string, deviceId: string, last?: boolean): Promise<TeamActionResult<void>>
   rotateScopeKeys(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
   recoverTeamWithCode(params: {
     teamId: string
     recoveryCode: string
-    newRecoveryDraftToken?: string
-    confirmedGroups?: Array<{ index: number; value: string }>
+    newRecoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>>
   rotateTeamRecoveryCode(params: {
     teamId: string
@@ -611,11 +611,6 @@ export interface TeamsApi {
     projectId: string,
     folderPath: string,
   ): Promise<TeamActionResult<LocalRepoBindingRecord>>
-  scanLocalRepoCandidates(
-    teamId: string,
-    projectId: string,
-    searchRoots: readonly string[],
-  ): Promise<TeamActionResult<LocalRepoCandidate[]>>
   bindLocalRepoFolder(
     teamId: string,
     projectId: string,

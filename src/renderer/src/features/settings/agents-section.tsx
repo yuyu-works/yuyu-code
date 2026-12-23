@@ -189,6 +189,7 @@ import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
 import { AutoCompactRows } from './auto-compact-rows'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
+import { AgentIconRow } from './agent-icon-row'
 import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
@@ -2554,7 +2555,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   )
 }
 
-/** Turns the agent off and on: off, it never starts and nothing offers it, and nothing is lost. */
+/**
+ * Turns the agent off and on: off, it never starts and nothing offers it, and nothing is lost. Its
+ * icon is under the switch.
+ */
 function EnableGroup({ status }: { status: AgentStatus }) {
   const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -2570,8 +2574,6 @@ function EnableGroup({ status }: { status: AgentStatus }) {
           (session.status === 'running' || session.status === 'awaiting_permission'),
       ).length,
   )
-  // An older host reports nothing about it and takes no such setting.
-  if (status.disabled === undefined) return null
   const off = stored ? stored.includes(status.id) : status.disabled
   const set = (disabled: boolean) => {
     const others = (stored ?? []).filter((id) => id !== status.id)
@@ -2586,27 +2588,31 @@ function EnableGroup({ status }: { status: AgentStatus }) {
   return (
     <section className="k-group">
       <RowGroup>
-        <RowShell id="enabled">
-          <RowLine
-            text={
-              <RowText
-                name={entryText('agents.enabled').name}
-                description={t(off ? 'agents.enable.off' : 'agents.enable.on')}
+        {/* An older host reports nothing about it and takes no such setting. */}
+        {status.disabled !== undefined && (
+          <RowShell id="enabled">
+            <RowLine
+              text={
+                <RowText
+                  name={entryText('agents.enabled').name}
+                  description={t(off ? 'agents.enable.off' : 'agents.enable.on')}
+                />
+              }
+            >
+              <SettingSwitch
+                label={t('agents.enable.switch', { name: status.name })}
+                checked={!off}
+                onChange={(on) => (on || running === 0 ? set(!on) : setConfirming(true))}
               />
-            }
-          >
-            <SettingSwitch
-              label={t('agents.enable.switch', { name: status.name })}
-              checked={!off}
-              onChange={(on) => (on || running === 0 ? set(!on) : setConfirming(true))}
-            />
-          </RowLine>
-          {error && (
-            <p role="status" className="k-row-note k-error" data-wrap="">
-              {error}
-            </p>
-          )}
-        </RowShell>
+            </RowLine>
+            {error && (
+              <p role="status" className="k-row-note k-error" data-wrap="">
+                {error}
+              </p>
+            )}
+          </RowShell>
+        )}
+        <AgentIconRow status={status} />
       </RowGroup>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>

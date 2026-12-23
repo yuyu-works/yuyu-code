@@ -310,6 +310,10 @@ test('dataLaneFailureToComputerLiveReason distinguishes relay_declined, relay_re
   assert.equal(dataLaneFailureToComputerLiveReason(mkFail('no-node'), false), 'no_rd_node');
   assert.equal(dataLaneFailureToComputerLiveReason(mkFail('no-node'), true), 'relay_restricted');
   assert.equal(dataLaneFailureToComputerLiveReason(mkFail('unavailable'), true), 'relay_restricted');
+  // The computer refusing something else is neither a relay that cannot carry it nor a computer that is gone.
+  const refused = (dataReason) => new LaneRequestError({ code: 'restricted', message: 'no', dataReason });
+  assert.equal(dataLaneFailureToComputerLiveReason(refused(undefined), true), 'forbidden');
+  assert.equal(dataLaneFailureToComputerLiveReason(refused('relay_restricted'), true), 'relay_restricted');
   assert.equal(dataLaneFailureToComputerLiveReason(mkFail('unavailable'), false), 'host_offline');
   assert.equal(dataLaneFailureToComputerLiveReason(new ComputerLiveError(), false), 'capture_failed');
   assert.equal(dataLaneFailureToComputerLiveReason(new DataLaneForbidden('x'), false), 'forbidden');

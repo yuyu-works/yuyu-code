@@ -1,4 +1,4 @@
-import { botChatOfSession, botChats } from '@shared/bots'
+import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -14,18 +14,26 @@ export function selectBotChatSession(botId: string, sessionId: string | null): v
   state.showChat(botId, (shown ?? botChats(bot)[0]!).id)
 }
 
+/** The Bot whose chat `sessionId` is; a job the assistant handed out asks in the assistant's. */
+function botOfChat(sessionId: string | null): BotView | undefined {
+  if (!sessionId) return undefined
+  return Object.values(useBotsStore.getState().byId).find((bot) => botChatOfSession(bot, sessionId))
+}
+
 /**
  * 打开指定 Bot 页面并切换到 `sessionId` 对应的对话（若不存在或已归档则回落到默认对话）；
  * 传入 `entryId` 时同步登记定位目标并在下一帧触发滚动高亮，兼容页面懒加载或刚挂载场景。
  */
 export function openBotChat(
-  botId: string,
+  ownerId: string,
   sessionId: string | null,
   entryId: string | null = null,
   options?: { replace?: boolean },
 ): void {
   const state = useBotsStore.getState()
-  const bot = state.byId[botId]
+  const owner = state.byId[ownerId]
+  const bot = owner && !botChatOfSession(owner, sessionId) ? (botOfChat(sessionId) ?? owner) : owner
+  const botId = bot?.id ?? ownerId
   const chat = bot ? botChatOfSession(bot, sessionId) : null
   const shown = chat && !chat.archived ? chat : null
   selectBotChatSession(botId, sessionId)

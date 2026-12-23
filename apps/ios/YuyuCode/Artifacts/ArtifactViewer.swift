@@ -347,7 +347,10 @@ final class ArtifactViewerModel {
       switch name {
       case .document: return .document(String(decoding: data, as: UTF8.self))
       case .slides: return (try? SlideDeck.parse(data)).map(Shown.Kind.slides) ?? .unreadable
-      case .sheet: return (try? Workbook.parse(data)).map(Shown.Kind.sheet) ?? .unreadable
+      case .sheet:
+        // Working out its formulas may take a moment.
+        let workbook = await Task.detached(priority: .userInitiated) { try? Workbook.parse(data) }.value
+        return workbook.map(Shown.Kind.sheet) ?? .unreadable
       }
     }
     if content.isCanvasDocument {
@@ -596,7 +599,8 @@ struct ArtifactViewer: View {
       .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.25), value: chromeHidden)
     }
     .overlay(alignment: .topTrailing) {
-      if supportsRotationButton, !chromeHidden, !model.inTrash {
+      // A sheet has it in its formula bar, whose Copy it would cover here.
+      if supportsRotationButton, !isWorkbookSheet, !chromeHidden, !model.inTrash {
         rotationButton
           .padding(.trailing, isLandscape ? 6 : 16)
           .padding(.top, isLandscape ? 2 : 4)
@@ -941,7 +945,9 @@ struct ArtifactViewer: View {
         SlidesViewer(
           deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
       case .sheet(let workbook):
-        SheetArtifactView(workbook: workbook, top: topRoom, initialPlace: model.initialPlace)
+        SheetArtifactView(workbook: workbook, top: topRoom, initialPlace: model.initialPlace) {
+          if supportsRotationButton, !model.inTrash { rotationButton }
+        }
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
@@ -1020,7 +1026,9 @@ struct ArtifactViewer: View {
             Image(icon: .comment).font(Typography.icon(21))
           }
           .overlay(alignment: .topTrailing) {
-            if open > 0 { CountBadge(count: open, blue: true).offset(x: 3, y: -3).allowsHitTesting(false) }
+            if open > 0 {
+              CountBadge(count: open, blue: true, largest: 1.2).offset(x: 3, y: -3).allowsHitTesting(false)
+            }
           }
           .accessibilityLabel("Comments")
           .accessibilityValue(Text("\(open) open"))

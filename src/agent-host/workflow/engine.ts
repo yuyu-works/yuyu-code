@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ContinuePausedInfo } from '@shared/agent-host'
+import type { WorktreeRepositoryRecord } from '@shared/git'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
@@ -87,6 +88,7 @@ import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
+import type { RepositoryBase } from '../worktrees/api'
 import type { MergeResult, TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
@@ -95,6 +97,7 @@ import {
   TASK_ID,
   type HeldPick,
   type LaneRecord,
+  type LaneRepositoryBase,
   type RoundRecord,
   type TaskRecord,
   type WaitingRecord,
@@ -238,7 +241,14 @@ export interface TaskSessions {
 export interface TaskWorktrees {
   create(
     projectPath: string,
-    request: { base: string; branch?: string; repositories?: string[]; text: string },
+    request: {
+      base: string
+      branch?: string
+      repositories?: string[]
+      /** Where each repository starts, when that is not `base`. */
+      repositoryBases?: RepositoryBase[]
+      text: string
+    },
     first?: Pick<TaskStart, 'agentId' | 'options'>,
   ): Promise<WorktreeRecord>
   /** Removes a worktree that is done with, never one with changes not committed. */
@@ -604,18 +614,20 @@ function scopeRepoPath(containerPath: string, repoPath: string, file: string): s
   return prefix ? `${prefix}/${file}` : file
 }
 
-/** 列出目标 worktree 与来源 worktree 需要逐仓执行合并的子仓库工作树路径。 */
+/** 列出目标 worktree 与来源 worktree 需要逐仓执行合并的子仓库工作树路径，`source` 为来源一侧的对应路径。 */
 function mergeTargetsFor(
   into: WorktreeRecord,
   source: WorktreeRecord,
-): { path: string; label: string }[] {
-  if (!isMultiRepoWorktree(into)) return [{ path: into.path, label: '' }]
-  const sourceRepos = isMultiRepoWorktree(source)
-    ? new Set(source.repositories.map((entry) => repoKey(entry.repo)))
+): { path: string; source: string; label: string }[] {
+  if (!isMultiRepoWorktree(into)) return [{ path: into.path, source: source.path, label: '' }]
+  const sourcePaths = isMultiRepoWorktree(source)
+    ? new Map(source.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
     : null
-  return into.repositories
-    .filter((entry) => sourceRepos === null || sourceRepos.has(repoKey(entry.repo)))
-    .map((entry) => ({ path: entry.path, label: repoLabel(into.path, entry.path) }))
+  return into.repositories.flatMap((entry) => {
+    const from = sourcePaths === null ? source.path : sourcePaths.get(repoKey(entry.repo))
+    if (from === undefined) return []
+    return [{ path: entry.path, source: from, label: repoLabel(into.path, entry.path) }]
+  })
 }
 
 interface WorktreePathMapping {
@@ -3198,6 +3210,36 @@ export class TaskEngine implements TaskSessionHooks {
     return branch
   }
 
+  /** What each repository of a multi-repository worktree has checked out as branches split off. */
+  private async repositoryBasesForSplit(
+    worktree: WorktreeRecord,
+  ): Promise<LaneRepositoryBase[] | undefined> {
+    if (!isMultiRepoWorktree(worktree)) return undefined
+    return Promise.all(
+      worktree.repositories.map(async (entry) => ({
+        repo: entry.repo,
+        // The step's report stands; its branch steps ask again as they start, and stop with why.
+        start: await this.checkedOutStart(worktree, entry).catch(() => null),
+      })),
+    )
+  }
+
+  /** Where a branch step starts in one repository; rejects with the repository's name and why. */
+  private async checkedOutStart(
+    worktree: WorktreeRecord,
+    entry: WorktreeRepositoryRecord,
+  ): Promise<{ base: string; baseOid: string }> {
+    try {
+      const checkedOut = await this.deps.git.checkedOut(entry.repo, entry.path)
+      const baseOid = checkedOut?.oid ?? (await this.deps.git.head(entry.path))
+      if (!baseOid) throw new Error(t('tasks.noCommit'))
+      return { base: checkedOut?.branch ?? baseOid, baseOid }
+    } catch (error) {
+      const prefix = repoLabel(worktree.path, entry.path) || path.basename(entry.repo)
+      throw new Error(`${prefix}: ${(error as Error).message}`, { cause: error })
+    }
+  }
+
   /** Checks uncommitted changes across all real git repos in a worktree; surfaces git status errors instead of swallowing them. */
   private async worktreeUncommitted(
     worktree: WorktreeRecord,
@@ -3267,7 +3309,10 @@ export class TaskEngine implements TaskSessionHooks {
     return { merging, conflicts }
   }
 
-  /** Merges the source lane's branch repo by repo into the target worktree. */
+  /**
+   * Merges the source lane's work repo by repo into the target worktree: its branch, and what its
+   * worktree has checked out when the agent moved it to another branch or a detached HEAD.
+   */
   private async mergeWorktreeBranch(
     into: WorktreeRecord,
     source: WorktreeRecord,
@@ -3275,36 +3320,37 @@ export class TaskEngine implements TaskSessionHooks {
     signal?: AbortSignal,
   ): Promise<MergeResult> {
     const opts = signal ? { signal } : undefined
-    const targets = mergeTargetsFor(into, source)
-    const branch = source.branch
-    for (let i = 0; i < targets.length; i++) {
-      if (signal?.aborted) {
-        return {
-          merged: false,
-          conflicts: [],
-          errorCode: 'command_aborted' as const,
-          error: 'The command was aborted',
-        }
+    const aborted = (): MergeResult => ({
+      merged: false,
+      conflicts: [],
+      errorCode: 'command_aborted' as const,
+      error: 'The command was aborted',
+    })
+    for (const target of mergeTargetsFor(into, source)) {
+      if (signal?.aborted) return aborted()
+      const prefix = target.label
+      const tips = [source.branch]
+      try {
+        const checkedOut = await this.deps.git.checkedOut(target.path, target.source, opts)
+        if (checkedOut && checkedOut.branch !== source.branch) tips.push(checkedOut.oid)
+      } catch (error) {
+        if (signal?.aborted) return aborted()
+        const detail = (error as Error).message
+        return { merged: false, conflicts: [], error: prefix ? `${prefix}: ${detail}` : detail }
       }
-      const target = targets[i]!
-      if (await this.deps.git.contains(target.path, branch, opts)) continue
-      if (signal?.aborted) {
-        return {
-          merged: false,
-          conflicts: [],
-          errorCode: 'command_aborted' as const,
-          error: 'The command was aborted',
-        }
-      }
-      const result = await this.deps.git.merge(target.path, branch, message, opts)
-      if (!result.merged) {
-        const prefix = target.label
-        return {
-          merged: false,
-          conflicts: prefix
-            ? result.conflicts.map((file) => `${prefix}/${file}`)
-            : result.conflicts,
-          error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
+      for (const tip of tips) {
+        if (signal?.aborted) return aborted()
+        if (await this.deps.git.contains(target.path, tip, opts)) continue
+        if (signal?.aborted) return aborted()
+        const result = await this.deps.git.merge(target.path, tip, message, opts)
+        if (!result.merged) {
+          return {
+            merged: false,
+            conflicts: prefix
+              ? result.conflicts.map((file) => `${prefix}/${file}`)
+              : result.conflicts,
+            error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
+          }
         }
       }
     }
@@ -3336,6 +3382,7 @@ export class TaskEngine implements TaskSessionHooks {
             branch: string
             text: string
             laneBase: string | null
+            repositoryBases: LaneRepositoryBase[] | undefined
             parentWorktree: WorktreeRecord | null
           } => {
         if (!this.isStartingRound(taskId, roundId, task, round)) {
@@ -3365,6 +3412,7 @@ export class TaskEngine implements TaskSessionHooks {
           branch,
           text,
           laneBase: lane.base,
+          repositoryBases: structuredClone(lane.repositoryBases),
           parentWorktree: parent.worktree ? structuredClone(parent.worktree) : null,
         }
       },
@@ -3375,9 +3423,19 @@ export class TaskEngine implements TaskSessionHooks {
     const worktrees = this.deps.worktrees!
     let createdWorktree: WorktreeRecord
     if (isMultiRepoWorktree(plan.parentWorktree)) {
+      const repositoryBases: RepositoryBase[] = []
       for (const entry of plan.parentWorktree.repositories) {
-        const head = await this.deps.git.head(entry.path)
-        if (!head) throw new Error(t('tasks.noCommit'))
+        // Older records hold no starts: their steps follow the branch, as when they were split.
+        if (!plan.repositoryBases) {
+          if (await this.deps.git.head(entry.path)) continue
+          const prefix = repoLabel(plan.parentWorktree.path, entry.path)
+          throw new Error(`${prefix || path.basename(entry.repo)}: ${t('tasks.noCommit')}`)
+        }
+        const known = plan.repositoryBases.find(
+          (item) => repoKey(item.repo) === repoKey(entry.repo),
+        )
+        const start = known?.start ?? (await this.checkedOutStart(plan.parentWorktree, entry))
+        repositoryBases.push({ repo: entry.repo, ...start })
       }
       const base = plan.parentWorktree.branch.trim()
       if (!base) throw new Error(t('tasks.noCommit'))
@@ -3385,6 +3443,7 @@ export class TaskEngine implements TaskSessionHooks {
         base,
         branch: plan.branch,
         repositories: plan.parentWorktree.repositories.map((entry) => entry.repo),
+        ...(repositoryBases.length > 0 ? { repositoryBases } : {}),
         text: plan.text,
       })
     } else {
@@ -6017,6 +6076,9 @@ export class TaskEngine implements TaskSessionHooks {
     } else if (outcome.to.length > 1) {
       const parent = task.lanes.find((l) => l.id === round.lane)!
       const base = parent.worktree ? await this.laneBaseForSplit(parent.worktree) : null
+      const repositoryBases = parent.worktree
+        ? await this.repositoryBasesForSplit(parent.worktree)
+        : undefined
       for (const target of outcome.to) {
         const id = `${target}~${task.lanes.length}`
         task.lanes.push({
@@ -6024,6 +6086,7 @@ export class TaskEngine implements TaskSessionHooks {
           parent: parent.id,
           worktree: null,
           base,
+          ...(repositoryBases ? { repositoryBases: structuredClone(repositoryBases) } : {}),
           state: 'open',
           createdAt: this.now(),
         })

@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -371,6 +372,56 @@ class OverviewWorkbenchModelTest {
         healthyHost.stop()
         offlineHost.stop()
         alertHost.stop()
+    }
+
+    /** Whether Overview asks to sign in a signed-out agent its computer reports with [fields]. */
+    private fun asksToSignIn(fields: String): Boolean {
+        val host = testHost("WorkMac", 16)
+        val agent = YuyuJson.decodeFromString(
+            AgentStatus.serializer(),
+            """{"id":"claude-code","name":"Claude Code","state":"ready","signIn":"required"$fields}""",
+        )
+        val alerts = computeOverviewSystemAlerts(
+            scopedHosts = listOf(
+                host to HostUiState(
+                    id = host.id,
+                    name = "WorkMac",
+                    linkVisual = HostLinkVisual.Online,
+                    agents = listOf(agent),
+                    loaded = true,
+                ),
+            ),
+            routinesByHost = emptyMap(),
+            dismissedAlertIds = emptySet(),
+            nowMs = BASE_NOW_MS,
+        )
+        host.stop()
+        return alerts.any { it.action is OverviewAlertAction.OpenAgents }
+    }
+
+    @Test
+    fun `an agent with a usable model provider is not asked to sign in`() {
+        assertFalse(asksToSignIn(""","hasUsableProvider":true"""))
+    }
+
+    @Test
+    fun `an agent whose official source is off is not asked to sign in`() {
+        assertFalse(asksToSignIn(""","officialDisabled":true"""))
+    }
+
+    @Test
+    fun `a signed-out agent with only its official account is asked to sign in`() {
+        assertTrue(asksToSignIn(""","officialDisabled":false"""))
+    }
+
+    @Test
+    fun `a signed-out agent none of whose providers can be used is asked to sign in`() {
+        assertTrue(asksToSignIn(""","officialDisabled":false,"hasUsableProvider":false"""))
+    }
+
+    @Test
+    fun `a signed-out agent on a computer that reports neither field is asked to sign in`() {
+        assertTrue(asksToSignIn(""))
     }
 
     // ------------------------------------------------------------------------
@@ -733,6 +784,41 @@ class OverviewWorkbenchModelTest {
         )
         val access = ToolEntry(id = "tool-perm-2", title = "More permissions", permission = permission)
         assertFalse(isInboxEntryBatchEligible(read.copy(request = ThreadRequest.Permission(access, permission))))
+    }
+
+    @Test
+    fun `a command is whole where it may be allowed and marked where it is cut`() {
+        val host = testHost("Studio", 16)
+        val waiting = session("s-command", status = SessionStatus.AWAITING_PERMISSION)
+        val state = HostUiState(
+            id = host.id,
+            name = host.knownHost.name,
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(waiting),
+            loaded = true,
+        )
+        val read = permissionWaitingEntry("perm-1", host, state, waiting)
+        fun asking(command: String): ToolEntry {
+            val asked = read.request as ThreadRequest.Permission
+            return asked.tool.copy(toolKind = ToolEntry.Kind.EXECUTE, rawInput = command)
+        }
+        fun row(tool: ToolEntry): OverviewReviewRowPresentation {
+            val permission = PendingPermission(requestId = "perm-1", risk = PermissionRisk.SAFE)
+            val entry = read.copy(request = ThreadRequest.Permission(tool, permission))
+            val item = OverviewReviewItem.Blocking("perm-1", entry, host, state, BASE_NOW_MS, deferred = false)
+            return buildReviewRowPresentation(item, emptyMap(), RequestStore.Snapshot(), emptyMap(), showHost = false)
+        }
+
+        val script = (1..99).joinToString("\n") { "printf 'line $it\\n'" } + "\nprintf 'the last line\\n'"
+        val long = asking("\n$script\n")
+        assertTrue(row(long).batchEligible)
+        assertEquals("printf 'line 1\\n' …", row(long).title)
+        assertEquals(script, row(long).wholeTitle)
+        assertEquals(script, permissionDetail(long))
+
+        val short = asking("npm test\n")
+        assertEquals("npm test", row(short).title)
+        assertEquals("npm test", permissionDetail(short))
     }
 
     companion object {

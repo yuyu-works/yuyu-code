@@ -80,7 +80,9 @@ import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalFontPreference
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.toCssFontFamily
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -269,10 +271,11 @@ private fun DecisionHtmlPreview(
     html: String,
     modifier: Modifier = Modifier,
 ) {
-    val doc = remember(html) {
+    val fontPreference = LocalFontPreference.current
+    val doc = remember(html, fontPreference) {
         """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>html,body{margin:0;padding:8px;background:transparent;font-family:sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;}</style>
+        <style>html,body{margin:0;padding:8px;background:transparent;font-family:${fontPreference.toCssFontFamily()};overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;}</style>
         </head><body>$html</body></html>
         """.trimIndent()
     }

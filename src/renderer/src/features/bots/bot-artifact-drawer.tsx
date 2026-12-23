@@ -49,6 +49,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { openArtifact } from '@renderer/stores/view'
+import { BotDrawerHead } from './bot-drawer-head'
 import './personal-agent.css'
 
 const DEFAULT_BOT_ARTIFACT_WIDTH = 620
@@ -327,7 +328,7 @@ export function BotArtifactDrawer({
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_ARTIFACT_WIDTH)}
           />
         )}
-        <header className="kbp-browser__head app-region-no-drag">
+        <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           <div className="kbp-browser__title">
             <Glyph icon={File01Icon} size={14} className="shrink-0 text-(--icon-default)" />
             <span className="truncate" title={heading}>
@@ -397,7 +398,7 @@ export function BotArtifactDrawer({
               <TooltipContent>{t('personalAgent.deliverables.closeViewer')}</TooltipContent>
             </Tooltip>
           </div>
-        </header>
+        </BotDrawerHead>
 
         <div className="kpa-art-drawer__body">
           {sourceOffline ? (

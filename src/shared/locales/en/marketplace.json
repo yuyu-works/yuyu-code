@@ -791,7 +791,7 @@
       "status": "Status",
       "where": "Where it shows up",
       "uninstall": "Uninstall…",
-      "crashed": "Its script was stopped after it crashed three times in a minute. Turn the plugin off and on again to start it."
+      "crashed": "Its script was stopped after it crashed three times in a short time. Turn the plugin off and on again to start it."
     },
     "where": {
       "sidebar": "Sidebar",

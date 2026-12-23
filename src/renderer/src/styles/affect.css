@@ -9272,6 +9272,45 @@ li[data-row-exit='dust'] > * {
   color: var(--ink);
 }
 
+/* An agent's page: the icons to pick for it, and the tile that takes a picture */
+:is(.kettu-settings, .kettu-sd) .k-agent-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: 76px;
+  padding: 8px 10px 6px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) button.k-agent-icon:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon__mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon > b {
+  font-size: calc(12px * var(--type-scale-small));
+  line-height: 16px;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon[aria-pressed='true'] > b {
+  color: var(--ink);
+}
+
 /* Appearance: customizable tray / menu bar icon preview, 3x2 style tiles and tint picker */
 :is(.kettu-settings, .kettu-sd) .k-tray-card {
   display: grid;
@@ -16413,7 +16452,13 @@ body[data-sidebar-sorting]
   background: var(--control-on-tint);
   color: var(--control-on);
 }
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle .ui-buttonc__label {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+}
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle svg {
+  flex-shrink: 0;
   transition: transform var(--duration-fast) var(--ease-standard);
 }
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {

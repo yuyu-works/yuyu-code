@@ -2581,6 +2581,18 @@ const ENTRIES = {
       return { disabledAgents: value === true ? others : [...others, item as AgentId] }
     },
   },
+  // This client's, for every host's agents. Read only: a picture of the user's would not come back.
+  'agents.icon': {
+    section: 'agents',
+    row: 'icon',
+    name: 'yuyu:agentIcon.name',
+    description: 'yuyu:agentIcon.description',
+    keywords: 'yuyu:agentIcon.keywords',
+    part: 'desktop',
+    kind: 'info',
+    item: 'agent',
+    on: isAgent,
+  },
   'agents.pi-permission-modes': {
     section: 'agents',
     row: 'pi-permission-modes',

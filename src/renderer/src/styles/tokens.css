@@ -456,6 +456,7 @@
   --brand-codex-2: #7a9dff;
   --brand-codex-3: #3941ff;
   --brand-opencode-frame: #17181c;
+  --brand-openai: #000000;
   /* Cloudflare's orange, on the account's tile in Settings › Sharing. */
   --brand-cloudflare: #f48120;
   --brand-opencode-fill: #e6e5e6;
@@ -1021,6 +1022,52 @@
   --swarm-member-pink: rgb(238 62 158 / 78%);
   --swarm-av-bright: #ffffff;
   --swarm-you-ink: #ffffff;
+
+  /* yuyu: the letter New session's pet brings (features/session/letter), a picture of its own. The
+     dark theme only dims its sky and paper. */
+  --letter-glow: rgb(255 176 64 / 55%);
+  --letter-sky: #2a3f8a;
+  --letter-sky-mid: #14204f;
+  --letter-sky-deep: #080e2a;
+  --letter-halo: rgb(255 204 118 / 19%);
+  --letter-on-sky: #fff4de;
+  --letter-shade: #020516;
+  --letter-sheen: rgb(255 255 255 / 38%);
+  --letter-glint: #ffffff;
+  --letter-paper: #fffaf0;
+  --letter-paper-foot: #f6ecd8;
+  --letter-grain: #684e2c;
+  --letter-fold: #1a1206;
+  --letter-ink: #2c2116;
+  --letter-text: #3b2f22;
+  --letter-soft: #6b5a44;
+  --letter-line: rgb(110 80 40 / 18%);
+  --letter-gilt: #a87527;
+  --letter-gilt-deep: #8f6423;
+  --letter-gilt-pale: #e2b765;
+  --letter-gold: #eebc5c;
+  --letter-gold-deep: #d99a37;
+  --letter-gold-pale: #fff3cf;
+  --letter-spark: #ffd37a;
+  --letter-star: #9cc3ff;
+  --letter-star-deep: #5f93ff;
+  --letter-coral: #ffb08a;
+  --letter-coral-deep: #ff7a48;
+  --letter-wax: #e2543d;
+  --letter-wax-deep: #b52c1b;
+  --letter-wax-pale: #ff9a80;
+  --letter-wax-crack: #5c0f07;
+  --letter-ticket: #27408e;
+  --letter-ticket-mid: #13235c;
+  --letter-ticket-deep: #0a153d;
+  --letter-ticket-ink: #ffeec9;
+  --letter-foil-gold: rgb(255 210 110 / 34%);
+  --letter-foil-cyan: rgb(110 230 255 / 30%);
+  --letter-foil-violet: rgb(190 130 255 / 30%);
+  --letter-stamp: #ff8a66;
+  --letter-button: #1b2d6e;
+  --letter-button-hover: #233a8a;
+  --letter-button-ink: #fff4da;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1321,6 +1368,7 @@
     --code-danger: #ff7b72;
 
     --brand-opencode-frame: #ffffff;
+    --brand-openai: #ffffff;
     --brand-cloudflare: #f48120;
     --brand-opencode-fill: #5a5858;
     --brand-bob-violet: #bc93fd;
@@ -1670,6 +1718,13 @@
     --swarm-member-pink: rgb(238 62 158 / 78%);
     --swarm-av-bright: #ffffff;
     --swarm-you-ink: #ffffff;
+
+    /* yuyu: the letter New session's pet brings. */
+    --letter-sky: #1f3170;
+    --letter-sky-mid: #0e173d;
+    --letter-sky-deep: #060a1e;
+    --letter-paper: #f7efdf;
+    --letter-paper-foot: #eaddc3;
   }
 }
 
@@ -1969,6 +2024,7 @@
   --code-danger: #ff7b72;
 
   --brand-opencode-frame: #ffffff;
+  --brand-openai: #ffffff;
   --brand-cloudflare: #f48120;
   --brand-opencode-fill: #5a5858;
   --brand-bob-violet: #bc93fd;
@@ -2316,6 +2372,13 @@
   --swarm-member-pink: rgb(238 62 158 / 78%);
   --swarm-av-bright: #ffffff;
   --swarm-you-ink: #ffffff;
+
+  /* yuyu: the letter New session's pet brings. */
+  --letter-sky: #1f3170;
+  --letter-sky-mid: #0e173d;
+  --letter-sky-deep: #060a1e;
+  --letter-paper: #f7efdf;
+  --letter-paper-foot: #eaddc3;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in

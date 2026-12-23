@@ -80,7 +80,7 @@ function servePort(
     if (typeof data !== 'object' || data === null) return
     const message = data as AgentToPluginHost
     if (message.type === 'restore') {
-      if (Array.isArray(message.disabled)) manager.restore(message.disabled)
+      if (Array.isArray(message.disabled)) manager.restore(message.disabled, message.hung)
       return
     }
     if (message.type === 'log-secrets') {
@@ -174,6 +174,7 @@ export interface PluginServiceOptions {
   now?(): number
   readScript(scriptPath: string): Promise<string>
   log(pluginId: string, level: LogLevel, text: string): void
+  onRun?(pluginId: string | null): void
   limits?: Partial<EnvironmentLimits>
 }
 
@@ -280,6 +281,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     readScript: options.readScript,
     log: emitLog,
     onStatus: (plugins) => port?.send({ type: 'status', plugins }),
+    onRun: (pluginId) => options.onRun?.(pluginId),
     ...(options.limits ? { limits: options.limits } : {}),
   })
 
@@ -335,6 +337,7 @@ export function startPluginHost(
       engine,
       readScript: (scriptPath) => readFile(scriptPath, 'utf8'),
       log: (pluginId, level, text) => writeLog(level, `plugin:${pluginId}`, text),
+      onRun: (pluginId) => control.send({ type: 'plugin-host:running', pluginId }),
     })
     if (waiting) service.connect(waiting)
     waiting = null

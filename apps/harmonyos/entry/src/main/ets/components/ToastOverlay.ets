@@ -1,8 +1,10 @@
 // Reusable dark pill toast overlay ported 1:1 from Kettu for iOS ToastView.swift.
 // Supports an optional leading icon, message text, optional action/Undo button, and auto-dismissal.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { YuyuIcon } from './YuyuIcon';
 
 export const APP_TOAST_KEY: string = 'kettu.appToast';
@@ -31,14 +33,17 @@ export function emptyAppToast(): AppToastPayload {
   return EMPTY_TOAST;
 }
 
-/** Shows a global dark-pill toast lifted above the bottom bar, with an optional action/Undo button. */
+/**
+ * Shows a global dark-pill toast lifted above the bottom bar, with an optional action/Undo button.
+ * Returns its number, to take this one away with `dismissAppToast`.
+ */
 export function showAppToast(
   message: string,
   actionLabel: string = '',
   onAction?: () => void,
   icon: string = '',
   seconds: number = 4,
-): void {
+): number {
   clearTimeout(activeToastTimer);
   const id = ++toastSeq;
   activeToastAction = onAction;
@@ -50,12 +55,13 @@ export function showAppToast(
     seconds: Math.max(1.5, seconds),
   };
   AppStorage.setOrCreate<AppToastPayload>(APP_TOAST_KEY, payload);
-  activeToastTimer = setTimeout((): void => {
-    const current = AppStorage.get<AppToastPayload>(APP_TOAST_KEY);
-    if (current !== undefined && current.id === id) {
-      dismissAppToast();
-    }
-  }, Math.round(payload.seconds * 1000));
+  activeToastTimer = setTimeout((): void => dismissAppToast(id), Math.round(payload.seconds * 1000));
+  return id;
+}
+
+/** Says why the computer refused or failed a request that its page does not wait for. */
+export function toastFailure(request: Promise<void>, language: string): void {
+  void request.catch((err: Error): void => { showAppToast(rpcFailureWords(err, language)); });
 }
 
 export function runAppToastAction(): void {
@@ -66,7 +72,9 @@ export function runAppToastAction(): void {
   }
 }
 
-export function dismissAppToast(): void {
+/** Takes the toast away, or only the one numbered `id`: another may have taken its place. */
+export function dismissAppToast(id?: number): void {
+  if (id !== undefined && AppStorage.get<AppToastPayload>(APP_TOAST_KEY)?.id !== id) return;
   clearTimeout(activeToastTimer);
   activeToastTimer = -1;
   activeToastAction = undefined;
@@ -82,14 +90,16 @@ export struct ToastOverlay {
 
   build() {
     if (this.toast.id > 0 && this.toast.message.length > 0) {
-      Row({ space: 9 }) {
+      // In a Row a long message pushes the button out of the toast.
+      Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(9) } }) {
         if (this.toast.icon.length > 0) {
-          YuyuIcon({ icon: this.toast.icon, iconSize: 17, tint: this.palette.toastInk });
+          YuyuIcon({ icon: this.toast.icon, iconSize: 17, tint: this.palette.toastInk })
+            .flexShrink(0);
         }
         Text(this.toast.message)
           .fontSize(scaledFont(14.5, this.textSizeIndex))
           .fontColor(this.palette.toastInk)
-          .maxLines(2)
+          .maxLines(4)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
         if (this.toast.actionLabel.length > 0) {
@@ -100,14 +110,16 @@ export struct ToastOverlay {
             .backgroundColor(Color.Transparent)
             .constraintSize({ minHeight: 40 })
             .padding({ left: 8, right: 4 })
+            .flexShrink(0)
             .onClick((): void => runAppToastAction());
         }
       }
-      .alignItems(VerticalAlign.Center)
+      .width('auto')
       .constraintSize({ minHeight: 44, maxWidth: '88%' })
       .padding({ left: 16, right: this.toast.actionLabel.length > 0 ? 12 : 16, top: 6, bottom: 6 })
       .backgroundColor(this.palette.toast)
-      .borderRadius(999)
+      // Rounder ends would cut into a message of more than two lines.
+      .borderRadius(26)
       .shadow({ radius: 18, color: '#660A1018', offsetY: 10 })
       .margin({ bottom: this.bottomOffset })
       .onClick((): void => {

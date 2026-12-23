@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -956,14 +957,21 @@ private fun MarketItemContent(
                 }
 
                 // 5. About section (when distinct long-form documentation exists)
-                val aboutText = listed?.listing?.about?.trim()?.takeIf { it.isNotBlank() && it != description.trim() }
-                if (aboutText != null) {
+                val about = listed?.listing?.shownAbout(locale)?.takeIf { it.text != description.trim() }
+                if (about != null) {
                     item(key = "item_about") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MarketGroupHeader(title = YuyuStrings.t("About"))
+                            MarketGroupHeader(
+                                title = YuyuStrings.t("About"),
+                                trailing = if (about.englishFallback) {
+                                    { MarketEnglishOriginalTag() }
+                                } else {
+                                    null
+                                },
+                            )
                             Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                                 YuyuMarkdown(
-                                    markdown = aboutText,
+                                    markdown = about.text,
                                     modifier = Modifier.fillMaxWidth(),
                                     onLinkClick = { confirmUrl = it },
                                 )
@@ -1280,7 +1288,7 @@ private fun MarketItemContent(
             url = url,
             onConfirm = {
                 confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { confirmUrl = null },
         )
@@ -2963,7 +2971,7 @@ internal fun MarketMcpInstallFlowSheet(
             url = url,
             onConfirm = {
                 confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { confirmUrl = null },
         )

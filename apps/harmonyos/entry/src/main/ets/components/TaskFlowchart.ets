@@ -8,11 +8,13 @@
 import {
   computeTaskFlowLayout,
   computeTaskStepFacts,
+  isNoteOnlyReview,
   TASK_FLOW_END_SIZE,
   workflowStepDisplayName,
 } from '@yuyu/kit';
 import type {
   ArrowView,
+  RoundView,
   TaskEnd,
   TaskFlowEdge,
   TaskFlowEndBox,
@@ -20,6 +22,7 @@ import type {
   TaskFlowNodeBox,
   TaskFlowOut,
   TaskFlowPoint,
+  TaskNeedSummary,
   TaskStepFacts,
   TaskViewSummary,
   WorkflowStep,
@@ -93,6 +96,8 @@ export struct TaskFlowchart {
   @Prop bottomInset: number = 0;
   onOpenSession?: (sessionId: string) => void;
   onPickStep?: (step: WorkflowStep) => void;
+  /** Shows what waits for the person on a step, in the dock. */
+  onOpenNeed?: (need: TaskNeedSummary) => void;
 
   @State scaleVal: number = 1;
   @State panX: number = 0;
@@ -268,9 +273,22 @@ export struct TaskFlowchart {
     return workflowCopy(this.lang).taskStepsAuto;
   }
 
+  /** A review with only a note, or a step the person does: there is nothing else to open for these. */
+  private needToAnswer(stepId: string): TaskNeedSummary | undefined {
+    const rounds = this.taskView.fullRounds ?? [];
+    return this.taskView.needs.find((need: TaskNeedSummary): boolean => need.stepId === stepId &&
+      (need.kind === 'person' || (need.kind === 'review' &&
+        isNoteOnlyReview(rounds.find((round: RoundView): boolean => round.id === need.roundId)))));
+  }
+
   private handleStepTap(node: TaskFlowNodeBox): void {
     const facts = computeTaskStepFacts(this.taskView, node.id);
     if (facts === undefined) return;
+    const need = this.needToAnswer(node.id);
+    if (need !== undefined && this.onOpenNeed !== undefined) {
+      this.onOpenNeed(need);
+      return;
+    }
     const sid = facts.round?.sessionId;
     if (sid !== undefined && sid.length > 0 && this.onOpenSession !== undefined) {
       const fullId = sid.includes('/') ? sid : `${this.hostId}/${sid}`;

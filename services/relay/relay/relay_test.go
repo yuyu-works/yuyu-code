@@ -48,6 +48,8 @@ type harness struct {
 	origin string
 	key    ed25519.PrivateKey
 	id     string
+	// options are those of every dial but its headers.
+	options websocket.DialOptions
 }
 
 func newHarness(t *testing.T, opts Options) *harness {
@@ -92,9 +94,9 @@ func (h *harness) dial(path string) *websocket.Conn {
 func (h *harness) dialFrom(address, path string) (*websocket.Conn, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, resp, err := websocket.Dial(ctx, strings.Replace(h.origin, "http", "ws", 1)+path, &websocket.DialOptions{
-		HTTPHeader: http.Header{"X-Test-Address": {address}},
-	})
+	options := h.options
+	options.HTTPHeader = http.Header{"X-Test-Address": {address}}
+	c, resp, err := websocket.Dial(ctx, strings.Replace(h.origin, "http", "ws", 1)+path, &options)
 	if err != nil {
 		status := 0
 		if resp != nil {

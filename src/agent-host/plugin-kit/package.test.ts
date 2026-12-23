@@ -134,7 +134,7 @@ it('includes the TypeScript diagnostic message on type errors', async () => {
 
 it('reports the same offline capability list in cli.ts as the offline test host yuyu.api.info', async () => {
   const cliSource = await readFile(resolve('src/agent-host/plugin-kit/cli.ts'), 'utf8')
-  expect(cliSource).toContain('capabilities: pluginCapabilities(false)')
+  expect(cliSource).toContain('capabilities: pluginCapabilities(true)')
   expect(cliSource).not.toContain('PLUGIN_CAPABILITIES')
 
   const dir = await project()
@@ -144,8 +144,7 @@ it('reports the same offline capability list in cli.ts as the offline test host 
   try {
     await testHost.reload(prepared.manifest, prepared.source)
     const info = (await testHost.call('info')) as { capabilities: string[] }
-    expect(info.capabilities).toEqual(pluginCapabilities(false))
-    expect(info.capabilities).not.toContain('yuyu.profiles@1')
+    expect(info.capabilities).toEqual(pluginCapabilities(true))
   } finally {
     await testHost.close()
   }

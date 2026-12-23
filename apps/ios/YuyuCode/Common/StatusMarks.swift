@@ -322,10 +322,13 @@ struct CountBadge: View {
 
   let count: Int
   var style: Style = .attention
+  /// How many times its size it grows at most, where it sits on an icon it must not cover.
+  var largest: CGFloat?
 
-  init(count: Int, blue: Bool = false) {
+  init(count: Int, blue: Bool = false, largest: CGFloat? = nil) {
     self.count = count
     self.style = blue ? .blue : .attention
+    self.largest = largest
   }
 
   init(count: Int, style: Style) {
@@ -335,7 +338,7 @@ struct CountBadge: View {
 
   var body: some View {
     Text(verbatim: OverviewBadgeState.formattedCount(count))
-      .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
+      .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, largest: largest))
       .monospacedDigit()
       .foregroundStyle(style == .muted ? Palette.ink2 : .white)
       .padding(.horizontal, 5)
@@ -359,7 +362,8 @@ struct CountBadge: View {
 
 /// Corner-anchored count badge for toolbar / top-bar icon buttons (such as Overview), ringed with
 /// the surface background and offset outward by digit width so 2-digit and `99+` counts sit cleanly
-/// at the top-trailing shoulder without obscuring the underlying icon.
+/// at the top-trailing shoulder without obscuring the underlying icon. The button keeps its size at
+/// every text size, so the count hardly grows: past that it would cover the icon.
 struct ToolbarCountBadge: View {
   let count: Int
   var style: CountBadge.Style = .attention
@@ -371,7 +375,9 @@ struct ToolbarCountBadge: View {
     let minDim: CGFloat = compact ? 16 : 17
     let hPad: CGFloat = compact ? (count >= 10 ? 4 : 3.5) : (count >= 10 ? 4.5 : 4)
     Text(verbatim: OverviewBadgeState.formattedCount(count))
-      .font(Typography.scaled(compact ? 10.5 : 11, .semibold, relativeTo: .caption2))
+      .font(
+        Typography.scaled(compact ? 10.5 : 11, .semibold, relativeTo: .caption2, largest: count > 99 ? 1 : 1.2)
+      )
       .monospacedDigit()
       .lineLimit(1)
       .foregroundStyle(style == .muted ? Palette.ink2 : .white)

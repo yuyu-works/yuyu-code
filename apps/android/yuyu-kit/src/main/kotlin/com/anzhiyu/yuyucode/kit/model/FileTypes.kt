@@ -597,7 +597,7 @@ object MediaReferences {
     private fun localPath(raw: String): String? {
         if (raw.isEmpty() || raw.startsWith("#") || raw.startsWith("//")) return null
         if (hasScheme(raw) && !hasDrive(raw) && !raw.lowercase(Locale.ROOT).startsWith("file:")) return null
-        return runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8) }.getOrDefault(raw)
+        return runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
     }
 
     private fun hasScheme(text: String): Boolean = SCHEME_REGEX.containsMatchIn(text)

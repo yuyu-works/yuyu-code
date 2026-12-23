@@ -1,4 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
+import androidx.compose.runtime.rememberUpdatedState
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -18,7 +20,6 @@ import android.util.Size as AndroidSize
 import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -132,6 +133,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUpdateBadge
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryInputError
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
@@ -158,7 +160,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.android.ui.settings.localizedNotice
+import com.anzhiyu.yuyucode.android.ui.instances.signInFailureText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.client.renameDevice
 import com.anzhiyu.yuyucode.kit.model.FleetOverallPhase
@@ -230,7 +232,12 @@ internal fun HostPageTopBar(
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+                YuyuIconView(
+                    icon = YuyuIcon.Back,
+                    size = 18.dp,
+                    tint = colors.ink,
+                    contentDescription = YuyuStrings.t("Back"),
+                )
             }
             Column(
                 modifier = Modifier
@@ -614,16 +621,6 @@ private fun vibrateConfirm(context: Context) {
             @Suppress("DEPRECATION")
             vibrator.vibrate(45L)
         }
-    }
-}
-
-/** 在系统浏览器打开链接。 */
-internal fun openExternalUrl(context: Context, url: String) {
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 }
 
@@ -1205,7 +1202,7 @@ fun HostsListScreen(
                                                     tint = colors.ink3,
                                                 )
                                                 Text(
-                                                    text = hiddenHost.name,
+                                                    text = hiddenHost.effectiveName,
                                                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                                                     color = colors.ink2,
                                                     maxLines = 1,
@@ -2159,11 +2156,7 @@ fun AddComputerScreen(
                                     actionLabel = if (pasteFix == PairingFix.ManageDevices) pasteFix.label() else null,
                                     onAction = if (pasteFix == PairingFix.ManageDevices) {
                                         {
-                                            val url = app.account.page("/account/devices/")
-                                            runCatching {
-                                                CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                    .launchUrl(context, Uri.parse(url))
-                                            }
+                                            openExternalUrl(context, app.account.page("/account/devices/"), inAppTab = true)
                                         }
                                     } else {
                                         null
@@ -2645,6 +2638,7 @@ internal fun AccountPairingModalContent(
                 device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                 client = app.clientInfo,
                 deviceKey = { app.deviceKeyStore.key() },
+                open = app.buildRelayAccess().open,
             )
         } else {
             AccountPairing.viaRelay(
@@ -3037,6 +3031,7 @@ internal fun describePairingError(error: Throwable?, paidPlans: Boolean = YuyuBr
     }
     is PairingException.Dropped -> YuyuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> YuyuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
+    is PairingException.NotAllowed -> YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
     is IllegalArgumentException -> YuyuStrings.t("Not a valid Kettu pairing code")
     else -> YuyuStrings.t("Pairing failed")
 }
@@ -3228,7 +3223,10 @@ fun PairingScreen(
                     failure = null
                     errorText = null
                 }
-                is AccountStatus.SignedOut -> result.failure?.let { showFailure(failure, it.localizedNotice()) }
+                is AccountStatus.SignedOut -> result.failure?.let {
+                    val state = app.state.value
+                    showFailure(failure, signInFailureText(it, state.activeInstance, state.instancePolicy))
+                }
                 AccountStatus.SigningIn -> Unit
             }
         }
@@ -3487,11 +3485,7 @@ fun PairingScreen(
                     onAction = when (fix) {
                         PairingFix.ManageDevices -> {
                             {
-                                val url = app.account.page("/account/devices/")
-                                runCatching {
-                                    CustomTabsIntent.Builder().setShowTitle(true).build()
-                                        .launchUrl(activity, Uri.parse(url))
-                                }
+                                openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                             }
                         }
                         PairingFix.SignIn, PairingFix.SwitchAccount -> {
@@ -3723,11 +3717,7 @@ fun PairingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     if (fix == PairingFix.ManageDevices) {
-                                        val url = app.account.page("/account/devices/")
-                                        runCatching {
-                                            CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                .launchUrl(activity, Uri.parse(url))
-                                        }
+                                        openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                                     } else {
                                         signIn(fix == PairingFix.SwitchAccount)
                                     }
@@ -3870,7 +3860,7 @@ internal fun PairedHostSuccessSheet(
             }
 
             Text(
-                text = YuyuStrings.tf("%@ is added", host.name),
+                text = YuyuStrings.tf("%@ is added", host.effectiveName),
                 style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 textAlign = TextAlign.Center,
@@ -3900,7 +3890,7 @@ internal fun PairedHostSuccessSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = host.name,
+                                text = host.effectiveName,
                                 style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.ink,
                                 maxLines = 1,
@@ -3932,8 +3922,8 @@ internal fun PairedHostSuccessSheet(
                     "%@ This %@ can access %@. %@ does not gain access to this %@.",
                     YuyuStrings.t("One-way connection:"),
                     deviceWord,
-                    host.name,
-                    host.name,
+                    host.effectiveName,
+                    host.effectiveName,
                     deviceWord,
                 ),
                 icon = YuyuIcon.ShieldCheck,
@@ -3956,7 +3946,7 @@ internal fun PairedHostSuccessSheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = YuyuStrings.tf("How %@ sees this %@", host.name, deviceWord),
+                        text = YuyuStrings.tf("How %@ sees this %@", host.effectiveName, deviceWord),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink2,
                     )
@@ -3980,6 +3970,7 @@ internal fun PairedHostSuccessSheet(
                         savingName = true
                         sheetScope.launch {
                             runCatching { hostModel.client.renameDevice(deviceId, trimmed) }
+                                .onSuccess { hostModel.adoptLocalDeviceNameIfUnset(trimmed) }
                             savingName = false
                             onDone()
                         }
@@ -4040,6 +4031,7 @@ internal fun GroupAccountPairingModalContent(
                             client = app.clientInfo,
                             deviceKey = { app.deviceKeyStore.key() },
                             group = group,
+                            open = app.buildRelayAccess().open,
                         )
                     } else {
                         AccountPairing.viaRelay(
@@ -4290,13 +4282,16 @@ private fun PairingFix.label(): String = when (this) {
  * 的完全离线二维码扫描组件。
  */
 @Composable
-private fun CameraQrScannerPreview(
+internal fun CameraQrScannerPreview(
     torchOn: Boolean,
     paused: Boolean,
     onCodeDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Which codes to report at all; the others are looked past. */
+    accepts: (String) -> Boolean = ::isPairingCode,
 ) {
+    val latestAccepts by rememberUpdatedState(accepts)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -4367,7 +4362,8 @@ private fun CameraQrScannerPreview(
                                 imageProxy = proxy,
                                 reader = reader,
                                 pausedFlag = pausedFlag,
-                                onValidPairingCode = { text ->
+                                accepts = { latestAccepts(it) },
+                                onValidCode = { text ->
                                     mainExecutor.execute { onCodeDetected(text) }
                                 },
                             )
@@ -4409,12 +4405,16 @@ private fun CameraQrScannerPreview(
     )
 }
 
+private fun isPairingCode(text: String): Boolean =
+    PairingCode.parseLink(text) != null || PairingCode.parseFragment(text) != null
+
 /** 从 CameraX YUV_420_888 帧中安全提取亮度平面并用 ZXing 离线解码有效配对码（含全局二值化与反色回退兼容显示器与暗色屏幕）。 */
 private fun analyzeQrFrame(
     imageProxy: ImageProxy,
     reader: MultiFormatReader,
     pausedFlag: AtomicBoolean,
-    onValidPairingCode: (String) -> Unit,
+    accepts: (String) -> Boolean,
+    onValidCode: (String) -> Unit,
 ) {
     try {
         if (pausedFlag.get()) return
@@ -4470,9 +4470,9 @@ private fun analyzeQrFrame(
 
         if (!decodedText.isNullOrBlank()) {
             val trimmed = decodedText.trim()
-            if (PairingCode.parseLink(trimmed) != null || PairingCode.parseFragment(trimmed) != null) {
+            if (accepts(trimmed)) {
                 if (pausedFlag.compareAndSet(false, true)) {
-                    onValidPairingCode(trimmed)
+                    onValidCode(trimmed)
                 }
             }
         }
@@ -4484,7 +4484,7 @@ private fun analyzeQrFrame(
 
 /** 扫描框高亮四角与平滑扫描线动画遮罩。 */
 @Composable
-private fun ScannerReticleOverlay(
+internal fun ScannerReticleOverlay(
     active: Boolean,
     modifier: Modifier = Modifier,
 ) {

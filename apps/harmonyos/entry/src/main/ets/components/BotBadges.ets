@@ -5,6 +5,7 @@ import {
   botChannelBadgeLabel,
   botChannelTitle,
   botTargetDisplayName,
+  isBotRequestInterrupted,
   isBotRequestWorking,
   standardBotLimits,
   wordedText,
@@ -31,6 +32,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 export interface BotToneStyle {
   ink: string;
@@ -163,7 +165,8 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
   const waiting = sorted.find((r: BotRequest): boolean => r.status === 'waiting_user');
   if (waiting !== undefined) {
     const detail = waiting.projectName.length === 0 ? waiting.title : `${waiting.projectName} · ${waiting.title}`;
-    return { prefix: s.needsApproval, text: detail, attention: true };
+    const prefix = isBotRequestInterrupted(waiting) ? personalAgentCopy(lang).statusInterrupted : s.needsApproval;
+    return { prefix, text: detail, attention: true };
   }
   const running = sorted.find((r: BotRequest): boolean => isBotRequestWorking(r.status));
   if (running !== undefined) {
@@ -325,6 +328,8 @@ export struct BotSourceBadge {
   @Prop kind: BotRequestSourceKind;
   @Prop label: string = '';
   @Prop compact: boolean = false;
+  /** A longer name is cut off here, so it cannot widen the card it is on. */
+  @Prop widest: number = 180;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -358,10 +363,11 @@ export struct BotSourceBadge {
       .fontWeight(FontWeight.Bold)
       .fontColor(this.tone().ink)
       .padding({ left: this.compact ? 5 : 5.5, right: this.compact ? 5 : 5.5 })
-      .constraintSize({ minHeight: this.compact ? 18 : 20 })
+      .constraintSize({ minHeight: this.compact ? 18 : 20, maxWidth: this.widest })
       .backgroundColor(this.tone().tint)
       .borderRadius(4.5)
-      .maxLines(1);
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis });
   }
 }
 
@@ -383,7 +389,9 @@ export struct BotChannelMicroTag {
         .fontSize(scaledFont(10, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink2)
-        .maxLines(1);
+        .constraintSize({ maxWidth: 120 })
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
     }
     .padding({ left: 5.5, right: 5.5 })
     .height(18)
@@ -404,7 +412,9 @@ export struct BotMiniTag {
       .fontSize(scaledFont(10, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
       .fontColor(this.palette.ink2)
+      .constraintSize({ maxWidth: 180 })
       .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
       .padding({ left: 5.5, right: 5.5 })
       .height(18)
       .backgroundColor(this.palette.subtle)
@@ -467,6 +477,8 @@ export struct BotPluginIconTile {
 @Component
 export struct BotRequestStatusPill {
   @Prop status: BotRequestStatus;
+  /** A restart interrupted the work, so there is nothing to approve. */
+  @Prop interrupted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -498,7 +510,7 @@ export struct BotRequestStatusPill {
   }
 
   build() {
-    Text(botRequestStatusLabel(this.status, this.lang))
+    Text(this.interrupted ? personalAgentCopy(this.lang).statusInterrupted : botRequestStatusLabel(this.status, this.lang))
       .fontSize(scaledFont(11, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
       .fontColor(this.fg())

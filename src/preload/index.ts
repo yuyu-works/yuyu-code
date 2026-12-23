@@ -17,7 +17,8 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
-import { TEAM_INSTANCES } from '@shared/yuyu/features'
+import type { TeamTasksApi } from '@shared/teams'
+import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
 import { hostTransport, invoke, send, subscribe } from './ipc'
@@ -271,6 +272,8 @@ const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
 const onInstancesChanged = subscribe('instances:changed')
 const onTeamsChanged = subscribe('teams:changed')
+const onTeamTasksChanged = subscribe('team-tasks:changed')
+const onTeamTaskRunChanged = subscribe('team-tasks:run-changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
@@ -324,6 +327,7 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
 
 const api: YuyuApi = {
   platform: process.platform,
+  ...(process.platform === 'darwin' && { macVersion: process.getSystemVersion() }),
   client: 'desktop',
   hostPlatform: () => process.platform,
   systemLocale: systemLocale(),
@@ -394,6 +398,11 @@ const api: YuyuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
+  },
+  results: {
+    copyFiles: (files) => invoke('result:copy-files', files),
+    readyDrag: (file) => invoke('result:ready-drag', file),
+    drag: () => invoke('result:drag'),
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
@@ -615,8 +624,6 @@ const api: YuyuApi = {
           registerProjectRepo: (input) => invoke('teams:repo-register', input),
           inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-inspect', teamId, projectId, folderPath),
-          scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
-            invoke('teams:repo-scan', teamId, projectId, searchRoots),
           bindLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-bind', teamId, projectId, folderPath),
           unbindLocalRepoFolder: (teamId, projectId) =>
@@ -628,6 +635,39 @@ const api: YuyuApi = {
           dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),
           onChanged: onTeamsChanged,
         },
+      }
+    : {}),
+  ...(TEAM_INSTANCES && TEAM_TASKS
+    ? {
+        teamTasks: {
+          list: (input) => invoke('team-tasks:list', input),
+          get: (input) => invoke('team-tasks:get', input),
+          inbox: () => invoke('team-tasks:inbox'),
+          presence: (input) => invoke('team-tasks:presence', input),
+          create: (input) => invoke('team-tasks:create', input),
+          updateContent: (input) => invoke('team-tasks:update-content', input),
+          assign: (input) => invoke('team-tasks:assign', input),
+          claim: (input) => invoke('team-tasks:claim', input),
+          reject: (input) => invoke('team-tasks:reject', input),
+          reconfirm: (input) => invoke('team-tasks:reconfirm', input),
+          cancel: (input) => invoke('team-tasks:cancel', input),
+          startManual: (input) => invoke('team-tasks:start-manual', input),
+          finishManual: (input) => invoke('team-tasks:finish-manual', input),
+          checkDelivery: (input) => invoke('team-tasks:check-delivery', input),
+          deliver: (input) => invoke('team-tasks:deliver', input),
+          review: (input) => invoke('team-tasks:review', input),
+          recheck: (input) => invoke('team-tasks:recheck', input),
+          previewRun: (input) => invoke('team-tasks:preview-run', input),
+          startRun: (input) => invoke('team-tasks:start-run', input),
+          runs: () => invoke('team-tasks:runs'),
+          answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
+          stop: (input) => invoke('team-tasks:stop', input),
+          inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),
+          openWorktree: (input) => invoke('team-tasks:open-worktree', input),
+          removeWorktree: (input) => invoke('team-tasks:remove-worktree', input),
+          onChanged: onTeamTasksChanged,
+          onRunChanged: onTeamTaskRunChanged,
+        } satisfies TeamTasksApi,
       }
     : {}),
   sharing: {

@@ -66,7 +66,14 @@ export interface EmojiProjectIcon {
   value: string;
 }
 
-export type ProjectIcon = BuiltInProjectIcon | EmojiProjectIcon;
+/** A picture the computer keeps. `value` is its file there; `dataUrl` is the small copy sent to show it. */
+export interface ImageProjectIcon {
+  kind: 'image';
+  value: string;
+  dataUrl?: string;
+}
+
+export type ProjectIcon = BuiltInProjectIcon | EmojiProjectIcon | ImageProjectIcon;
 
 export interface ProjectIconValidResult {
   valid: true;
@@ -86,9 +93,10 @@ export interface ProjectIconCatalogEntry {
 }
 
 export interface ProjectIconWireObject {
-  kind: 'icon' | 'emoji';
+  kind: 'icon' | 'emoji' | 'image';
   value: string;
   color?: ProjectIconColor;
+  dataUrl?: string;
 }
 
 export type ProjectIconRawInput = Object | string | number | boolean | null | undefined;
@@ -97,6 +105,45 @@ interface RawIconCandidate {
   kind?: Object | string | number | boolean | null;
   value?: Object | string | number | boolean | null;
   color?: Object | string | number | boolean | null;
+  dataUrl?: Object | string | number | boolean | null;
+}
+
+/** The largest side of a project picture, in pixels. */
+export const PROJECT_ICON_IMAGE_MAX_PX: number = 64;
+
+/** The most bytes a PNG or WebP project picture may have. */
+export const PROJECT_ICON_IMAGE_MAX_BYTES: number = 32 * 1024;
+
+/** The most bytes an SVG project picture may have. */
+export const PROJECT_ICON_SVG_MAX_BYTES: number = 16 * 1024;
+
+const IMAGE_FILE: RegExp = /^[0-9a-f]{16,64}\.(?:png|webp|svg)$/;
+const IMAGE_DATA_URL: RegExp = /^data:(image\/(?:png|webp|svg\+xml));base64,([A-Za-z0-9+\/]+={0,2})$/;
+
+/** The type and base64 text of a project picture's data URL. */
+export interface ProjectIconImageData {
+  mimeType: string;
+  base64: string;
+}
+
+/** Whether `value` names a picture the way the computer names the ones it keeps. */
+export function isProjectIconImageFile(value: string): boolean {
+  return IMAGE_FILE.test(value);
+}
+
+/** Reads a project picture's data URL; undefined for another type or one over the size limit. */
+export function parseProjectIconImage(dataUrl: string | undefined): ProjectIconImageData | undefined {
+  if (dataUrl === undefined || dataUrl.length > Math.ceil(PROJECT_ICON_IMAGE_MAX_BYTES / 3) * 4 + 64) {
+    return undefined;
+  }
+  const match = IMAGE_DATA_URL.exec(dataUrl);
+  if (match === null) return undefined;
+  const base64 = match[2];
+  if (base64.length % 4 !== 0) return undefined;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  const bytes = base64.length / 4 * 3 - padding;
+  const limit = match[1] === 'image/svg+xml' ? PROJECT_ICON_SVG_MAX_BYTES : PROJECT_ICON_IMAGE_MAX_BYTES;
+  return bytes <= limit ? { mimeType: match[1], base64 } : undefined;
 }
 
 /** Maximum UTF-16 code-unit length for a single emoji grapheme cluster (ZWJ/skin-tone sequences). */
@@ -266,12 +313,19 @@ export function projectIconsEqual(a: ProjectIcon | undefined, b: ProjectIcon | u
   if (a.kind === 'icon' && b.kind === 'icon') {
     return a.value === b.value && a.color === b.color;
   }
+  if (a.kind === 'image' && b.kind === 'image') {
+    return a.value === b.value;
+  }
   return false;
 }
 
+/** For `projects.update`: a picture goes back as the computer's own file name, never with its data. */
 export function encodeProjectIcon(icon: ProjectIcon): ProjectIconWireObject {
   if (icon.kind === 'emoji') {
     return { kind: 'emoji', value: icon.value };
+  }
+  if (icon.kind === 'image') {
+    return { kind: 'image', value: icon.value };
   }
   if (icon.color !== undefined) {
     return { kind: 'icon', value: icon.value, color: icon.color };
@@ -367,7 +421,12 @@ export function validateProjectIcon(raw: ProjectIconRawInput): ProjectIconValida
     }
     return { valid: true, icon: { kind: 'emoji', value: emoji } };
   }
-  return { valid: false, error: 'icon.kind must be "icon" or "emoji"' };
+  if (obj.kind === 'image') {
+    const picture = parseProjectIcon(raw);
+    return picture !== undefined ? { valid: true, icon: picture }
+      : { valid: false, error: 'icon.value must be a valid cached icon filename' };
+  }
+  return { valid: false, error: 'icon.kind must be "icon", "emoji", or "image"' };
 }
 
 /**
@@ -393,6 +452,14 @@ export function parseProjectIcon(raw: ProjectIconRawInput): ProjectIcon | undefi
     if (typeof obj.value !== 'string') return undefined;
     const emoji = extractSingleProjectEmoji(obj.value);
     return emoji !== undefined ? { kind: 'emoji', value: emoji } : undefined;
+  }
+  if (obj.kind === 'image') {
+    if (typeof obj.value !== 'string' || !isProjectIconImageFile(obj.value)) return undefined;
+    // Without a copy that can be shown it is still the project's icon, so saving the project keeps it.
+    if (typeof obj.dataUrl === 'string' && parseProjectIconImage(obj.dataUrl) !== undefined) {
+      return { kind: 'image', value: obj.value, dataUrl: obj.dataUrl };
+    }
+    return { kind: 'image', value: obj.value };
   }
   return undefined;
 }

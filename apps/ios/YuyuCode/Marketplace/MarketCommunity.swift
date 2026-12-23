@@ -620,7 +620,7 @@ struct CommunityItemPage: View {
     let locale = WorkflowLocale.code
     let title = listing.shownName(locale: locale)
     let official = listing.official == true
-    let about = listing.about?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lead = listing.shownLead(locale: locale)
     let resolvedIcon =
       listing.resolvedIcon
       ?? model.kettuPlugins.plugin(ofListing: listing.id)?.contents.icon
@@ -653,7 +653,8 @@ struct CommunityItemPage: View {
         verified: official,
         kindLabel: kindLabel,
         installsText: installsLabel,
-        description: about?.isEmpty == false ? about : listing.shownDescription(locale: locale),
+        description: lead.text,
+        englishOriginal: lead.englishFallback,
         host: host,
         installed: !preview && model.installedHere(listing.id, kind: listing.kind)
       ) {

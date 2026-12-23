@@ -52,7 +52,7 @@ export struct HomeBotsSection {
       ? this.store.bots
       : this.store.bots.filter((b: BotView): boolean => b.hostId === scope);
     return orderBotsWithPersonalFirst(
-      orderHomeBots(filtered, this.store.homeBotOrder),
+      orderHomeBots(filtered, this.store.homeBotOrder, this.store.keptBotOrders()),
       this.store.personalBotIdMap(),
       this.store.personalAgentSupportedHostSet(),
     );

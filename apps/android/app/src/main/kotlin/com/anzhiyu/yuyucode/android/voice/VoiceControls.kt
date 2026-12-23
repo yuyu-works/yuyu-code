@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.voice
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
@@ -131,6 +132,15 @@ internal class VoiceInput(
             }
             loading = null
             controller.start(language, true, credentials, app.voicePolish())
+        }
+    }
+
+    /** Starts listening, after asking for the microphone where that is still needed. */
+    fun startOrAsk(context: Context) {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            start()
+        } else {
+            requestPermission = true
         }
     }
 
@@ -279,11 +289,7 @@ internal fun VoiceMicButton(
     IconButton(
         onClick = {
             focus.clearFocus()
-            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                voice.start()
-            } else {
-                voice.requestPermission = true
-            }
+            voice.startOrAsk(context)
         },
         modifier = modifier.size(40.dp),
         enabled = enabled && !voice.active,
@@ -309,6 +315,8 @@ internal fun RecordingContent(
 ) {
     val colors = Palette.colors
     val recording = phase == VoicePhase.RECORDING
+    // Remote Desktop, which only previews the text, has the room for full touch targets.
+    val button = Modifier.size(if (allowSend == null) 48.dp else 42.dp)
     val scroll = rememberScrollState()
     LaunchedEffect(text, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -331,7 +339,7 @@ internal fun RecordingContent(
                 style = YuyuType.body, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = cancel, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = cancel, modifier = button) {
                 YuyuIconView(YuyuIcon.Close, tint = colors.ink2, contentDescription = label("Cancel voice input", "取消语音输入"))
             }
             Row(Modifier.weight(1f).background(colors.subtle, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -351,13 +359,13 @@ internal fun RecordingContent(
                     modifier = Modifier.semantics { contentDescription = label("Elapsed $seconds seconds", "已录制 $seconds 秒") },
                 )
             }
-            IconButton(onClick = { finish(false) }, enabled = recording, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = { finish(false) }, enabled = recording, modifier = button) {
                 YuyuIconView(YuyuIcon.Check, tint = if (recording) colors.ink else colors.ink3,
                     contentDescription = if (allowSend == null) label("Stop and preview text", "停止并预览文字") else label("Finish and edit", "完成并编辑"))
             }
             if (allowSend != null) {
                 val enabled = recording && allowSend && text.isNotBlank()
-                IconButton(onClick = { finish(true) }, enabled = enabled, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = { finish(true) }, enabled = enabled, modifier = button) {
                     Box(Modifier.size(34.dp).background(if (enabled) colors.primaryBg else colors.subtle, CircleShape),
                         contentAlignment = Alignment.Center) {
                         YuyuIconView(YuyuIcon.Send, tint = if (enabled) colors.primaryInk else colors.ink3,

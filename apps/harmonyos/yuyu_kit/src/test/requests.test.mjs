@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  askedAccess,
   batchAllowOnceOption,
   batchDenyOption,
   buildElicitationValues,
@@ -36,6 +37,7 @@ import {
   isValidPublisherHandle,
   mcpChangeTurnsOn,
   parsePermissionRisk,
+  permissionReasons,
   permissionRiskOf,
   permissionSubject,
   permissionWasAllowed,
@@ -54,8 +56,15 @@ import {
   validateElicitationField,
   waitingOpenRequests,
 } from '../main/ets/index.ts';
+import {
+  botHandoffTasks,
+  collectWaitingBotWork,
+  extractPendingAsk,
+  waitingBotWorkCountForBot,
+} from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { extractSwarmPendingApprovals } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 
 const summary = () => ({
   id: 'session-1',
@@ -143,7 +152,7 @@ test('OpenRequests classifies risky commands, plan modes, inline vs dock, and wo
   assert.equal(planFeedbackOption(planOpts)?.optionId, 'keep');
 
   assert.equal(
-    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app'),
+    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app', 'en'),
     'src/a.ts',
   );
   assert.equal(isValidPublisherHandle('@kettu-dev'), true);
@@ -553,6 +562,153 @@ test('Permission risk decoding prefers host risk over legacy risky and local heu
   assert.equal(isDestructivePermission(byId['e-old-cmd'].permission), false);
 });
 
+const forcePush = 'git push --force';
+/** Claude Code names a command with the command itself, and describes it in its own words. */
+const bash = {
+  kind: 'tool', id: 'e1', createdAt: 1, title: forcePush, toolKind: 'execute', status: 'pending', content: [],
+  locations: [], rawInput: forcePush, description: 'Publish the branch',
+  permission: {
+    requestId: 'r1',
+    options: [
+      { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+      { id: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  },
+};
+const threadOf = entry => {
+  const client = new LiveSessions('host-1', 'WorkMac');
+  const [watch, open] = client.openSession('s1');
+  client.receive({ type: 'response', id: watch.id, result: null });
+  const session = {
+    id: 's1', agentId: 'claude-code', projectPath: '/repo', status: 'ready', queue: [], queuePaused: false, config: [],
+  };
+  return client.receive({ type: 'response', id: open.id, result: { session, entries: [entry], seq: 1, older: null } }).thread;
+};
+
+test('An approval shows the command it would run, and what the agent says of it as a reason', () => {
+  const asked = change => threadOf({ ...bash, ...change }).entries[0].permission;
+  const shows = permission => [permissionSubject(permission, '/repo', 'en'), ...permissionReasons(permission, '/repo')];
+
+  assert.deepEqual(shows(asked({})), [forcePush, 'Publish the branch']);
+  assert.equal(extractPermissionCommand(asked({}), '/repo', 'en'), forcePush);
+  // A computer that sends no risk leaves it to the command, and so whether a batch may allow it.
+  assert.equal(permissionRiskOf(asked({})), 'risky');
+  // Some agents send the description as a text, too. It asks for no access.
+  assert.deepEqual(askedAccess(asked({ content: [{ type: 'markdown', markdown: bash.description }] }), 'en'), []);
+  assert.deepEqual(
+    shows(asked({ locations: [{ path: '/repo' }], permission: { ...bash.permission, reason: 'Rewrites history' } })),
+    [forcePush, 'Rewrites history', 'Publish the branch'],
+  );
+
+  // Without a command of its own, the whole input, or else the title.
+  const script = JSON.stringify({ script: forcePush, path: 'deploy.sh' });
+  assert.deepEqual(shows(asked({ rawInput: script, locations: [{ path: '/repo' }] })), [script, 'Publish the branch']);
+  assert.deepEqual(shows(asked({ rawInput: undefined, title: 'Run a command' })), ['Run a command', 'Publish the branch']);
+
+  // A step that asks nothing keeps the description.
+  assert.equal(threadOf({ ...bash, permission: null, status: 'completed' }).entries[0].tool.target, 'Publish the branch');
+});
+
+test('A command to approve is shown where a Bot or a teammate asks, too', () => {
+  const named = { ...bash, title: 'Publish the branch', description: undefined };
+  const passedOn = ({ title, ...entry }) => ({
+    ...entry, kind: 'bot_work_request', workSessionId: 's2', workSessionTitle: 'Release', toolTitle: title,
+    locations: [{ path: '/repo' }], reason: 'The release waits for it',
+  });
+  assert.equal(permissionSubject(threadOf(passedOn(named)).entries[0].botWorkRequest.permission, '/repo', 'en'), forcePush);
+
+  const asks = entry => {
+    const { command, headline } = extractPendingAsk('h1', 's1', threadOf(entry));
+    return [command, headline];
+  };
+  assert.deepEqual(asks(bash), [forcePush, 'Publish the branch']);
+  assert.deepEqual(asks(named), [forcePush, 'Publish the branch']);
+  assert.deepEqual(asks(passedOn(bash)), [forcePush, 'The release waits for it']);
+  assert.deepEqual(asks(passedOn(named)), [forcePush, 'Publish the branch: The release waits for it']);
+
+  const teammate = entry => {
+    const requests = waitingOpenRequests(threadOf(entry).entries);
+    const member = { memberName: 'Ada', sessionId: 's1', summary: { pendingRequestCount: 1 }, requests };
+    const [{ title, ask }] = extractSwarmPendingApprovals([member], 'Request', 'en');
+    return [title, ask];
+  };
+  assert.deepEqual(teammate(bash), [forcePush, 'Publish the branch']);
+  assert.deepEqual(
+    teammate({ ...named, permission: { ...bash.permission, reason: 'Rewrites history' } }),
+    ['Publish the branch', `${forcePush}\nRewrites history`],
+  );
+});
+
+test('a question a Bot asks in a chat for its work counts once, in that chat', () => {
+  const hosts = [{ id: 'h1', name: 'Studio', platform: 'darwin' }];
+  const bot = (id, sessionId) => ({
+    id, hostId: 'h1', name: id, needsYouCount: 0, chats: [{ id: 'main', kind: 'main', sessionId, archived: false }],
+  });
+  const [assistant, quotes] = [bot('assistant', 'chat'), bot('quotes', 'own-chat')];
+  const session = (id, origin, botId, pendingRequestCount = 1) => ({
+    id: `h1/${id}`, hostId: 'h1', title: id, origin, bot: { botId }, agentId: 'codex', pendingRequestCount,
+    phase: pendingRequestCount > 0 ? 'needs_you' : 'idle', updatedAt: 1,
+  });
+  const chat = session('chat', 'bot_main', 'assistant');
+  const work = session('work', 'bot_work', 'quotes');
+  const job = {
+    id: 'job', hostId: 'h1', botId: 'quotes', sessionId: 'work', targetHostId: null, targetHostName: '',
+    projectName: '', title: 'Quote', source: { kind: 'handoff' }, status: 'waiting_user', updatedAt: 1,
+    escalatedSessionId: 'chat', escalatedEntryId: 'card',
+  };
+  const listed = (botSessions, request, bots = [assistant, quotes]) => buildGlobalNeedItems({
+    hosts, hostOnline: () => true, sessions: [], subSessions: [], tasks: [], taskSessions: [], bots,
+    botRequests: [request], botSessions, pendingAsks: {},
+  }).map(item => item.id);
+
+  assert.deepEqual(listed([chat, work], job), ['h1/chat']);
+  const own = { ...job, source: { kind: 'app' }, escalatedSessionId: 'own-chat' };
+  assert.deepEqual(listed([session('own-chat', 'bot_main', 'quotes'), work], own), ['h1/own-chat']);
+
+  // Listed by itself once no chat shows the question.
+  assert.deepEqual(listed([session('chat', 'bot_main', 'assistant', 0), work], job), ['h1/work']);
+  assistant.chats[0].archived = true;
+  assert.deepEqual(listed([chat, work], job), ['h1/chat', 'h1/work']);
+  assistant.chats[0].archived = false;
+  const interrupted = { ...job, escalatedSessionId: undefined, escalatedEntryId: undefined };
+  assert.deepEqual(listed([chat, session('work', 'bot_work', 'quotes', 0)], interrupted), ['h1/chat', 'h1/work']);
+
+  // A Bot counts and lists its own work, but for what another Bot's chat asks.
+  const bots = [assistant, quotes];
+  const ofQuotes = (request, shown = [quotes]) => [
+    waitingBotWorkCountForBot('quotes', [chat, work], bots, [request]),
+    collectWaitingBotWork(shown, [request], [chat, work], hosts, bots).length,
+  ];
+  assert.deepEqual(ofQuotes(job), [0, 0]);
+  assert.deepEqual(ofQuotes(own), [1, 1]);
+  assert.deepEqual(ofQuotes(job, bots), [0, 1]);
+});
+
+test('jobs a Bot handed out are listed where they stand', () => {
+  const midnight = new Date(2026, 11, 23).getTime();
+  const job = (id, more = {}) => ({ id, fromBotId: 'assistant', toBotId: 'quotes', status: 'running', ...more });
+  const assistant = {
+    id: 'assistant',
+    hostId: 'h1',
+    handoffs: [
+      job('asks'), job('works'), job('queued'), job('away'),
+      job('done', { status: 'completed', endedAt: midnight }),
+      job('before', { status: 'completed', endedAt: midnight - 1 }),
+      job('own', { toBotId: 'assistant' }), job('moved', { reassignedTo: { kind: 'bot', botId: 'qa' } }),
+    ],
+  };
+  const requests = Object.entries({
+    asks: 'waiting_user', works: 'running', queued: 'queued', away: 'waiting_host', own: 'running', moved: 'running',
+  }).map(([handoffId, status]) => ({
+    id: `req-${handoffId}`, hostId: 'h1', botId: 'quotes', source: { kind: 'handoff', handoffId }, status, updatedAt: 1,
+  }));
+
+  const listed = botHandoffTasks(assistant, requests, midnight + 1000);
+  assert.deepEqual(Object.fromEntries(Object.entries(listed).map(([group, jobs]) => [group, jobs.map(j => j.id)])), {
+    needsYou: ['asks'], running: ['works'], queued: ['queued'], waitingHost: ['away'], todayDone: ['done'],
+  });
+});
+
 test('Overview Inbox request fan-out, filter counts, titles, last agent message, and badge logic', () => {
   const host = {
     id: 'h1', name: 'Studio', platform: 'darwin', version: '0.1.56',
@@ -663,7 +819,7 @@ test('Overview Inbox request fan-out, filter counts, titles, last agent message,
   assert.deepEqual(countInboxFilterCategories(cats), { all: 3, permissions: 1, questions: 1, plans: 1 });
   assert.equal(inboxFilterMatches('permissions', 'all'), true);
   assert.equal(inboxFilterMatches('questions', 'permissions'), false);
-  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app'), 'pnpm vitest run src/main/relay');
+  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app', 'en'), 'pnpm vitest run src/main/relay');
   assert.equal(extractQuestionPrompt(qEntry), 'Which database should we target?');
   assert.equal(extractPlanTitle(planEntry.permission.plan.markdown, 'Fallback'), 'Migrate inbox rows');
   assert.equal(formatWaitingDuration(1000, 1000 + 45_000, false), 'now');

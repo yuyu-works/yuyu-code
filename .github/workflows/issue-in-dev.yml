@@ -43,6 +43,10 @@ jobs:
           ZERO_SHA = '0' * 40
           SHA_RE = re.compile(r'^[0-9a-fA-F]{7,40}$')
           PR_SUFFIX_RE = re.compile(r'\(#(\d+)\)\s*$')
+          # What gh prints when it got no answer at all.
+          NETWORK_ERROR_RE = re.compile(
+              r'(?i)error connecting to|timeout|timed out|connection re(?:set|fused)|unexpected EOF'
+          )
           REPO_ESCAPED = re.escape(REPO)
           CLOSING_RE = re.compile(
               rf'(?i)(?<![A-Za-z0-9_./-])'
@@ -51,12 +55,24 @@ jobs:
           )
 
 
+          def run_gh(*args):
+              """Runs gh, up to 3 times while GitHub fails to answer or answers with a 5xx."""
+              for attempt in range(1, 4):
+                  proc = subprocess.run(['gh', *args], capture_output=True, text=True)
+                  status = re.search(r'(?:HTTP|status code:) (\d{3})', proc.stderr)
+                  transient = (
+                      status.group(1).startswith('5')
+                      if status
+                      else NETWORK_ERROR_RE.search(proc.stderr) is not None
+                  )
+                  if proc.returncode == 0 or not transient or attempt == 3:
+                      return proc
+                  print(f'gh {args[0]} failed, trying again: {proc.stderr.strip()}', flush=True)
+                  time.sleep(5 * attempt)
+
+
           def gh_api_json(endpoint, *, allow_not_found=True):
-              proc = subprocess.run(
-                  ['gh', 'api', endpoint],
-                  capture_output=True,
-                  text=True,
-              )
+              proc = run_gh('api', endpoint)
               if proc.returncode != 0:
                   stderr = proc.stderr.strip()
                   if allow_not_found and ('HTTP 404' in stderr or 'HTTP 410' in stderr):
@@ -171,4 +187,6 @@ jobs:
                   args += ['--remove-label', ','.join(remove_labels)]
               if args:
                   print(f'Updating issue #{number}: {" ".join(args)}')
-                  subprocess.run(['gh', 'issue', 'edit', str(number), *args], check=True)
+                  proc = run_gh('issue', 'edit', str(number), *args)
+                  if proc.returncode != 0:
+                      raise SystemExit(f'gh issue edit {number} failed: {proc.stderr.strip()}')

@@ -7,7 +7,7 @@ import UIKit
 /// the bottom inset strictly resets to zero whenever the keyboard is dismissed, the app returns
 /// from background/lock, or the screen detaches/is covered by a modal.
 ///
-/// Pairing `.ignoresSafeArea(.keyboard, edges: .bottom)` with `KeyboardInsetAnchor` and
+/// Pairing `ownKeyboardRoom()` with `KeyboardInsetAnchor` and
 /// `KeyboardInsetSpacer` replaces SwiftUI's implicit keyboard safe-area avoidance on screens with
 /// `List` + `.safeAreaInset(edge: .bottom)` + `PlainTextEditor`, avoiding stale keyboard gaps left
 /// behind after interactive scroll dismissal or rapid streaming relayouts.
@@ -964,6 +964,18 @@ struct KeyboardSafeBottomBar<Content: View>: View {
       }
     }
     .padding(.bottom, -bottomSink)
+  }
+}
+
+extension View {
+  /// For a page whose bottom bar makes room for the keyboard itself, with `KeyboardInsetSpacer`.
+  ///
+  /// SwiftUI still measures the page once at the height the keyboard leaves, where the spacer takes
+  /// the keyboard's height a second time. The frame answers that with the height it was offered.
+  /// Without it, a page too tall for that was centered there, and its top went up under the title.
+  func ownKeyboardRoom() -> some View {
+    frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+      .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 }
 

@@ -1,9 +1,9 @@
 import ActivityKit
-import YuyuKit
 import Observation
 import UIKit
 import UserNotifications
 import WidgetKit
+import YuyuKit
 import os
 
 /// This device's notifications from its hosts: the APNs token and the Live Activity's, sent with
@@ -17,6 +17,7 @@ final class NotificationsModel {
   static let liveActivityKey = "notificationsLiveActivity"
   static let liveActivityProgressKey = "notificationsLiveActivityProgress"
   static let detailsKey = "notificationsDetails"
+  static let soundPreferencesKey = "notificationsSoundPreferences"
 
   /// iOS's permission for Kettu's notifications.
   private(set) var authorization: UNAuthorizationStatus = .notDetermined
@@ -24,6 +25,8 @@ final class NotificationsModel {
   private(set) var states: [String: NotificationsState] = [:]
   /// The hosts that cannot tell whether the user is at them, as the daemon, which has no screen.
   private(set) var screenless: Set<String> = []
+  /// Device-local notification sound preferences shared with `YuyuNotifications` and hosts.
+  private(set) var soundPreferences: NotificationSoundPreferences = NotificationsModel.loadSoundPreferences()
 
   /// The Live Activity while requests wait or sessions run, on every host; this device's, not a host's.
   var liveActivity: Bool {
@@ -54,6 +57,68 @@ final class NotificationsModel {
     }
   }
 
+  /// Whether key Live Activity state transitions (waiting, finished, error, limit) play a sound.
+  var liveActivitySound: Bool {
+    get { soundPreferences.liveActivitySoundEnabled }
+    set {
+      guard soundPreferences.liveActivitySoundEnabled != newValue else { return }
+      soundPreferences.liveActivitySoundEnabled = newValue
+      persistSoundPreferences()
+      syncAll()
+    }
+  }
+
+  /// Explicit user override for `scenario`, or nil when following the active theme / built-in default.
+  func soundOverride(for scenario: YuyuNotificationSoundScenario) -> KettuNotificationSoundPreset? {
+    soundPreferences.override(for: scenario)
+  }
+
+  /// Sets or clears (`nil`) the per-scenario sound override and syncs to App Group and hosts.
+  func setSoundOverride(
+    _ preset: KettuNotificationSoundPreset?,
+    for scenario: YuyuNotificationSoundScenario
+  ) {
+    guard soundPreferences.override(for: scenario) != preset else { return }
+    soundPreferences.setOverride(preset, for: scenario)
+    persistSoundPreferences()
+    syncAll()
+  }
+
+  /// Clears all per-scenario manual overrides, restoring built-in defaults or active theme sounds.
+  func resetSoundOverrides() {
+    guard soundPreferences.hasAnyOverride else { return }
+    soundPreferences.resetOverrides()
+    persistSoundPreferences()
+    syncAll()
+  }
+
+  var hasCustomSoundOverrides: Bool {
+    soundPreferences.hasAnyOverride
+  }
+
+  /// Concrete resolved sound for `scenario` considering user overrides, active theme, and defaults.
+  func resolvedSound(for scenario: YuyuNotificationSoundScenario) -> ResolvedNotificationSound {
+    soundPreferences.resolvedSound(for: scenario, themeSounds: ThemeSoundManager.shared.currentSnapshot)
+  }
+
+  /// Concise trailing value for the Settings › Notifications › Sounds navigation row.
+  func soundsSummary(themeName: String?, hasThemeSounds: Bool) -> String {
+    let snapshot = ThemeSoundManager.shared.currentSnapshot
+    if soundPreferences.allMuted(themeSounds: snapshot) {
+      return String(localized: "Muted")
+    }
+    if soundPreferences.hasAnyOverride {
+      return String(localized: "Custom")
+    }
+    if hasThemeSounds {
+      if let themeName, !themeName.isEmpty {
+        return themeName
+      }
+      return String(localized: "Theme")
+    }
+    return String(localized: "Default")
+  }
+
   /// Titles and text in notifications and the Live Activity, from every host.
   var showDetails: Bool {
     get {
@@ -75,14 +140,82 @@ final class NotificationsModel {
   @ObservationIgnored private var lastControlNeedsCount: Int?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
+  @ObservationIgnored private var sentLiveActivitySound: [String: Bool] = [:]
+  @ObservationIgnored private var sentLiveActivitySounds: [String: [String: String]] = [:]
+  @ObservationIgnored private var inMemorySoundLedger = NotificationSoundLedger()
   @ObservationIgnored private var followed: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var syncing: Task<Void, Never>?
   /// Whether vendor APNs registration and remote push target delivery are permitted under the active instance policy.
   @ObservationIgnored private var allowsVendorPush = false
   /// Serializes `push-hosts.json` writes and supports synchronous flushing before backgrounding.
-  @ObservationIgnored private let pushHostsQueue = DispatchQueue(label: "com.anzhiyu.yuyucode.ios.push-hosts", qos: .utility)
+  @ObservationIgnored private let pushHostsQueue = DispatchQueue(
+    label: "com.anzhiyu.yuyucode.ios.push-hosts", qos: .utility)
 
   private init() {}
+
+  private static func loadSoundPreferences() -> NotificationSoundPreferences {
+    if let container = AppGroup.container,
+      let stored = AppGroupFile.notificationSounds(in: container).read()
+    {
+      return stored
+    }
+    if let data = UserDefaults.standard.data(forKey: soundPreferencesKey),
+      let decoded = try? JSONDecoder().decode(NotificationSoundPreferences.self, from: data)
+    {
+      return decoded
+    }
+    return NotificationSoundPreferences()
+  }
+
+  private func persistSoundPreferences() {
+    if let data = try? JSONEncoder().encode(soundPreferences) {
+      UserDefaults.standard.set(data, forKey: Self.soundPreferencesKey)
+    }
+    if let container = AppGroup.container {
+      try? AppGroupFile.notificationSounds(in: container).write(soundPreferences)
+    }
+  }
+
+  /// Merges the in-memory and App Group recent-alert sound ledgers for cross-channel deduplication.
+  func mergedSoundLedger(now: Date = .now) -> NotificationSoundLedger {
+    var merged = inMemorySoundLedger
+    if let container = AppGroup.container,
+      let shared = AppGroupFile.notificationSoundLedger(in: container).read()
+    {
+      merged.merge(shared, now: now)
+    } else {
+      merged.prune(now: now)
+    }
+    inMemorySoundLedger = merged
+    return merged
+  }
+
+  /// True when a Live Activity alert sound for `notice` was already played recently, so foreground
+  /// push presentation suppresses `.sound` and avoids double-ringing.
+  func hasRecentLiveActivitySound(for notice: PushNotice, now: Date = .now) -> Bool {
+    guard let key = NotificationSoundDedupeKey(notice: notice) else { return false }
+    return mergedSoundLedger(now: now).containsMatch(for: key, from: .liveActivity, now: now)
+  }
+
+  /// Records a sounded event in both memory and App Group so the counterpart channel does not double-ring.
+  func recordSounded(
+    _ key: NotificationSoundDedupeKey?,
+    source: NotificationSoundLedger.Source,
+    now: Date = .now
+  ) {
+    guard let key else { return }
+    var ledger = mergedSoundLedger(now: now)
+    ledger.record(key, source: source, now: now)
+    inMemorySoundLedger = ledger
+    if let container = AppGroup.container {
+      try? AppGroupFile.notificationSoundLedger(in: container).write(ledger)
+    }
+  }
+
+  /// Records that a push notification played a sound so local Live Activity updates stay deduplicated.
+  func recordPushSounded(for notice: PushNotice, now: Date = .now) {
+    recordSounded(NotificationSoundDedupeKey(notice: notice), source: .push, now: now)
+  }
 
   /// Follows the app's hosts from launch: each connection of one with notifications reads its state
   /// and sends this device's target. Vendor push registration is deferred until policy allows it
@@ -92,6 +225,10 @@ final class NotificationsModel {
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
+    persistSoundPreferences()
+    ThemeSoundManager.shared.onSoundsChanged = { [weak self] in
+      self?.syncAll()
+    }
     UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
     // Ensure the dedicated Live Activity decryption key exists in the App Group container early.
     _ = try? LiveActivityKeyStore.shared.key()
@@ -143,6 +280,7 @@ final class NotificationsModel {
   /// entered the background, eliminating foreground/background dual-write races.
   func prepareForBackground() {
     _ = try? LiveActivityKeyStore.shared.key()
+    persistSoundPreferences()
     flushPushHosts()
     syncLiveActivitiesNow(force: true)
     activities.markBackgroundHandover()
@@ -221,6 +359,8 @@ final class NotificationsModel {
     followed.removeValue(forKey: host.id)?.cancel()
     states[host.id] = nil
     sent[host.id] = nil
+    sentLiveActivitySound[host.id] = nil
+    sentLiveActivitySounds[host.id] = nil
     activities.end(host: host.id)
     if let remote = host.remote, host.state == .connected, host.features.contains(Push.feature) {
       _ = try? await withTimeout(.seconds(3)) { try await remote.setNotifications(NotificationsUpdate(target: .clear)) }
@@ -260,6 +400,8 @@ final class NotificationsModel {
       guard let app else { return }
       for host in app.hosts where host.state == .connected {
         sent[host.id] = nil
+        sentLiveActivitySound[host.id] = nil
+        sentLiveActivitySounds[host.id] = nil
         await sync(host)
       }
     }
@@ -280,16 +422,25 @@ final class NotificationsModel {
         if app { screenless.remove(host.id) } else { screenless.insert(host.id) }
       }
       let target = target(for: host.id)
+      let soundMap = soundPreferences.apnsSoundMap(themeSounds: ThemeSoundManager.shared.currentSnapshot)
       var update = NotificationsUpdate()
       if sent[host.id] != target || !state.matches(target) { update.target = target }
       if state.choices.details != showDetails { update.details = showDetails }
       if (state.choices.liveActivityProgress ?? true) != liveActivityProgress {
         update.liveActivityProgress = liveActivityProgress
       }
+      if state.choices.liveActivitySound != liveActivitySound && sentLiveActivitySound[host.id] != liveActivitySound {
+        update.liveActivitySound = liveActivitySound
+      }
+      if state.choices.liveActivitySounds != soundMap && sentLiveActivitySounds[host.id] != soundMap {
+        update.liveActivitySounds = soundMap
+      }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
       states[host.id] = state
       sent[host.id] = target
+      sentLiveActivitySound[host.id] = liveActivitySound
+      sentLiveActivitySounds[host.id] = soundMap
       keepPushHosts()
     } catch PushError.unsupported {
       states[host.id] = nil

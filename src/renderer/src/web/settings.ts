@@ -2,6 +2,7 @@
 // connected, followed through its events and written there. The rest is this browser's own and
 // stays in its localStorage, as a window's would stay with that window.
 
+import { readAgentIconImages, readAgentIcons } from '@shared/agent-icon'
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
@@ -301,6 +302,8 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
+    agentIcons: readAgentIcons(next.appearance.agentIcons),
+    agentIconImages: readAgentIconImages(next.appearance.agentIconImages),
   }
   next.usage = {
     ...next.usage,

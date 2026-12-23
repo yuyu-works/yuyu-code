@@ -227,6 +227,7 @@ function setup(
     attachments?: unknown
     botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
     modeChoices?: Array<{ value: string; name: string }>
+    attention?: SessionEvents['attention']
   },
   agentId: 'codex' | 'antigravity' = 'codex',
 ) {
@@ -275,6 +276,7 @@ function setup(
       patches(batch: PatchBatch) {
         patchBatches.push(batch)
       },
+      ...(extra?.attention ? { attention: extra.attention } : {}),
     },
     {
       get(target, prop) {
@@ -704,6 +706,46 @@ describe('independent inter-session communication channel', () => {
     // User's queued message stays safely in session.queue without being lost or overwritten.
     expect((await sessions.open(childId)).session.queue).toHaveLength(1)
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('tells a report still waiting for a later turn from one its agent has, as a turn ends', async () => {
+    const atNotice: string[][] = []
+    const waiting = (sessionId: string): string[] =>
+      ['Quote report', 'Weekly report'].filter((text) => sessions.awaitsTurn(sessionId, text))
+    const { sessions, fake } = setup(false, undefined, {
+      attention: (sessionId, kind) => {
+        if (kind === 'turn-ended') atNotice.push(waiting(sessionId))
+      },
+    })
+    await sessions.load()
+
+    const caller = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.prompt(caller.id, [{ type: 'text', text: 'Answer me' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const from = (title: string) => ({
+      sessionId: title,
+      title,
+      ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1 },
+    })
+    await sessions.deliverBotReport(caller.id, 'Quote report', from('Quote'))
+    await sessions.queue(
+      caller.id,
+      [{ type: 'text', text: 'Weekly report' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, from: from('Weekly') },
+    )
+    expect(waiting(caller.id)).toEqual(['Quote report', 'Weekly report'])
+
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toContain('Quote report')
+    expect(fake.prompts[1]!.text).toContain('Weekly report')
+    expect(waiting(caller.id)).toEqual([])
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(atNotice).toHaveLength(2))
+    expect(atNotice).toEqual([['Quote report', 'Weekly report'], []])
   })
 
   it('never marks human user prompts or user steers as interSession', async () => {
@@ -2502,7 +2544,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
       expect((await sessions.open(childId)).session.queue).toEqual([])
       activeQuery.running()
 
-      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: false), and
+      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: true), and
       //    Claude emits aborted_streaming + transient idle before resuming with the steered answer.
       //    The sub-session must NOT settle as cancelled or pause queued user messages, and must
       //    report completion back to the Codex parent once the steered reply finishes.
@@ -2513,7 +2555,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
         childId,
         'Parent instruction mid-turn',
         { sessionId: parent.id, title: 'Codex Parent' },
-        false,
+        true,
       )
       expect(parentDelivery).toEqual({ delivered: 'steered' })
       await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(3))

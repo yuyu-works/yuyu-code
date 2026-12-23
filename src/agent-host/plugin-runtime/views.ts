@@ -46,17 +46,17 @@ export interface PluginViewsDeps {
 
 export type HookAnswerPick = { ok: true; value: unknown } | { ok: false }
 
+const ACTION_HOOKS: ReadonlySet<string> = new Set(['view.action', 'action.run', 'yuyu.page.action'])
+
 /**
  * Picks the effective listener answer by the host's hook rules: the first non-nullish reply wins.
- * Action hooks (`view.action`, `action.run`) accept an empty reply when at least one listener
- * completed; other hooks require a non-nullish answer.
+ * Action hooks accept an empty reply when at least one listener completed; other hooks require a
+ * non-nullish answer.
  */
 export function pickHookAnswer(event: string, answers: readonly unknown[]): HookAnswerPick {
   if (answers.length === 0) return { ok: false }
   const value = answers.find((item) => item !== null && item !== undefined)
-  if (value === undefined && event !== 'view.action' && event !== 'action.run') {
-    return { ok: false }
-  }
+  if (value === undefined && !ACTION_HOOKS.has(event)) return { ok: false }
   return { ok: true, value }
 }
 

@@ -3,9 +3,10 @@
 // receive or answer cost confirmation cards.
 
 import { create } from 'zustand'
-import type { HostEvent } from '@shared/agent-host'
+import type { AttachmentBytes, HostEvent } from '@shared/agent-host'
 import type { PluginJobCardView, PluginJobConsentAsk } from '@shared/plugin-jobs'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 
 interface PluginJobsState {
   consents: PluginJobConsentAsk[]
@@ -113,6 +114,12 @@ export async function loadPluginJob(pluginId: string, job: string, force = false
   }
 }
 
+/** Reads the jobs shown again: what a host changes as it starts reaches no window. */
+export async function reloadPluginJobs(): Promise<void> {
+  const shown = Object.values(usePluginJobs.getState().jobsById)
+  await Promise.all(shown.map(({ pluginId, job }) => loadPluginJob(pluginId, job, true)))
+}
+
 export async function cancelPluginJob(pluginId: string, job: string): Promise<void> {
   const { job: updated } = await hostAt(null, 'plugins.jobCancel', { pluginId, job })
   if (updated) {
@@ -146,4 +153,15 @@ export async function checkPluginJobStatus(pluginId: string, job: string): Promi
       jobsById: { ...current.jobsById, [job]: updated },
     }))
   }
+}
+
+/** The full picture of one output. The host drops it a while after the job settles. */
+export async function readPluginJobImage(
+  pluginId: string,
+  job: string,
+  index: number,
+): Promise<AttachmentBytes> {
+  const image = await hostAt(null, 'plugins.jobImage', { pluginId, job, index })
+  if (!image) throw new Error(i18n.t('yuyu:pluginJobs.image.gone'))
+  return image
 }

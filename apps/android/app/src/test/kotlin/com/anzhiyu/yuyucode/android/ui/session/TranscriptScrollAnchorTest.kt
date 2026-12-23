@@ -122,6 +122,40 @@ class TranscriptScrollAnchorTest {
         )
         assertTrue(update.nextFollowBottom)
         assertTrue(update.scrollToEndNow)
+        assertEquals(TranscriptFollowScrollMode.RAW_DELTA, update.scrollMode)
+        assertEquals(140, update.rawDeltaPx)
+    }
+
+    @Test
+    fun `off-screen tail growth selects tracked jump-to-end scroll mode`() {
+        val update = resolveTranscriptFollowAction(
+            followBottom = true,
+            userScroll = UserScrollDirection.NONE,
+            isScrollInProgress = false,
+            isLoadingOlderAnchorPending = false,
+            distanceToEndPx = Int.MAX_VALUE,
+            followSlopPx = 72f,
+        )
+        assertTrue(update.nextFollowBottom)
+        assertTrue(update.scrollToEndNow)
+        assertEquals(TranscriptFollowScrollMode.JUMP_TO_END, update.scrollMode)
+        assertEquals(0, update.rawDeltaPx)
+    }
+
+    @Test
+    fun `within bottom tolerance emits NONE scroll mode with zero raw delta`() {
+        val update = resolveTranscriptFollowAction(
+            followBottom = true,
+            userScroll = UserScrollDirection.NONE,
+            isScrollInProgress = false,
+            isLoadingOlderAnchorPending = false,
+            distanceToEndPx = 4,
+            followSlopPx = 72f,
+        )
+        assertTrue(update.nextFollowBottom)
+        assertFalse(update.scrollToEndNow)
+        assertEquals(TranscriptFollowScrollMode.NONE, update.scrollMode)
+        assertEquals(0, update.rawDeltaPx)
     }
 
     @Test

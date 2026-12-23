@@ -660,6 +660,9 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     public var group: String?
     /// The canonical model identifier this choice represents, when reported by the host.
     public var modelId: String?
+    /// What Kettu wrote, for `shownName` and `shownDescription` to say; an agent's own words have none.
+    public var nameTemplate: HostMessage?
+    public var descriptionTemplate: HostMessage?
 
     public init(
       value: String,

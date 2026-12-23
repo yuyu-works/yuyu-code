@@ -602,6 +602,14 @@ export function followBotHosts(test: (hostId: string) => boolean): void {
   connectsTo = test
 }
 
+/** Takes the order a computer keeps of its Bots, undefined from one that keeps none. */
+let takesOrder: (hostId: string | null, order: string[] | undefined) => void = () => {}
+
+/** Tells the store who takes the order each list of Bots comes with. */
+export function followBotOrders(take: typeof takesOrder): void {
+  takesOrder = take
+}
+
 /**
  * A request as this window sees it: its home host names the computer it runs on by that host's own
  * terms, null being the home host itself, and this computer by its id.
@@ -985,6 +993,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     try {
       const list = await hostAt(hostId, 'bots.list', undefined)
       get().receiveBotList(list, hostId)
+      takesOrder(hostId, list.order)
       return { ok: true }
     } catch (error) {
       const message = errorMessage(error)

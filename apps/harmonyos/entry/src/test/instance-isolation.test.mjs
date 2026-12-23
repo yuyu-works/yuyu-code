@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { CompanyServer, MINUTE, reply, REQUEST_ID } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { AccountAvatarCache } from '../main/ets/state/AccountAvatarCache.ts';
 import {
@@ -50,28 +51,44 @@ const clientInfo = {
 };
 
 function createSecureVaultClass() {
-  const tags = { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, SYNC_TYPE: 5, WRAP_TYPE: 6 };
+  const tags = {
+    ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, SYNC_TYPE: 5, WRAP_TYPE: 6, CONFLICT_RESOLUTION: 7,
+  };
   const keyMap = new Map();
+  const store = { failure: 0, added: [] };
+  const aliasOf = (attrs) => {
+    if (store.failure !== 0) {
+      throw Object.assign(new Error('asset store'), { code: store.failure });
+    }
+    return Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+  };
   const asset = {
     Tag: tags,
     ReturnType: { ALL: 0 },
     Accessibility: { DEVICE_FIRST_UNLOCKED: 1 },
     SyncType: { NEVER: 0 },
     WrapType: { NEVER: 0 },
+    ConflictResolution: { OVERWRITE: 0 },
     ErrorCode: { NOT_FOUND: 24000002 },
     querySync(attrs) {
-      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      const alias = aliasOf(attrs);
       if (!keyMap.has(alias)) {
         throw Object.assign(new Error('not found'), { code: 24000002 });
       }
       return [new Map([[tags.SECRET, keyMap.get(alias)]])];
     },
     addSync(attrs) {
-      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      const alias = aliasOf(attrs);
+      if (keyMap.has(alias) && attrs.get(tags.CONFLICT_RESOLUTION) !== 0) {
+        throw Object.assign(new Error('duplicated'), { code: 24000003 });
+      }
       keyMap.set(alias, attrs.get(tags.SECRET));
+      store.added.push({
+        alias, accessibility: attrs.get(tags.ACCESSIBILITY), sync: attrs.get(tags.SYNC_TYPE), wrap: attrs.get(tags.WRAP_TYPE),
+      });
     },
     removeSync(attrs) {
-      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      const alias = aliasOf(attrs);
       if (!keyMap.has(alias)) {
         throw Object.assign(new Error('not found'), { code: 24000002 });
       }
@@ -116,18 +133,18 @@ function createSecureVaultClass() {
   };
   const source = readFileSync(new URL('../main/ets/state/AccountVault.ets', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '')
-    .replace('export class SecureAccountVault', 'class SecureAccountVault');
+    .replace(/^export /gm, '');
   const Factory = new Function(
     'asset', 'cryptoFramework', 'fileIo', 'AccountError',
     'utf8Encode', 'utf8Decode', 'encodeBase64Url', 'decodeBase64Url',
-    stripTypeScriptTypes(source) + '\nreturn SecureAccountVault;',
+    stripTypeScriptTypes(source) + '\nreturn { SecureAccountVault, SecureSessionVault };',
   );
-  const VaultClass = Factory(
+  const classes = Factory(
     asset, cryptoFramework, fileIo, kit.AccountError,
     (t) => Buffer.from(t), (b) => Buffer.from(b).toString('utf8'),
     (b) => Buffer.from(b).toString('base64url'), (t) => Buffer.from(t, 'base64url'),
   );
-  return { VaultClass, keyMap };
+  return { VaultClass: classes.SecureAccountVault, SessionVaultClass: classes.SecureSessionVault, keyMap, store };
 }
 
 test('SecureAccountVault isolates files, AssetStore keys, and AES-GCM AAD per server instance and purges cleanly', (t) => {
@@ -176,6 +193,41 @@ test('SecureAccountVault isolates files, AssetStore keys, and AES-GCM AAD per se
   assert.equal(keyMap.has(`yuyu-inst-account-key-${scopeA}`), false);
   assert.equal(officialVault.read(), '{"refreshToken":"official-secret"}');
   assert.equal(vaultB.read(), '{"accessToken":"company-b-secret"}');
+});
+
+test('the secrets of a company sign-in are in Asset Store on this device alone, apart for each server', (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-session-vault-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { VaultClass, SessionVaultClass, keyMap, store } = createSecureVaultClass();
+  const scopeA = kit.computeInstanceScopeKey(COMPANY_A_ORIGIN, COMPANY_A_ID);
+  const vaultA = new SessionVaultClass(scopeA);
+  const vaultB = new SessionVaultClass(kit.computeInstanceScopeKey(COMPANY_B_ORIGIN, COMPANY_B_ID));
+  assert.equal(vaultA.read('session'), null);
+
+  vaultA.write('signIn', 'key-a');
+  vaultA.write('session', 'token-a');
+  vaultB.write('session', 'token-b');
+  vaultA.write('session', 'token-a2');
+  assert.deepEqual([vaultA.read('session'), vaultA.read('signIn')], ['token-a2', 'key-a']);
+  assert.deepEqual([vaultB.read('session'), vaultB.read('signIn')], ['token-b', null]);
+  for (const { alias, accessibility, sync, wrap } of store.added) {
+    assert.deepEqual({ accessibility, sync, wrap }, { accessibility: 1, sync: 0, wrap: 0 }, alias);
+  }
+
+  // A store that is locked or damaged says nothing about what it keeps.
+  store.failure = 24000005;
+  for (const ask of [() => vaultA.read('session'), () => vaultA.write('session', 'x'), () => vaultA.remove('session')]) {
+    assert.throws(ask, (error) => error.code === 'storage');
+  }
+  store.failure = 0;
+  assert.equal(vaultA.read('session'), 'token-a2');
+
+  vaultA.remove('signIn');
+  vaultA.remove('signIn');
+  assert.equal(vaultA.read('signIn'), null);
+  vaultA.write('signIn', 'key-a');
+  VaultClass.purgeScope(dir, scopeA);
+  assert.deepEqual([...keyMap.values()].map((secret) => Buffer.from(secret).toString('utf8')), ['token-b']);
 });
 
 test('AccountSession switches cleanly between Official and self-hosted instances without cross-reading', async () => {
@@ -489,6 +541,14 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
       read() { return null; }
       write() {}
     },
+    SecureSessionVault: class {
+      read() { return null; }
+      write() {}
+      remove() {}
+    },
+    SessionRenewal: kit.SessionRenewal,
+    keepRunning: () => () => {},
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => 1_000_000 },
     DaemonRequests: class {},
     DaemonRequestStore: class { initialize() {} },
     getAppVersionName: () => '0.1.21',
@@ -881,12 +941,17 @@ test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE
  * server receives. `official` and `company` answer requests and may be replaced per test.
  */
 function createWiredInstances() {
-  const { VaultClass } = createSecureVaultClass();
+  const { VaultClass, SessionVaultClass, keyMap } = createSecureVaultClass();
   const wired = {
+    assets: keyMap,
+    logged: [],
+    suspendDelays: 0,
     prefs: new Map(),
     prefsUnreadable: false,
     hostScope: '',
     laterMs: 0,
+    /** By a clock that moves only when a test moves it. */
+    timers: new Set(),
     bundle: () => ({ appInfo: { metadataArray: [] } }),
     pinnedRequests: [],
     hostedRequests: [],
@@ -895,6 +960,10 @@ function createWiredInstances() {
     gates: { ownRelay: () => true, officialRelay: () => true, updateCheck: () => true },
     official: async () => ({ status: 200, body: '{}' }),
     company: async (request) => {
+      if (request.path === '/api/v1/instance') {
+        const instanceId = request.origin === COMPANY_A_ORIGIN ? COMPANY_A_ID : COMPANY_B_ID;
+        return { status: 200, body: discoveryBody(request.origin, instanceId) };
+      }
       if (request.path === '/api/oauth/token') {
         return { status: 200, body: JSON.stringify({ access_token: `tok-${wired.pinnedRequests.length}`, expires_in: 900 }) };
       }
@@ -938,6 +1007,19 @@ function createWiredInstances() {
     YUYU_HOST: kit.YUYU_HOST,
     YUYU_CONTACT_EMAIL: kit.YUYU_CONTACT_EMAIL,
     SecureAccountVault: VaultClass,
+    SecureSessionVault: SessionVaultClass,
+    SessionRenewal: kit.SessionRenewal,
+    keepRunning: () => {
+      wired.suspendDelays++;
+      return () => { wired.suspendDelays--; };
+    },
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => clock.now() },
+    setTimeout: (run, delayMs) => {
+      const timer = { run, delayMs };
+      wired.timers.add(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => { wired.timers.delete(timer); },
     DaemonRequests: class {},
     DaemonRequestStore: class { initialize() {} },
     getAppVersionName: () => '0.1.21',
@@ -948,7 +1030,7 @@ function createWiredInstances() {
     currentCryptoPrimitives: () => ({ randomBytes, sha256: async (b) => createHash('sha256').update(b).digest() }),
     encodeBase64Url: (b) => Buffer.from(b).toString('base64url'),
     utf8Encode: (t) => Buffer.from(t),
-    hilog: { error() {} },
+    hilog: { error() {}, warn: (_domain, _tag, _format, line) => { wired.logged.push(line); } },
     http: {
       RequestMethod: { GET: 'GET', POST: 'POST', DELETE: 'DELETE' },
       HttpDataType: { STRING: 'STRING' },
@@ -975,8 +1057,16 @@ function createWiredInstances() {
   const instSrc = readFileSync(new URL('../main/ets/state/InstanceStore.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
     .replace(/^export /gm, '');
+  wired.PinnedCertificateError = class extends Error {
+    constructor(reason, observed) {
+      super(reason);
+      this.reason = reason;
+      this.observed = observed;
+    }
+  };
   const instBindings = {
     ...kit,
+    PinnedCertificateError: wired.PinnedCertificateError,
     Date: clock,
     TEAM_INSTANCES: true,
     preferences: {
@@ -991,10 +1081,10 @@ function createWiredInstances() {
     },
     fileIo: { accessSync: fs.existsSync },
     pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
-      const request = { origin, fp: cert.fingerprintSha256, method, path, body };
+      const request = { origin, fp: cert.fingerprintSha256, method, path, headers, body };
       wired.pinnedRequests.push(request);
       const reply = await wired.company(request);
-      return { status: reply.status, body: reply.body, headers: {} };
+      return { status: reply.status, body: reply.body, headers: reply.headers ?? {} };
     },
     probeInstanceServer: async (origin) => {
       if (wired.probeQueue.length > 0) return wired.probeQueue.shift()(origin);
@@ -1004,6 +1094,7 @@ function createWiredInstances() {
     resetAccountComputersForInstanceSwitch: () => {},
     setOfficialDiscoveryAllowed: () => {},
     setOwnRelayAllowed: (fn) => { wired.gates.ownRelay = fn; },
+    accountSession: wired.account.accountSession,
     applyAccountInstanceBinding: wired.account.applyAccountInstanceBinding,
     leaveActiveSelfHostedAccount: wired.account.leaveActiveSelfHostedAccount,
     SecureAccountVault: VaultClass,
@@ -1031,9 +1122,9 @@ function createWiredInstances() {
   return wired;
 }
 
-async function companyProbe(dir, name, origin, instanceId, overrides = {}) {
-  const certificate = await kit.inspectCertificateDer(generateSelfSignedDer(dir, name, new URL(origin).hostname));
-  const parsed = kit.parseInstanceDiscovery(JSON.stringify({
+/** What a company server that renews no sign-ins says of itself. */
+function discoveryBody(origin, instanceId, overrides = {}) {
+  return JSON.stringify({
     schemaVersion: 1,
     instanceId,
     mode: 'self-hosted',
@@ -1045,7 +1136,12 @@ async function companyProbe(dir, name, origin, instanceId, overrides = {}) {
     egress: 'internal',
     recovery: 'company-optional',
     ...overrides,
-  }), origin);
+  });
+}
+
+async function companyProbe(dir, name, origin, instanceId, overrides = {}) {
+  const certificate = await kit.inspectCertificateDer(generateSelfSignedDer(dir, name, new URL(origin).hostname));
+  const parsed = kit.parseInstanceDiscovery(discoveryBody(origin, instanceId, overrides), origin);
   assert.equal(parsed.ok, true);
   return { ok: true, error: '', httpStatus: 200, certificate, trustedBySystem: false, discovery: parsed.document };
 }
@@ -1083,6 +1179,14 @@ function officialTokens(serial, expiresIn = 3600) {
 }
 
 const formField = (request, name) => new URLSearchParams(request.body).get(name);
+
+/** Puts a company server that renews sign-ins behind the pinned connection, at the time of the app. */
+function renewingServer(wired) {
+  const now = () => Date.now() + wired.laterMs;
+  const server = new CompanyServer({ get up() { return now(); }, get now() { return now(); } }, COMPANY_A_ID, COMPANY_A_ORIGIN);
+  wired.company = ({ path, method, headers, body }) => server.request(path, method, headers, body);
+  return server;
+}
 
 async function wiredWithCompany(t, prefix) {
   const dir = fs.mkdtempSync(join(tmpdir(), prefix));
@@ -1239,10 +1343,107 @@ test('a sign-in that returns after a server switch stays with the server it was 
   assert.deepEqual(wired.hostedRequests, [], 'the official service must not receive any request');
   assert.deepEqual(
     wired.pinnedRequests.map((request) => [request.origin, request.path, formField(request, 'token')]),
-    [[COMPANY_A_ORIGIN, '/api/oauth/token', null], [COMPANY_A_ORIGIN, '/api/oauth/revoke', 'company-late']],
+    [
+      [COMPANY_A_ORIGIN, '/api/v1/instance', null],
+      [COMPANY_A_ORIGIN, '/api/oauth/token', null],
+      [COMPANY_A_ORIGIN, '/api/oauth/revoke', 'company-late'],
+    ],
   );
   assert.equal(session.state.status, 'signedIn');
   assert.equal(session.state.reading.account.id, 'user-1');
+});
+
+test('a company sign-in that is renewed keeps to its server and leaves no secret behind', async (t) => {
+  const { dir, wired, store, company, session } = await wiredWithCompany(t, 'yuyu-renewed-');
+  const server = renewingServer(wired);
+  const secrets = () => [...wired.assets].filter(([alias]) => /-(session|sign-in)-/.test(alias));
+  const kept = () => JSON.parse(Buffer.from(secrets()[0][1]).toString('utf8'));
+  const signIn = async () => {
+    let opened = '';
+    await session.signIn(clientInfo, async (url) => { opened = url; });
+    assert.deepEqual(secrets().map(([alias]) => alias), [`yuyu-inst-sign-in-${company.id}`]);
+    assert.equal(await session.completeSignIn(server.browse(opened)), true);
+    await settle();
+    assert.equal(session.state.status, 'signedIn');
+    assert.deepEqual(secrets().map(([alias]) => alias), [`yuyu-inst-session-${company.id}`]);
+  };
+  const assertGone = async (what) => {
+    await settle();
+    assert.deepEqual(secrets(), [], what);
+    assert.equal(server.sessions.at(-1).over, 'signed_out', what);
+    assert.equal(wired.timers.size, 0, what);
+  };
+
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await signIn();
+  const first = kept().refreshToken;
+  wired.laterMs += 13 * MINUTE;
+  session.setForeground(true);
+  await settle();
+  assert.equal(server.renewals().length, 1);
+  assert.notEqual(kept().refreshToken, first);
+  assert.equal(wired.suspendDelays, 0);
+
+  // A renewal that fails by itself says nothing yet: the access it had still counts.
+  wired.laterMs += 13 * MINUTE;
+  const answer = wired.company;
+  wired.company = async () => { throw new Error('connect ETIMEDOUT'); };
+  session.wake();
+  await settle();
+  assert.equal(store.serverReachability, 'reachable');
+  wired.company = async () => reply(503, { error: 'server_error' });
+  session.wake();
+  await settle();
+  assert.equal(store.serverReachability, 'reachable');
+  assert.deepEqual(wired.logged, [`Company sign-in renewal: 503 server_error, request ${REQUEST_ID}`]);
+  assert.deepEqual([session.state.status, session.state.accessTrouble], ['signedIn', '']);
+  wired.company = answer;
+  session.wake();
+  await settle();
+  assert.equal(server.renewals().length, 2);
+
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  await assertGone('switched to the official service');
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await signIn();
+  assert.equal(await session.signOut(), true);
+  await assertGone('signed out');
+  await signIn();
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  await assertGone('removed the server');
+
+  assert.deepEqual(wired.hostedRequests, [], 'the official service must not receive any request');
+  const elsewhere = [...wired.prefs.values(), ...wired.logged].join() +
+    fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((file) => file.isFile())
+      .map((file) => fs.readFileSync(join(file.parentPath, file.name), 'utf8')).join();
+  assert.doesNotMatch(elsewhere, /yc[ar]_/);
+});
+
+test('a changed certificate holds up a renewed sign-in, which goes on once the certificate is confirmed', async (t) => {
+  const { wired, store, company, probe, session } = await wiredWithCompany(t, 'yuyu-renewed-cert-');
+  const server = renewingServer(wired);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async (url) => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  wired.laterMs += 20 * MINUTE;
+
+  const answer = wired.company;
+  wired.company = async () => { throw new wired.PinnedCertificateError('certificate_changed', null); };
+  session.setForeground(true);
+  await settle();
+  assert.notEqual(store.certAlert, null);
+  assert.deepEqual([session.state.status, session.state.accessTrouble], ['signedIn', 'certificate_changed']);
+  wired.company = answer;
+  wired.pinnedRequests.length = 0;
+  await wired.account.refreshAccount();
+  assert.deepEqual(wired.pinnedRequests, [], 'nothing may be sent before the certificate is confirmed');
+
+  wired.probeQueue.push(() => probe);
+  assert.equal(store.acknowledgeUnchangedCertificate(await store.probeCompanyServer(COMPANY_A_ORIGIN)), true);
+  await settle();
+  assert.deepEqual([session.state.status, session.state.accessTrouble], ['signedIn', '']);
+  assert.equal(server.sessions.length, 1);
 });
 
 /** Starts the app again over the same stored data. */

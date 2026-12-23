@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,11 +22,12 @@ import kotlin.coroutines.resumeWithException
  */
 class HandoffTransport(
     val inner: Transport,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : Transport {
     /** 当前读取者被 [release] 主动释放时抛出的内部信号异常。 */
     class ReleasedException : Exception("HandoffTransport 读取权已移交")
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private val ready = ArrayDeque<ByteArray>()
     private var ended: Throwable? = null
@@ -52,14 +54,22 @@ class HandoffTransport(
         scope.cancel()
     }
 
-    override suspend fun receive(): ByteArray {
+    override suspend fun receive(): ByteArray = receive { false }
+
+    /**
+     * Also ends with [ReleasedException] when [released] already holds: a reader still busy with the
+     * last message has no read waiting that [release] could end.
+     */
+    suspend fun receive(released: () -> Boolean): ByteArray {
         startPump()
         return suspendCancellableCoroutine { cont ->
             var immediateData: ByteArray? = null
             var immediateError: Throwable? = null
             var wakePump: Continuation<Unit>? = null
             synchronized(lock) {
-                if (ready.isNotEmpty()) {
+                if (released()) {
+                    immediateError = ReleasedException()
+                } else if (ready.isNotEmpty()) {
                     immediateData = ready.removeFirst()
                     if (ready.isEmpty()) {
                         wakePump = pumpWaiter
@@ -186,6 +196,9 @@ class AsideConnection(
     private val quietMs: Long,
     private val answerMs: Long,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** When this device dialed it. */
+    val dialedAtMs: Long = nowMs(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onEvent: (AsideConnection, Event) -> Unit,
 ) {
     sealed class Event {
@@ -199,12 +212,15 @@ class AsideConnection(
         data object Ended : Event()
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private var channel: NoiseChannel = channel
     private var standing: Boolean = false
-    private var done: Boolean = false
-    private var heardAtMs: Long = nowMs()
+    @Volatile private var done: Boolean = false
+    /** When the host was last heard on it, while it was kept aside. */
+    var heardAtMs: Long = nowMs()
+        get() = synchronized(lock) { field }
+        private set
     private var pingedAtMs: Long? = null
     private var fastVerify: Boolean = false
     private var activeQuietMs: Long = quietMs
@@ -322,7 +338,7 @@ class AsideConnection(
     private suspend fun readLoop() {
         while (true) {
             val frame = try {
-                transport.receive()
+                transport.receive { done }
             } catch (_: HandoffTransport.ReleasedException) {
                 return
             } catch (_: CancellationException) {

@@ -1,4 +1,3 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import { parseHookFailureEntry } from '@shared/hook-failure'
@@ -18,6 +17,7 @@ import {
 } from '@shared/thread'
 import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
+import { toolTitle } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -94,7 +94,7 @@ export type ToolLabel = {
  * on, or the agent's own title. A finished call's verb is in the past tense ("Edited", "Ran").
  */
 export function toolLabel(
-  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> &
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput'> &
     Partial<Pick<ToolEntry, 'status' | 'content'>>,
   projectPath: string,
   done = false,
@@ -134,10 +134,10 @@ export function toolLabel(
       }
     }
     // Without the input, the title is the agent's own label and may already say "Run".
-    const target = entry.rawInput ?? entry.title.replace(/^run\s+/i, '')
+    const target = entry.rawInput ?? toolTitle(entry).replace(/^run\s+/i, '')
     return { verb: i18n.t(`${verbs}.run`), target, kind: 'command' }
   }
-  return { verb: null, target: displayToolTitle(entry.title, i18n.language), kind: 'title' }
+  return { verb: null, target: toolTitle(entry), kind: 'title' }
 }
 
 /** A label as one line, as a card or a list names the call: "Read a.ts", "Find settings · proxy". */

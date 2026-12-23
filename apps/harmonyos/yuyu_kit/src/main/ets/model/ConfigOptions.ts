@@ -115,7 +115,7 @@ function isUltrafastSpeed(value: string): boolean {
   return /ultra[\s_-]*fast/i.test(value);
 }
 
-function activeChoice(option: SessionConfig): ConfigChoice | undefined {
+export function activeChoice(option: SessionConfig): ConfigChoice | undefined {
   if (typeof option.value !== 'string') return undefined;
   return option.choices.find((choice: ConfigChoice): boolean => choice.value === option.value);
 }

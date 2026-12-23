@@ -2,9 +2,10 @@ import Foundation
 
 /// Pure ordering, reordering, and persistence helpers for the Home horizontal Bots strip.
 ///
-/// Order is persisted locally as newline-separated `hostId/botId` identifiers. Reordering while
-/// filtered to a single computer preserves the relative positions of hidden Bots on other
-/// computers.
+/// Each computer keeps the order of its own Bots, which every device follows. How several
+/// computers' Bots mix is persisted locally as newline-separated `hostId/botId` identifiers, with
+/// the whole order of a computer from before it kept one. Reordering while filtered to a single
+/// computer preserves the relative positions of hidden Bots on other computers.
 public enum BotOrder {
   /// Minimal identity + creation timestamp entry for pure ordering calculations.
   public struct Entry: Equatable, Sendable {
@@ -60,6 +61,25 @@ public enum BotOrder {
         return createdA != createdB ? createdA < createdB : idA < idB
       }
     }
+  }
+
+  /// Orders items as `saved` has them, then puts each computer's own in the order `kept` has for
+  /// it, in the slots they hold between them. `kept` maps a `hostId` to IDs as `id` gives them.
+  public static func ordered<Item>(
+    _ items: [Item],
+    id: (Item) -> String,
+    createdAt: (Item) -> Double,
+    saved: String,
+    hostId: (Item) -> String,
+    kept: [String: [String]]
+  ) -> [Item] {
+    var result = ordered(items, id: id, createdAt: createdAt, saved: saved)
+    for (host, order) in kept where !order.isEmpty {
+      let slots = result.indices.filter { hostId(result[$0]) == host }
+      let own = ordered(slots.map { result[$0] }, id: id, createdAt: createdAt, saved: serialize(order))
+      for (slot, item) in zip(slots, own) { result[slot] = item }
+    }
+    return result
   }
 
   /// Computes the updated persisted order string after moving `movingId` to `targetId`'s slot

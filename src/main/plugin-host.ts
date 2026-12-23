@@ -9,8 +9,11 @@ import { UtilityHost } from './utility-host'
 type Host = UtilityHost<MainToPluginHost, PluginHostToMain>
 
 export interface PluginHostDeps {
-  /** Hands the agent host its port to the plugin host; false when the agent host is not running. */
-  handPort(port: MessagePortMain): boolean
+  /**
+   * Hands the agent host its port to the plugin host, with the plugin whose script the process
+   * before it hung in; false when the agent host is not running.
+   */
+  handPort(port: MessagePortMain, hungIn?: string): boolean
 }
 
 /**
@@ -21,8 +24,13 @@ export class PluginHost {
   private host: Host | null = null
   private readonly watch = new PluginHostWatch(
     (id) => this.host?.post({ type: 'plugin-host:ping', id }),
-    () => this.host?.kill(),
+    (hungIn) => {
+      this.hungIn = hungIn
+      this.host?.kill(hungIn !== null)
+    },
   )
+  /** The plugin whose script a process was killed in, until the agent host is told. */
+  private hungIn: string | null = null
 
   constructor(private readonly deps: PluginHostDeps) {}
 
@@ -47,9 +55,7 @@ export class PluginHost {
       shutdownMessage: { type: 'plugin-host:shutdown' },
       readyType: 'plugin-host:ready',
       stoppedType: 'plugin-host:stopped',
-      onMessage: (message) => {
-        if (message.type === 'plugin-host:pong') this.watch.pong(message.id)
-      },
+      onMessage: (message) => this.watch.receive(message),
       onReady: () => {
         if (this.host !== host) return
         this.watch.start()
@@ -73,7 +79,13 @@ export class PluginHost {
 
   private handPort(host: Host): void {
     const { port1, port2 } = new MessageChannelMain()
-    if (host.post({ type: 'plugin-host:connect' }, [port1]) && this.deps.handPort(port2)) return
+    if (
+      host.post({ type: 'plugin-host:connect' }, [port1]) &&
+      this.deps.handPort(port2, this.hungIn ?? undefined)
+    ) {
+      this.hungIn = null
+      return
+    }
     port1.close()
     port2.close()
   }

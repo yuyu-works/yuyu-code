@@ -63,6 +63,8 @@ export interface InstanceDiscoveryDocument {
   egress: InstanceEgress;
   recovery: InstanceRecovery;
   policy: InstancePolicyDocument;
+  /** Whether the server renews sign-ins made with a key of their own. */
+  renewsSignIns: boolean;
 }
 
 export interface SavedInstanceRecord {
@@ -884,6 +886,8 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
       egress,
       recovery,
       policy,
+      // Renewal of a kind this version does not know is as good as none.
+      renewsSignIns: mode === 'self-hosted' && asObj(root['session'])?.['renewal'] === 'idp',
     },
   };
 }

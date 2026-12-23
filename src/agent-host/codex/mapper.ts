@@ -20,7 +20,7 @@ import {
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { replayedBlock } from '../acp/mapper'
-import { currentLocale, hasMessage, t } from '../i18n'
+import { currentLocale, hasMessage, t, titled } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
 import { imageType } from '../media'
 import { stripSuggestionMarker } from '../next-message-marker'
@@ -646,7 +646,7 @@ export class ThreadMapper {
           kind: 'notice',
           id: ctx.nextId(),
           severity: 'info',
-          title: t('codex.notice.rerouted', { from, to }),
+          ...titled('codex.notice.rerouted', { from, to }),
           noticeCopy: { kind: 'codex_rerouted', from, to },
         })
         break
@@ -1185,7 +1185,12 @@ export class ThreadMapper {
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'tool') {
       const next: ToolChanges = {}
-      for (const [key, value] of Object.entries(changes) as [keyof ToolChanges, unknown][]) {
+      // A title of the agent's own takes the place of the one Kettu gave the entry.
+      const given =
+        changes.title !== undefined && existing.titleTemplate
+          ? { titleTemplate: null, ...changes }
+          : changes
+      for (const [key, value] of Object.entries(given) as [keyof ToolChanges, unknown][]) {
         if (JSON.stringify(existing[key]) !== JSON.stringify(value)) {
           ;(next as Record<string, unknown>)[key] = value
         }
@@ -1200,6 +1205,7 @@ export class ThreadMapper {
       kind: 'tool',
       id,
       title: changes.title ?? t('content.toolCall'),
+      ...(changes.titleTemplate ? { titleTemplate: changes.titleTemplate } : {}),
       toolKind: changes.toolKind ?? 'other',
       status: changes.status ?? 'pending',
       content: changes.content ?? [],

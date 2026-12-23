@@ -1,10 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,6 +79,7 @@ import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.ListingVisibility
 import com.anzhiyu.yuyucode.kit.model.McpCheck
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -944,12 +942,6 @@ internal fun formatRelativeMillis(epochMs: Double, nowMs: Double = System.curren
     }
 }
 
-internal fun openMarketExternalUrl(context: Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }
-}
-
 // ============================================================================
 // Redesign primitives (Android Material 3 + Kettu design system)
 // ============================================================================
@@ -1066,6 +1058,17 @@ internal fun MarketGroupHeader(
             trailing()
         }
     }
+}
+
+/** Marks a long description shown in English for want of a translation. */
+@Composable
+internal fun MarketEnglishOriginalTag() {
+    val colors = Palette.colors
+    YuyuTag(
+        text = YuyuServiceText.englishOriginal(YuyuStrings.isChinese()),
+        color = colors.ink2,
+        background = colors.selected,
+    )
 }
 
 /** Small 34dp pill tonal button used on Discover and Needs attention rows. */

@@ -1,6 +1,5 @@
 import { memo, type Ref } from 'react'
 import type { BotAvatarPreset, BotAvatarSet } from '@shared/bots'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { BlobFigure } from './blob'
 import { GeoFigure } from './geo'
 import { isCompact, type FigureMood, type FigureState } from './paint'
@@ -10,16 +9,10 @@ export type { FigureMood, FigureState } from './paint'
 
 /**
  * The state's mark in the tile's top-left corner, from 28 px. A geometric monster carries nothing
- * that says what it is doing, and a plush blob does only from 32 px.
+ * that says what it is doing, and a plush blob does only from 32 px. Work has none, as it shows
+ * round the tile's edge.
  */
 export function Mark({ state }: { state: FigureState }) {
-  if (state === 'working') {
-    return (
-      <span className="kbf-mark kbf-mark--run">
-        <TurnDots phase="working" className="size-full" />
-      </span>
-    )
-  }
   if (state === 'needs') {
     return (
       <span className="kbf-mark kbf-mark--needs">

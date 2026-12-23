@@ -13,13 +13,13 @@ import {
   botActiveChannels,
   botChatById,
   botChatCeiling,
-  botTotalWaitingCount,
   defaultBotChat,
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
   routableBots,
   utf8Encode,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChat,
@@ -418,7 +418,7 @@ export struct BotChatPage {
   }
 
   private specialistPeers(bot: BotView): BotView[] {
-    return routableBots(this.store.bots, this.hostId, bot.id);
+    return routableBots(this.store.botsInHomeOrder(), this.hostId, bot.id);
   }
 
   private hasOtherBots(bot: BotView): boolean {
@@ -493,6 +493,13 @@ export struct BotChatPage {
     return val.length > 0 ? val : botV2Strings(this.lang()).permissionMode;
   }
 
+  /** The name as shown; the icon and full access go by the computer's own. */
+  private effectiveModeLabel(): string {
+    const val = this.effectiveModeValue();
+    const hit = this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val);
+    return wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
+  }
+
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
     const ceiling = this.chatCeiling();
     if (ceiling === '' || ceiling === 'full') return false;
@@ -538,7 +545,7 @@ export struct BotChatPage {
   }
 
   private totalWaitingCount(bot: BotView): number {
-    return Math.max(botTotalWaitingCount(bot), this.store.waitingBotWorkCount(bot.id));
+    return this.store.botPageWaitingCount(bot);
   }
 
   private shouldShowApprovalDock(): boolean {
@@ -840,7 +847,7 @@ export struct BotChatPage {
         ForEach(this.modeConfig()!.choices, (choice: ConfigChoice) => {
           MenuItem({
             content: (this.effectiveModeValue() === choice.value ? '✓ ' : '') +
-              choice.name +
+              wordedText(choice.nameMessage, choice.name, this.lang()) +
               (this.isModeChoiceLocked(choice) ? ' 🔒' : ''),
           })
             .enabled(!this.isModeChoiceLocked(choice))
@@ -956,6 +963,7 @@ export struct BotChatPage {
             customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
+            listItem: true,
             reduceMotion: this.store.reduceMotion,
           });
         }
@@ -981,6 +989,7 @@ export struct BotChatPage {
             }
             YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center);
 
           Text(`${bot.name} · ${this.hostName()}`)
@@ -1001,7 +1010,7 @@ export struct BotChatPage {
         online: this.hostConnected(),
         paused: bot.paused,
         waitingCount: this.totalWaitingCount(bot),
-        activeCount: bot.activeCount,
+        activeCount: this.store.botPageActiveCount(bot),
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
@@ -1120,6 +1129,7 @@ export struct BotChatPage {
               customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
+              interactive: true,
               reduceMotion: this.store.reduceMotion,
             });
           }
@@ -1399,7 +1409,7 @@ export struct BotChatPage {
                   tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
                     ? this.palette.dangerStrong : this.palette.ink,
                 });
-                Text(this.effectiveModeName())
+                Text(this.effectiveModeLabel())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
@@ -1780,6 +1790,7 @@ export struct BotChatPage {
           onOpenPanel: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
           onOpenSettings: (tab: BotSettingsTab): void => this.onOpenSettings(this.hostId, this.botId, tab),
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
           onOpenChat: (cId: string): void => this.switchToChat(cId),
           onQuickDispatch: (): void => { this.quickDispatchOpen = true; },
           onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
@@ -1804,6 +1815,7 @@ export struct BotChatPage {
     .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
       detents: [SheetSize.LARGE],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.app,
     });
   }

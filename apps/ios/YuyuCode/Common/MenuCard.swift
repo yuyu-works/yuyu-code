@@ -220,14 +220,13 @@ private struct ProvideMenuSafeTop: ViewModifier {
 
 extension View {
   /// Measures the global Y coordinate of this view's top safe-area edge and writes it to `safeTop`
-  /// only when it moves meaningfully, avoiding churn during scrolling or streaming updates.
+  /// only when it moves meaningfully, avoiding churn during scrolling or streaming updates. A page
+  /// starts there, below the bars; its top inset is what lies above it.
   func measureMenuSafeTop(_ safeTop: Binding<CGFloat?>) -> some View {
     background {
       Color.clear.onGeometryChange(for: CGFloat?.self) { proxy in
         let frame = proxy.frame(in: .global)
-        guard GeometrySafety.isValidRect(frame), proxy.safeAreaInsets.top.isFinite else { return nil }
-        let top = frame.minY + proxy.safeAreaInsets.top
-        return top.isFinite ? top : nil
+        return GeometrySafety.isValidRect(frame) ? frame.minY : nil
       } action: { next in
         guard let next else { return }
         if let current = safeTop.wrappedValue, !GeometrySafety.valueChangedMeaningfully(from: current, to: next) {

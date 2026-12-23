@@ -441,6 +441,14 @@ describe('settingsForReport', () => {
     expect(shown).toContain('/usr/local/bin/claude')
   })
 
+  it("says which agents have a picture of the user's and leaves the picture out", () => {
+    const appearance = { theme: 'dark', agentIcons: { codex: 'openai' } }
+    const picture = 'data:image/png;base64,iVBORw0KGgo='
+    expect(
+      settingsForReport({ appearance: { ...appearance, agentIconImages: { pi: picture } } }),
+    ).toEqual({ appearance: { ...appearance, agentIconImages: { pi: '<set>' } } })
+  })
+
   it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {
     const baseAgent = host.agents[0]!
     const renamed = agentForReport({

@@ -460,7 +460,6 @@ export class HostedRelay {
       endpoint: RelayEndpoint
       slot: RelayGroup
       tier: number
-      fallback: boolean
       score: number | null
       unknownPenalty: number
       order: number
@@ -473,7 +472,6 @@ export class HostedRelay {
         endpoint: endpointOf(url, operator),
         slot: slotGroup,
         tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-        fallback: poolOf(url) === 'sponsor',
         score: scoreOf(url, rtt, penalty, failPenalty, operator),
         unknownPenalty: penalty + failPenalty,
         order,
@@ -504,7 +502,6 @@ export class HostedRelay {
               : this.devices.isCoolingDown(region.url)
                 ? 1
                 : 0,
-            fallback: poolOf(region.url) === 'sponsor',
             score: scoreOf(region.url, rtt, region.penaltyMs, failPenalty, region.operator),
             unknownPenalty: region.penaltyMs + failPenalty,
             order: idx,
@@ -512,7 +509,6 @@ export class HostedRelay {
         })
       candidates.sort((a, b) => {
         if (a.tier !== b.tier) return a.tier - b.tier
-        if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
         if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
         if (a.score === null && b.score !== null) return 1
         if (a.score !== null && b.score === null) return -1
@@ -532,7 +528,6 @@ export class HostedRelay {
           endpoint: endpointOf(candidate.region.url, candidate.region.operator),
           slot: candidate.slot,
           tier: candidate.tier,
-          fallback: candidate.fallback,
           score: candidate.score,
           unknownPenalty: candidate.unknownPenalty,
           order: official.length,
@@ -553,7 +548,6 @@ export class HostedRelay {
           endpoint: endpointOf(url, listed?.operator),
           slot: slotGroup,
           tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-          fallback: poolOf(url) === 'sponsor',
           score: scoreOf(url, rtt, penalty, failPenalty, listed?.operator),
           unknownPenalty: penalty + failPenalty,
           order: official.length,
@@ -563,21 +557,18 @@ export class HostedRelay {
     const compare = (
       a: {
         tier: number
-        fallback: boolean
         score: number | null
         unknownPenalty: number
         order: number
       },
       b: {
         tier: number
-        fallback: boolean
         score: number | null
         unknownPenalty: number
         order: number
       },
     ): number => {
       if (a.tier !== b.tier) return a.tier - b.tier
-      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -596,7 +587,6 @@ export class HostedRelay {
         endpoint: { url: own.url, token: null } as RelayEndpoint,
         slot: `own:${own.url}`,
         tier: 0,
-        fallback: false,
         score: ownTotalRtt !== null ? effectiveRtt(ownTotalRtt) : null,
         unknownPenalty: 0,
         order: official.length + idx,

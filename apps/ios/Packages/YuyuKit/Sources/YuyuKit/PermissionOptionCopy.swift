@@ -113,7 +113,7 @@ public enum PermissionOptionCopy {
     for option: PendingPermission.Option,
     isClaude: Bool = false
   ) -> String? {
-    if let localized = description(optionId: option.id, isClaude: isClaude) {
+    if let localized = description(optionId: option.id, isClaude: isClaude) ?? option.descriptionTemplate?.text {
       return localized
     }
     switch (option.id, option.description) {

@@ -47,6 +47,7 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
 import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { nameWords } from '@renderer/lib/host-words'
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
@@ -1874,7 +1875,7 @@ export const PromptBox = memo(function PromptBox({
             if (!chipModePopover) return
             updateDraftModelMention(draft, chipModePopover.chipId, {
               mode: choice.id,
-              modeLabel: choice.name,
+              modeLabel: nameWords(choice),
             })
             setChipModePopover(null)
             requestAnimationFrame(() => box.focus())

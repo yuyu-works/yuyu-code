@@ -5,7 +5,7 @@
 
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import { compareVersions } from '../versions'
 import { MODE_OPTION } from './agy-plan'
 import { isValidAgyModelId } from './agy-model'
@@ -61,16 +61,15 @@ const AGY_MODE_KEYS: Readonly<Record<string, AgyModeKey>> = {
   'full-access': 'fullAccess',
 }
 
+const modeWords = (key: AgyModeKey) =>
+  named(`antigravity.mode.${key}.name`, `antigravity.mode.${key}.description`)
+
 function localizeModeChoice(
   choice: NonNullable<ConfigOption['choices']>[number],
 ): NonNullable<ConfigOption['choices']>[number] {
   const key = Object.hasOwn(AGY_MODE_KEYS, choice.value) ? AGY_MODE_KEYS[choice.value] : undefined
   if (!key) return choice
-  return {
-    ...choice,
-    name: t(`antigravity.mode.${key}.name`),
-    description: t(`antigravity.mode.${key}.description`),
-  }
+  return { ...choice, ...modeWords(key) }
 }
 
 /**
@@ -93,20 +92,12 @@ export function withAgyModes(
     // Add Kettu-managed Auto when agy omits it (e.g. enterprise accounts or no terminal sandbox).
     if (!choices.some((choice) => choice.value === AUTO_MODE)) {
       const insertAt = choices.findIndex((choice) => choice.value === 'plan')
-      const autoChoice = {
-        value: AUTO_MODE,
-        name: t('antigravity.mode.auto.name'),
-        description: t('antigravity.mode.auto.description'),
-      }
+      const autoChoice = { value: AUTO_MODE, ...modeWords('auto') }
       if (insertAt >= 0) choices.splice(insertAt, 0, autoChoice)
       else choices.push(autoChoice)
     }
     if (includeFull) {
-      choices.push({
-        value: FULL_ACCESS,
-        name: t('antigravity.mode.fullAccess.name'),
-        description: t('antigravity.mode.fullAccess.description'),
-      })
+      choices.push({ value: FULL_ACCESS, ...modeWords('fullAccess') })
     }
     const overrideValue = full ? FULL_ACCESS : managedAuto ? AUTO_MODE : undefined
     const next: ConfigOption = {

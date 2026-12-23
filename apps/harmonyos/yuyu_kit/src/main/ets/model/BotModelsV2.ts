@@ -5,7 +5,9 @@
 // Ported 1:1 from Kettu for iOS (BotTypesV2.swift, PluginTypes.swift).
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no Node/DOM globals).
 
-import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from './DomainModels';
+import { wordedText } from '../yuyu/HostMessage';
+import type { HostMessage } from '../yuyu/HostMessage';
+import type { ConfigChoice, PermissionRequest, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
@@ -1114,6 +1116,11 @@ export interface BotWorkPermissionResult {
   device?: FromDevice;
 }
 
+export interface AskingBot {
+  botId: string;
+  botName: string;
+}
+
 export interface BotWorkRequestEntry {
   id: string;
   workSessionId: string;
@@ -1122,12 +1129,17 @@ export interface BotWorkRequestEntry {
   workHostId?: string | null;
   workHostName?: string;
   toolTitle: string;
+  toolTitleMessage?: HostMessage;
   toolKind: ToolKind;
   locations: BotWorkRequestLocation[];
   rawInput?: string;
   permission?: PermissionRequest;
   permissionResult?: BotWorkPermissionResult;
   reason?: string;
+  /** The Bot whose work asks, where that is not the chat's own. */
+  askedBy?: AskingBot;
+  /** The request as the work's own session shows it: a permission, a question, a plan or a form. */
+  step?: ThreadEntry;
   after?: string;
 }
 
@@ -1135,6 +1147,10 @@ export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
   return entry.permission !== undefined &&
     entry.permissionResult === undefined &&
     entry.permission.resolvedOptionId === undefined;
+}
+
+export function botWorkRequestTitle(entry: BotWorkRequestEntry, shown: string): string {
+  return entry.toolTitle.length > 0 ? wordedText(entry.toolTitleMessage, entry.toolTitle, shown) : entry.workSessionTitle;
 }
 
 export interface BotChannelReplyAsk {

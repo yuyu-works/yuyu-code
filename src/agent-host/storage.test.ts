@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { template } from '@shared/message-templates'
 import {
   agentProvidersFile,
   agentsFile,
@@ -629,16 +630,23 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
-  it.each([{ rateLimited: true } as const, { switchAgentNoticeId: 'n:42' }])(
-    'preserves failure markers across a session index reload: %j',
-    async (marker) => {
-      const saved = { ...session, lastTurn: { reason: 'failed' as const, endedAt: 10, ...marker } }
-      const store = sessionsFile(dir, log)
-      store.save({ version: 1, sessions: [saved] })
-      await store.flush()
-      expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [saved] })
+  it.each([
+    { rateLimited: true } as const,
+    { switchAgentNoticeId: 'n:42' },
+    {
+      error: 'Codex exited before finishing this turn: Exited with code 1.',
+      errorTemplate: template('joined.detail', {
+        title: template('notice.stopped.title', { agent: 'Codex' }),
+        detail: template('notice.stopped.code', { code: 1 }),
+      }),
     },
-  )
+  ])('preserves failure markers across a session index reload: %j', async (marker) => {
+    const saved = { ...session, lastTurn: { reason: 'failed' as const, endedAt: 10, ...marker } }
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [saved] })
+    await store.flush()
+    expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [saved] })
+  })
 
   it('rejects malformed failure markers without dropping the turn', () => {
     const lastTurn = { reason: 'failed', endedAt: 10 }
@@ -646,12 +654,27 @@ describe('the host files', () => {
       { rateLimited: 'true' },
       { switchAgentNoticeId: 1 },
       { switchAgentNoticeId: '' },
+      // Without the error itself there is nothing to fall back to.
+      { errorTemplate: { key: 'notice.turnFailed' } },
     ]) {
       const saved = { ...session, lastTurn: { ...lastTurn, ...marker } }
       expect(parseSessionsFile({ sessions: [saved] })).toEqual({
         version: 1,
         sessions: [{ ...session, lastTurn }],
       })
+    }
+  })
+
+  it('keeps the error of a failed turn when its template is malformed', () => {
+    const lastTurn = { reason: 'failed', endedAt: 10, error: 'Out of memory' }
+    for (const errorTemplate of [
+      'notice.turnFailed',
+      {},
+      { key: 'notice.turnFailed', params: 1 },
+    ]) {
+      expect(
+        parseSessionsFile({ sessions: [{ ...session, lastTurn: { ...lastTurn, errorTemplate } }] }),
+      ).toEqual({ version: 1, sessions: [{ ...session, lastTurn }] })
     }
   })
 
@@ -2801,6 +2824,23 @@ describe('the host files', () => {
         pi: { checkedAt: 5_000, attemptedAt: 5_000, latest: null, cli: '1.5.2' },
         kilo: { checkedAt: null, attemptedAt: 6_000, latest: null },
       },
+    })
+  })
+
+  it('keeps until when a version of the CLI waits, only beside that version (#774)', () => {
+    const entry = { checkedAt: 1_000, attemptedAt: 1_000, latest: null, cli: '2.6.7' }
+    const held = { ...entry, skippedCli: '2.6.7', skippedCliUntil: 5_000 }
+    expect(
+      parseAgentUpdatesFile({
+        agents: {
+          opencode: held,
+          codex: { ...entry, skippedCliUntil: 5_000 },
+          kimi: { ...held, skippedCliUntil: 'tomorrow' },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: { opencode: held, codex: entry, kimi: { ...entry, skippedCli: '2.6.7' } },
     })
   })
 

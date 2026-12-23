@@ -87,6 +87,7 @@ import {
 } from '../components/HomeTreeRows';
 import type { ArchiveChildrenAsk } from '../components/HomeTreeRows';
 import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
+import { SignInEndsSoonLine } from '../components/AccountParts';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { AskDot, ProjectTile, RunningCornerBadge } from '../components/ProjectIconMark';
@@ -95,7 +96,7 @@ import { SwarmSidebarMemberRows } from '../components/SwarmMarks';
 import { TaskMark } from '../components/TaskRing';
 import { TurnDots } from '../components/TurnDots';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
-import { companyAccountView } from './AccountPage';
+import { companyAccountView, companySignInAgainProblem } from './AccountPage';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -130,15 +131,19 @@ export function greetingForNow(strings: YuyuStrings): string {
   return strings.greetLate;
 }
 
-type CompanyHomeAction = 'none' | 'verifyCert' | 'checkUpdates' | 'recheck' | 'signIn' | 'cancelSignIn';
+type CompanyHomeAction = 'none' | 'verifyCert' | 'checkUpdates' | 'recheck' | 'signIn' | 'cancelSignIn' | 'leave';
 
 interface CompanyHomeState {
   tone: 'normal' | 'warning' | 'danger' | 'progress';
   title: string;
   body: string;
   note: string;
+  /** What came of signing in again, when the sign-in before still stands. */
+  problem: string;
   action: CompanyHomeAction;
   actionLabel: string;
+  signInAgainLabel: string;
+  endsSoonText: string;
 }
 
 interface EditProjectTarget {
@@ -1824,15 +1829,21 @@ export struct HomeSessionsTab {
       title: account.title,
       body: account.body,
       note: '',
-      action: account.primaryActionKind,
+      problem: '',
+      action: account.primaryActionKind === 'retry' ? 'recheck' : account.primaryActionKind,
       actionLabel: account.primaryActionLabel,
+      signInAgainLabel: account.signInAgainLabel ?? '',
+      endsSoonText: '',
     };
     if (this.instanceState.certAlert !== null) {
       return state;
     }
-    if (policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required' ||
-      policy.policyBlockReasons.includes('policy_unsupported_capability')) {
-      if (!policy.clientUpgradeRequired && this.account.error !== 'client_upgrade_required') {
+    // Why the sign-in gives no access is newer than what the last request of a page met.
+    const trouble = this.account.status === 'signedIn' ? this.account.accessTrouble ?? '' : '';
+    const isTooOld = policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required' ||
+      trouble === 'client_upgrade_required';
+    if (isTooOld || policy.policyBlockReasons.includes('policy_unsupported_capability')) {
+      if (!isTooOld) {
         state.title = c.problemMissingFeatureTitle;
         state.body = c.problemMissingFeatureBody;
       }
@@ -1842,16 +1853,18 @@ export struct HomeSessionsTab {
       state.actionLabel = updates ? c.actionCheckUpdates : c.actionCheckAgain;
       return state;
     }
-    if (policy.policyBlocked) {
+    if (policy.policyBlocked || trouble === 'policy_blocked') {
       state.action = 'recheck';
       state.actionLabel = c.actionCheckAgain;
       return state;
     }
-    const reachability = this.instanceState.serverReachability;
+    const reachability = trouble.length === 0 ? this.instanceState.serverReachability :
+      trouble === 'network' ? 'offline' : trouble === 'service' ? 'server_error' : 'reachable';
     if (this.hostNetwork.length === 0 || reachability === 'offline' || reachability === 'server_error') {
       state.tone = 'danger';
       state.action = 'recheck';
       state.actionLabel = c.actionTryAgain;
+      state.signInAgainLabel = '';
       if (this.hostNetwork.length === 0) {
         state.title = c.problemDeviceOfflineTitle;
         state.body = formatInstanceTemplate(c.problemDeviceOfflineBody, 'server', active.name);
@@ -1870,10 +1883,14 @@ export struct HomeSessionsTab {
       state.title = c.serverStatusConnecting;
       state.body = '';
       state.action = 'none';
-    } else if (account.isSignedIn) {
-      state.title = c.companyHomeEmptyTitle;
-      state.body = c.companyHomeEmptyBody;
-      state.note = this.instanceState.personalAllowed ? c.companyHomeEmptyNote : '';
+    } else {
+      state.problem = companySignInAgainProblem(this.account, this.strings.language === 'zh-CN');
+      if (account.isSignedIn) {
+        state.title = c.companyHomeEmptyTitle;
+        state.body = c.companyHomeEmptyBody;
+        state.note = this.instanceState.personalAllowed ? c.companyHomeEmptyNote : '';
+        state.endsSoonText = account.endsSoonText ?? '';
+      }
     }
     return state;
   }
@@ -1895,9 +1912,16 @@ export struct HomeSessionsTab {
       case 'signIn':
         this.signInAtCompany();
         break;
+      case 'leave':
+        this.backToMyComputer();
+        break;
       default:
         break;
     }
+  }
+
+  private backToMyComputer(): void {
+    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
   }
 
   private companyHomeTint(): string {
@@ -1968,6 +1992,24 @@ export struct HomeSessionsTab {
           .textAlign(TextAlign.Center);
       }
 
+      if (this.companyHome().problem.length > 0) {
+        Text(this.companyHome().problem)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .textAlign(TextAlign.Center);
+      }
+
+      if (this.companyHome().endsSoonText.length > 0) {
+        SignInEndsSoonLine({
+          text: this.companyHome().endsSoonText,
+          action: this.instanceCopy().actionSignInNow,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onSignIn: (): void => this.signInAtCompany(),
+        });
+      }
+
       if (this.companyHome().action !== 'none') {
         YuyuButton({
           text: this.recheckingCompanyServer && this.companyHome().action === 'recheck'
@@ -1981,15 +2023,23 @@ export struct HomeSessionsTab {
         });
       }
 
-      if (this.instanceState.personalAllowed) {
+      if (this.companyHome().signInAgainLabel.length > 0) {
+        YuyuButton({
+          text: this.companyHome().signInAgainLabel,
+          buttonStyle: 'subtle',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.signInAtCompany(),
+        });
+      }
+
+      if (this.instanceState.personalAllowed && this.companyHome().action !== 'leave') {
         YuyuButton({
           text: this.instanceCopy().actionBackToMyComputer,
           buttonStyle: this.companyHome().action === 'none' ? 'primary' : 'subtle',
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => {
-            instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
-          },
+          onTap: (): void => this.backToMyComputer(),
         });
       }
     }

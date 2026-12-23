@@ -62,7 +62,7 @@ export function allowOnceOption(
   options: PendingPermission['options'],
 ): string | null {
   if (!tool || tool.question !== undefined) return null
-  if (askedAccessOf(tool.content).length > 0) return null
+  if (askedAccessOf({ permission: { options }, content: tool.content }) !== null) return null
   switch (tool.toolKind) {
     case 'execute':
       if (previewsCommand(tool.rawInput ?? tool.title)) return null

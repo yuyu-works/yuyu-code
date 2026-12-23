@@ -192,12 +192,12 @@ export function computerLiveReasonText(
         : 'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.';
     case 'accessibility':
       return zh
-        ? '当前仅可查看。请在 Mac 的「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code 以接管操作。'
-        : 'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.';
+        ? '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性」的辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）中允许鱼鱼 Code。'
+        : 'View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override).';
     case 'permission_unknown':
       return zh
-        ? '请检查电脑上的录屏与辅助功能权限后重试。'
-        : 'Check Screen Recording and Accessibility permissions on the computer, then try again.';
+        ? '请在电脑的系统设置里检查录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），再重试。'
+        : 'In System Settings on the computer, check Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then try again.';
     case 'minimized':
       return zh ? '请在电脑上还原已最小化的窗口。' : 'Restore the minimized window on the computer.';
     case 'not_visible':

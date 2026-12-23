@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -260,7 +261,7 @@ internal fun writeReportZipToUri(context: Context, uri: Uri, zip: ByteArray) {
 
 /** Fallback local export via the Android share sheet if no document saver is available. */
 internal fun shareReportZip(context: Context, zip: ByteArray) {
-    val outDir = File(context.cacheDir, "reports").apply { mkdirs() }
+    val outDir = File(context.serverCacheDir, "reports").apply { mkdirs() }
     val outFile = File(outDir, "yuyu-report-${System.currentTimeMillis()}.zip")
     outFile.writeBytes(zip)
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)

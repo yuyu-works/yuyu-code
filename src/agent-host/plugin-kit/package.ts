@@ -33,7 +33,7 @@ export async function readInput(dir: string, name: string, max = 256 * 1024) {
 // Installer messages may contain arbitrary manifest values. Only report known field names.
 function parse(files: PackageFile[], app: string) {
   try {
-    return readPackage(files, { kettu: KETTU_VERSION, app })
+    return readPackage(files, { kettu: KETTU_VERSION, app, profiles: true })
   } catch (error) {
     if (!(error instanceof HostError)) throw error
     const fields = Object.values(MANIFEST_SURFACE.fields).flatMap((keys) => [...keys])

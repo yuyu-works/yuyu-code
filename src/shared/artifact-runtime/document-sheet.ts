@@ -5,6 +5,7 @@
 // the caret is and how a typed change is saving. What the viewer reports is the page's, untrusted:
 // only the shapes below pass, each field capped, and it is only ever data.
 
+import type { ChosenAgentIcon } from '../agent-icon'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
 import type { ChangedPassage } from '../artifact-changes'
 import { imagePathOf, isImagePath } from '../artifact-document'
@@ -179,12 +180,14 @@ export type DocReport =
  * An agent writing the document: the section it holds, by its slug, or null for all of it, the
  * words of its tag, and where its cursor is when the window knows: its agent, for the mark, and
  * name, the text it wrote so far and the text that replaces, and whether its call still runs.
+ * `icon` is the one the user picked in place of the agent's mark; older windows leave it out.
  */
 export interface DocWriting {
   section: string | null
   tag: string
   cursor?: {
     agent: string
+    icon?: ChosenAgentIcon | null
     name: string
     text: string | null
     replacing: string | null

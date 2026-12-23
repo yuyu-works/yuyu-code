@@ -17,10 +17,12 @@ export class PageDraft {
     for (const id of ids) this.dirty.delete(id)
   }
 
-  merge(current: PageValues, fresh: PageValues): PageValues {
+  /** A field that left the page starts anew, but for the `prompts`, long to write again. */
+  merge(current: PageValues, fresh: PageValues, prompts?: ReadonlySet<string>): PageValues {
     const out = { ...fresh }
     for (const id of this.dirty.keys()) {
-      if (Object.hasOwn(fresh, id) && Object.hasOwn(current, id)) out[id] = current[id]!
+      const shown = Object.hasOwn(fresh, id) || prompts?.has(id)
+      if (shown && Object.hasOwn(current, id)) out[id] = current[id]!
       else this.dirty.delete(id)
     }
     return out

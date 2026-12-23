@@ -7,11 +7,11 @@ import {
 import { PROMPT_BYTES } from '@shared/attachments'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
-import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
 const posixV1 = createValidators('darwin', { personalAgentV1: true })
+const posixOff = createValidators('darwin', { personalAgentV1: false })
 const windows = createValidators('win32')
 
 function rejects(run: () => unknown): void {
@@ -35,6 +35,24 @@ describe('createValidators', () => {
       expect(posix[method](undefined)).toBeUndefined()
       rejects(() => posix[method]({ repository: 'someone/else' }))
       rejects(() => posix[method]({ args: ['repo', 'delete'] }))
+    }
+  })
+
+  it('takes a letter only by the name of one, and nothing about where to ask', () => {
+    const id = 'letter-2030'
+    const other = { url: 'https://relay.example.test', apiKey: 'sk-test' }
+    expect(posix['letter.state']({ ...other })).toEqual({})
+    expect(posix['letter.state']({ providerId: 'p1', ...other })).toEqual({ providerId: 'p1' })
+    rejects(() => posix['letter.state']({ providerId: '../p' }))
+    expect(posix['letter.claim']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.year']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.mark']({ id, mark: 'hidden', ...other })).toEqual({ id, mark: 'hidden' })
+    rejects(() => posix['letter.mark']({ id, mark: 'gone' }))
+    for (const wrong of [undefined, 1, 'letter', 'letter-20300', 'letter-2030"}', 'card-2030']) {
+      for (const method of ['letter.claim', 'letter.year'] as const) {
+        rejects(() => posix[method]({ id: wrong }))
+      }
+      rejects(() => posix['letter.mark']({ id: wrong, mark: 'read' }))
     }
   })
 
@@ -7054,12 +7072,20 @@ describe('static model provider requests', () => {
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: -1 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 4 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 1.5 }))
+    expect(posix['plugins.jobImage']({ pluginId, job, index: 3, extra: 1 })).toEqual({
+      pluginId,
+      job,
+      index: 3,
+    })
+    rejects(() => posix['plugins.jobImage']({ pluginId, job }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: '0' }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job: '../x', index: 0 }))
     expect(posix['plugins.jobCheckStatus']({ pluginId, job })).toEqual({ pluginId, job })
     rejects(() => posix['plugins.jobCheckStatus']({ pluginId, job: '../x' }))
   })
 
-  it('uniformly refuses personal-agent-v1 methods and parameters by default when disabled', () => {
-    expect(PERSONAL_AGENT_V1).toBe(false)
+  it('uniformly refuses personal-agent-v1 methods and parameters when disabled', () => {
     const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
     const expectDisabled = (run: () => unknown): void => {
       let caught: unknown
@@ -7075,17 +7101,17 @@ describe('static model provider requests', () => {
       expect((caught as { data?: unknown }).data).toBeUndefined()
     }
 
-    expectDisabled(() => posix['bots.setPersonal']({ botId: 'bot-aabbcc112233' }))
-    expectDisabled(() => posix['bots.setPersonal']({ bad: true }))
+    expectDisabled(() => posixOff['bots.setPersonal']({ botId: 'bot-aabbcc112233' }))
+    expectDisabled(() => posixOff['bots.setPersonal']({ bad: true }))
     expectDisabled(() =>
-      posix['bots.reassign']({
+      posixOff['bots.reassign']({
         requestId: 'req-1',
         target: { kind: 'bot', botId: 'bot-aabbcc112233' },
       }),
     )
-    expectDisabled(() => posix['bots.reassign']({ bad: true }))
+    expectDisabled(() => posixOff['bots.reassign']({ bad: true }))
     expectDisabled(() =>
-      posix['bots.create']({
+      posixOff['bots.create']({
         name: 'Triage',
         handle: 'triage',
         agentId: 'claude-code',
@@ -7093,37 +7119,37 @@ describe('static model provider requests', () => {
       }),
     )
     expectDisabled(() =>
-      posix['bots.update']({
+      posixOff['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: { routing: null },
       }),
     )
-    expectDisabled(() => posix['artifacts.read']({ id, hostId: 'host-mac' }))
-    expectDisabled(() => posix['artifacts.read']({ id, hostId: null }))
-    expectDisabled(() => posix['artifacts.read']({ id, sessionId: 'sess-1' }))
+    expectDisabled(() => posixOff['artifacts.read']({ id, hostId: 'host-mac' }))
+    expectDisabled(() => posixOff['artifacts.read']({ id, hostId: null }))
+    expectDisabled(() => posixOff['artifacts.read']({ id, sessionId: 'sess-1' }))
     expectDisabled(() =>
-      posix['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
+      posixOff['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
     )
-    expectDisabled(() => posix['artifacts.versions']({ id, hostId: 'host-mac' }))
+    expectDisabled(() => posixOff['artifacts.versions']({ id, hostId: 'host-mac' }))
     expectDisabled(() =>
-      posix['artifacts.export']({ id, version: 1, format: 'md', sessionId: 'sess-1' }),
+      posixOff['artifacts.export']({ id, version: 1, format: 'md', sessionId: 'sess-1' }),
     )
 
     // Legacy Bot & artifact calls without personal-agent-v1 parameters remain accepted.
     expect(
-      posix['bots.create']({ name: 'Legacy', handle: 'legacy', agentId: 'claude-code' }),
+      posixOff['bots.create']({ name: 'Legacy', handle: 'legacy', agentId: 'claude-code' }),
     ).toMatchObject({ name: 'Legacy', handle: 'legacy', agentId: 'claude-code' })
     expect(
-      posix['bots.update']({ botId: 'bot-aabbcc112233', changes: { name: 'Legacy 2' } }),
+      posixOff['bots.update']({ botId: 'bot-aabbcc112233', changes: { name: 'Legacy 2' } }),
     ).toEqual({ botId: 'bot-aabbcc112233', changes: { name: 'Legacy 2' } })
-    expect(posix['artifacts.read']({ id })).toEqual({ id })
-    expect(posix['artifacts.file']({ id, version: 1, path: 'index.html' })).toEqual({
+    expect(posixOff['artifacts.read']({ id })).toEqual({ id })
+    expect(posixOff['artifacts.file']({ id, version: 1, path: 'index.html' })).toEqual({
       id,
       version: 1,
       path: 'index.html',
     })
-    expect(posix['artifacts.versions']({ id })).toEqual({ id })
-    expect(posix['artifacts.export']({ id, version: 1, format: 'md' })).toEqual({
+    expect(posixOff['artifacts.versions']({ id })).toEqual({ id })
+    expect(posixOff['artifacts.export']({ id, version: 1, format: 'md' })).toEqual({
       id,
       version: 1,
       format: 'md',
@@ -7174,6 +7200,20 @@ describe('static model provider requests', () => {
     rejects(() => posixV1['artifacts.read']({ id, sessionId: '' }))
     rejects(() => posixV1['artifacts.read']({ id, sessionId: 'bad\0sess' }))
     rejects(() => posixV1['artifacts.versions']({ id, hostId: 123 }))
+  })
+
+  it('takes an order of Bot IDs, each once', () => {
+    const setOrder = posix['bots.setOrder']
+    const [a, b] = ['bot-aabbcc112233', 'bot-ddeeff445566']
+    expect(setOrder({ order: [b, a, b] })).toEqual({ order: [b, a] })
+    expect(setOrder({ order: [a], ifUnset: true })).toEqual({ order: [a], ifUnset: true })
+    rejects(() => setOrder({}))
+    rejects(() => setOrder({ order: [] }))
+    rejects(() => setOrder({ order: a }))
+    rejects(() => setOrder({ order: [a, 7] }))
+    rejects(() => setOrder({ order: [a, `kettu-host:${'0'.repeat(32)}:${b}`] }))
+    rejects(() => setOrder({ order: [a], ifUnset: 'yes' }))
+    rejects(() => setOrder({ order: Array.from({ length: 501 }, () => a) }))
   })
 
   it('validates bots.setPersonal, bots.reassign, and Bot.routing patches when enabled', () => {

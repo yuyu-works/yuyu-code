@@ -9,6 +9,7 @@ import { PathTimes } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
+  MEASURE_RETRY_MS,
   PREFERRED_REGIONS,
   REGIONS_CHECK_MS,
   REGIONS_RETRY_GAP_MS,
@@ -590,12 +591,11 @@ export class RegionTimes {
   }
 
   /**
-   * Times the regions not timed within the last few hours, or all of them with `all`, as for a
-   * new list; skipped while in the background.
+   * Times the regions not timed within the last few hours, those that failed after a few minutes,
+   * or all of them with `all`, as for a new list; skipped while in the background.
    */
   async measure(regions: readonly RelayRegion[], all = false): Promise<void> {
     if (this.options.active && !this.options.active()) return
-    const every = this.options.everyMs ?? MEASURE_EVERY_MS
     const waiting: Promise<void>[] = []
     const due: RelayRegion[] = []
     const seen = new Set<string>()
@@ -607,8 +607,7 @@ export class RegionTimes {
         waiting.push(pending)
         continue
       }
-      const last = this.times.get(region.url)
-      if (all || !last || this.now() - last.at >= every) due.push(region)
+      if (all || !this.fresh(region)) due.push(region)
     }
     if (due.length === 0) {
       if (waiting.length > 0) await Promise.all(waiting)
@@ -645,10 +644,12 @@ export class RegionTimes {
     if (waiting.length > 0) await Promise.all(waiting)
   }
 
-  /** Whether a region was timed within the last few hours. */
+  /** Whether a region was timed within the last few hours, or failed within the last minutes. */
   fresh(region: RelayRegion): boolean {
     const last = this.times.get(region.url)
-    return !!last && this.now() - last.at < (this.options.everyMs ?? MEASURE_EVERY_MS)
+    if (!last) return false
+    const every = this.options.everyMs ?? MEASURE_EVERY_MS
+    return this.now() - last.at < (last.rtt === null ? Math.min(every, MEASURE_RETRY_MS) : every)
   }
 }
 

@@ -2036,7 +2036,7 @@ export struct McpServerPage {
       });
       Column().width(0).height(0).bindSheet($$this.reviewSheetOpen, this.ReviewSheetBuilder, {
         height: SheetSize.LARGE,
-        showClose: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.terminalSheetOpen, this.TerminalSheetBuilder, {

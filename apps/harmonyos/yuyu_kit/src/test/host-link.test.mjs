@@ -45,6 +45,11 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
             channel = new EncryptedChannel(await handshake.split(), {
               write(bytes) { round.deliver(bytes); },
               message(message) {
+                // The ping a session begins with is no heartbeat, and here gets no answer.
+                if (message.value?.type === 'ping' && !round.began) {
+                  round.began = true;
+                  return;
+                }
                 round.wireMessages.push(message);
                 if (message.kind === 'json') {
                   round.messages.push(message.value);
@@ -550,6 +555,25 @@ test('network recovery cancels the old dial and resets backoff', async t => {
   resolveOld({ close() { oldClosed = true; } });
   await until(() => f.connections.length === 2 && oldClosed);
   assert.equal(f.link.failures, 0);
+});
+
+test('the next try is told while the signal still says how the last one ended', async t => {
+  const f = await fixture(t);
+  const dial = f.dialer.dialDirect;
+  f.dialer.dialDirect = async () => { throw new Error('No route'); };
+  f.rounds[0].drop();
+  await until(() => f.link.signal === 'reconnecting');
+  f.link.retry();
+  await until(() => f.link.signal === 'unreachable');
+  assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
+
+  f.link.setForeground(false);
+  assert.equal(f.link.timeToDial, null);
+  f.dialer.dialDirect = dial;
+  f.link.setForeground(true);
+  assert.deepEqual([f.link.signal, f.link.timeToDial], ['unreachable', 0]);
+  await until(() => f.connections.length === 2);
+  assert.equal(f.link.signal, 'connected');
 });
 
 test('closing rejects pending requests and closes the transport', async t => {

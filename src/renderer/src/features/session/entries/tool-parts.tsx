@@ -1,5 +1,7 @@
 // The pieces of a tool call that its row, its waiting card and its settled card share.
 
+import { Alert02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import type { ToolContent } from '@shared/thread'
@@ -40,6 +42,23 @@ export function Target({ label }: { label: ReturnType<typeof toolLabel> }) {
         {target}
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/** On the card of a request for access whose computer sent no list of it. */
+export function UnlistedAccess() {
+  const { t } = useTranslation('session')
+  return (
+    <p className="flex min-w-0 items-start gap-2 rounded-xl bg-warning-tint px-2.75 py-2.25 text-small leading-normal text-primary">
+      <HugeiconsIcon
+        icon={Alert02Icon}
+        size={14}
+        strokeWidth={1.9}
+        aria-hidden
+        className="mt-0.5 shrink-0 text-warning"
+      />
+      <span className="min-w-0">{t('permission.card.unlisted')}</span>
+    </p>
   )
 }
 

@@ -56,7 +56,7 @@ class RemoteDesktopClient(
         quality: RemoteDesktopQuality = RemoteDesktopQuality.AUTO,
         codec: RemoteDesktopCodec = RemoteDesktopCodec.H264,
         displayIndex: Int? = null,
-        mapPrimaryModifier: Boolean = true,
+        mapPrimaryModifier: Boolean = false,
         localCursor: Boolean? = null,
     ): RemoteDesktopOpenResult {
         val params = buildJsonObject {

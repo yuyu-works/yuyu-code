@@ -23,6 +23,8 @@ import {
   parseSwarmMentions,
   parseSwarmRefs,
   parseSwarmTimestamp,
+  permissionReasons,
+  permissionTitle,
   rawSessionIdOf,
   stripSwarmPostTitle,
   swarmMemberColorOf,
@@ -652,6 +654,7 @@ export interface SwarmMemberApprovalSource {
 export function extractSwarmPendingApprovals(
   sources: ReadonlyArray<SwarmMemberApprovalSource>,
   fallbackTitle: string,
+  shown: string,
 ): SwarmPendingApproval[] {
   const out: SwarmPendingApproval[] = [];
   for (let i = 0; i < sources.length; i++) {
@@ -667,13 +670,12 @@ export function extractSwarmPendingApprovals(
         entry?.createdAt ?? src.summary.updatedAt;
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
-        const title = (perm.title.trim().length > 0 ? perm.title.trim() : '') ||
+        const title = permissionTitle(perm, shown).trim() ||
           (entry.tool?.name?.trim() ?? '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
-        const rawDetail = (perm.reason?.trim() ?? '') ||
-          (perm.command?.trim() ?? '') ||
-          (perm.toolKind === 'execute' ? (perm.rawInput?.trim() ?? '') : '');
+        const ask = [perm.command?.trim() ?? ''].concat(permissionReasons(perm, ''))
+          .filter((part: string): boolean => part.length > 0 && part !== title).join('\n');
         const approval: SwarmPendingApproval = {
           memberName: src.memberName,
           sessionId: src.sessionId,
@@ -684,13 +686,13 @@ export function extractSwarmPendingApprovals(
           approveOptionId: asksForAccess(perm) ? null : pickAllowOptionId(perm.options),
           rejectOptionId: pickRejectOptionId(perm.options),
         };
-        if (rawDetail.length > 0 && rawDetail !== title) {
-          approval.ask = rawDetail;
+        if (ask.length > 0) {
+          approval.ask = ask;
         }
         out.push(approval);
         added++;
       } else {
-        const title = entry?.permission?.title?.trim() ||
+        const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, shown).trim() : '') ||
           entry?.tool?.name?.trim() ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||

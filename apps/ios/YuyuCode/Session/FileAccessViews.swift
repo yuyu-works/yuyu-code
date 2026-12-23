@@ -42,7 +42,7 @@ struct FileAccessWaitingCard: View {
 
   private var modeName: String? {
     guard let mode = model.session?.config.first(where: { $0.category == .mode }) else { return nil }
-    let name = mode.valueName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = mode.shownValueName.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty ? nil : name
   }
 

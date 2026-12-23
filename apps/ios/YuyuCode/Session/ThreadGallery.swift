@@ -97,7 +97,8 @@
         [{"path":"/w/grid","branch":"feat/grid","base":"main","baseOid":"a1","state":"setup"},
          {"path":"/w/grid","branch":"feat/grid","base":"main","baseOid":"a1","state":"setup-failed",
           "failure":{"stage":"setup","exitCode":1,"message":"$ pnpm build:icons\\nError: Cannot find module 'sharp'\\n    at resolve (node:internal/modules:1145:15)"}},
-         {"path":"/w/grid","branch":"feat/grid","base":"main","baseOid":"a1","state":"missing"}]
+         {"path":"/w/grid","branch":"feat/grid","base":"main","baseOid":"a1","state":"missing"},
+         {"path":"/w/grid","branch":"feat/grid","base":"main","baseOid":"a1","state":"gone"}]
         """
       return (try? JSONDecoder().decode([SessionWorktree].self, from: Data(json.utf8))) ?? []
     }

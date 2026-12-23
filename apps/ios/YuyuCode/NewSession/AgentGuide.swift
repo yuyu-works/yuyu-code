@@ -70,7 +70,7 @@ struct AgentGuide: View {
       failures[status.id]
       ?? (status.task?.state == "failed" ? status.task?.error ?? String(localized: "Install failed") : nil)
     let running = status.task?.state == "running" || status.state == "installing" || installing.contains(status.id)
-    let found = !running && failure == nil && Self.hasProgram(status)
+    let found = !running && failure == nil && !status.isBroken && Self.hasProgram(status)
     return HStack(spacing: 11) {
       MarkTile(size: .small, white: true) { OnboardingAgentMark(agent: status.id, size: 17) }
       VStack(alignment: .leading, spacing: 1) {
@@ -81,8 +81,8 @@ struct AgentGuide: View {
           if found {
             Label("Found on this computer", image: .check).labelStyle(NoteLabelStyle()).foregroundStyle(Palette.success)
           } else {
-            Text(failure ?? Self.about(status.id))
-              .foregroundStyle(failure == nil ? Palette.ink3 : Palette.dangerStrong)
+            Text(failure ?? (status.isBroken ? status.shownDetail : nil) ?? Self.about(status.id))
+              .foregroundStyle(failure == nil && !status.isBroken ? Palette.ink3 : Palette.dangerStrong)
           }
         }
         .font(Typography.scaled(12.5, relativeTo: .caption))
@@ -104,7 +104,7 @@ struct AgentGuide: View {
           if failure != nil {
             Label("Retry", image: .refresh)
           } else {
-            Text("Install")
+            status.cli?.canReinstall == true ? Text("Reinstall") : Text("Install")
           }
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
@@ -128,23 +128,8 @@ struct AgentGuide: View {
     !["not-installed", "node-missing", "node-outdated"].contains(status.state) || status.cli?.installed != nil
   }
 
-  /// How it is installed, as the desktop decides: the vendor's program the user installs, a
-  /// package Kettu installs in the background, or requirements to set up first.
-  enum InstallKind { case program, package, setup }
-
-  static func installKind(_ status: AgentStatus) -> InstallKind? {
-    let programMissing = status.state == "not-installed" && status.cli?.installed == nil
-    if programMissing && !(status.installMethods ?? []).isEmpty { return .program }
-    if let package = status.package, !package.installed, status.state == "available" {
-      // The SDK installs itself on first use beside the user's CLI.
-      return package.isSdk == true ? nil : .package
-    }
-    if ["not-installed", "node-missing", "node-outdated"].contains(status.state) { return .setup }
-    return nil
-  }
-
   private func install(_ status: AgentStatus) {
-    guard Self.installKind(status) == .package else {
+    guard status.installKind == .package else {
       open(.manage(host.id, .agent(status.id)))
       return
     }

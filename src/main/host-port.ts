@@ -1,14 +1,13 @@
-// Main's own port to this computer's agent host for the notch island: requests of the island's
-// methods alone, with a time limit each, and the host's events.
+// A port of main's own to this computer's agent host: requests of the methods its user may call
+// and no others, with a time limit each, and the host's events.
 
-import type { HostEvent, HostParams, HostResult } from '@shared/agent-host'
+import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import type { FromPort, PortError } from '@shared/port-rpc'
-import { t } from '../i18n'
-import { isIslandHostMethod, type IslandHostMethod } from './host-feed'
+import { t } from './i18n'
 
 /** The members of Electron's `MessagePortMain` the client uses, which tests replace. */
-export interface IslandPort {
+export interface MainPort {
   postMessage(message: unknown): void
   on(event: 'message', listener: (event: { data: unknown }) => void): unknown
   on(event: 'close', listener: () => void): unknown
@@ -22,13 +21,14 @@ interface Pending {
   timer: ReturnType<typeof setTimeout> | null
 }
 
-export class IslandHostPort {
+export class HostPort<Method extends HostMethod> {
   private readonly pending = new Map<number, Pending>()
   private nextId = 1
   private closed = false
 
   constructor(
-    private readonly port: IslandPort,
+    private readonly port: MainPort,
+    private readonly methods: readonly Method[],
     private readonly onEvent: (event: HostEvent) => void,
     private readonly onClose: () => void,
   ) {
@@ -37,8 +37,8 @@ export class IslandHostPort {
     port.start()
   }
 
-  request<M extends IslandHostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>> {
-    if (!isIslandHostMethod(method)) {
+  request<M extends Method>(method: M, params: HostParams<M>): Promise<HostResult<M>> {
+    if (!this.methods.includes(method)) {
       return Promise.reject({ code: 'forbidden', message: `${String(method)} is not allowed` })
     }
     if (this.closed) {

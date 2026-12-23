@@ -26,6 +26,18 @@ public enum HostReach: Hashable, Sendable {
   case missed(relay: RelayProblem?)
 }
 
+extension ConnectionState {
+  /// The computer itself is known to be away: its relay said so, or it is reached only directly
+  /// and did not answer. One whose relay could not be reached may well be on.
+  public func isComputerOffline(reach: HostReach?) -> Bool {
+    switch self {
+    case .hostOffline: true
+    case .unreachable: reach == .missed(relay: nil)
+    case .connecting, .connected, .reconnecting: false
+    }
+  }
+}
+
 /// A message from the host on a channel: a change of connection state, a host event, what the
 /// host calls this device and offers it, or why the host ended the connection.
 public enum ChannelMessage: Sendable {
@@ -120,9 +132,45 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
 
   /// True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed.
   public var isOfficialRelayRestricted: Bool {
-    officialRelayRestricted || code == "restricted"
+    officialRelayRestricted
       || key == "remoteDesktop.officialRelayRestricted"
       || key == "remoteDesktop.mainRelayRestricted"
+  }
+
+  /// How a user-facing failure formatter should present this host error.
+  public enum FailureDisplay: Equatable, Sendable {
+    case offline
+    case hostRestarted
+    case timeout
+    case officialRelayRestricted
+    case unknownMethod
+    case busyEmpty
+    case notFoundEmpty
+    case hostMessage(String)
+  }
+
+  /// Classifies how user-facing error copy should display this error, keeping the host's own
+  /// `message` for generic `code == "restricted"` refusals outside Remote Desktop relay blocks.
+  public var failureDisplay: FailureDisplay {
+    switch code {
+    case "offline": .offline
+    case "host_restarted": .hostRestarted
+    case "timeout": .timeout
+    case "restricted" where isOfficialRelayRestricted: .officialRelayRestricted
+    case "unknown_method": .unknownMethod
+    case "busy" where message.isEmpty: .busyEmpty
+    case "not_found" where message.isEmpty: .notFoundEmpty
+    default: .hostMessage(message)
+    }
+  }
+
+  /// Marks a bare `code == "restricted"` error from a Remote Desktop RPC or Data Lane stream as
+  /// a relay restriction for hosts that omit `key`/`data` metadata.
+  public func markingRemoteDesktopRelayRestrictedIfNeeded() -> HostRequestError {
+    guard code == "restricted", !isOfficialRelayRestricted else { return self }
+    var copy = self
+    copy.officialRelayRestricted = true
+    return copy
   }
 
   /// A request answered first, here or on another device; its entry's update shows the answer.
@@ -144,7 +192,10 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     let data = error?["data"]
     let key = error?["key"]?.stringValue ?? data?["key"]?.stringValue
     let officialFlag =
-      data?["officialRelayRestricted"]?.boolValue ?? data?["mainRelayRestricted"]?.boolValue ?? false
+      data?["officialRelayRestricted"]?.boolValue == true
+      || data?["mainRelayRestricted"]?.boolValue == true
+      || error?["officialRelayRestricted"]?.boolValue == true
+      || error?["mainRelayRestricted"]?.boolValue == true
     let p2pReason = data?["p2pReason"]?.stringValue.flatMap(P2pFailureReason.init(rawValue:))
     let retryAfterMs = data?["retryAfterMs"]?.intValue
     return HostRequestError(

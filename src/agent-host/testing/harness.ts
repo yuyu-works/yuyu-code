@@ -293,6 +293,10 @@ export interface TestHostOptions {
   limitMergeMs?: number
   processControl?: ProcessControl
   launcher?: AgentLauncher
+  /** What runs in the sandbox of a team task. */
+  teamAdapter?: HostOptions['teamAdapter']
+  /** What shows a folder in the file manager. */
+  revealPath?: HostOptions['revealPath']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
   /** Log readers for Usage on this computer, read by both the manager and the worker. */
@@ -334,6 +338,9 @@ export interface TestHostOptions {
   personalAgentV1?: boolean
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
+  /** When the first pass over archived Bot work runs, and how often after, the real times unless given. */
+  botWorkRetentionStartupDelayMs?: number
+  botWorkRetentionIntervalMs?: number
 }
 
 export interface TestHost {
@@ -380,6 +387,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     userDataPath: dir,
     appVersion: options.appVersion ?? '0.0.0-test',
     isDesktopApp: options.isDesktopApp ?? false,
+    botWorkRetentionStartupDelayMs: options.botWorkRetentionStartupDelayMs,
+    botWorkRetentionIntervalMs: options.botWorkRetentionIntervalMs,
     platform: process.platform,
     nodeRuntime: electronNodeRuntime(),
     fakeAgentPath: FAKE_AGENT_MAIN,
@@ -478,6 +487,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     },
     git: options.git ?? null,
     launcher,
+    teamAdapter: options.teamAdapter,
+    revealPath: options.revealPath,
     resolveEnv:
       options.resolveEnv ??
       (async ({ baseEnv }) => ({

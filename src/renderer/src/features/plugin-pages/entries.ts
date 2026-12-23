@@ -5,7 +5,8 @@
 import { useTranslation } from 'react-i18next'
 import { entryNameProblem, isPageIcon, type PageIconName } from '@shared/plugin-pages'
 import { pluginText, type PluginSource, type PluginTexts } from '@shared/plugins'
-import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
+import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
+import { usePluginSurfacesStore, type PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
 
 export interface PluginPageEntry {
   /** Unique in the sidebar: the plugin's id and the entry's. */
@@ -123,4 +124,22 @@ export function useSourceText(): (surface: Pick<PluginPagesSurface, 'source' | '
     localFull: t('source.localFull'),
   }
   return (surface) => formatPluginSource(surface.source, surface.origin, labels)
+}
+
+/**
+ * How the app's own windows name a plugin of this computer: as its page's header does, in the
+ * language shown. The title the host gives stands in for a plugin without pages.
+ */
+export function usePluginLabel(
+  pluginId: string | undefined,
+): (title: string, source: PluginSource) => { name: string; source: string } {
+  const { i18n } = useTranslation()
+  const sourceText = useSourceText()
+  const surface = usePluginSurfacesStore((state) =>
+    state.byHost['']?.pages.find((item) => item.pluginId === pluginId),
+  )
+  return (title, source) => ({
+    name: surface ? surfaceTitle(surface, i18n.language) : title,
+    source: sourceText({ source, origin: surface?.origin ?? null }).full,
+  })
 }

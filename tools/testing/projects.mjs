@@ -42,6 +42,8 @@ export const INTEGRATION_TESTS = [
   'src/main/update-http.test.ts',
   // Spins up local TLS servers to verify direct public HTTPS, proxy blocking, and streaming jobs.
   'src/main/plugin-jobs-network.test.ts',
+  // Runs a task in the real Linux sandbox, behind a whole agent host.
+  'src/main/team-tasks/run-on-host.test.ts',
   // Packages and signs small apps with the system's tools, and stops the script while it runs.
   'src/main/yuyu/mac-sign.test.ts',
   // Rehearses a whole release, which signs and packages small apps too.
@@ -130,9 +132,11 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/page-recovery.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
+  'src/main/result-files.test.ts',
   'src/main/sharing/index.test.ts',
   'src/main/sync/multi-relay-sync.test.ts',
   'src/main/system-model.test.ts',
+  'src/main/teams/long-record.test.ts',
   'src/main/terminal-host.test.ts',
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',
@@ -158,6 +162,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/files/use-preview-chat-resize.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
+  'src/renderer/src/features/git/pane/git-pane.test.ts',
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
@@ -171,6 +176,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
+  'src/renderer/src/features/settings/pages.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/team/tasks/off.test.ts',
@@ -179,6 +185,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
+  'src/renderer/src/features/settings/providers/turn-on-for-agents.test.ts',
   'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
   'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',

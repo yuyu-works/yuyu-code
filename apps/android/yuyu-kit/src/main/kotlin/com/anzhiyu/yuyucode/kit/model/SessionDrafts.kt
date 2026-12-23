@@ -141,6 +141,7 @@ class DraftStore(
     /** 主机目录删除版本号，用于屏蔽预热扫描期间并发删除产生的过期条目。 */
     private val removedFolderVersions = hashMapOf<File, Long>()
     private var scheduled = false
+    private var isStopped = false
 
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "kettu-drafts").apply { isDaemon = true }
@@ -229,6 +230,13 @@ class DraftStore(
         executor.submit { writePending() }.get()
     }
 
+    /** Keeps what is yet to be written, and all that comes later, off the disk, as the folder is about to go. */
+    fun stopWriting() {
+        synchronized(lock) { isStopped = true }
+        // A write under way ends first.
+        executor.submit {}.get()
+    }
+
     /** Removes every draft of a host, as when the host is removed from this device. */
     fun remove(hostId: String) {
         val target = hostFolder(hostId)
@@ -257,7 +265,7 @@ class DraftStore(
     private fun writePending() {
         val work = synchronized(lock) {
             scheduled = false
-            val snapshot = pending.entries.map { it.key to it.value }
+            val snapshot = if (isStopped) emptyList() else pending.entries.map { it.key to it.value }
             pending.clear()
             snapshot
         }

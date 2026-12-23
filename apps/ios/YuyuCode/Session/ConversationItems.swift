@@ -147,7 +147,10 @@ enum ConversationItem: Identifiable, Equatable {
 
   /// The rows of entries in order. A turn's rows come from its entries alone, so the rows of a
   /// thread are those of its turns, each from a message of the user's to the next, one after another.
-  static func build(_ entries: ArraySlice<ThreadEntry>, runState: TurnRunState = .idle) -> [ConversationItem] {
+  /// `hidesHandOuts` is for a chat of the Personal Agent, where a receipt stands for the call.
+  static func build(
+    _ entries: ArraySlice<ThreadEntry>, runState: TurnRunState = .idle, hidesHandOuts: Bool = false
+  ) -> [ConversationItem] {
     let allowsClosing = TurnSettlement.allowsClosingItems(in: entries, runState: runState)
     var items: [ConversationItem] = []
     var work: [WorkStep] = []
@@ -155,7 +158,7 @@ enum ConversationItem: Identifiable, Equatable {
       if let first = work.first { items.append(.work(id: "work:" + first.id, steps: work)) }
       work = []
     }
-    for entry in entries {
+    for entry in hidesHandOuts ? withoutHandOuts(entries) : entries {
       switch entry {
       case .tool(let tool):
         if tool.permission != nil {
@@ -259,6 +262,32 @@ enum ConversationItem: Identifiable, Equatable {
     }
     flush()
     return items
+  }
+
+  private static let handOuts: Set<String> = ["handoff_to_bot", "start_session"]
+
+  /// Leaves out the calls that hand a job out while they run, and once their turn shows a receipt,
+  /// as the desktop does. A call that failed, came to no receipt or asked first keeps its row.
+  private static func withoutHandOuts(_ entries: ArraySlice<ThreadEntry>) -> ArraySlice<ThreadEntry> {
+    var kept: [ThreadEntry] = []
+    var receipt = false
+    for entry in entries.reversed() {
+      switch entry {
+      case .turnEnd: receipt = false
+      case .botHandoff, .botReceipt: receipt = true
+      case .tool(let tool) where handsOut(tool) && (tool.isActive || (receipt && tool.status == .completed)): continue
+      default: break
+      }
+      kept.append(entry)
+    }
+    return kept.count == entries.count ? entries : ArraySlice(kept.reversed())
+  }
+
+  private static func handsOut(_ tool: ToolEntry) -> Bool {
+    guard tool.permission == nil, tool.permissionResult == nil else { return false }
+    // A bare name is Kettu's too, as some agents write it.
+    guard let calls = McpCall.of(tool.title) else { return handOuts.contains(tool.title) }
+    return calls.count == 1 && calls[0].server == McpCall.kettu && calls[0].direct && handOuts.contains(calls[0].tool)
   }
 
   /// Closes a turn: the card of what it changed, after the reply that follows its last step and

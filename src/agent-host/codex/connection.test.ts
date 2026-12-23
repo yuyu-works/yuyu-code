@@ -2463,14 +2463,24 @@ describe('approvals', () => {
     const request = t.requests[0]!.request
     expect(request.toolEntryId).toBe('t:exec-1')
     expect(request.options).toEqual([
-      { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+      {
+        id: 'allow_once',
+        name: 'Allow once',
+        nameTemplate: { key: 'codex.approval.allowOnce' },
+        kind: 'allow_once',
+      },
       {
         id: 'accept_execpolicy_amendment',
         ruleMeta: { label: { key: 'codex.approval.allowPrefix', params: { command: 'touch' } } },
         name: 'Always allow `touch`',
         kind: 'allow_always',
       },
-      { id: 'cancel', name: 'Deny, and say what to do instead', kind: 'reject_once' },
+      {
+        id: 'cancel',
+        name: 'Deny, and say what to do instead',
+        nameTemplate: { key: 'codex.approval.cancel' },
+        kind: 'reject_once',
+      },
     ])
     expect(t.entry('t:exec-1')).toMatchObject({
       toolKind: 'execute',
@@ -2714,7 +2724,79 @@ describe('approvals', () => {
       permissions,
     })
     expect(await answer).toEqual({ permissions, scope: 'turn' })
-    expect(t.entry('t:perm-1')).toMatchObject({ toolKind: 'other' })
+    expect(t.entry('t:perm-1')).toMatchObject({
+      toolKind: 'other',
+      title: 'More permissions',
+      titleTemplate: { key: 'codex.approval.permissionsTitle' },
+    })
+  })
+
+  it.each([
+    ['allowed for the turn', { optionId: 'allow_permissions_turn' }, 'completed'],
+    ['allowed for the session', { optionId: 'allow_permissions_session' }, 'completed'],
+    ['denied', { optionId: 'reject_permissions' }, 'cancelled'],
+    ['stopped without an answer', 'cancelled', 'cancelled'],
+  ] as const)('settles a request for more permissions once %s', async (_name, answer, status) => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => answer)
+    connection.register('thread-1', t.target)
+    const asked = server.request('item/permissions/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'perm-1',
+      cwd: '/project',
+      reason: null,
+      permissions: { network: { enabled: true } },
+    })
+    await asked.answer
+    expect(t.entry('t:perm-1')).toMatchObject({ status })
+  })
+
+  it('names the host a command wants to reach, until Codex names the command', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => 'cancelled')
+    connection.register('thread-1', t.target)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    const { answer } = server.request('item/commandExecution/requestApproval', {
+      ...at,
+      itemId: 'exec-1',
+      command: 'curl https://example.com',
+      networkApprovalContext: { host: 'example.com', protocol: 'https' },
+    })
+    await answer
+    const params = { protocol: 'https', host: 'example.com' }
+    expect(t.entry('t:exec-1')).toMatchObject({
+      title: 'https network access to example.com',
+      titleTemplate: { key: 'codex.approval.networkTitle', params },
+      content: [
+        {
+          type: 'markdown',
+          markdown: 'https access to example.com',
+          permissionLines: [{ key: 'codex.approval.networkHost', params }],
+        },
+      ],
+    })
+    server.notify('item/started', {
+      ...at,
+      item: {
+        type: 'commandExecution',
+        id: 'exec-1',
+        command: 'curl https://example.com',
+        cwd: '/project',
+        status: 'inProgress',
+        commandActions: [{ type: 'unknown', command: 'curl https://example.com' }],
+        aggregatedOutput: null,
+        exitCode: null,
+        durationMs: null,
+      },
+    })
+    await until(() => {
+      const entry = t.entry('t:exec-1')
+      return entry?.kind === 'tool' && entry.titleTemplate === null
+    })
+    expect(t.entry('t:exec-1')).toMatchObject({ title: 'curl https://example.com' })
   })
 
   /** The card of a request for more access, and what each option of it answers. */
@@ -3259,11 +3341,22 @@ describe('a plan', () => {
       {
         id: 'implement',
         name: 'Yes, implement this plan',
+        nameTemplate: { key: 'codex.plan.implement' },
         description: 'Leaves Plan mode; Codex keeps its permission mode, Auto review',
+        descriptionTemplate: {
+          key: 'codex.plan.implementDescription',
+          params: { mode: { key: 'codex.mode.agent.name' } },
+        },
         kind: 'allow_once',
         preferred: true,
       },
-      { id: 'keep_planning', name: 'No, keep planning', kind: 'reject_once', note: true },
+      {
+        id: 'keep_planning',
+        name: 'No, keep planning',
+        nameTemplate: { key: 'codex.plan.keepPlanning' },
+        kind: 'reject_once',
+        note: true,
+      },
     ])
     expect(t.sent).toEqual([])
   })
@@ -3412,6 +3505,7 @@ describe("an MCP server's request", () => {
     ])
     expect(t.entry(`t:elicitation:${id}`)).toMatchObject({
       title: 'linear needs some details',
+      titleTemplate: { key: 'elicitation.formTitle', params: { server: 'linear' } },
       status: 'completed',
       elicitation: { server: 'linear', kind: 'form' },
     })
@@ -3451,10 +3545,11 @@ describe("an MCP server's request", () => {
       url: 'https://linear.app/oauth',
       elicitationId: 'el-1',
     }
-    expect(await server.request('mcpServer/elicitation/request', page).answer).toEqual({
-      action: 'accept',
-      content: null,
-      _meta: null,
+    const { answer, id } = server.request('mcpServer/elicitation/request', page)
+    expect(await answer).toEqual({ action: 'accept', content: null, _meta: null })
+    expect(t.entry(`t:elicitation:${id}`)).toMatchObject({
+      title: 'linear asks you to open a page',
+      titleTemplate: { key: 'elicitation.urlTitle', params: { server: 'linear' } },
     })
     expect(t.requests[0]!.request.elicitation).toEqual({
       kind: 'url',
@@ -3504,10 +3599,10 @@ describe("an MCP server's request", () => {
       ['decline', 'reject_once'],
       ['dismiss', 'reject_once'],
     ])
-    expect(t.entry(`t:elicitation:${first.id}`)).toMatchObject({
-      title: 'kettu: terminal_run',
-      status: 'completed',
-    })
+    const asked = t.entry(`t:elicitation:${first.id}`)
+    expect(asked).toMatchObject({ title: 'kettu: terminal_run', status: 'completed' })
+    // Viewers read the tool from the title, to say the product's name instead.
+    expect(asked).not.toHaveProperty('titleTemplate')
 
     reply = { optionId: 'allow_always' }
     expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({

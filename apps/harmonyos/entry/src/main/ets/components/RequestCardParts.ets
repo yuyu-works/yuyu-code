@@ -1,24 +1,24 @@
 // Shared visual building blocks for in-session request cards and settled lines,
 // ported from Kettu for iOS CardParts.swift.
 
-import { formatCountdown, permissionRuleText } from '@yuyu/kit';
+import { formatCountdown, hostMessageText, permissionRuleText } from '@yuyu/kit';
 import type { PermissionOption } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
-import { scaledFont } from '../theme/Typography';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { resolvePermissionOptionLabel, resolvePlanOptionLabel } from '../yuyu/YuyuServerCopy';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
-  return permissionRuleText(opt.ruleMeta, lang) ??
+  return permissionRuleText(opt.ruleMeta, lang) ?? hostMessageText(opt.labelMessage, lang) ??
     resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
 }
 
 export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
-  return resolvePlanOptionLabel(opt.optionId, opt.label, lang);
+  return hostMessageText(opt.labelMessage, lang) ?? resolvePlanOptionLabel(opt.optionId, opt.label, lang);
 }
 
 @Component
@@ -75,6 +75,35 @@ export struct RequestAgentHeading {
     }
     .width('100%')
     .alignItems(VerticalAlign.Center);
+  }
+}
+
+/** The command or file a request is about, whole: a long one scrolls here, so the answers stay in view. */
+@Component
+export struct RequestSubject {
+  @Prop @Watch('showStart') subject: string = '';
+  @Prop palette: ThemePalette;
+  @Prop baseSize: number = 13.5;
+  @Prop shownHeight: number = 150;
+  @Prop textSizeIndex: number = 2;
+  private scroller: Scroller = new Scroller();
+
+  private showStart(): void {
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  build() {
+    Scroll(this.scroller) {
+      Text(this.subject)
+        .fontSize(scaledFont(this.baseSize, this.textSizeIndex))
+        .fontFamily(MONO_FONT_FAMILY)
+        .fontColor(this.palette.ink)
+        .width('100%');
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: this.shownHeight })
+    .scrollBar(BarState.On)
+    .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST });
   }
 }
 

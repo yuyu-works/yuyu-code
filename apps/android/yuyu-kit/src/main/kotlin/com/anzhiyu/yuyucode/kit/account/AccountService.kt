@@ -20,6 +20,12 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.instance.ClientVersion
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateChangedException
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
+import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.executeCancellable
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
@@ -63,23 +69,56 @@ class AccountService(
     val redirectUri: String = DEFAULT_REDIRECT_URI,
     private val fetcher: AccountHttpFetcher = defaultFetcher,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    val instanceMode: InstanceMode = InstanceMode.HOSTED,
+    val expectedInstanceId: String? = null,
+    private val endpoints: InstanceEndpoints? = null,
+    private val oidcStartPath: String? = null,
 ) {
     private val normalizedBase: String = baseUrl.trimEnd('/')
+    val isSelfHosted: Boolean get() = instanceMode == InstanceMode.SELF_HOSTED
+    private val tokenPath: String get() = endpoints?.token ?: "/api/oauth/token"
+    private val revokePath: String get() = endpoints?.revoke ?: "/api/oauth/revoke"
+    private val mePath: String get() = endpoints?.me ?: "/api/v1/me"
+
+    /** The id a proof names its server by; null where it has none, and then no sign-in there is renewed. */
+    internal val proofInstanceId: UUID? =
+        expectedInstanceId?.takeIf { UUID_REGEX.matches(it) }?.let(UUID::fromString)
 
     /** 构建官网页面 URL（支持 `zh-CN` 与 `en` 路径前缀）。 */
     fun page(path: String, language: String): String {
+        if (isSelfHosted) return normalizedBase + path
         // Yuyu Code's site has Chinese at the root and English under /en, the other way round from Kettu's.
         val prefix = if (language == "zh-CN") "" else "/en"
         return normalizedBase + prefix + path
     }
 
-    /** 构建带 PKCE S256 参数的网页登录授权 URL。 */
+    /**
+     * 构建带 PKCE S256 参数的网页登录授权 URL（托管走官网页，自管走同源 OIDC 入口）。
+     *
+     * [keyFingerprint] is of the sign-in's own key, only for a company server that renews sign-ins.
+     * Others refuse it.
+     */
     fun signInUrl(
         challenge: String,
         state: String,
         client: AccountClientInfo,
         language: String,
+        keyFingerprint: String? = null,
     ): String {
+        if (isSelfHosted) {
+            val startPath = oidcStartPath ?: DEFAULT_OIDC_START_PATH
+            val params = listOfNotNull(
+                "client_id" to clientId,
+                "client_version" to client.versionForServer,
+                "redirect_uri" to redirectUri,
+                "code_challenge_method" to "S256",
+                "code_challenge" to challenge,
+                "state" to state,
+                keyFingerprint?.let { "bind_pk_sha256" to it },
+            )
+            val query = params.joinToString("&") { (k, v) -> "${percentEncodeQuery(k)}=${percentEncodeQuery(v)}" }
+            return "$normalizedBase$startPath?$query"
+        }
         val basePage = page("/signin/app/", language)
         val params = listOf(
             "client_id" to clientId,
@@ -113,13 +152,115 @@ class AccountService(
         ),
     )
 
+    /**
+     * Exchanges the code of a sign-in to a company server that was started with [key]. The server may
+     * still give no refresh token, where the company's own sign-in service has no way to renew.
+     */
+    internal suspend fun exchangeCode(
+        code: String,
+        verifier: String,
+        key: SessionKey,
+        clock: ServerClock,
+    ): SessionTokens = signedTokenRequest(
+        mapOf(
+            "grant_type" to "authorization_code",
+            "client_id" to clientId,
+            "code" to code,
+            "redirect_uri" to redirectUri,
+            "code_verifier" to verifier,
+            "bind_pk" to key.boundKey,
+        ),
+        key,
+        clock,
+    )
+
+    /** Renews a sign-in to a company server. The refresh token works once: what comes back takes its place. */
+    internal suspend fun renew(
+        refreshToken: String,
+        clientVersion: String,
+        key: SessionKey,
+        clock: ServerClock,
+    ): SessionTokens = signedTokenRequest(
+        mapOf(
+            "grant_type" to "refresh_token",
+            "client_id" to clientId,
+            "refresh_token" to refreshToken,
+            "client_version" to clientVersion,
+        ),
+        key,
+        clock,
+    )
+
+    /**
+     * Sends a token request with its proof. One the server refuses uses up neither a code nor a refresh
+     * token, so a proof refused for its time or as seen before is made again, once for each.
+     */
+    private suspend fun signedTokenRequest(
+        fields: Map<String, String>,
+        key: SessionKey,
+        clock: ServerClock,
+    ): SessionTokens {
+        val path = tokenPath
+        val instanceId = proofInstanceId ?: throw unexpected(path)
+        // The proof is for these very bytes, so the form is written out once.
+        val body = formBody(fields)
+        val refused = HashSet<String>()
+        while (true) {
+            try {
+                val proof = key.proof(instanceId = instanceId, path = path, body = body, time = clock.seconds)
+                val answer = postForm(path, body, proof)
+                val endsInSec = answer.seconds("session_expires_in")?.let { minOf(it, LONGEST_SESSION_SECONDS) }
+                // In its last second a sign-in is still renewed, but for no time at all.
+                if (endsInSec == 0.0) {
+                    throw AccountServiceException("invalid_grant", "The sign-in ends now", status = 200, reason = "expired")
+                }
+                val access = answer.str("access_token")?.takeIf { it.isNotEmpty() }
+                val lifetimeSec = answer.seconds("expires_in")
+                if (access == null || lifetimeSec == null) throw unexpected(path)
+                return SessionTokens(
+                    accessToken = access,
+                    refreshToken = answer.str("refresh_token")?.takeIf { it.isNotEmpty() },
+                    lifetimeMs = (minOf(lifetimeSec, MAX_SELF_HOSTED_TOKEN_LIFETIME_SECONDS) * 1000.0).toLong(),
+                    endsInMs = endsInSec?.let { (it * 1000.0).toLong() },
+                )
+            } catch (e: AccountServiceException) {
+                val reason = e.reason
+                if (e.code != "invalid_session_proof" || reason == null || !refused.add(reason)) throw e
+                when (reason) {
+                    "clock_skew" -> clock.follow(e.serverTime ?: throw e)
+                    "replayed" -> Unit
+                    else -> throw e
+                }
+            }
+        }
+    }
+
+    /** A sign-in to a company server that is not renewed: short access and nothing else. */
+    internal fun accessOnly(tokens: SessionTokens): TokenSet =
+        TokenSet(
+            accessToken = tokens.accessToken,
+            refreshToken = null,
+            accessExpiresAtMs = selfHostedExpiry(tokens.lifetimeMs / 1000.0),
+        )
+
     /** 吊销刷新令牌及其整个家族（RFC 7009）。 */
     suspend fun revoke(refreshToken: String, targetClientId: String = clientId) {
         postForm(
-            "/api/oauth/revoke",
+            revokePath,
             mapOf(
                 "token" to refreshToken,
                 "token_type_hint" to "refresh_token",
+                "client_id" to targetClientId,
+            ),
+        )
+    }
+
+    /** Revokes a self-hosted short-lived access token on sign-out. */
+    suspend fun revokeAccessToken(accessToken: String, targetClientId: String = clientId) {
+        postForm(
+            revokePath,
+            mapOf(
+                "token" to accessToken,
                 "client_id" to targetClientId,
             ),
         )
@@ -202,18 +343,24 @@ class AccountService(
 
     /** 获取当前登录账号档案、套餐与用量（`GET /api/v1/me`）。 */
     suspend fun me(accessToken: String, language: String): AccountReading {
+        val path = mePath
         val body = send(
             AccountHttpRequest(
-                url = "$normalizedBase/api/v1/me",
+                url = "$normalizedBase$path",
                 method = "GET",
                 headers = mapOf(
                     "Authorization" to "Bearer $accessToken",
                     "Accept-Language" to language,
                 ),
             ),
-            path = "/api/v1/me",
-        ) ?: throw unexpected("/api/v1/me")
-        return AccountReading.fromJson(body, normalizedBase) ?: throw unexpected("/api/v1/me")
+            path = path,
+        ) ?: throw unexpected(path)
+        return AccountReading.fromJson(
+            json = body,
+            baseUrl = normalizedBase,
+            expectedInstanceId = expectedInstanceId,
+            selfHosted = isSelfHosted,
+        ) ?: throw unexpected(path)
     }
 
     /** Alias reading `/api/v1/account` for deployments that serve account metadata at that endpoint. */
@@ -364,28 +511,49 @@ class AccountService(
     }
 
     private suspend fun tokenRequest(fields: Map<String, String>): TokenSet {
-        val body = postForm("/api/oauth/token", fields)
+        val path = tokenPath
+        val body = postForm(path, fields)
         val access = body.str("access_token")?.takeIf { it.isNotEmpty() }
         val refresh = body.str("refresh_token")?.takeIf { it.isNotEmpty() }
         val expiresInSec = (body as? JsonObject)?.get("expires_in")?.primOrNull()?.takeIf { !it.isString }?.doubleOrNull
-        if (access == null || refresh == null || expiresInSec == null) {
-            throw unexpected("/api/oauth/token")
+        if (access == null || expiresInSec == null || expiresInSec <= 0.0) {
+            throw unexpected(path)
         }
-        val effectiveMs = maxOf(0.0, expiresInSec - EXPIRY_MARGIN_SECONDS) * 1000.0
+        if (!isSelfHosted && refresh == null) {
+            throw unexpected(path)
+        }
         return TokenSet(
             accessToken = access,
-            refreshToken = refresh,
-            accessExpiresAtMs = nowMs() + effectiveMs.toLong(),
+            refreshToken = if (isSelfHosted) null else refresh,
+            accessExpiresAtMs = if (isSelfHosted) {
+                selfHostedExpiry(expiresInSec)
+            } else {
+                nowMs() + (maxOf(0.0, expiresInSec - EXPIRY_MARGIN_SECONDS) * 1000.0).toLong()
+            },
         )
     }
 
-    private suspend fun postForm(path: String, fields: Map<String, String>): JsonElement? = send(
+    private fun selfHostedExpiry(expiresInSec: Double): Long {
+        val capped = minOf(expiresInSec, MAX_SELF_HOSTED_TOKEN_LIFETIME_SECONDS)
+        val marginSec = minOf(SELF_HOSTED_EXPIRY_MARGIN_SECONDS, capped * 0.1)
+        return nowMs() + (maxOf(0.0, capped - marginSec) * 1000.0).toLong()
+    }
+
+    private suspend fun postForm(path: String, fields: Map<String, String>): JsonElement? =
+        postForm(path, formBody(fields))
+
+    /** With a [proof], the request is one of a sign-in that is renewed, which does not wait long. */
+    private suspend fun postForm(path: String, body: ByteArray, proof: String? = null): JsonElement? = send(
         AccountHttpRequest(
             url = normalizedBase + path,
             method = "POST",
-            headers = mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-            body = formBody(fields),
+            headers = buildMap {
+                put("Content-Type", "application/x-www-form-urlencoded")
+                if (proof != null) put(SessionKey.HEADER, proof)
+            },
+            body = body,
             contentType = "application/x-www-form-urlencoded",
+            timeoutMs = if (proof != null) SIGNED_REQUEST_TIMEOUT_MS else null,
         ),
         path = path,
     )
@@ -398,7 +566,12 @@ class AccountService(
             fetcher.fetch(request.copy(headers = headers))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InstanceEgressBlockedException) {
+            throw e
+        } catch (e: InstanceCertificateChangedException) {
+            throw e
         } catch (e: Throwable) {
+            InstanceDiscoveryClient.findCertificateChangedCause(e)?.let { throw it }
             throw AccountNetworkException(
                 "Could not reach account service $normalizedBase: ${e.message ?: e.javaClass.simpleName}",
                 e,
@@ -421,12 +594,18 @@ class AccountService(
             }
             return parsed
         }
+        val retryAfterMs = response.header("Retry-After")?.trim()?.toLongOrNull()
+            ?.takeIf { it > 0L }?.let { minOf(it, MAX_RETRY_AFTER_SECONDS) * 1000L }
+        val requestId = response.header("X-Request-ID")
         val code = parsed.str("error")?.takeIf { it.isNotEmpty() }
             ?: throw AccountServiceException(
                 code = "server_error",
                 message = "$path returned HTTP ${response.statusCode}",
                 status = response.statusCode,
                 reason = "http_status",
+                retryAfterMs = retryAfterMs,
+                requestId = requestId,
+                isUnread = true,
             )
         // For report quotas, error_description just spells out the code. Only message is localized.
         val description = if (code == "report_quota_exceeded") null else parsed.str("error_description")
@@ -441,8 +620,23 @@ class AccountService(
             reason = reason,
             devices = devices,
             maxDevices = maxDevices,
+            retryAfterMs = retryAfterMs,
+            serverTime = (parsed as? JsonObject)?.get("serverTime")?.primOrNull()?.takeIf { !it.isString }?.longOrNull
+                ?.takeIf { it in ServerClock.PLAUSIBLE_SECONDS },
+            minimumClientVersion = parsed.str("minimumClientVersion")?.trim()
+                ?.takeIf { ClientVersion.parse(it) != null },
+            requestId = requestId,
         )
     }
+
+    /** Null unless the field is a number from zero up. */
+    private fun JsonElement?.seconds(name: String): Double? =
+        (this as? JsonObject)?.get(name)?.primOrNull()?.takeIf { !it.isString }?.doubleOrNull
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+
+    /** HTTP/2 writes the names of headers in lower case. */
+    private fun AccountHttpResponse.header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
     private fun unexpected(path: String): AccountServiceException =
         AccountServiceException(
@@ -450,6 +644,7 @@ class AccountService(
             message = "$path returned unreadable data",
             status = 200,
             reason = "invalid_response",
+            isUnread = true,
         )
 
     companion object {
@@ -470,6 +665,22 @@ class AccountService(
 
         /** 提前 60 秒视为访问令牌过期，容忍时钟偏移。 */
         const val EXPIRY_MARGIN_SECONDS: Double = 60.0
+
+        /** Self-hosted OIDC access tokens last at most 15 minutes with no refresh grant. */
+        const val MAX_SELF_HOSTED_TOKEN_LIFETIME_SECONDS: Double = 15.0 * 60.0
+        private const val SELF_HOSTED_EXPIRY_MARGIN_SECONDS: Double = 15.0
+
+        /**
+         * A request whose answer got lost can be sent again for 30 seconds after the server took it, so
+         * one that hangs has to end while there is time for another.
+         */
+        private const val SIGNED_REQUEST_TIMEOUT_MS: Long = 15_000L
+        private const val MAX_RETRY_AFTER_SECONDS: Long = 300L
+
+        /** No company sign-in goes on for longer without the browser, whatever its server says. */
+        private const val LONGEST_SESSION_SECONDS: Double = 366 * 86_400.0
+        private val UUID_REGEX = Regex("^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
+        const val DEFAULT_OIDC_START_PATH: String = "/api/auth/oidc/start"
 
         private const val PREPARE = "/api/v1/me/clients/daemon/prepare"
         private const val HANDOFF = "/api/v1/me/clients/daemon/handoff"
@@ -597,7 +808,7 @@ class AccountService(
             }
         }
 
-        internal val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
+        val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
             val builder = Request.Builder().url(req.url)
             for ((k, v) in req.headers) {
                 builder.header(k, v)

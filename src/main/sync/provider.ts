@@ -177,6 +177,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarHidden',
   'appearance.trayWidgets',
   'appearance.fonts',
+  // Note: appearance.agentIconImages stays local-only: it holds the user's own pictures.
+  'appearance.agentIcons',
   'thread.outlineSummaries',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
@@ -626,6 +628,7 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.reduceMotion',
   'appearance.showPet',
   'appearance.pet',
+  'appearance.agentIcons',
   'appearance.sidebarActivityTime',
   'usage.tokenUnit',
   'usage.indicators',

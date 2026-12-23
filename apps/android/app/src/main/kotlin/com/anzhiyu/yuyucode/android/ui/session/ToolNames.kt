@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PluginToolName
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
@@ -93,6 +95,17 @@ internal data class McpCall(
     }
 }
 
+/** The title as the app shows it: in its own language where Kettu wrote it, else as the agent did. */
+internal val ToolEntry.displayTitle: String get() = titleTemplate?.text ?: McpCall.displayTitle(title)
+
+internal val BotWorkRequestEntry.displayTitle: String
+    get() = toolTitleTemplate?.text ?: McpCall.displayTitle(toolTitle)
+
+/** What the work waits on. The computer clears the title alone, so its message counts only beside one. */
+internal val BotRequest.shownWaitingTitle: String?
+    get() = waitingTitle?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { waitingTitleTemplate?.text ?: McpCall.displayTitle(it) }
+
 /**
  * Short localized display name, optional argument target, monospace hint, and icon for a tool call.
  */
@@ -140,6 +153,7 @@ internal object ToolNames {
         "rename_session" to ToolSpec("Rename session", listOf(Target.Arg("title"))),
         "archive_session" to ToolSpec("Archive session", listOf(Target.Session("id"))),
         "start_session" to ToolSpec("Start session", listOf(Target.Arg("title"))),
+        "handoff_to_bot" to ToolSpec("Hand off to Bot", listOf(Target.Arg("title"))),
         "read_session_history" to ToolSpec("Read session history", listOf(Target.Session("id"))),
         "send_message" to ToolSpec("Send message", listOf(Target.Session("id"))),
         "set_plan" to ToolSpec("Update plan"),
@@ -291,7 +305,7 @@ internal object ToolNames {
         }
         val fallbackIcon = defaultIcon(tool.toolKind)
         if (verb == null) {
-            val fallbackName = tool.label?.takeIf { it.isNotBlank() } ?: tool.title.ifBlank { tool.toolKind.rawValue }
+            val fallbackName = tool.label?.takeIf { it.isNotBlank() } ?: tool.displayTitle.ifBlank { tool.toolKind.rawValue }
             return ToolDisplayName(name = McpCall.displayTitle(fallbackName), target = null, mono = false, icon = fallbackIcon)
         }
 
@@ -301,15 +315,15 @@ internal object ToolNames {
                 if (firstPath != null) {
                     ToolDisplayName(verb, relativePath(firstPath, projectPath, projectRoots), mono = true, icon = fallbackIcon)
                 } else {
-                    val lowerTitle = tool.title.lowercase(Locale.ROOT)
+                    val lowerTitle = tool.displayTitle.lowercase(Locale.ROOT)
                     val prefix = verb.lowercase(Locale.ROOT).take(4)
                     val redundant = prefix.isNotEmpty() && lowerTitle.startsWith(prefix)
-                    ToolDisplayName(verb, if (redundant) null else tool.title.takeIf { it.isNotBlank() }, mono = false, icon = fallbackIcon)
+                    ToolDisplayName(verb, if (redundant) null else tool.displayTitle.takeIf { it.isNotBlank() }, mono = false, icon = fallbackIcon)
                 }
             }
             ToolEntry.Kind.EXECUTE -> {
                 val cmd = tool.rawInput?.let(::extractCommandPreview)
-                    ?: tool.title.takeIf { it.isNotBlank() && !it.equals(verb, ignoreCase = true) }
+                    ?: tool.displayTitle.takeIf { it.isNotBlank() && !it.equals(verb, ignoreCase = true) }
                 ToolDisplayName(verb, cmd, mono = true, icon = fallbackIcon)
             }
             else -> {
@@ -441,6 +455,6 @@ internal object ToolNames {
             }
         }
         return tool.locations.firstOrNull()?.path
-            ?: tool.title.takeIf { it.isNotBlank() }
+            ?: tool.displayTitle.takeIf { it.isNotBlank() }
     }
 }

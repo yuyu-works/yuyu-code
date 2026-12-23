@@ -10,5 +10,10 @@ export const MINIMAX: AgentDefinition = {
   protocol: 'acp-providers',
   install: { hint: 'detect.hint.minimax', url: 'https://agent.minimax.io' },
   // The command its README lists, checked on 2026-11-15.
-  installs: { npm: '@minimax-ai/code' },
+  installs: {
+    npm: '@minimax-ai/code',
+    // yuyu: Its own script only checks the binding, and fails the install when that is missing.
+    needsInstallScript: true,
+    needsScriptsOf: ['better-sqlite3'],
+  },
 }

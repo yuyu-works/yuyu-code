@@ -8,7 +8,7 @@ import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
 /** What is shown of a tool: its kind, title, paths and command. */
 export type PendingTool = Pick<
   ToolEntry,
-  'toolKind' | 'title' | 'locations' | 'rawInput' | 'question'
+  'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput' | 'question'
 > &
   Partial<Pick<ToolEntry, 'content'>>
 
@@ -49,6 +49,7 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
             tool: {
               toolKind: entry.toolKind,
               title: entry.toolTitle,
+              ...(entry.toolTitleTemplate ? { titleTemplate: entry.toolTitleTemplate } : {}),
               locations: entry.locations,
               ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
               ...(entry.content ? { content: entry.content } : {}),

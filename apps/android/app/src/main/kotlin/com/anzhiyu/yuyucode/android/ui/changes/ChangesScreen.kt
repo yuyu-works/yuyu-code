@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.changes
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,6 +59,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,7 +91,9 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.files.GitStatusBadge
 import com.anzhiyu.yuyucode.android.ui.files.highlightSingleLine
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.currentPullRequest
 import com.anzhiyu.yuyucode.kit.client.fileDiff
 import com.anzhiyu.yuyucode.kit.client.gitBranches
@@ -167,6 +168,7 @@ fun ChangesPanelScreen(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     sessionRef: SessionRef? = null,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -346,34 +348,50 @@ fun ChangesPanelScreen(
         sessionRef?.let { ref -> host.sessionSummary(ref.sessionId)?.worktree?.branch }
     }
 
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = projectName,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "changes_refresh",
+                icon = YuyuIcon.Refresh,
+                contentDescription = YuyuStrings.t("Refresh"),
+                loading = loading && currentStatus != null,
+                onClick = { scope.launch { loadAll(silent = false) } },
+            ),
+        ),
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = YuyuStrings.t("Changes"),
-            subtitle = projectName,
-            onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable { scope.launch { loadAll(silent = false) } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (loading && currentStatus != null) {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
-                    } else {
-                        YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
+        if (!embedded) {
+            SecondaryTopBar(
+                title = YuyuStrings.t("Changes"),
+                subtitle = projectName,
+                onBack = onBack,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable { scope.launch { loadAll(silent = false) } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (loading && currentStatus != null) {
+                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        } else {
+                            YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -949,7 +967,7 @@ fun ChangesPanelScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )

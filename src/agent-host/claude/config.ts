@@ -2,8 +2,9 @@
 // and values the ACP adapter gave them, so the values a thread stored still apply.
 
 import { canonicalClaudeModel } from '@shared/agents'
+import { template } from '@shared/message-templates'
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import type { ModelInfo, PermissionMode } from './sdk'
 
 export const OPTION_IDS = {
@@ -27,18 +28,20 @@ const MODES = [
 
 type KnownMode = (typeof MODES)[number]
 
-function known(mode: string): mode is KnownMode {
+export function isClaudeMode(mode: string): mode is KnownMode {
   return (MODES as readonly string[]).includes(mode)
 }
 
-/** The mode's name in the host's language, or in English where `translate` is `tEnglish`. */
-export function modeName(mode: string, translate: typeof t = t): string {
-  return known(mode) ? translate(`claude.mode.${mode}.name`) : mode
+/** The mode's name in the host's language. */
+export function modeName(mode: string): string {
+  return isClaudeMode(mode) ? t(`claude.mode.${mode}.name`) : mode
 }
 
-/** What a mode does, as the mode menu says it. */
-export function modeDescription(mode: string, translate: typeof t = t): string | undefined {
-  return known(mode) ? translate(`claude.mode.${mode}.description`) : undefined
+/** What the mode menu calls a mode and says it does. */
+export function modeWords(mode: string) {
+  return isClaudeMode(mode)
+    ? named(`claude.mode.${mode}.name`, `claude.mode.${mode}.description`)
+    : { name: mode }
 }
 
 /**
@@ -654,14 +657,14 @@ export function buildConfig(
     {
       id: OPTION_IDS.mode,
       name: 'Mode',
+      nameTemplate: template('claude.option.mode'),
       description: 'Session permission mode',
       category: 'mode',
       type: 'select',
       value: choices.mode,
       choices: MODES.filter((mode) => modes.includes(mode)).map((mode) => ({
         value: mode,
-        name: modeName(mode),
-        description: modeDescription(mode),
+        ...modeWords(mode),
       })),
     },
   ]

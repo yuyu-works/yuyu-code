@@ -167,11 +167,6 @@ internal data class RemoteDesktopSessionUiState(
 
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
-
-    fun shouldRenderLocalCursor(touchMode: RemoteDesktopTouchMode): Boolean =
-        hasRenderedVideo &&
-            phase is Phase.Live &&
-            (touchMode == RemoteDesktopTouchMode.TRACKPAD || !cursorIncluded)
 }
 
 /** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
@@ -687,7 +682,7 @@ internal class RemoteDesktopSessionController(
             quality = current.quality,
             codec = preferredCodec,
             displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
-            mapPrimaryModifier = true,
+            mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
             bypassP2pBackoff = bypassBackoff,
             languageTag = RelayDisplay.activeRegionLanguageTag(),
@@ -1182,7 +1177,7 @@ internal class RemoteDesktopSessionController(
                     quality = cur.quality,
                     codec = preferredCodec,
                     displayIndex = cur.activeDisplayIndex.takeIf { cur.displays.isNotEmpty() },
-                    mapPrimaryModifier = true,
+                    mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
                     localCursor = cur.localCursorPreferred,
                 )
             }
@@ -1587,6 +1582,13 @@ internal class RemoteDesktopSessionController(
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
         private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
+
+        /**
+         * The modifier keys on screen are the computer's own, so the host must not swap Ctrl and
+         * Command again. [externalKeyModifiers] does it for an external keyboard only.
+         */
+        private const val MAP_PRIMARY_MODIFIER: Boolean = false
+
         internal val P2P_RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L)
 
         private val NON_RETRYABLE_ERROR_CODES = setOf(

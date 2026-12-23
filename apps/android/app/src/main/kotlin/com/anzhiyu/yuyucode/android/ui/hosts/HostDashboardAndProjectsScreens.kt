@@ -105,7 +105,6 @@ import com.anzhiyu.yuyucode.kit.client.removeProject
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.client.setWorktreeSettings
 import com.anzhiyu.yuyucode.kit.client.syncStatus
-import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.client.usageTotal
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.BranchName
@@ -113,7 +112,6 @@ import com.anzhiyu.yuyucode.kit.model.HostBattery
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostPowerLoad
-import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.LiveLoad
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
@@ -281,7 +279,6 @@ fun HostDashboardScreen(
                         DropdownMenuItem(
                             text = { Text(YuyuStrings.t("Rename…"), color = colors.ink) },
                             leadingIcon = { YuyuIconView(icon = YuyuIcon.Edit, size = 18.dp, tint = colors.ink2) },
-                            enabled = online,
                             onClick = {
                                 showOverflowMenu = false
                                 renameDraft = hostUi.name
@@ -1092,12 +1089,9 @@ fun HostDashboardScreen(
                         val next = renameDraft.trim()
                         showRenameDialog = false
                         scope.launch {
-                            runCatching {
-                                host.client.updateHostSettings(HostSettingsPatch().hostName(next))
-                                app.showToast(YuyuStrings.t("Renamed"))
-                            }.onFailure { err ->
-                                app.showToast(err.message ?: YuyuStrings.t("Couldn't rename"))
-                            }
+                            runCatching { app.renameComputer(host, next) }
+                                .onSuccess { app.showToast(it.message) }
+                                .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Couldn't rename")) }
                         }
                     },
                 ) { Text(YuyuStrings.t("Save"), color = colors.control) }
@@ -1909,6 +1903,7 @@ fun HostProjectsScreen(
                                     ProjectIconMark(
                                         icon = project.icon,
                                         size = 19.dp,
+                                        imageSize = 26.dp,
                                         defaultTint = colors.folder,
                                         iconDefaultTint = colors.iconInk,
                                         isRepository = project.isRepository,
@@ -2298,6 +2293,7 @@ fun ProjectDetailScreen(
                             ProjectIconMark(
                                 icon = project.icon,
                                 size = 22.dp,
+                                imageSize = 30.dp,
                                 defaultTint = colors.folder,
                                 iconDefaultTint = colors.iconInk,
                                 isRepository = project.isRepository,

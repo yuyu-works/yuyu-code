@@ -213,6 +213,11 @@ test('sideload refuses a redirected terminal before starting any tools', t => {
 for (const [step, title] of [
   ['sign', 'Ctrl-C at the SDK prompt removes private HAPs with terminal echo disabled'],
   ['install', 'Ctrl-C during installation removes both temporary HAPs'],
+  ['install-int-first', 'sideload reports an interrupt when SIGINT ends hdc before the CLI sees it'],
+  ['install-term-first', 'sideload reports an interrupt when SIGTERM ends hdc before the CLI sees it'],
+  ['install-hup-first', 'sideload reports an interrupt when SIGHUP ends hdc before the CLI sees it'],
+  ['sign-int-first', 'sideload reports an interrupt when SIGINT ends the signer before the CLI sees it'],
+  ['sign-exit-first', 'sideload reports an interrupt when the signer exits with 130 before the CLI sees it'],
   ['nonzero', 'sideload reports the failure on stdout when hdc exits non-zero'],
   ['stuck', 'a second interrupt ends an unresponsive hdc before cleanup'],
   ['api-stuck', 'exported sideload reports Interrupted rather than a timeout after a second interrupt'],

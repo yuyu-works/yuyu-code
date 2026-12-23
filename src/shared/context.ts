@@ -26,7 +26,11 @@ export interface ContextEstimates {
   mcpServers: ContextDefinitionEstimate[] | null
 }
 
-/** The last successful snapshot and the state of its refresh, shared with every viewer. */
+/**
+ * The last successful snapshot and the state of its refresh, shared with every viewer. It is sent
+ * when it changes: its breakdown's `observedAt` is that of the read that first found it, and the
+ * reads a running turn is followed with do not set `loading`.
+ */
 export interface ContextReport {
   key: string
   breakdown: ContextBreakdown | null

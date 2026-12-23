@@ -1,9 +1,8 @@
-// Inline video playback card with fullscreen/landscape toggle & device save,
+// Inline video playback card with fullscreen button & device save,
 // plus friendly unsupported media fallbacks (g4-thread hi-fi parity).
 
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { window } from '@kit.ArkUI';
 import type { AppStore } from '../state/AppStore';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { decodeFlexibleBase64 } from '../state/MediaProtocol';
@@ -73,16 +72,6 @@ export async function saveMediaBytesToDevice(
   }
 }
 
-async function applyWindowOrientation(context: common.UIAbilityContext | undefined, landscape: boolean): Promise<void> {
-  if (context === undefined) return;
-  try {
-    const win = await window.getLastWindow(context);
-    await win.setPreferredOrientation(
-      landscape ? window.Orientation.AUTO_ROTATION_LANDSCAPE : window.Orientation.AUTO_ROTATION_RESTRICTED,
-    );
-  } catch { /* Ignore orientation failures on devices that lock orientation. */ }
-}
-
 @Component
 export struct InlineVideoCard {
   @ObjectLink store: AppStore;
@@ -98,23 +87,15 @@ export struct InlineVideoCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
-  onOpenFullscreen?: () => void;
+  onOpenFullscreen: () => void = () => {};
 
   @State private localUri: string = '';
   @State private loading: boolean = false;
   @State private playing: boolean = false;
-  @State private landscape: boolean = false;
   @State private saving: boolean = false;
   @State private errorText: string = '';
   private cachedBytes: Uint8Array | null = null;
   private controller: VideoController = new VideoController();
-
-  aboutToDisappear(): void {
-    if (this.landscape) {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-      void applyWindowOrientation(ctx, false);
-    }
-  }
 
   private async ensureVideoReady(): Promise<boolean> {
     if (this.localUri.length > 0) return true;
@@ -179,19 +160,6 @@ export struct InlineVideoCard {
     }
   }
 
-  private async toggleFullscreen(): Promise<void> {
-    if (this.onOpenFullscreen !== undefined) {
-      this.onOpenFullscreen();
-      return;
-    }
-    const ok = await this.ensureVideoReady();
-    if (!ok) return;
-    this.landscape = !this.landscape;
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    await applyWindowOrientation(ctx, this.landscape);
-    this.controller.requestFullscreen(this.landscape);
-  }
-
   build() {
     Column({ space: 6 }) {
       Stack({ alignContent: Alignment.Center }) {
@@ -248,7 +216,7 @@ export struct InlineVideoCard {
           .borderRadius(14)
           .backgroundColor('#99000000')
           .accessibilityText(sessionStrings(this.lang).videoFullscreen)
-          .onClick((): void => { void this.toggleFullscreen(); });
+          .onClick((): void => this.onOpenFullscreen());
 
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'upload', iconSize: 13, tint: '#FFFFFF' });

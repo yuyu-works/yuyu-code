@@ -15,9 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
-import com.anzhiyu.yuyucode.android.ui.composer.compactModeLabel
 import com.anzhiyu.yuyucode.android.ui.composer.formatModelAccessibilityLabel
-import com.anzhiyu.yuyucode.android.ui.composer.isFullAccessMode
 import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
 import com.anzhiyu.yuyucode.kit.client.setSessionProvider
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -158,15 +156,6 @@ internal fun orderNewSessionOptionsForSheet(options: List<ConfigOption>): List<C
     }
 }
 
-/** Presentation model for the standalone permission mode pill in New Session. */
-internal data class NewSessionModePillState(
-    val option: ConfigOption,
-    val value: String,
-    val rawLabel: String,
-    val label: String,
-    val dangerous: Boolean,
-)
-
 /** Presentation model for the model, speed tier, and reasoning effort pill in New Session. */
 internal data class NewSessionModelPillState(
     val modelName: String,
@@ -178,7 +167,7 @@ internal data class NewSessionModelPillState(
 
 /** Split permission mode and model/speed/effort pills resolved for the New Session composer. */
 internal data class NewSessionComposerPillsState(
-    val mode: NewSessionModePillState?,
+    val mode: ConfigOption?,
     val model: NewSessionModelPillState?,
     val modelSheetOptions: List<ConfigOption>,
 )
@@ -202,20 +191,6 @@ internal fun resolveNewSessionComposerPills(
     }
 
     val modeOption = options.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
-    val modePill = if (includeMode && modeOption != null) {
-        val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-        val rawLabel = modeOption.valueName.ifBlank { modeValue }
-        NewSessionModePillState(
-            option = modeOption,
-            value = modeValue,
-            rawLabel = rawLabel,
-            label = compactModeLabel(rawLabel),
-            dangerous = isFullAccessMode(modeValue, rawLabel),
-        )
-    } else {
-        null
-    }
-
     val nonModeOptions = options.filterNot { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     val modelOption = nonModeOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val effortOption = nonModeOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
@@ -250,7 +225,7 @@ internal fun resolveNewSessionComposerPills(
     }
 
     return NewSessionComposerPillsState(
-        mode = modePill,
+        mode = modeOption.takeIf { includeMode },
         model = modelPill,
         modelSheetOptions = nonModeOptions,
     )

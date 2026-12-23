@@ -17,12 +17,12 @@ import { Clamp } from '@renderer/features/session/clamp'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { pluginSourceLabel } from '@renderer/features/marketplace/plugin-consent-model'
 import { countdown } from '@renderer/lib/format'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { useSeconds } from '@renderer/lib/use-now'
 import { dismissPluginJobConsent, usePluginJobs } from '@renderer/stores/plugin-jobs'
+import { usePluginLabel } from './entries'
 import { PAGE_ICONS } from './page-icons'
 import '../marketplace/marketplace-item.css'
 import './plugin-pages.css'
@@ -112,6 +112,8 @@ export function PluginJobConsentCard({
   const [armedJob, setArmedJob] = useState<string | null>(null)
   const [revealedJob, setRevealedJob] = useState<string | null>(null)
   const declineRef = useRef<HTMLButtonElement>(null)
+  const label = usePluginLabel(ask?.pluginId)
+  const plugin = ask && label(ask.pluginTitle, ask.source)
   const jobKey = ask?.job ?? null
   const armed = initialArmed || (jobKey !== null && armedJob === jobKey)
   const revealed = jobKey !== null && revealedJob === jobKey
@@ -158,13 +160,13 @@ export function PluginJobConsentCard({
         <header className="mx-sheet-head">
           <div className="mx-sheet-head__text col-span-full">
             <DialogTitle className="mx-sheet-head__title">
-              {ask
-                ? t('pluginJobs.consent.titleWithPlugin', { plugin: ask.pluginTitle })
+              {plugin
+                ? t('pluginJobs.consent.titleWithPlugin', { plugin: plugin.name })
                 : t('pluginJobs.consent.title')}
             </DialogTitle>
-            {ask && (
+            {plugin && (
               <p className="mx-sheet-head__sub" data-selectable="">
-                <bdi>{pluginSourceLabel(ask.source)}</bdi> · <bdi>{ask.hostLabel}</bdi>
+                <bdi>{plugin.source}</bdi> · <bdi>{ask.hostLabel}</bdi>
               </p>
             )}
           </div>
@@ -182,7 +184,7 @@ export function PluginJobConsentCard({
               <Skeleton className="kpp-cost-skel__box" />
               <Skeleton className="kpp-skel-line" />
             </div>
-          ) : !ask ? (
+          ) : !plugin ? (
             <div className="kpp-cost-empty">
               <Glyph icon={PAGE_ICONS.info} size={16} />
               <span>{t('pluginJobs.consent.empty')}</span>
@@ -194,7 +196,7 @@ export function PluginJobConsentCard({
                   <div className="kpp-cost-dl__row">
                     <dt>{t('pluginJobs.consent.fields.plugin')}</dt>
                     <dd>
-                      <bdi>{ask.pluginTitle}</bdi>
+                      <bdi>{plugin.name}</bdi>
                     </dd>
                   </div>
                   <div className="kpp-cost-dl__row">

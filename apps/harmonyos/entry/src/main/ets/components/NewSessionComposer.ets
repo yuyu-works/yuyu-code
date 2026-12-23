@@ -19,6 +19,7 @@ import type {
   SessionSummary,
 } from '@yuyu/kit';
 import {
+  activeChoice,
   activeSpeed,
   filterSlashCommands,
   insertMentionSign,
@@ -27,6 +28,7 @@ import {
   replaceMentionQuery,
   shownEffortName,
   ultracodeOn,
+  wordedText,
 } from '@yuyu/kit';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
 import type { DraftTile } from '../state/AttachmentDraft';
@@ -482,7 +484,7 @@ export struct NewSessionComposer {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
         });
-        Text(this.modeChipName())
+        Text(this.modeChipLabel())
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
@@ -509,6 +511,13 @@ export struct NewSessionComposer {
     if (option === undefined) return '';
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
     return choice?.name ?? String(option.value);
+  }
+
+  /** The name as shown; the icon and full access go by the computer's own. */
+  private modeChipLabel(): string {
+    const option = this.modeOption();
+    const message = option === undefined ? undefined : activeChoice(option)?.nameMessage;
+    return wordedText(message, this.modeChipName(), this.strings.language);
   }
 
   @Builder
@@ -731,6 +740,7 @@ export struct ComposerMenuLayer {
           ModeMenuCard({
             option: this.modeOption() as SessionConfig,
             palette: this.palette,
+            lang: this.strings.language,
             textSizeIndex: this.textSizeIndex,
             cardMaxHeight: this.menuRoom(this.modeBottomMargin()) - 12,
             heading: this.strings.nsPermissionMode,

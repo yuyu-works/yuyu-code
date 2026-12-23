@@ -4,6 +4,7 @@
 
 import type { HostSignal } from '../protocol/HostLink';
 import type { BotView } from './BotModels';
+import type { SessionSummary } from './DomainModels';
 
 export const SHARED_ATTACHMENT_MAX_BYTES: number = 20 * 1024 * 1024;
 export const SHARED_ATTACHMENT_MAX_COUNT: number = 20;
@@ -255,6 +256,23 @@ export function pickDefaultShareBot(
 ): BotView | null {
   const ordered = orderShareCandidateBots(bots, personalBotByHost, supportedHosts, onlineHosts);
   return ordered.length > 0 ? ordered[0] : null;
+}
+
+const SHARE_SESSION_CHOICES: number = 8;
+
+/**
+ * The sessions a share can go to, latest first. The store keeps each computer's sessions together,
+ * so without an order one computer could fill the list. The picked session stays when newer ones
+ * push it out.
+ */
+export function recentShareSessions(sessions: ReadonlyArray<SessionSummary>, pickedId: string): SessionSummary[] {
+  const open = sessions
+    .filter((s: SessionSummary): boolean => s.archivedAt === undefined && s.origin !== 'bot_work')
+    .sort((a: SessionSummary, b: SessionSummary): number => b.updatedAt - a.updatedAt);
+  const recent = open.slice(0, SHARE_SESSION_CHOICES);
+  const picked = open.findIndex((s: SessionSummary): boolean => s.id === pickedId);
+  if (picked >= SHARE_SESSION_CHOICES) recent[SHARE_SESSION_CHOICES - 1] = open[picked];
+  return recent;
 }
 
 /** Whether shared content can go into a draft now. Its files need the computer, which keeps them. */

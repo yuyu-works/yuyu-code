@@ -73,6 +73,8 @@ export interface StoredPendingEnrollment {
   }
   /** Team record entry named by a 4-part invite; the record read after approval must hold it. */
   inviteAnchor?: { seq: number; hashB64: string }
+  /** Nothing else tells who approves this computer, so the user has to compare a safety code. */
+  safetyCodeOnly?: boolean
 }
 
 export interface StoredApproverChallenge {
@@ -161,6 +163,8 @@ export interface StoredTeamState {
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
+  /** This computer dropped its keys here, so the server may not let it in again on its word. */
+  safetyCodeOnly?: boolean
   cachedTeamName?: string
   cachedMemberNames?: Record<string, string>
 }
@@ -232,6 +236,19 @@ export function teamDirPath(
     accountStorageKey(accountId),
     safeTeamIdSegment(teamId),
   )
+}
+
+/** Where `../team-tasks/storage` keeps the team's tasks. */
+export function teamTasksPath(teamDir: string): string {
+  return join(teamDir, 'tasks')
+}
+
+/**
+ * Which tasks were run on this computer, without a word of what they say. It outlives a removal, as
+ * the folders that the runs worked in do: their member can still find them and delete them.
+ */
+export function teamTaskRunsPath(teamDir: string): string {
+  return join(teamDir, 'task-runs')
 }
 
 /** Lists locally persisted team UUIDs for an (instance, account) so offline restarts restore cached teams. */
@@ -312,7 +329,7 @@ async function ensureTeamDirHierarchy(
  * Reads a team file. One that is damaged is moved aside, so that a later write cannot destroy what
  * is left of it. One that the disk refuses throws: it says nothing about what it holds.
  */
-async function readTeamFile(
+export async function readTeamFile(
   file: string,
   valid: (value: Record<string, unknown>) => boolean,
 ): Promise<Record<string, unknown> | 'missing' | 'damaged'> {
@@ -442,7 +459,7 @@ export async function writeTeamRepoBindings(
 }
 
 /**
- * Deletes all device keys, unwrapped TK/PK keys, invite secrets, and decrypted caches for a
+ * Deletes all device keys, unwrapped TK/PK keys, invite secrets, tasks, and decrypted caches for a
  * single team, without touching any other team or instance. After a removal, `removedInfo` and the
  * team's name stay for the notice until the user dismisses the team from their list.
  */
@@ -459,11 +476,13 @@ export async function wipeTeamSecretsAndCache(
   for (const name of await readdir(dirname(file)).catch(() => [])) {
     if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
   }
+  await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
   const previous = await readTeamState(userDataPath, instanceStorageKey, accountId, teamId).catch(
     () => emptyTeamState(),
   )
   const nextState: StoredTeamState = {
     ...emptyTeamState(),
+    safetyCodeOnly: true,
     removedInfo: removedInfo && (previous.removedInfo ?? removedInfo),
     ...(previous.cachedTeamName ? { cachedTeamName: previous.cachedTeamName } : {}),
   }

@@ -651,11 +651,15 @@ export function localizeThreadNotice(
   lng?: string,
   turnFailureTitle?: string,
 ): { title: string; description?: string } {
+  const words = noticeTemplateText(entry, (lng as Locale | undefined) ?? currentLocale())
   if (entry.noticeCopy) {
+    // Its copy has the names of the options and their values as the computer wrote them.
+    if (entry.noticeCopy.kind === 'lost_values' && words.title && words.description) {
+      return { title: words.title, description: words.description }
+    }
     return renderStructuredNotice(entry.noticeCopy, entry.description, lng, turnFailureTitle)
   }
 
-  const words = noticeTemplateText(entry, (lng as Locale | undefined) ?? currentLocale())
   const resolvedTurnFailureTitle = turnFailureTitle ?? ty(lng)('turnFailure.generic')
   const turnFailedHeading = localizeTurnFailureNoticeTitle(entry, resolvedTurnFailureTitle)
   const title =

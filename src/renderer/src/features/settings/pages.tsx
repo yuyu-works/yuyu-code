@@ -319,6 +319,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             'confirm-quit',
           ]),
         ),
+        // The browser's lock screen, which only the web client has.
+        ...take(general, ['web-lock', 'web-lock-timeout']),
       ],
     }
 

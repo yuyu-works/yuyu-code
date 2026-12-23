@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
+import com.anzhiyu.yuyucode.kit.remote.AccountHosts
+import com.anzhiyu.yuyucode.kit.remote.Discovery
 import com.anzhiyu.yuyucode.kit.remote.HostRelay
 import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
 import com.anzhiyu.yuyucode.kit.remote.Relay
+import com.anzhiyu.yuyucode.kit.remote.RelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
@@ -125,4 +128,42 @@ object OfflineRelayAutoHeal {
         override fun healOfflineRelay(relay: HostRelay, lastRelay: String?, hasNewRegional: Boolean): Boolean =
             channel.healOfflineRelay(relay = relay, lastRelay = lastRelay, hasNewRegional = hasNewRegional)
     }
+}
+
+/**
+ * The computers the relay lists for the account signed in on the server in use. The ones paired here
+ * that are offline are healed on the way. Once another server is in use, nothing more is asked, and
+ * what was found goes neither to that server's computers nor to its connections.
+ */
+internal suspend fun listAccountHosts(
+    serverInUse: () -> InstanceScope,
+    channelFor: (hostId: String) -> OfflineRelayAutoHeal.ChannelHandle?,
+    discover: suspend (endpoints: List<RelayEndpoint>, token: String?) -> AccountHosts = { endpoints, token ->
+        Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
+    },
+): AccountHosts {
+    val server = serverInUse()
+    if (!server.policyProvider().allowOfficialRelay) return AccountHosts.Unavailable
+    val regions = server.regions
+    val snapshot = regions.snapshot()
+    val mainOrigin = Relay.origin(regions.main) ?: regions.main
+    val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
+        .associateByTo(LinkedHashMap()) { it.origin }
+    val token = regions.token()
+    // A region relay never gets the account's own token, only a relay token.
+    val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
+    val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
+    if (serverInUse() !== server) return AccountHosts.Unavailable
+    val result = discover(endpoints, token)
+    if (serverInUse() !== server) return AccountHosts.Unavailable
+    if (result is AccountHosts.Listed) {
+        OfflineRelayAutoHeal.heal(
+            discovered = result.hosts,
+            knownHostStore = server.knownHostStore,
+            regions = regions,
+            main = mainOrigin,
+            channelFor = { hostId -> if (serverInUse() === server) channelFor(hostId) else null },
+        )
+    }
+    return result
 }

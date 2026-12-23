@@ -107,18 +107,23 @@ export function pluginJobParams(params: unknown) {
   }
 }
 
-export function pluginJobRetryDownloadParams(params: unknown) {
-  const o = fields(params)
-  if (
-    o.index !== undefined &&
-    (typeof o.index !== 'number' || !Number.isInteger(o.index) || o.index < 0 || o.index >= 4)
-  ) {
+function jobItemIndex(index: unknown): number {
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= 4) {
     throw invalidParams('index is not valid')
   }
+  return index
+}
+
+export function pluginJobRetryDownloadParams(params: unknown) {
+  const { index } = fields(params)
   return {
     ...pluginJobParams(params),
-    ...(o.index !== undefined ? { index: o.index } : {}),
+    ...(index !== undefined ? { index: jobItemIndex(index) } : {}),
   }
+}
+
+export function pluginJobImageParams(params: unknown) {
+  return { ...pluginJobParams(params), index: jobItemIndex(fields(params).index) }
 }
 
 export function pageCloseParams(params: unknown) {

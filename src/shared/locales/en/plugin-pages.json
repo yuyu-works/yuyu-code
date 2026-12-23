@@ -98,7 +98,7 @@
     "declined": "Declined",
     "expired": "Expired",
     "queued": "Queued",
-    "submitting": "Submitting",
+    "submitting": "Generating",
     "running": "Generating",
     "downloading": "Downloading",
     "succeeded": "Completed",

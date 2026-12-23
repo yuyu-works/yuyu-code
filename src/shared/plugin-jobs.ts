@@ -196,6 +196,8 @@ export interface PluginJobCardView {
   canRegenerate: boolean
   createdAt: number
   updatedAt: number
+  /** When the host drops this job's pictures; absent while it holds none. */
+  resultsExpireAt?: number
 }
 
 export interface ValidatedOperationRequest extends Pick<

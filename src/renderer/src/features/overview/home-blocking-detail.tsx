@@ -28,7 +28,7 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
-import { previewsCommand, type PermissionOption, type ToolEntry } from '@shared/thread'
+import { askedAccessOf, previewsCommand, type PermissionOption } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/segmented-control'
@@ -47,12 +47,12 @@ import {
 import { planDiff } from '@renderer/features/session/entries/plan-diff'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
-import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
+import { ContentBlock, UnlistedAccess } from '@renderer/features/session/entries/tool-parts'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { optionName } from '@renderer/lib/host-words'
+import { descriptionWords, optionName } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -307,9 +307,10 @@ export function HomeBlockingEntryBody({
     const toolKind = toolLike.toolKind
     const rawInput = toolLike.rawInput
     const toolTitle = toolLike.kind === 'tool' ? toolLike.title : toolLike.toolTitle
-    const syntheticTool: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> = {
+    const syntheticTool: Parameters<typeof toolLabel>[0] = {
       toolKind,
       title: toolTitle,
+      titleTemplate: toolLike.kind === 'tool' ? toolLike.titleTemplate : toolLike.toolTitleTemplate,
       locations: toolLike.locations,
       rawInput,
     }
@@ -386,6 +387,12 @@ export function HomeBlockingEntryBody({
                 <p className="k-ov-detail-lead" dir="auto">
                   {reason}
                 </p>
+              )}
+
+              {askedAccessOf(toolLike)?.length === 0 && (
+                <div className="mb-4">
+                  <UnlistedAccess />
+                </div>
               )}
 
               {command && previewsCommand(command) && (
@@ -582,8 +589,8 @@ export function HomeBlockingEntryBody({
                   onChange={setPlanChoiceId}
                   segments={planOptions.choices.map((opt) => ({
                     value: opt.id,
-                    label: plainOptionName(opt.name),
-                    tooltip: opt.description,
+                    label: plainOptionName(optionName(opt)),
+                    tooltip: descriptionWords(opt),
                   }))}
                 />
               </div>

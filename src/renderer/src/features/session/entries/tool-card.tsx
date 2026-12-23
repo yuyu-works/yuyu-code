@@ -1,10 +1,9 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import { lazy, memo, Suspense, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { findBotWorkRequest, isBotWorkSession, resolveBotWorkPermissionDisplay } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { nameWords, toolTitle } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -110,12 +109,7 @@ export const ToolCard = memo(function ToolCard({
         <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
         <p className="min-w-0 flex-1 truncate">
           {t('bots:work.waitingBotHandles', { bot: botName })}
-          {entry.title ? (
-            <span className="text-tertiary">
-              {' '}
-              · {displayToolTitle(entry.title, currentLocale())}
-            </span>
-          ) : null}
+          {entry.title ? <span className="text-tertiary"> · {toolTitle(entry)}</span> : null}
         </p>
       </div>
     )
@@ -190,7 +184,7 @@ export const ToolCard = memo(function ToolCard({
     const answer =
       typeof result !== 'object'
         ? t(`permission.answer.${result}`)
-        : (result.name ??
+        : (nameWords(result) ??
           (result.kind === 'allow_once' || result.kind === 'allow_always'
             ? t('question.answeredOne')
             : t('question.answeredOther')))

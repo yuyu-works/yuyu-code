@@ -140,7 +140,7 @@ public struct HostSyncBackendOption: Codable, Hashable, Sendable, Identifiable {
   public var kind: String
   public var pluginId: String?
   public var description: String?
-  public var requiresPro: Bool
+  public var requiresPro: Bool?
 }
 
 public struct HostSyncOnlinePeer: Codable, Hashable, Sendable, Identifiable {
@@ -152,7 +152,7 @@ public struct HostSyncOnlinePeer: Codable, Hashable, Sendable, Identifiable {
 
 public struct HostSyncPendingApproval: Codable, Hashable, Sendable, Identifiable {
   public var id: String
-  /// `mcp_server`, `native_plugin`, `workflow`, or a future kind string.
+  /// `mcp_stdio`, `plugin_code`, `workflow`, or a future kind string.
   public var kind: String
   public var domain: String
   public var itemId: String
@@ -227,13 +227,21 @@ public struct HostSyncConflict: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// One item that did not sync while the rest did.
+public struct HostSyncIssue: Codable, Hashable, Sendable {
+  public var domain: String
+  /// Empty when it is all of a domain.
+  public var itemId: String
+  public var title: String
+  public var reason: String
+}
+
 public struct HostSyncKeyHandoffRequest: Codable, Hashable, Sendable, Identifiable {
   public var requestId: String
   /// `incoming` or `outgoing`.
   public var direction: String
   public var peerDeviceId: String
   public var peerDeviceName: String
-  public var viaLabel: String
   public var sasCode: String
   public var createdAt: Double
   public var expiresAt: Double
@@ -244,14 +252,13 @@ public struct HostSyncKeyHandoffRequest: Codable, Hashable, Sendable, Identifiab
   public var id: String { requestId }
 
   public init(
-    requestId: String, direction: String, peerDeviceId: String, peerDeviceName: String, viaLabel: String,
+    requestId: String, direction: String, peerDeviceId: String, peerDeviceName: String,
     sasCode: String, createdAt: Double = 0, expiresAt: Double = 0, status: String = "pending", error: String? = nil
   ) {
     self.requestId = requestId
     self.direction = direction
     self.peerDeviceId = peerDeviceId
     self.peerDeviceName = peerDeviceName
-    self.viaLabel = viaLabel
     self.sasCode = sasCode
     self.createdAt = createdAt
     self.expiresAt = expiresAt
@@ -284,6 +291,8 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
   public var conflicts: [HostSyncConflict]
   public var handoff: HostSyncKeyHandoffRequest?
   public var onlinePeers: [HostSyncOnlinePeer]
+  /// Empty too for a computer from before this list.
+  public var issues: [HostSyncIssue]
   public var error: String?
 
   public var effectiveAutoTrustHandoff: Bool { autoTrustPairedKeyHandoff ?? true }
@@ -309,7 +318,7 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
     case enabled, status, plan, cloudOff, keyInitialized, keyFingerprint, lastSyncAt, vaultGeneration
     case objectCount, syncedDomainCount, usedBytes, quotaBytes, coreDomains, optionalDomains
     case backendId, availableBackends, relayPushEnabled, autoTrustPairedKeyHandoff, requireExecutableGate
-    case pendingApprovals, conflicts, handoff, onlinePeers, error
+    case pendingApprovals, conflicts, handoff, onlinePeers, issues, error
   }
 
   public init(from decoder: any Decoder) throws {
@@ -337,6 +346,7 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
     conflicts = try c.decodeIfPresent([HostSyncConflict].self, forKey: .conflicts) ?? []
     handoff = try c.decodeIfPresent(HostSyncKeyHandoffRequest.self, forKey: .handoff)
     onlinePeers = try c.decodeIfPresent([HostSyncOnlinePeer].self, forKey: .onlinePeers) ?? []
+    issues = try c.decodeIfPresent([HostSyncIssue].self, forKey: .issues) ?? []
     error = try c.decodeIfPresent(String.self, forKey: .error)
   }
 }

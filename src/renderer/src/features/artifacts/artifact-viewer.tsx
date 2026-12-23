@@ -25,6 +25,8 @@ import {
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { chosenAgentIcon } from '@shared/agent-icon'
+import { harnessOf } from '@shared/agents'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
@@ -91,6 +93,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import { getUnsavedGuardSnapshot } from '@renderer/stores/unsaved-guard'
@@ -1284,6 +1287,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return parts
   }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
   const writerAgent = writer?.agentId ?? null
+  const writerIcon = useSettingsStore((s) =>
+    writerAgent ? chosenAgentIcon(s.settings.appearance, harnessOf(writerAgent)) : null,
+  )
   // Who wrote a version, as a changed cell's card names it.
   const bookWriterOf = useCallback(
     (version: number) => {
@@ -1310,6 +1316,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         writing && inDoc && writerAgent
           ? {
               agent: writerAgent,
+              icon: writerIcon,
               name: writerName,
               text: writing.text,
               replacing: writing.replacing,
@@ -1317,7 +1324,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
           : null,
     }
-  }, [writerName, writerPieces, writing, writerAgent, t])
+  }, [writerName, writerPieces, writing, writerAgent, writerIcon, t])
   const deckWriting = useMemo(() => {
     if (writerName === null) return null
     const slides = (writerPieces ?? []).flatMap((p) => (p.kind === 'slide' ? [p.number] : []))

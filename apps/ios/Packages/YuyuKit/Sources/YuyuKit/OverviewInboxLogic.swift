@@ -79,13 +79,11 @@ public enum InboxRequestRowKind: Equatable, Sendable {
 
 /// Pure formatting helpers for single-line Inbox request titles.
 public enum InboxRequestFormatter {
-  /// Returns the first non-empty line of a shell command for single-line mono display.
-  public static func commandTitle(_ raw: String) -> String {
-    for line in raw.split(whereSeparator: \.isNewline) {
-      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty { return trimmed }
-    }
-    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// A shell command for a row: its first line, marked where more follows, or the `whole` of it.
+  public static func commandTitle(_ raw: String, whole: Bool = false) -> String {
+    let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !whole, let end = command.firstIndex(where: \.isNewline) else { return command }
+    return command[..<end].trimmingCharacters(in: .whitespaces) + " …"
   }
 
   /// Extracts a plan's heading from its Markdown, falling back to the first meaningful line.
@@ -203,7 +201,7 @@ public struct InboxRequestRow: Equatable, Sendable {
         return InboxRequestRow(entryId: tool.id, kind: .other, askedAt: at, isBatchEligible: false)
       }
       if permission.questions?.isEmpty == false {
-        let text = permission.questions?.first?.question ?? tool.question ?? tool.title
+        let text = permission.questions?.first?.question ?? tool.question ?? tool.displayTitle
         return InboxRequestRow(
           entryId: tool.id, kind: .question, askedAt: at, isBatchEligible: false, questionText: text)
       }
@@ -215,7 +213,7 @@ public struct InboxRequestRow: Equatable, Sendable {
       let risk = tool.effectivePermissionRisk
       let command =
         tool.toolKind == .execute
-        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title)
+        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle)
         : nil
       return InboxRequestRow(
         entryId: tool.id, kind: .permission(risk), askedAt: at, isBatchEligible: tool.isBatchSafePermission,

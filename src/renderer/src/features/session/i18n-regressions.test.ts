@@ -334,9 +334,13 @@ describe('renderer i18n regressions', () => {
     [
       'en',
       'permissions_missing',
-      'Screen Recording and Accessibility permissions are not granted on this computer.',
+      'Not allowed on this computer yet. In its System Settings, allow Yuyu Code under Screen &amp; System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System &amp; App Protection Override).',
     ],
-    ['zh-CN', 'permissions_missing', '该电脑尚未授予屏幕录制与辅助功能权限。'],
+    [
+      'zh-CN',
+      'permissions_missing',
+      '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）。',
+    ],
     [
       'en',
       'host_disabled',

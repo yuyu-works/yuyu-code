@@ -1,7 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -805,7 +805,7 @@ fun TaskScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -1302,7 +1302,7 @@ fun TaskDocumentScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )

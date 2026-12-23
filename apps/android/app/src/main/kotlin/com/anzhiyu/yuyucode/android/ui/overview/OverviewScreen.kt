@@ -750,7 +750,7 @@ fun OverviewScreen(
                 snackbarData = data,
                 containerColor = colors.toast,
                 contentColor = colors.toastInk,
-                actionColor = colors.fox,
+                actionColor = colors.toastInk,
                 shape = RoundedCornerShape(12.dp),
             )
         }

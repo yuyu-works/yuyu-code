@@ -19,6 +19,8 @@ enum SuggestionOverlayLayout {
   static let pillWidth: CGFloat = 28
   static let pillHeight: CGFloat = 22
   static let pillGap: CGFloat = 6
+  /// Side of the square around the pill that takes the tap.
+  static let tapSize: CGFloat = 44
 
   private struct CacheKey: Hashable {
     let preview: String
@@ -229,7 +231,9 @@ struct SuggestionInlineOverlay: View {
         .background(fill, in: shape)
         .overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.75))
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.06), radius: 1.5, y: 1)
-        .contentShape(Rectangle().inset(by: -10))
+        // A menu ignores a content shape past its label, so the label itself is the tap area.
+        .frame(width: SuggestionOverlayLayout.tapSize, height: SuggestionOverlayLayout.tapSize)
+        .contentShape(Rectangle())
     } primaryAction: {
       onAccept()
     }
@@ -237,6 +241,8 @@ struct SuggestionInlineOverlay: View {
     .tint(Palette.ink)
     .menuIndicator(.hidden)
     .buttonStyle(.plain)
+    .padding(.horizontal, (SuggestionOverlayLayout.pillWidth - SuggestionOverlayLayout.tapSize) / 2)
+    .padding(.vertical, (SuggestionOverlayLayout.pillHeight - SuggestionOverlayLayout.tapSize) / 2)
     .accessibilityLabel(Text("Use suggested message"))
     .accessibilityValue(Text(verbatim: previewText))
     .accessibilityHint(Text("Tap to put in the box, or hold for more options"))

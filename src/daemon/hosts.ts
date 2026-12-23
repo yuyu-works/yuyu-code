@@ -679,7 +679,8 @@ export class Hosts {
       env: options.env,
       inspector: (url) => options.inspector?.('plugin-host', url),
       timings: options.timings,
-      ready: (socketPath) => this.agent.post({ type: 'host:plugin-port', socketPath }),
+      ready: (socketPath, hungIn) =>
+        this.agent.post({ type: 'host:plugin-port', socketPath, hungIn }),
     })
     this.hostPool = new DaemonHostPool({
       warn: (message) => log.warn(message),
@@ -3159,6 +3160,7 @@ export class Hosts {
       case 'host:artifact-content':
       case 'host:artifact-list':
       case 'host:artifact-import':
+      case 'host:bot-file':
         break
       case 'host:sync-snapshot': {
         const resolve = this.syncSnapshotRequests.get(message.requestId)

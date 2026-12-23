@@ -388,10 +388,11 @@ extension OpenRequest {
   }
 
   /// What is asked, short enough for one line: the dock's head, and a folded request on Home.
-  /// `mono` is the size of a command or a path within it.
-  func headline(computer: String, folder: String?, mono size: CGFloat) -> Text {
+  /// `mono` is the size of a command or a path within it, which grows to `largest` times that.
+  func headline(computer: String, folder: String?, mono size: CGFloat, largest: CGFloat? = nil) -> Text {
     func mono(_ text: String) -> Text {
-      Text(verbatim: text).font(Typography.mono(size, relativeTo: .subheadline)).foregroundStyle(Palette.ink)
+      Text(verbatim: text).font(Typography.mono(size, relativeTo: .subheadline, largest: largest))
+        .foregroundStyle(Palette.ink)
     }
     func bold(_ text: String) -> Text {
       Text(verbatim: text).fontWeight(.semibold).foregroundStyle(Palette.ink)
