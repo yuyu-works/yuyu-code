@@ -87634,16 +87634,6 @@
         }
       }
     },
-    "Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "官方模型已关闭，且未启用模型 API。请在电脑端智能体设置中开启。"
-          }
-        }
-      }
-    },
     "%@ tests connectivity and verifies the access key before saving.": {
       "localizations": {
         "zh-Hans": {
