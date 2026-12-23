@@ -6816,6 +6816,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async cleanLanes(task: TaskRecord): Promise<void> {
     const worktrees = this.deps.worktrees
     if (!worktrees) return
+    const own = task.lanes.find((l) => l.id === MAIN)?.worktree
     const candidates: {
       lane: LaneRecord
       worktree: WorktreeRecord
@@ -6828,10 +6829,14 @@ export class TaskEngine implements TaskSessionHooks {
       const key = `${task.id}:${lane.id}`
       if (this.cleaningLanes.has(key)) continue
       this.cleaningLanes.add(key)
+      const merged = lane.state === 'merged'
       candidates.push({
         lane,
-        worktree: lane.worktree,
-        branch: lane.state === 'merged' ? 'delete' : 'keep',
+        // Cut from a commit, the branch would never count as merged: its work is in the task's own
+        // branch, so git looks for it there before the branch is deleted.
+        worktree:
+          merged && own ? { ...lane.worktree, base: `refs/heads/${own.branch}` } : lane.worktree,
+        branch: merged ? 'delete' : 'keep',
         key,
       })
     }
