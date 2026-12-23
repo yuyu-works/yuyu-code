@@ -626,6 +626,7 @@ async function start(): Promise<void> {
         teamTasks?.teamsChanged()
       },
       wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
+      leftProject: (...left) => teamTasks?.leftProject(...left),
       log: createLogger('teams'),
     })
     if (TEAM_TASKS) {

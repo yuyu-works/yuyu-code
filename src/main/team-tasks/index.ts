@@ -66,6 +66,12 @@ export class TeamTaskDesk {
     void this.runner.left(teamId)
   }
 
+  /** The server no longer lists the project as one of the member's. */
+  leftProject(teamId: string, projectId: string, teamDir: string): void {
+    this.tasks.leftProject(teamId, projectId, teamDir)
+    void this.runner.left(teamId, projectId)
+  }
+
   /** The team manager has read a team again. */
   teamsChanged(): void {
     this.tasks.teamsChanged()

@@ -611,37 +611,43 @@ describe('who may do what', () => {
     expect(list.tasks).toHaveLength(hidden ? 0 : 1)
   })
 
-  it.each(['project', 'team'])('keeps nothing of a %s that the member has left', async (what) => {
-    const ann = computer('ann')
-    const task = await created(ann)
-    const folder = join(ann.dir, 'tasks', world.projectId)
-    expect(existsSync(folder)).toBe(true)
-    await computer('bo').tasks.claim(ask(task))
-    // The answer to a read is still on its way when they are taken out.
-    let arrive = () => {}
-    const served = new Promise<void>((resolve) => {
-      world.after = () => {
-        resolve()
-        return new Promise((answered) => (arrive = answered))
+  it.each(['project', 'project whose record they cannot read', 'team'])(
+    'keeps nothing of a %s that the member has left',
+    async (what) => {
+      const ann = computer('ann')
+      const task = await created(ann)
+      const folder = join(ann.dir, 'tasks', world.projectId)
+      expect(existsSync(folder)).toBe(true)
+      await computer('bo').tasks.claim(ask(task))
+      // The answer to a read is still on its way when they are taken out.
+      let arrive = () => {}
+      const served = new Promise<void>((resolve) => {
+        world.after = () => {
+          resolve()
+          return new Promise((answered) => (arrive = answered))
+        }
+      })
+      const reading = ann.tasks.get(ask(task))
+      await served
+      world.after = async () => {}
+      if (what === 'project') {
+        await world.leaveProject('ann')
+        ann.state.changes = { access: 'no_access' }
+        await ann.tasks.recheck(ask(task))
+        expect(ann.left).toHaveBeenCalledWith(world.teamId, world.projectId)
+      } else if (what === 'team') {
+        rmSync(join(ann.dir, 'tasks'), { recursive: true })
+        ann.tasks.leftTeam(world.teamId, ann.dir)
+      } else {
+        ann.tasks.leftProject(world.teamId, world.projectId, ann.dir)
+        await vi.waitFor(() => expect(existsSync(folder)).toBe(false))
       }
-    })
-    const reading = ann.tasks.get(ask(task))
-    await served
-    world.after = async () => {}
-    await world.leaveProject('ann')
-    ann.state.changes = { access: 'no_access' }
-    if (what === 'project') {
-      await ann.tasks.recheck(ask(task))
-      expect(ann.left).toHaveBeenCalledWith(world.teamId, world.projectId)
-    } else {
-      rmSync(join(ann.dir, 'tasks'), { recursive: true })
-      ann.tasks.leftTeam(world.teamId, ann.dir)
-    }
-    expect(existsSync(folder)).toBe(false)
-    arrive()
-    expect(done(await reading).task.status).toBe('assigned')
-    await vi.waitFor(() => expect(existsSync(folder)).toBe(false))
-  })
+      expect(existsSync(folder)).toBe(false)
+      arrive()
+      expect(done(await reading).task.status).toBe('assigned')
+      await vi.waitFor(() => expect(existsSync(folder)).toBe(false))
+    },
+  )
 })
 
 describe('lists', () => {

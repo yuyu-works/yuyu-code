@@ -89,6 +89,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** Those that run the company's server, who can read the record of every project. */
+  readonly administrators = new Set<string>()
   /** Company recovery as its discovery document names it, when it offers that. */
   companyRecovery: Partial<Pick<TeamTransportContext, 'recovery' | 'companyRecoveryKey'>> = {}
   readonly teams = new Map<
@@ -1269,6 +1271,14 @@ class FakeTeamServer {
         const proj = team.projects.get(mProj[1]!)
         if (!proj) return this.json(404, { error: 'not_found' })
         const pSub = mProj[2] ?? ''
+        // For others it is not there. The team's owner still gets at one that has no lead any more.
+        const led = [...proj.members.values()].some(
+          (m) => m.role === 'lead' && team.members.get(m.accountId)?.status === 'active',
+        )
+        const reads = this.administrators.has(accountId) && pSub.startsWith('/chain/from/')
+        if (!proj.members.has(accountId) && !reads && (led || me?.role !== 'owner')) {
+          return this.json(404, { error: 'not_found' })
+        }
 
         // Type 1: project metadata read
         const mProjMeta = /^(?:\/versions\/(\d+))?$/.exec(pSub)
@@ -1740,6 +1750,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       cipher?: IdentityCipher
       omitReceiptPk?: boolean
       wiped?: TeamManagerOptions['wiped']
+      leftProject?: TeamManagerOptions['leftProject']
     },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
@@ -1786,6 +1797,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       now: () => Date.now() + clock,
       changed: () => {},
       wiped: opts?.wiped,
+      leftProject: opts?.leftProject,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -3748,7 +3760,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     drop = null
 
     expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
-    expect((await member.openProject(teamId, projectId, true))!.access).toBe('no_access')
+    const out = { access: 'no_access', chains: null }
+    expect(await member.openProject(teamId, projectId, true)).toMatchObject(out)
+    server.administrators.add(memberId)
+    const shown = (await member.openProject(teamId, projectId, true))!
+    expect(shown.access).toBe('no_access')
+    expect(shown.chains!.newestProject.head![0]).toBe(project.state.head![0])
     const last = project.commits.at(-1)!
     project.commits.push({ ...last, seq: last.seq + 1 })
     expect((await member.openProject(teamId, projectId, true))!.access).toBe('locked')
@@ -3758,6 +3775,47 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       chains: null,
     })
     expect(sent).toEqual([])
+  })
+
+  it('says that the member is no longer in a project once their own list was read without it', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    const leftProject = vi.fn()
+    await makeManager(memberDir, memberId, { leftProject }).syncAllTeams()
+    expect(leftProject).not.toHaveBeenCalled()
+
+    // The app is closed meanwhile.
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    const member = makeManager(memberDir, memberId, { leftProject })
+    const refused = { status: 404, body: '{"error":"not_found"}' }
+    for (const how of ['network', 503, refused] as const) {
+      drop = { path: /\/projects$/, how }
+      await member.syncAllTeams()
+    }
+    // First nobody can tell that the server is being restored, then it says so.
+    const team = server.teams.get(teamId)!
+    team.restoreReplayMode = true
+    drop = { path: /\/teams$/, how: 503 }
+    await member.syncAllTeams()
+    drop = null
+    await member.syncAllTeams()
+    expect(leftProject).not.toHaveBeenCalled()
+    team.restoreReplayMode = false
+    await member.syncAllTeams()
+    const dir = teamDir(memberDir, memberId, teamId)
+    expect(leftProject).toHaveBeenCalledExactlyOnceWith(teamId, projectId, dir)
+
+    // Nothing is deleted at the word of a server whose record of the team did not check out.
+    const newest = team.commits.at(-1)!
+    team.commits.push({ ...newest, seq: newest.seq + 1 })
+    await member.syncAllTeams()
+    team.commits.pop()
+    await member.syncAllTeams()
+    expect(summaryOf(member, teamId)?.lockState.level).toBe('alarm')
+    expect(leftProject).toHaveBeenCalledTimes(1)
   })
 
   it('learns the receipt key that the server has now when it opens a project for its tasks', async () => {

@@ -951,12 +951,9 @@ export class TeamTasks {
     if (!scope) return fail('not_found')
     if (scope.keysUnread) return fail('keyring_unavailable')
     const { ctx, failed, account, teamDir } = scope
-    const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
-    this.stores.set(teamDir, store)
+    const store = this.storeOf(teamDir)
     if (scope.access === 'no_access' && hasLeft(scope)) {
-      const leave = () => this.leaveProject(store, teamDir, projectId)
-      await leave()
-      this.afterwards(`${teamId}/${projectId}/`, leave)
+      await this.leaveProject(teamId, projectId, teamDir)
       this.options.left(teamId, projectId)
     }
     return ok({
@@ -965,6 +962,19 @@ export class TeamTasks {
         ctx && !failed ? 'online' : account.access === 'signed-out' ? 'signed-out' : 'offline',
       http: ctx && clientOf(ctx),
     })
+  }
+
+  private storeOf(teamDir: string): TaskStore {
+    const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
+    this.stores.set(teamDir, store)
+    return store
+  }
+
+  /** The member is no longer in the project, whatever was read of its record before. */
+  leftProject(teamId: string, projectId: string, teamDir: string): void {
+    this.leaveProject(teamId, projectId, teamDir).catch((error: unknown) =>
+      this.options.log.error('Team tasks could not be deleted', error),
+    )
   }
 
   /** The team's folder was emptied, its keys included. Nothing of its tasks is left behind. */
@@ -989,7 +999,14 @@ export class TeamTasks {
   }
 
   /** Nothing of a project stays on the computer of somebody who is no longer in it. */
-  private async leaveProject(store: TaskStore, teamDir: string, projectId: string) {
+  private async leaveProject(teamId: string, projectId: string, teamDir: string): Promise<void> {
+    const store = this.storeOf(teamDir)
+    const clear = () => this.clearProject(store, teamDir, projectId)
+    await clear()
+    this.afterwards(`${teamId}/${projectId}/`, clear)
+  }
+
+  private async clearProject(store: TaskStore, teamDir: string, projectId: string): Promise<void> {
     for (const key of this.saved.keys()) {
       if (key.startsWith(`${teamDir}|`) && key.includes(`/${projectId}/`)) this.saved.delete(key)
     }

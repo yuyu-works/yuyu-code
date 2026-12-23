@@ -300,6 +300,8 @@ export interface TeamManagerOptions {
   changed: (snapshot: TeamsSnapshot) => void
   /** The team's keys and what was saved of it are deleted. */
   wiped?: (teamId: string, teamDir: string) => void
+  /** The server no longer lists the project as one of the member's. Said again with every sync. */
+  leftProject?: (teamId: string, projectId: string, teamDir: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -2095,6 +2097,16 @@ export class TeamManager {
       const connection = missing.length > 0 ? 'partial' : 'online'
       const detail = this.savedDetail(ctx, teamId, local, connection)
       return { detail, failure, behind: pass.behind }
+    }
+    // The record of a project is closed to who was taken out of it, so only the list tells them.
+    // A server that is being restored may not have everything again, and `meta` says if it is.
+    if (projectsRes.ok && meta && !restoring && !isLocked(localState)) {
+      const { userDataPath, leftProject } = this.options
+      const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
+      const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
+      for (const projectId of Object.keys(localState.projectChains)) {
+        if (!listed.has(projectId)) leftProject?.(teamId, projectId, dir)
+      }
     }
     let resources = last?.resources ?? []
     if (pass.secrets && !isLocked(localState)) {
