@@ -1768,11 +1768,9 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
     })
   void (async () => {
     for (const { sessionId, gen } of turns) {
-      const waits = (): boolean =>
-        isCurrentReplicaGen(sessionId, gen) && awaitingTurn.has(sessionId)
-      if (!waits()) continue
-      await host('sessions.watch', { sessionId }).catch(() => {})
-      if (waits()) await fetchSnapshot(sessionId, 'sessions.snapshot')
+      if (!isCurrentReplicaGen(sessionId, gen) || !awaitingTurn.has(sessionId)) continue
+      const watching = host('sessions.watch', { sessionId }).catch(() => {})
+      await Promise.all([watching, fetchSnapshot(sessionId, 'sessions.snapshot')])
     }
   })()
 }
