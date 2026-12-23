@@ -102,6 +102,12 @@ export interface DiscoverMcpInputField {
   location: 'header' | 'env';
 }
 
+/** A listing's long description as shown, and whether it is English standing in for a missing translation. */
+export interface MarketplaceShownAbout {
+  text: string;
+  englishFallback: boolean;
+}
+
 /** Parsed `market.communityListing` detail payload. */
 export interface CommunityListingDetail {
   state: 'listed' | 'taken-down' | 'gone';
@@ -112,6 +118,8 @@ export interface CommunityListingDetail {
   kind: MarketplaceItemKind;
   description: string;
   about: string;
+  /** The long description's translations, by locale. */
+  aboutLocales: Record<string, string>;
   official: boolean;
   version: string | null;
   versions: string[];
@@ -966,6 +974,62 @@ export function buildBeforeYouInstallFacts(
 // Wire decoders for item detail, workflow preview, plugin plan, bundles & skills
 // ---------------------------------------------------------------------------
 
+/** Keeps only the translated long descriptions, so the names and lines the lists show are picked as before. */
+function parseAboutLocales(raw: Object | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  const locales = recOf(raw);
+  if (locales === null) return out;
+  const keys = Object.keys(locales);
+  for (let i = 0; i < keys.length; i++) {
+    const entry = recOf(locales[keys[i]]);
+    const about = entry !== null ? strOf(entry['about']).trim() : '';
+    if (about.length > 0) out[keys[i].toLowerCase()] = about;
+  }
+  return out;
+}
+
+function countMatches(text: string, pattern: RegExp): number {
+  const found = text.match(pattern);
+  return found !== null ? found.length : 0;
+}
+
+/** Whether an author's own text is already mostly in the script of `short`, a language without its region. */
+function matchesLanguageScript(text: string, short: string): boolean {
+  let count = 0;
+  if (short === 'zh') {
+    count = countMatches(text, /\p{Script=Han}/gu);
+  } else if (short === 'ja') {
+    count = countMatches(text, /[\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+  } else if (short === 'ko') {
+    count = countMatches(text, /\p{Script=Hangul}/gu);
+  }
+  return count > 0 && count >= countMatches(text, /[A-Za-z]+/g);
+}
+
+/**
+ * The long description in the reader's language, by the desktop's `resolveCommunityAbout` rule: this locale's, its
+ * language's, English, then the author's own.
+ */
+export function resolveMarketplaceAbout(
+  about: string,
+  aboutLocales: Record<string, string>,
+  language: string,
+): MarketplaceShownAbout | null {
+  const locale = language.trim().replace(/_/g, '-').toLowerCase();
+  const short = locale.split('-')[0];
+  const translated: string | undefined = aboutLocales[locale] ?? aboutLocales[short];
+  if (translated !== undefined) return { text: translated, englishFallback: false };
+  const foreign = locale.length > 0 && short !== 'en';
+  const english: string | undefined = aboutLocales['en'];
+  if (english !== undefined) return { text: english, englishFallback: foreign };
+  const own = about.trim();
+  if (own.length === 0) return null;
+  return {
+    text: own,
+    englishFallback: foreign && countMatches(own, /[A-Za-z]+/g) > 0 && !matchesLanguageScript(own, short),
+  };
+}
+
 /** Decodes `market.communityListing` response defensively. */
 export function parseCommunityListingDetail(raw: Object | null | undefined): CommunityListingDetail | null {
   const rec = recOf(raw);
@@ -983,6 +1047,7 @@ export function parseCommunityListingDetail(raw: Object | null | undefined): Com
       kind: 'plugin',
       description: '',
       about: '',
+      aboutLocales: {},
       official: false,
       version: null,
       versions: [],
@@ -1041,6 +1106,7 @@ export function parseCommunityListingDetail(raw: Object | null | undefined): Com
     kind: mapRawKind(strOf(listing['kind'])),
     description: strOf(listing['description']),
     about: strOf(listing['about']),
+    aboutLocales: parseAboutLocales(listing['locales']),
     official: listing['official'] === true,
     version: optStrOf(listing['version']),
     versions: strListOf(listing['versions']),
