@@ -1,6 +1,6 @@
 // What the pages about a team say, beside its home: a title, what to know first, and groups of rows.
 
-import { openTeamOf } from '../../../../../yuyu_kit/src/main/ets/index';
+import { openTeamOf, teamInUse } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   OpenTeam, TeamContent, TeamContentNotice, TeamDeskState, TeamProject, TeamRepository, TeamResource, TeamSnapshot,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -88,14 +88,10 @@ export function teamInFront(state: TeamDeskState | null, activeServerId: string)
   return open !== null && open.server.serverId === activeServerId ? open : null;
 }
 
-/** The open team, if a page is about it and this phone may look into it. If not, the team's home says why. */
+/** The team a page is about, if this phone may look into it. If not, the team's home says why. */
 export function teamForPage(state: TeamDeskState | null, teamId: string): OpenTeam | null {
-  const open = openTeamOf(state);
-  if (open === null) {
-    return null;
-  }
-  const { approval, content, teamId: openId } = open.team;
-  return approval === 'approved' && content !== null && openId === teamId ? open : null;
+  const found = teamInUse(state, teamId);
+  return found?.team.approval === 'approved' && found.team.content !== null ? found : null;
 }
 
 function row(id: string, icon: string, title: string, detail: string, more: Partial<TeamPageRow> = {}): TeamPageRow {

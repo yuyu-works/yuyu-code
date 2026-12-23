@@ -63,22 +63,26 @@ export interface TeamDeskState {
   answer: TeamListAnswer;
 }
 
-/** The team whose pages are open, with the server it is on. */
+/** A team with the server it is on. */
 export interface OpenTeam {
   server: TeamServerTeams;
   team: TeamSnapshot;
 }
 
-export function openTeamOf(state: TeamDeskState | null): OpenTeam | null {
-  if (state !== null && state.openTeam.length > 0) {
-    for (const server of state.servers) {
-      const team = server.teams.find(({ teamId }: TeamSnapshot): boolean => teamId === state.openTeam);
-      if (server.isInUse && team !== undefined) {
-        return { server, team };
-      }
+/** A team on the server in use, whether it is open or not. */
+export function teamInUse(state: TeamDeskState | null, id: string): OpenTeam | null {
+  for (const server of state?.servers ?? []) {
+    const team = server.isInUse ? server.teams.find(({ teamId }: TeamSnapshot): boolean => teamId === id) : undefined;
+    if (team !== undefined) {
+      return { server, team };
     }
   }
   return null;
+}
+
+/** The team whose pages are open. */
+export function openTeamOf(state: TeamDeskState | null): OpenTeam | null {
+  return teamInUse(state, state?.openTeam ?? '');
 }
 
 /** The teams of one account on one server. */
@@ -169,6 +173,11 @@ export class TeamDesk {
   choose(serverId: string, teamId: string): Promise<void> {
     const server = this.servers.find(({ id }: TeamServer): boolean => id === serverId);
     if (server === undefined) {
+      return Promise.resolve();
+    }
+    // A team that opened by itself is chosen without having been saved.
+    const isSaved = this.uses.get(server.scope)?.teamId === teamId && !this.unsaved.has(server.scope);
+    if (isSaved && this.chosen.get(server.scope) === teamId) {
       return Promise.resolve();
     }
     this.chosen.set(server.scope, teamId);

@@ -233,6 +233,7 @@ export struct TeamPage {
   private Groups() {
     if (this.pausedScope() !== null) {
       TeamPauseNote({
+        teamId: this.teamId,
         scope: this.pausedScope() ?? '',
         palette: this.palette,
         language: this.lang(),

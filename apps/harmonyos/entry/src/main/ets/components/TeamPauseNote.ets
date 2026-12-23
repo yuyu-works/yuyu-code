@@ -1,6 +1,6 @@
 // The card about a team or project that is paused, with the way to have it checked again.
 
-import { openTeamOf, TeamDeskState, TeamPause, TeamSnapshot } from '@yuyu/kit';
+import { TeamDeskState, teamInUse, TeamPause, TeamSnapshot } from '@yuyu/kit';
 import { TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
 import type { ThemePalette } from '../theme/Palette';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -19,6 +19,7 @@ export function copyTeamPause(team: TeamSnapshot, scope: string, language: strin
 @Component
 export struct TeamPauseNote {
   @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
+  @Prop teamId: string = '';
   /** The project, or '' for the team itself. */
   @Prop scope: string = '';
   @Prop palette: ThemePalette;
@@ -26,7 +27,7 @@ export struct TeamPauseNote {
   @Prop textSizeIndex: number = 2;
 
   private team(): TeamSnapshot | null {
-    return openTeamOf(this.teamState)?.team ?? null;
+    return teamInUse(this.teamState, this.teamId)?.team ?? null;
   }
 
   private pause(): TeamPause | undefined {
@@ -53,7 +54,7 @@ export struct TeamPauseNote {
   }
 
   private check(): void {
-    void teamDesk()?.resync(this.team()?.teamId ?? '');
+    void teamDesk()?.resync(this.teamId);
   }
 
   private copy(): void {

@@ -11,6 +11,7 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
   closedShareSheet,
+  COMPACT_SPLIT_MIN_VP,
   initialAccountState,
   parseArtifactLink,
   planExternalSession,
@@ -19,6 +20,7 @@ import {
   resolvedColorModeIsDark,
   ShareIntake,
   TEAM_INSTANCES,
+  TeamDeskState,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -92,6 +94,7 @@ import { hasPhoneScreen } from '../state/MainWindow';
 import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
+import { openTeam, showComputers, TEAM_STATE_KEY } from '../state/TeamState';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
@@ -201,6 +204,8 @@ import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
+import { TeamMainView } from './TeamMainView';
+import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
@@ -209,6 +214,7 @@ import { WelcomeView } from './WelcomeView';
 import { WorkflowDetailPage } from './WorkflowDetailPage';
 import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
 
 type NavRouteKind =
   | 'project'
@@ -265,7 +271,8 @@ type NavRouteKind =
   | 'create'
   | 'overview'
   | 'search'
-  | 'market';
+  | 'market'
+  | 'team_page';
 
 interface NavRoute {
   id: number;
@@ -313,6 +320,10 @@ interface NavRoute {
   marketCategory?: MarketplaceCategory;
   marketQuery?: string;
   initialPrompt?: string;
+  teamId?: string;
+  teamPage?: TeamPageKind;
+  /** The project, or the skill or prompt. */
+  teamItemId?: string;
 }
 
 interface DockTab {
@@ -330,6 +341,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(INSTANCE_STATE_KEY) @Watch('onInstanceStateChanged') instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(TEAM_STATE_KEY) @Watch('onTeamsChanged') teamState: TeamDeskState | null = null;
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
   @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
@@ -435,9 +447,16 @@ struct Index {
     return stringsFor(resolveLanguage(this.store.languagePreference, this.systemLanguage));
   }
 
+  /** The team that takes the place of the computers, or ''. */
+  private teamInFrontId(): string {
+    return teamInFront(this.teamState, this.instanceState.activeId)?.team.teamId ?? '';
+  }
+
   // A phone that a video or a desktop turned keeps one column. The split slots would rebuild the page showing it.
+  // A team has one on every screen, since the list beside a page is that of the computers.
   private effectiveViewportWidth(): number {
     const width = this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    if (this.teamInFrontId().length > 0) return Math.min(width, COMPACT_SPLIT_MIN_VP - 1);
     return this.phoneScreen ? Math.min(width, this.effectiveViewportHeight()) : width;
   }
 
@@ -634,6 +653,8 @@ struct Index {
   }
 
   private switchToTab(index: number): void {
+    // The first one is home, which may be that of a team. The others are about computers.
+    if (index > 0) showComputers();
     this.currentTab = index;
     this.tabScrolled = false;
     if (index === 1) {
@@ -845,6 +866,7 @@ struct Index {
   }
 
   private handlePickComputer(hostId: string | null): void {
+    showComputers();
     const needsUpdate = this.store.pickComputer(hostId);
     if (needsUpdate) {
       this.store.showToast(projectStrings(this.strings().language).needsKettuUpdate, '', undefined, 'alert');
@@ -956,6 +978,10 @@ struct Index {
       docTitle: title,
       reviewRoundId,
     });
+  }
+
+  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = ''): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId });
   }
 
   private openWorkflowLibrary(hostId: string = ''): void {
@@ -1093,13 +1119,19 @@ struct Index {
     this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_detail', hostId, agentId });
   }
 
+  /** Makes way for the open session or Bot. At a start, the team that was open last must not come over it. */
+  private showBesideList(): void {
+    showComputers();
+    this.navStack = [];
+    this.currentTab = 0;
+  }
+
   private openBot(hostId: string, botId: string): void {
     this.activeBotHostId = hostId;
     this.activeBotId = botId;
     this.sidebarOpenCompact = false;
     if (this.isSplitLayout()) {
-      this.navStack = [];
-      this.currentTab = 0;
+      this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'bot_hub', hostId, botId });
     }
@@ -1237,8 +1269,7 @@ struct Index {
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
     if (this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
-      this.navStack = [];
-      this.currentTab = 0;
+      this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
     }
@@ -1295,6 +1326,7 @@ struct Index {
     const summary = this.store.findSession(fullSessionId);
     void this.store.openSession(fullSessionId);
     if (this.isSplitLayout()) {
+      showComputers();
       this.navStack = [];
       return;
     }
@@ -1539,6 +1571,7 @@ struct Index {
       this.store.finishOnboarding();
     }
     this.onInstanceStateChanged();
+    this.onTeamsChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
@@ -1635,6 +1668,18 @@ struct Index {
     }
     if (!this.certOverlayOpen && alert.detectedAtMs !== this.dismissedCertAlertAtMs) {
       this.openCertVerifyOverlay(alert.origin, true, true);
+    }
+  }
+
+  onTeamsChanged(): void {
+    if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
+      // Whoever is in a team is not new here, also without a computer.
+      this.store.finishOnboarding();
+    }
+    const isGone = (route: NavRoute): boolean =>
+      route.kind === 'team_page' && teamForPage(this.teamState, route.teamId ?? '') === null;
+    if (this.navStack.some(isGone)) {
+      this.navStack = this.navStack.filter((route: NavRoute): boolean => !isGone(route));
     }
   }
 
@@ -2751,6 +2796,22 @@ struct Index {
         onBack: (): void => { this.popRoute(); },
         onStartTask: (hId: string, wfId: string): void => this.openNewSession(hId, undefined, wfId),
       });
+    } else if (route.kind === 'team_page') {
+      TeamPage({
+        store: this.store,
+        kind: route.teamPage ?? 'members',
+        teamId: route.teamId ?? '',
+        itemId: route.teamItemId ?? '',
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenHome: (): void => {
+          this.clearRoutes();
+          openTeam(this.instanceState.activeId, route.teamId ?? '');
+        },
+        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+      });
     } else if (route.kind === 'settings') {
       SettingsPage({
         isDark: this.isDark(),
@@ -3104,6 +3165,7 @@ struct Index {
             textSizeIndex: this.store.textSizeIndex,
             onDismiss: (): void => { this.computerPickerOpen = false; },
             onPickHost: (id: string | null): void => this.handlePickComputer(id),
+            onPickTeam: (): void => this.clearRoutes(),
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
@@ -3342,9 +3404,38 @@ struct Index {
       ForEach(this.navStack.slice(this.navStack.length - 1), (route: NavRoute) => {
         this.ActiveNavRoute(route);
       }, (route: NavRoute): string => `${route.id}:${route.kind}`);
+    } else if (this.teamInFrontId().length > 0) {
+      // Every team has a home of its own, which begins at its top.
+      ForEach([this.teamInFrontId()], (_teamId: string) => {
+        this.TeamMain();
+      }, (teamId: string): string => teamId);
     } else {
       this.MainTabs();
     }
+  }
+
+  @Builder
+  private TeamMain() {
+    TeamMainView({
+      store: this.store,
+      palette: this.palette(),
+      strings: this.strings(),
+      isDark: this.isDark(),
+      bottomInset: this.bottomInset,
+      accountId: this.accountId(),
+      accountInitial: this.accountInitial(),
+      accountAvatarUrl: this.accountAvatarUrl(),
+      overviewCount: this.store.globalNeedItems().length,
+      onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(this.teamInFrontId(), page, id),
+      onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
+      onOpenUpdates: (): void => this.openUpdates(),
+      onOpenSettings: (): void => this.openSettings(),
+      onOpenSwitcher: (): void => { this.computerPickerOpen = true; },
+      onPickHost: (id: string | null): void => this.handlePickComputer(id),
+      onAddComputer: (): void => this.store.openPairingSheet(),
+      onManageComputers: (): void => this.openHosts(),
+      onOpenOverview: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'overview' }),
+    });
   }
 
   // Turning a phone swaps the compact and split slots. A page in one of them is rebuilt, which ends its desktop session.

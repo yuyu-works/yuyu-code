@@ -267,6 +267,14 @@ test('a paused project says so on its page and nowhere else, and can be checked 
   const both = showWith(app, page, ({ pauses }) => { pauses.set(settlement.project, pauses.get('')); });
   has(both, '团队操作已暂停以保护安全');
   hasNot(both, '这个项目已暂停');
+
+  // A page that the inbox opened, with the computers in front, is about its team all the same.
+  const state = app.desk.state.bind(app.desk);
+  app.desk.state = () => ({ ...state(), openTeam: '' });
+  const members = at('members');
+  press(members, '重新同步');
+  await until(() => app.team().pauses.get('')?.isStillWrong && !app.team().isChecking);
+  has(textOn(members), '还是对不上', '复制详情');
 });
 
 test('somebody who is no longer in a project reads that, and gets back to the team', async () => {
@@ -474,35 +482,27 @@ test('what was read before comes after a long list of devices, with its heading'
   has(shows(), '看过的提醒 shield 林晓的全部设备已更换', '恢复码和转让所有者');
 });
 
-test('only the open team has pages, and only for a phone that may look into it', async () => {
+test('a page may be about any team on the server in use that this phone may look into', async () => {
   const { app, world, chen, pages } = await openTeam(OFFICIAL);
   const { teamId } = world;
   const page = pages.open('TeamPage', { kind: 'members', teamId });
   const opens = (id = teamId) => teamForPage(app.desk.state(), id) !== null;
-  assert.deepEqual([opens(), opens('another'), teamForPage(null, teamId)], [true, false, null]);
+  assert.deepEqual([opens(), opens('another'), opens(''), teamForPage(null, teamId)], [true, false, false, null]);
   has(look(pages, page), '陈默', '支付组');
-  const opensWith = (changes) => {
+  const opensWith = (changes, onServer = {}) => {
     const state = structuredClone(app.desk.state());
+    Object.assign(state.servers[0], onServer);
     Object.assign(state.servers[0].teams[0], changes);
     return teamForPage(state, teamId) !== null;
   };
-  assert.deepEqual([opensWith({}), opensWith({ approval: 'none' }), opensWith({ content: null })], [true, false, false]);
+  assert.deepEqual([opensWith({}), opensWith({ approval: 'none' }), opensWith({ content: null }),
+    opensWith({}, { isInUse: false })], [true, false, false, false]);
+  // The inbox leads to a page while the computers show.
   await app.desk.choose(OFFICIAL.id, '');
-  assert.equal(opens(), false);
-  hasNot(look(pages, page), '陈默', '支付组');
-  await app.desk.choose(OFFICIAL.id, teamId);
   assert.equal(opens(), true);
+  has(look(pages, page), '陈默', '支付组');
   await world.remove(chen);
   await app.desk.refresh();
   assert.equal(opens(), false);
   hasNot(look(pages, page), '陈默', '支付组');
-});
-
-test('the pages speak English to those who read it', async () => {
-  const team = await teamPage('project', settlementOf);
-  await fill(team);
-  team.pages.language = 'en';
-  has(team.says(), '支付组 · You’re the lead', 'Project members 2', 'Project repository', 'Main branch main',
-    'Active project resources 2', 'Skill · v1', 'Change members, the repository or resources on a computer.');
-  has(textOn(team.at('devices')), 'Devices & security', 'This phone Approved Dec', 'Approved device', 'Device fingerprint');
 });

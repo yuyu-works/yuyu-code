@@ -323,6 +323,8 @@ export struct ComputerPickerSheet {
   @Prop textSizeIndex: number = 2;
   onDismiss: () => void = () => {};
   onPickHost: (hostId: string | null) => void = () => {};
+  /** Called before the team opens. */
+  onPickTeam: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
@@ -428,6 +430,7 @@ export struct ComputerPickerSheet {
       this.selectCompanyServer(server);
       return;
     }
+    this.onPickTeam();
     openTeam(server.id, team.teamId);
     this.onDismiss();
   }

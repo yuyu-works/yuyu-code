@@ -436,6 +436,32 @@ test('a choice that cannot be saved holds nothing else up', async () => {
   assert.deepEqual([app.teams, app.desk.state().openTeam], [{ shanque: ['支付组 online'] }, world.teamId]);
 });
 
+test('what is chosen already is neither saved nor told again', async () => {
+  const { app, world, chen } = await chensApp(OFFICIAL);
+  const choose = async (teamId, server = OFFICIAL) => {
+    await app.pass(0);
+    app.files.log.length = 0;
+    app.states = [];
+    await app.desk.choose(server.id, teamId);
+    await app.pass(0);
+    return [app.files.log.length > 0, app.states.length];
+  };
+  assert.deepEqual(await choose(''), [false, 0]);
+  assert.deepEqual(await choose(world.teamId), [true, 1]);
+  assert.deepEqual(await choose(world.teamId), [false, 0]);
+  app.files.fails = noLastUse;
+  assert.deepEqual(await choose(''), [false, 1]);
+  app.files.fails = () => false;
+  assert.deepEqual(await choose(''), [true, 1]);
+  // A company server opens a team by itself, and that one is saved once the user picks it.
+  app.worlds.set(SHANQUE.scope, await TeamWorld.start(chen));
+  await app.use(SHANQUE, chen);
+  const { openTeam } = app.desk.state();
+  assert.notEqual(openTeam, '');
+  assert.deepEqual(await choose(openTeam, SHANQUE), [true, 1]);
+  assert.deepEqual(await choose(openTeam, SHANQUE), [false, 0]);
+});
+
 test('whose teams are to be seen counts also when it cannot be saved, and is saved later', async () => {
   const { app, chen, tang } = await chensApp();
   app.files.fails = noLastUse;

@@ -321,6 +321,7 @@ export struct TeamHomePage {
     if (this.team()?.pauses.has('') === true) {
       ListItem() {
         TeamPauseNote({
+          teamId: this.team()?.teamId ?? '',
           scope: '',
           palette: this.palette,
           language: this.lang(),
@@ -535,7 +536,6 @@ export struct TeamHomePage {
       }
       .width('100%')
       .height('100%')
-      .constraintSize({ maxWidth: 640 })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .onReachEnd((): void => {
@@ -551,6 +551,7 @@ export struct TeamHomePage {
     }
     .width('100%')
     .height('100%')
+    .constraintSize({ maxWidth: 640 })
     .onRefreshing((): void => { void this.refresh(); });
   }
 
