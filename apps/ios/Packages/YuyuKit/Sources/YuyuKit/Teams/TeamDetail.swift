@@ -130,7 +130,11 @@ public enum TeamDeviceKind: Int, Codable, Sendable {
 
 public struct TeamWaitingDevice: Codable, Hashable, Identifiable, Sendable {
   /// How somebody new comes to the team.
-  public enum Invite: String, Codable, Sendable { case app, web }
+  public enum Invite: String, Codable, Sendable {
+    case app, web
+    /// One that the first to come may take.
+    case open
+  }
 
   /// The request.
   public var id: String
@@ -139,9 +143,27 @@ public struct TeamWaitingDevice: Codable, Hashable, Identifiable, Sendable {
   public var kind: TeamDeviceKind
   public var model: String?
   public var invite: Invite?
+  /// Who sent the invite, as far as the server says.
+  public var inviter: String?
+  /// The project that they get with the team.
+  public var project: String?
+  /// They were in the team before, and all devices they had in it were revoked.
+  public var isReturning = false
   public var fingerprint: String
   public var askedAt: Date
   public var expiresAt: Date
+  /// How far this phone is with comparing digits. Nil when it has not begun.
+  public var check: TeamCheck?
+
+  /// All but `check`, which has digits in it and is put together from what this phone keeps of it.
+  private enum CodingKeys: CodingKey {
+    case id, account, isMine, kind, model, invite, inviter, project, isReturning, fingerprint, askedAt, expiresAt
+  }
+
+  /// Whether it is still the one that somebody looked at, by all that an approval gives away.
+  func isAsSeen(_ seen: TeamWaitingDevice) -> Bool {
+    id == seen.id && account == seen.account && kind == seen.kind && fingerprint == seen.fingerprint
+  }
 }
 
 public struct TeamHandledDevice: Codable, Hashable, Identifiable, Sendable {
@@ -283,6 +305,11 @@ extension TeamDetail {
   }
 
   public func person(_ account: String) -> TeamPerson? { people.first { $0.id == account } }
+
+  /// Whether a device waits for somebody who leads the project that comes with it, which this account does not.
+  public func needsLead(_ device: TeamWaitingDevice) -> Bool {
+    device.project.map { id in projects.first { $0.id == id }?.isLead != true } ?? false
+  }
 
   /// The versions of skills and prompts that a project uses and that are here. Nil while it is not known which.
   public func resources(in project: TeamProject) -> [TeamResource]? {

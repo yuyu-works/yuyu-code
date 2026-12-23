@@ -74,6 +74,34 @@ extension TeamDigits: CustomStringConvertible, CustomDebugStringConvertible, Cus
   public var customMirror: Mirror { Mirror(self, children: []) }
 }
 
+/// How far this phone is with comparing digits with a device that waits.
+public enum TeamCheck: Hashable, Sendable {
+  /// The other device does not show its digits yet. Nil while the server has not said until when there is time.
+  case started(until: Date?)
+  /// It shows them, and somebody reads them out.
+  case ready(TeamExpectedDigits, until: Date)
+  /// The time was up, or this phone cannot go on with it. It takes a new request.
+  case over
+}
+
+/// The digits that the other device has to show. They tell only whether some are the right ones, so that nobody reads
+/// them off the wrong screen.
+public struct TeamExpectedDigits: Hashable, Sendable {
+  let code: String
+
+  /// Whether the group at a place, of three, is the right one.
+  public func matches(_ group: String, at place: Int) -> Bool {
+    let groups = code.split(separator: " ").map(String.init)
+    return groups.indices.contains(place) && groups[place] == group
+  }
+}
+
+extension TeamExpectedDigits: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "digits" }
+  public var debugDescription: String { "digits" }
+  public var customMirror: Mirror { Mirror(self, children: []) }
+}
+
 /// Who can open what is in a team, besides its members' devices.
 public struct TeamRecovery: Codable, Hashable, Sendable {
   public var isByCompany: Bool
@@ -104,7 +132,7 @@ public struct TeamFacts: Codable, Hashable, Sendable {
 }
 
 /// Why something that the user asked for did not happen.
-public enum TeamObstacle: Error, Equatable, Sendable {
+public enum TeamObstacle: Error, Hashable, Sendable {
   case unreached, signInNeeded
   /// This phone cannot keep keys right now.
   case cannotKeep
@@ -121,4 +149,31 @@ public enum TeamObstacle: Error, Equatable, Sendable {
   case paused
   /// The server says no, and nothing better can be said of why.
   case refused
+
+  // The rest is for letting others in.
+
+  /// The team is getting new keys. It can go on as soon as that is done.
+  case updating
+  /// Somebody else changed the team at the same time, twice.
+  case overtaken
+  /// Something else comes with the request now than the user saw.
+  case changed
+  /// The server has another request under this name than the user saw or scanned, so the team is paused.
+  case differs
+  /// The digits are not the same.
+  case mismatch
+  /// The time to compare digits was up, or this phone cannot go on with it.
+  case checkOver
+  /// Digits are being compared with that device, so its code will not do any more.
+  case checkStarted
+  /// This phone has read the code of that device before, so it cannot compare digits with it.
+  case answeredCode
+  /// Somebody else compares digits with that device. Nil for another device of this account's.
+  case checkedElsewhere(by: String?)
+  /// Somebody was faster. Nil for another device of this account's.
+  case approvedAlready(by: String?)
+  /// It is not up to this account any more.
+  case notAllowed
+  /// A project comes with the request, so it takes somebody who leads that. Names who sent the invite.
+  case needsLead(by: String?)
 }

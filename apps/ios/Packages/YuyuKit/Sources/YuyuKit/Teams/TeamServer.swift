@@ -295,6 +295,99 @@ extension TeamServer {
   }
 }
 
+// MARK: - Letting devices in
+
+extension TeamServer {
+  /// The invites that nobody confirmed yet. Only somebody who lets others in gets them.
+  func invites(_ team: String) async throws(TeamServerError) -> [TeamWire.Invite] {
+    let answer: TeamWire.Invites = try await get("\(Self.path(team))/invites")
+    return answer.invites
+  }
+
+  /// Leaves a device's part of the digits for a request, or its answer to the code of one. The server takes one of
+  /// each device, and that one again until its time is up.
+  func check(_ nonce: Data, by device: Data, of request: String, in team: String)
+    async throws(TeamServerError) -> TeamWire.Checking
+  {
+    let body: JSONValue = [
+      "approverDeviceId": .string(TeamIDs.text(device)), "nonce": .string(nonce.base64EncodedString()),
+    ]
+    return try await post("\(Self.path(request: request, in: team))/sas", body)
+  }
+
+  func decline(_ request: String, in team: String) async throws(TeamServerError) {
+    let _: JSONValue = try await send("POST", "\(Self.path(request: request, in: team))/decline")
+  }
+
+  /// - Parameter older: keys that the device may have besides the one that the commit brings.
+  func approve(
+    _ request: String, in team: String, _ commit: TeamDraft, older: [TeamSealedKey] = [], project: TeamDraft? = nil
+  ) async throws(TeamServerError) {
+    var body = Self.approval(commit, project: project)
+    if !older.isEmpty { body["backfillEnvelopes"] = .array(older.map { $0.json(withEpoch: true) }) }
+    let _: JSONValue = try await post("\(Self.path(request: request, in: team))/approve", .object(body))
+  }
+
+  /// The same for somebody who came by an invite that was for nobody in particular.
+  func confirm(
+    _ invite: String, for account: String, in team: String, _ commit: TeamDraft, project: TeamDraft?
+  ) async throws(TeamServerError) {
+    var body = Self.approval(commit, project: project)
+    body["accountId"] = .string(account)
+    let _: JSONValue = try await post("\(Self.path(team))/invites/\(invite)/confirm", .object(body))
+  }
+
+  private static func approval(_ commit: TeamDraft, project: TeamDraft?) -> [String: JSONValue] {
+    var body: [String: JSONValue] = ["teamCommit": commit.signed.json]
+    if !commit.keys.isEmpty { body["teamEnvelopes"] = .array(commit.keys.map { $0.json() }) }
+    if let project {
+      body["projectCommit"] = project.signed.json
+      body["projectEnvelopes"] = .array(project.keys.map { $0.json() })
+    }
+    return body
+  }
+
+  /// How many keys, and how many copies of a text's key, the server takes at a time.
+  static let (mostKeys, mostCopies) = (500, 100)
+
+  /// Hands over keys that were there before. What a device has already is passed over, so this can be done again.
+  func handOver(_ keys: [TeamSealedKey], from device: Data, in team: String, project: String?)
+    async throws(TeamServerError)
+  {
+    let body: JSONValue = [
+      "senderDeviceId": .string(TeamIDs.text(device)), "envelopes": .array(keys.map { $0.json(withEpoch: true) }),
+    ]
+    let _: JSONValue = try await post("\(Self.path(team, project))/envelopes", body)
+  }
+
+  /// Gives the server the keys of texts as they were sealed again for the newest key.
+  func keep(_ copies: [TeamSigned], in team: String, project: String?) async throws(TeamServerError) {
+    let wraps = copies.map { copy -> JSONValue in
+      [
+        "record": .string(copy.body.base64EncodedString()), "signature": .string(copy.signature.base64EncodedString()),
+      ]
+    }
+    let _: JSONValue = try await post("\(Self.path(team, project))/objects/wraps", ["wraps": .array(wraps)])
+  }
+}
+
+extension TeamSigned {
+  fileprivate var json: JSONValue {
+    ["body": .string(body.base64EncodedString()), "signature": .string(signature.base64EncodedString())]
+  }
+}
+
+extension TeamSealedKey {
+  /// - Parameter withEpoch: for one that is not of the commit it goes with.
+  fileprivate func json(withEpoch: Bool = false) -> JSONValue {
+    var fields: [String: JSONValue] = [
+      "deviceId": .string(TeamIDs.text(device)), "envelope": .string(envelope.base64EncodedString()),
+    ]
+    if withEpoch { fields["epoch"] = .int(Int(epoch)) }
+    return .object(fields)
+  }
+}
+
 // MARK: - The signed-in account
 
 extension YuyuAccount {

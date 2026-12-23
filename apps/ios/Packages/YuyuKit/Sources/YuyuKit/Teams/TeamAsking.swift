@@ -130,7 +130,7 @@ extension TeamSync {
 
   // MARK: - Asking
 
-  private func open(_ team: String) throws(TeamObstacle) -> Held {
+  func open(_ team: String) throws(TeamObstacle) -> Held {
     guard !isOver else { throw .unreached }
     do { return try hold(team) } catch {
       Logger.teams.error("Could not read a team: \(error.localizedDescription)")
@@ -138,16 +138,19 @@ extension TeamSync {
     }
   }
 
-  private func list(_ api: TeamServer) async throws(TeamObstacle) -> [TeamWire.Team] {
+  func list(_ api: TeamServer) async throws(TeamObstacle) -> [TeamWire.Team] {
     do { return try await api.teams() } catch { throw TeamObstacle(error) }
   }
 
   private func look(at team: String) async {
     let api = account.api.forOneSync()
-    await inTurn(team) {
-      do throws(TeamServerError) { _ = await visit(team, api, try await api.teams()) } catch {
-        show(team, reach: TeamReach(error))
-      }
+    await inTurn(team) { await look(at: team, api) }
+  }
+
+  /// Looks at a team in a turn that has begun.
+  func look(at team: String, _ api: TeamServer, isBrief: Bool = false) async {
+    do throws(TeamServerError) { _ = await visit(team, api, try await api.teams(), isBrief: isBrief) } catch {
+      show(team, reach: TeamReach(error))
     }
   }
 
@@ -186,7 +189,7 @@ extension TeamSync {
     save(held)
   }
 
-  private static func random() -> Data { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
+  static func random() -> Data { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
 
   /// Sends the request that is kept. One that came through before may be sent again.
   private func send(_ held: Held, _ api: TeamServer) async throws(TeamObstacle) {

@@ -20,6 +20,8 @@ final class TeamWorld: Sendable {
 
   enum Answer: Sendable {
     case json(Int, JSONValue)
+    /// The server wants to be asked again a second later.
+    case busy
     /// Something in front of the server answers with a page.
     case page(Int)
     case nothing
@@ -62,6 +64,16 @@ final class TeamWorld: Sendable {
     var keys: TeamKeys { enrollment.applicant.keys }
   }
 
+  /// An invite that the first to come may take, or somebody in particular.
+  struct Invite: Sendable {
+    let id: String
+    var inviter: String
+    var target: String?
+    var project: String?
+    var claimedBy: String?
+    var isOver = false
+  }
+
   struct State: Sendable {
     let instance: Data
     let team: Data
@@ -80,6 +92,7 @@ final class TeamWorld: Sendable {
     var requests: [Asked] = []
     /// Accounts that came by a link and that nobody has let in yet.
     var claimants: Set<String> = []
+    var invites: [Invite] = []
     /// Whether it is from before devices had names.
     var isOld = false
     var tasks: [JSONValue] = []
@@ -188,6 +201,28 @@ final class TeamWorld: Sendable {
       state.people[person.id]!.devices.append(device)
       guard handsOver else { return }
       for project in state.chains.keys { state.handOver(project, to: device.keys) }
+    }
+  }
+
+  /// Somebody whom the server took into the team by an invite that was meant for them, and whom nobody has let in yet.
+  func welcome(_ name: String) -> Person {
+    change { state in
+      let person = Person(id: state.nextID(), name: name, devices: [])
+      state.people[person.id] = person
+      state.standing[person.id] = "active"
+      return person
+    }
+  }
+
+  /// Somebody who took an invite that was for nobody in particular.
+  func claim(_ name: String, project: String? = nil, by inviter: Person? = nil) -> Person {
+    let inviter = inviter ?? owner
+    return change { state in
+      let person = Person(id: state.nextID(), name: name, devices: [])
+      state.people[person.id] = person
+      state.claimants.insert(person.id)
+      state.invites.append(Invite(id: state.nextID(), inviter: inviter.id, project: project, claimedBy: person.id))
+      return person
     }
   }
 
@@ -355,6 +390,11 @@ final class TeamWorld: Sendable {
     check(TeamIDs.text(code.enrollment.request), by: person, on: device, nonce: answer)
   }
 
+  /// A request that `ask` made shows its digits.
+  func reveal(_ request: String, _ nonce: Data = Data(repeating: 7, count: 16)) {
+    change { $0.requests[$0.index(request)].revealed = nonce }
+  }
+
   /// The digits a device of the team compares with. Nil until it has the other part of them.
   func digits(_ request: String, on device: TeamGeneratedDevice) throws -> [String]? {
     let asked = self.request(request)
@@ -403,11 +443,12 @@ final class TeamWorld: Sendable {
 
   // MARK: - Time
 
-  /// Clocks that stand still until a test lets time pass.
+  /// Clocks that stand still until a test lets time pass, or somebody waits for it to.
   var time: SessionTime {
     SessionTime(
       now: { [self] in origin + .seconds(now.elapsed) },
-      date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed + now.drift) })
+      date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed + now.drift) },
+      sleep: { [self] until in change { $0.elapsed = max($0.elapsed, (until - origin) / .seconds(1)) } })
   }
 
   func pass(_ seconds: TimeInterval) { change { $0.elapsed += seconds } }
@@ -443,12 +484,16 @@ final class TeamWorld: Sendable {
     }
     let status: Int
     let data: Data
+    var headers: [String: String]?
     switch answer {
     case .nothing: throw URLError(.cannotConnectToHost)
+    case .busy:
+      (status, data) = (429, try JSONEncoder().encode(["error": "rate_limited"]))
+      headers = ["Retry-After": "1"]
     case .page(let code): (status, data) = (code, Data("<html></html>".utf8))
     case .json(let code, let json): (status, data) = (code, try JSONEncoder().encode(json))
     }
-    return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
   }
 }
 
@@ -607,11 +652,7 @@ extension TeamWorld.State {
     let chain = chains[project]!
     let key = TeamObjectKey(type: kind.rawValue, id: TeamIDs.bytes(id)!)
     var object = chain.objects[key]![version]!.objectValue!
-    let header = TeamWire.bytes(object["header"]!.stringValue!)!
-    let fields = try! TeamCBOR.map(TeamCBOR.decode(header), required: [], optional: Array(0...13))
-    let original = TeamObjectContext(
-      scope: scope(project), type: key.type, id: key.id, version: version,
-      epoch: try! TeamCBOR.uint(fields[7], min: 1))
+    let (original, fields) = original(key, object, version: version, in: project)
     let dek = try! TeamObject.unwrapDEK(
       key: chain.keys[original.epoch]!, nonce: TeamCBOR.bytes(fields[12], size: 12),
       wrapped: TeamCBOR.bytes(fields[13], size: 48), aad: TeamObject.wrapAAD(original))
@@ -625,6 +666,17 @@ extension TeamWorld.State {
       ]
     ]
     chains[project]!.objects[key]![version] = .object(object)
+  }
+
+  private func original(
+    _ key: TeamObjectKey, _ object: JSONObject, version: UInt64, in project: String?
+  ) -> (context: TeamObjectContext, header: [UInt8: TeamCBORValue]) {
+    let header = TeamWire.bytes(object["header"]!.stringValue!)!
+    let fields = try! TeamCBOR.map(TeamCBOR.decode(header), required: [], optional: Array(0...13))
+    let context = TeamObjectContext(
+      scope: scope(project), type: key.type, id: key.id, version: version,
+      epoch: try! TeamCBOR.uint(fields[7], min: 1))
+    return (context, fields)
   }
 
   // MARK: - Answers
@@ -663,6 +715,12 @@ extension TeamWorld.State {
     case (true, "devices") where parts == ["devices"]: return .json(200, ["devices": .array(deviceRows(account))])
     case (true, "devices") where parts[1] == "requests":
       return requestAnswer(method, Array(parts.dropFirst(2)), body: body, as: account)
+    case (true, "invites"):
+      guard role(account) != "member" else { return .refusal(403, "forbidden") }
+      return method == "GET"
+        ? .json(200, ["invites": .array(inviteRows(account))]) : confirm(parts[1], body!, as: account)
+    case (_, "envelopes"): return takeKeys(body!, in: project, as: account)
+    case (_, "objects"): return takeCopies(body!, in: project)
     case (true, "rekey"): return .json(200, ["tasks": .array(tasks)])
     case (_, "chain"): return chainPage(project, from: Int(parts[2])!)
     case (_, "devices"): return envelopePage(project, device: parts[1], from: UInt64(parts[4])!)
@@ -698,11 +756,19 @@ extension TeamWorld.State {
       let shown = requests.filter { isOpen($0) && (role(account) != "member" || $0.account == account) }
       return .json(200, ["requests": .array(shown.map { .object(row($0)) })])
     }
+    let isForOthers = method == "GET" || ["sas", "approve", "decline"].contains(parts.last)
     guard let index = requests.firstIndex(where: { $0.id == id }),
-      requests[index].account == account || role(account) != "member" && method == "GET"
+      requests[index].account == account || role(account) != "member" && isForOthers
     else { return .refusal(404, "not_found") }
     let asked = requests[index]
     switch (method, parts.last!) {
+    case ("POST", "sas"): return takeCheck(body!, for: index, as: account)
+    case ("POST", "approve"): return admit(body!, request: id, as: account)
+    case ("POST", "decline"):
+      if asked.status == "declined" { return .json(200, ["status": "declined"]) }
+      guard isOpen(asked) else { return .refusal(409, "team_conflict") }
+      (requests[index].status, requests[index].declinedBy) = ("declined", account)
+      return .json(200, ["status": "declined"])
     case ("DELETE", _):
       guard isOpen(asked) || asked.status == "withdrawn" else { return .refusal(409, "team_conflict") }
       requests[index].status = "withdrawn"
@@ -735,6 +801,252 @@ extension TeamWorld.State {
         })
       return .json(200, .object(row))
     }
+  }
+
+  /// Puts another request under the name of one that waits.
+  ///
+  /// - Parameter isKept: whether it promises the same part of the digits.
+  mutating func replace(_ id: String, keys: TeamKeys, seed: Data, isKept: Bool = true) {
+    let before = requests[index(id)]
+    let applicant = before.enrollment.applicant
+    let enrollment = TeamEnrollment(
+      applicant: TeamApplicant(
+        instance: applicant.instance, team: applicant.team, account: applicant.account, keys: keys,
+        kind: applicant.kind),
+      commitment: isKept ? before.enrollment.commitment : Data(repeating: 5, count: 32),
+      request: before.enrollment.request)
+    var after = TeamWorld.Asked(
+      signed: try! TeamIdentity.signEnrollment(enrollment, seed: seed), enrollment: enrollment,
+      account: before.account, expiresAt: before.expiresAt)
+    (after.checks, after.revealed) = (before.checks, before.revealed)
+    requests[index(id)] = after
+  }
+
+  /// Whether an account may let in a device that asks.
+  private func mayAnswer(_ asked: TeamWorld.Asked, as account: String) -> Bool {
+    if asked.account == account { return true }
+    let state = chains[nil]!.states.last!
+    let person = asked.enrollment.applicant.account
+    let hasDevice = state.devices.values.contains { !$0.revoked && $0.kind <= 2 && $0.account == person }
+    return role(account) != "member" && person != state.owner && !hasDevice
+      && (standing[asked.account] == "active" || claimants.contains(asked.account))
+  }
+
+  /// A device's part of the digits, or its answer to a code. There is one of each device, which is never replaced.
+  private mutating func takeCheck(_ body: JSONValue, for index: Int, as account: String) -> TeamWorld.Answer {
+    if isRestoring { return .refusal(409, "restore_replay_mode") }
+    let asked = requests[index]
+    let nonce = TeamWire.bytes(body["nonce"]!.stringValue!)!
+    guard isOpen(asked), asked.revealed == nil else { return .refusal(409, "team_conflict") }
+    guard let device = chains[nil]!.states.last!.devices[TeamIDs.bytes(body["approverDeviceId"]!.stringValue!)!],
+      !device.revoked, device.account == TeamIDs.bytes(account), mayAnswer(asked, as: account)
+    else { return .refusal(403, "forbidden") }
+    if let kept = asked.checks.first(where: { $0.device == device.keys }) {
+      guard kept.nonce == nonce, kept.expiresAt > elapsed else { return .refusal(409, "team_conflict") }
+      return .json(200, ["expiresAt": time(kept.expiresAt)])
+    }
+    requests[index].checks.append(
+      TeamWorld.Asked.Check(account: account, device: device.keys, nonce: nonce, expiresAt: elapsed + 600))
+    return .json(200, ["expiresAt": time(elapsed + 600)])
+  }
+
+  private func inviteRows(_ account: String) -> [JSONValue] {
+    invites.filter { !$0.isOver && $0.target == nil }.map { invite in
+      let isKnown = invite.project.map { chains[$0]!.states.last!.members[TeamIDs.bytes(account)!] != nil } ?? false
+      return [
+        "id": .string(invite.id), "inviterId": .string(invite.inviter),
+        "inviterDisplayName": .string(people[invite.inviter]!.name),
+        "projectId": isKnown ? .string(invite.project!) : .null,
+        "claimedBy": invite.claimedBy.map { .string($0) } ?? .null, "expiresAt": time(48 * 3600),
+      ]
+    }
+  }
+
+  private mutating func confirm(_ id: String, _ body: JSONValue, as account: String) -> TeamWorld.Answer {
+    guard let index = invites.firstIndex(where: { $0.id == id && !$0.isOver && $0.target == nil }),
+      let person = invites[index].claimedBy, person == body["accountId"]?.stringValue,
+      invites[index].project.map({ leads($0, account) }) != false
+    else { return .refusal(404, "not_found") }
+    guard (invites[index].project == nil) == (body["projectCommit"] == nil) else {
+      return .refusal(400, "invalid_commit")
+    }
+    let answer = admit(body, invite: invites[index], as: account)
+    guard case .json(200, _) = answer else { return answer }
+    invites[index].isOver = true
+    claimants.remove(person)
+    standing[person] = "active"
+    return answer
+  }
+
+  private func leads(_ project: String, _ account: String) -> Bool {
+    TeamChain.lead(chains[project]!.states.last!, team: chains[nil]!.states.last!, account: TeamIDs.bytes(account)!)
+  }
+
+  /// Lets a device in with what a phone signed for it, or changes nothing.
+  private mutating func admit(
+    _ body: JSONValue, request: String? = nil, invite: TeamWorld.Invite? = nil, as account: String
+  ) -> TeamWorld.Answer {
+    let before = self
+    let answer = tryToAdmit(body, request: request, invite: invite, as: account)
+    if case .json(200, _) = answer { return answer }
+    self = before
+    return answer
+  }
+
+  private mutating func tryToAdmit(
+    _ body: JSONValue, request: String?, invite: TeamWorld.Invite?, as account: String
+  ) -> TeamWorld.Answer {
+    if isRestoring { return .refusal(409, "restore_replay_mode") }
+    if tasks.contains(where: { $0["projectId"] == nil }) { return .refusal(409, "rekey_pending") }
+    if let asked = request.map({ requests[index($0)] }) {
+      guard isOpen(asked) else { return .refusal(409, "team_conflict") }
+      // Somebody who took an open invite is let in with that.
+      guard standing[asked.account] == "active" else { return .refusal(403, "commit_forbidden") }
+    }
+    let (signed, me) = (Self.signed(body["teamCommit"]!), TeamIDs.bytes(account)!)
+    let state = chains[nil]!.states.last!
+    guard let commit = try? TeamCommit.parse(signed.body), commit.events.isEmpty, commit.anchors.isEmpty else {
+      return .refusal(400, "invalid_commit")
+    }
+    guard state.devices[commit.signer]?.account == me else { return .refusal(403, "commit_forbidden") }
+    var added: TeamWorld.Asked?
+    for op in commit.ops {
+      switch op {
+      case .memberJoin, .rotateTeamKey: break
+      case .addDevice(let person, let keys, let kind, let method, let answered?):
+        guard added == nil, let asked = requests.first(where: { $0.enrollment.request == answered }),
+          asked.keys == keys, asked.enrollment.applicant.account == person, asked.enrollment.applicant.kind == kind,
+          request.map({ $0 == asked.id }) ?? (invite?.claimedBy == asked.account)
+        else { return .refusal(400, "invalid_commit") }
+        guard isOpen(asked) else { return .refusal(409, "team_conflict") }
+        guard mayAnswer(asked, as: account), (method == 1 || method == 2) == (person == me), method != 3 else {
+          return .refusal(403, "commit_forbidden")
+        }
+        let check = asked.checks.first { $0.device == state.devices[commit.signer]!.keys && $0.expiresAt > elapsed }
+        guard method == 1 || asked.revealed != nil && check != nil else { return .refusal(409, "team_conflict") }
+        added = asked
+      default: return .refusal(403, "commit_forbidden")
+      }
+    }
+    guard let added else { return .refusal(400, "invalid_commit") }
+    if let trouble = accept(signed, sealed: Self.keys(body["teamEnvelopes"])) { return trouble }
+    let next = chains[nil]!.states.last!
+    let older = Self.keys(body["backfillEnvelopes"])
+    guard next.epoch == state.epoch || !older.contains(where: { $0.epoch == next.epoch }),
+      take(older, from: commit.signer, in: nil)
+    else { return .refusal(400, "invalid_request") }
+    if let project = body["projectCommit"] {
+      let signed = Self.signed(project)
+      guard let grant = try? TeamCommit.parse(signed.body), let id = grant.project.map(TeamIDs.text),
+        invite == nil || invite?.project == id, leads(id, account), grant.ops.count == 2,
+        case .projectGrant(added.enrollment.applicant.account, 2) = grant.ops[0]
+      else { return .refusal(400, "invalid_commit") }
+      if let trouble = accept(signed, in: id, sealed: Self.keys(body["projectEnvelopes"])) { return trouble }
+    }
+    requests[index(added.id)].status = "approved"
+    return .json(200, ["teamSeq": .int(Int(next.head!.seq)), "teamEpoch": .int(Int(next.epoch))])
+  }
+
+  private static func signed(_ json: JSONValue) -> TeamSigned {
+    TeamSigned(
+      body: TeamWire.bytes(json["body"]!.stringValue!)!, signature: TeamWire.bytes(json["signature"]!.stringValue!)!)
+  }
+
+  private typealias SealedKey = (epoch: UInt64?, device: Data, envelope: Data)
+
+  private static func keys(_ json: JSONValue?) -> [SealedKey] {
+    guard case .array(let rows)? = json else { return [] }
+    return rows.map { row in
+      (
+        row["epoch"]?.intValue.map(UInt64.init), TeamIDs.bytes(row["deviceId"]!.stringValue!)!,
+        TeamWire.bytes(row["envelope"]!.stringValue!)!
+      )
+    }
+  }
+
+  /// Records a commit that somebody else signed, with new keys for exactly those who get them.
+  ///
+  /// - Returns: why not, if it does not.
+  private mutating func accept(
+    _ signed: TeamSigned, in project: String? = nil, sealed: [SealedKey]
+  ) -> TeamWorld.Answer? {
+    var chain = chains[project]!
+    let (before, team) = (chain.states.last!, project == nil ? nil : chains[nil]!.states.last!)
+    guard let commit = try? TeamCommit.parse(signed.body) else { return .refusal(400, "invalid_commit") }
+    guard commit.seq == chain.commits.count, commit.previous == before.head?.hash, commit.teamHead == team?.head else {
+      return .refusal(409, "chain_conflict")
+    }
+    guard let next = try? TeamChain.apply(before, record: signed, team: team),
+      sealed.map(\.device).sorted(by: { TeamSuite.compareUnsigned($0, $1) < 0 })
+        == (next.epoch > before.epoch ? next.recipients.sorted { TeamSuite.compareUnsigned($0, $1) < 0 } : [])
+    else { return .refusal(400, "invalid_commit") }
+    chain.states.append(next)
+    chain.commits.append(
+      TeamWire.Commit(
+        seq: chain.commits.count, hash: next.head!.hash.base64EncodedString(),
+        body: signed.body.base64EncodedString(), signature: signed.signature.base64EncodedString(),
+        receipt: receipt(for: next).base64EncodedString()))
+    let known = people.values.flatMap(\.devices) + recovery.values
+    for key in sealed {
+      chain.envelopes[key.device, default: [:]][next.epoch] = [key.envelope]
+      // The world has to know the key as well, to go on from there.
+      guard let device = known.first(where: { TeamSuite.deviceID($0.keys) == key.device }) else { continue }
+      let context = TeamEnvelopeContext(
+        scope: scope(project), epoch: next.epoch, recipient: key.device, check: next.check!)
+      chain.keys[next.epoch] = try? TeamEnvelope.open(context, privateKey: device.kemSecret, sealed: key.envelope)
+    }
+    chains[project] = chain
+    return nil
+  }
+
+  /// Takes keys from before for a device that may have them, from one that has them itself. What it has already stays.
+  private mutating func take(_ sealed: [SealedKey], from sender: Data, in project: String?) -> Bool {
+    let (state, team) = (chains[project]!.states.last!, chains[nil]!.states.last!)
+    for key in sealed {
+      guard let epoch = key.epoch, epoch >= 1, epoch <= state.epoch, chains[project]!.envelopes[sender]?[epoch] != nil,
+        let device = team.devices[key.device], !device.revoked, device.kind <= 2, let person = device.account,
+        team.members[person] != nil, let member = state.members[person], epoch >= member.epoch
+      else { return false }
+      if chains[project]!.envelopes[key.device]?[epoch] == nil {
+        chains[project]!.envelopes[key.device, default: [:]][epoch] = [key.envelope]
+      }
+    }
+    return true
+  }
+
+  private mutating func takeKeys(_ body: JSONValue, in project: String?, as account: String) -> TeamWorld.Answer {
+    let (sender, sealed) = (TeamIDs.bytes(body["senderDeviceId"]!.stringValue!)!, Self.keys(body["envelopes"]))
+    guard (1...500).contains(sealed.count) else { return .refusal(400, "invalid_request") }
+    guard let device = chains[nil]!.states.last!.devices[sender], !device.revoked,
+      device.account == TeamIDs.bytes(account)
+    else { return .refusal(403, "forbidden") }
+    if tasks.contains(where: { $0["projectId"]?.stringValue == project }) { return .refusal(409, "rekey_pending") }
+    return take(sealed, from: sender, in: project) ? .json(200, ["stored": true]) : .refusal(403, "forbidden")
+  }
+
+  /// Takes copies of texts' keys for the newest key.
+  private mutating func takeCopies(_ body: JSONValue, in project: String?) -> TeamWorld.Answer {
+    guard case .array(let rows)? = body["wraps"], (1...100).contains(rows.count) else {
+      return .refusal(400, "invalid_request")
+    }
+    let (chain, team) = (chains[project]!, chains[nil]!.states.last!)
+    for row in rows {
+      let record = TeamSigned(
+        body: TeamWire.bytes(row["record"]!.stringValue!)!, signature: TeamWire.bytes(row["signature"]!.stringValue!)!)
+      guard let fields = try? TeamCBOR.map(TeamCBOR.decode(record.body), required: [], optional: Array(0...12)),
+        let id = try? TeamCBOR.bytes(fields[5], size: 16), let type = try? TeamCBOR.uint(fields[4], min: 1),
+        let version = try? TeamCBOR.uint(fields[6], min: 1), case let key = TeamObjectKey(type: type, id: id),
+        var object = chain.objects[key]?[version]?.objectValue,
+        let copy = try? TeamObject.verifyRewrap(
+          state: chain.states.last!, team: project == nil ? nil : team, record: record,
+          original: original(key, object, version: version, in: project).context)
+      else { return .refusal(409, "chain_conflict") }
+      var wraps: [JSONValue] = if case .array(let kept)? = object["wraps"] { kept } else { [] }
+      if copy.context.epoch == chain.states.last!.epoch { wraps.append(row) }
+      object["wraps"] = .array(wraps)
+      chains[project]!.objects[key]![version] = .object(object)
+    }
+    return .json(200, ["stored": .int(rows.count)])
   }
 
   private mutating func create(_ body: JSONValue, as account: String) -> TeamWorld.Answer {

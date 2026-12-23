@@ -107,8 +107,26 @@ struct TeamVault: Sendable {
     var preview: TeamRecovery?
   }
 
+  /// Comparing digits with another device that asks to be let in. Each device gets to do that once for a request, so
+  /// its part of the digits is kept before anybody is told.
+  struct Check: Codable, Equatable, Sendable {
+    /// The request as the user saw it.
+    var body: Data
+    var signature: Data
+    /// This phone's part of the digits.
+    var nonce: Data
+    /// Nil until the server said that it has it.
+    var expiresAt: Date?
+    /// The other device's part, once it is the one that the request spoke of.
+    var revealed: Data?
+    /// Nothing can come of it any more.
+    var isOver = false
+  }
+
   enum Item: String, CaseIterable, Sendable {
     case device, keys, request, invite
+    /// By request.
+    case checks
     /// Opens what is saved of the team on this phone's disk.
     case cache
   }

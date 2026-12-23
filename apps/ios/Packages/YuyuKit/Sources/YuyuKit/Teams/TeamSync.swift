@@ -65,6 +65,11 @@ public actor TeamSync {
     var awaitsWord = false
     /// Devices that the record was read again for, whether it has them now or not.
     var strangers: Set<String> = []
+    /// The requests that this account may answer, as they were checked in the last look, and the invites they came by.
+    var applications: [String: TeamApplication] = [:]
+    var invites: [String: TeamWire.Invite] = [:]
+    /// Comparing digits with other devices, by their requests.
+    var checks: [String: TeamVault.Check]
     /// What came and could not be opened for want of a key.
     var unopened: [String: Unopened] = [:]
     /// The projects in the server's list when all of them were last looked at.
@@ -88,7 +93,7 @@ public actor TeamSync {
 
     fileprivate init(
       place: TeamPlace, cacheKey: SymmetricKey, saved: SavedTeam, commits: SavedCommits, device: TeamVault.Device?,
-      keys: TeamVault.Keys, request: TeamVault.Request?, invite: TeamVault.Invite?
+      keys: TeamVault.Keys, request: TeamVault.Request?, invite: TeamVault.Invite?, checks: [String: TeamVault.Check]
     ) {
       self.place = place
       self.cacheKey = cacheKey
@@ -98,6 +103,7 @@ public actor TeamSync {
       self.keys = keys
       self.request = request
       self.invite = invite
+      self.checks = checks
     }
 
     /// Whether something here waits to be checked again, so that nothing new is opened or taken over.
@@ -115,6 +121,8 @@ public actor TeamSync {
     let isRecheck: Bool
     /// What was still on its way in the looks before this one is not waited for any longer.
     let isLast: Bool
+    /// Reads no more than it takes to sign something: the record, and who waits for what.
+    let isBrief: Bool
     /// Where something did not come, nil for the team itself.
     private(set) var gaps: Set<String?> = []
     private(set) var isSignedOut = false
@@ -126,11 +134,12 @@ public actor TeamSync {
     var refusedTexts = 0
     var unopened: [String: Held.Unopened] = [:]
 
-    init(api: TeamServer, listed: TeamWire.Team?, isRecheck: Bool, isLast: Bool) {
+    init(api: TeamServer, listed: TeamWire.Team? = nil, isRecheck: Bool = false, isLast: Bool, isBrief: Bool = false) {
       self.api = api
       self.listed = listed
       self.isRecheck = isRecheck
       self.isLast = isLast
+      self.isBrief = isBrief
     }
 
     func missed(_ project: String?, _ error: TeamServerError? = nil) {
@@ -350,11 +359,13 @@ public actor TeamSync {
 
   /// Looks at a team until its records agree: a commit made between two requests leaves one of them referring to
   /// more of another than was read.
-  func visit(_ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false) async -> Look {
+  func visit(
+    _ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false, isBrief: Bool = false
+  ) async -> Look {
     let row = listed.first { $0.id == id }
     var turn = 1
     while true {
-      let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3)
+      let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
       if !look.isBehind {
         if let held = teams[id] { await report(held, api) }
@@ -430,6 +441,8 @@ public actor TeamSync {
       return save(held)
     }
 
+    // What a brief look leaves out is made up for in the next one.
+    if look.isBrief, !pulled.commits.isEmpty { held.readInFullAt = nil }
     let isDue = held.readInFullAt.map { time.now() - $0 >= Self.slowPace } ?? true
     let isFull = await read(
       held, record, look, isFull: look.isRecheck || opened == id || !pulled.commits.isEmpty || isDue)
@@ -590,7 +603,7 @@ public actor TeamSync {
 
   /// Tells the server what was turned down, each thing once, and which requests nobody has to see to any more. It may
   /// be the server that is wrong, so nothing depends on its answer.
-  private func report(_ held: Held, _ api: TeamServer) async {
+  func report(_ held: Held, _ api: TeamServer) async {
     for request in held.saved.dropped {
       guard !isOver else { return }
       do { try await api.withdraw(request, in: held.saved.detail.id) } catch {
@@ -651,7 +664,7 @@ public actor TeamSync {
     let held = Held(
       place: place, cacheKey: key, saved: saved ?? SavedTeam(TeamDetail(id: id)), commits: commits ?? SavedCommits(),
       device: device, keys: try vault.read(.keys, of: place) ?? TeamVault.Keys(),
-      request: request, invite: try vault.read(.invite, of: place))
+      request: request, invite: try vault.read(.invite, of: place), checks: try vault.read(.checks, of: place) ?? [:])
     held.written = (saved, commits)
     held.saved.detail.reach = .current
     held.saved.detail.phone = device == nil ? .unapproved : .approved
@@ -683,6 +696,9 @@ public actor TeamSync {
   private func fillIn(_ held: Held) {
     held.saved.fillIn()
     held.saved.detail.joining = joining(held)
+    for index in held.saved.detail.waiting.indices {
+      held.saved.detail.waiting[index].check = check(of: held.saved.detail.waiting[index].id, held)
+    }
   }
 
   private func keep(order: [String]) throws {
@@ -745,11 +761,13 @@ public actor TeamSync {
   }
 
   /// The same for work that can fail.
-  func tryInTurn(_ team: String, _ work: () async throws(TeamObstacle) -> Void) async throws(TeamObstacle) {
-    let result = await inTurn(team) { () async -> Result<Void, TeamObstacle> in
+  func tryInTurn<Value>(
+    _ team: String, _ work: () async throws(TeamObstacle) -> Value
+  ) async throws(TeamObstacle) -> Value {
+    let result = await inTurn(team) { () async -> Result<Value, TeamObstacle> in
       do throws(TeamObstacle) { return .success(try await work()) } catch { return .failure(error) }
     }
-    try result.get()
+    return try result.get()
   }
 }
 
@@ -812,6 +830,16 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var updatingSince: Date?
     /// This account is not in the project any more, and its content is gone from here.
     var isLeft = false
+    /// Somebody new was let in here, who can read the published texts once they are sealed for the newest key.
+    var mustReseal = false
+  }
+
+  /// A device that this phone let in and that is still to get keys, which nobody else will hand over.
+  struct Owed: Codable, Equatable, Sendable {
+    /// Until when somebody could let it in. It is noted before the server is told, and may never have come to that.
+    var until: Date
+    /// Where it has all of them: the projects, and the team under an empty name.
+    var done: Set<String> = []
   }
 
   var detail: TeamDetail
@@ -832,6 +860,10 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var facts: TeamFacts?
   /// Requests of this phone that were given up here, for the server to be told.
   var dropped: Set<String> = []
+  /// Requests that this phone cannot compare digits for any more. They still wait, for somebody else.
+  var aside: Set<String> = []
+  /// By device.
+  var owed: [String: Owed] = [:]
 
   init(_ detail: TeamDetail) { self.detail = detail }
 

@@ -141,6 +141,31 @@ enum TeamWire {
     }
   }
 
+  /// Until when a device can let another one in by the digits that they compare.
+  struct Checking: Decodable, Sendable {
+    var expiresAt: String
+  }
+
+  /// An invite that nobody confirmed yet.
+  struct Invite: Decodable, Sendable {
+    var id: String
+    var inviterId: String
+    var inviterDisplayName: String?
+    /// Whom it is for. Nil for one that the first to come may take.
+    var accountId: String?
+    /// The project that comes with it, which only people in that project are told.
+    var projectId: String?
+    var claimedBy: String?
+  }
+
+  struct Invites: Decodable, Sendable {
+    var invites: [Invite]
+    enum CodingKeys: CodingKey { case invites }
+    init(from decoder: any Decoder) throws {
+      invites = try decoder.container(keyedBy: CodingKeys.self).list(.invites)
+    }
+  }
+
   struct Rekey: Decodable, Sendable {
     var id: String
     var projectId: String?
