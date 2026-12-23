@@ -1511,7 +1511,8 @@ private struct MoveSetup: Sendable {
     #expect(recorder.reaches == [Self.here])
 
     pace(regionRelay, .milliseconds(200))
-    try await recorder.until { $0.reaches.last == Self.there }
+    // Three pings and a handshake take most of two seconds, and longer on a busy machine.
+    try await recorder.until(within: .seconds(10)) { $0.reaches.last == Self.there }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
