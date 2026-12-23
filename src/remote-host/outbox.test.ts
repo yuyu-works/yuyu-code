@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { ACK_EVERY, ACK_MS } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
-import { Outbox, type OutboxConnection, type OutboxWriteTiming } from './outbox'
+import { Outbox, type OutboxConnection, type OutboxTrace, type OutboxWriteTiming } from './outbox'
 
 /** 构造可控写入完成时机的模拟连接，便于验证最后一帧写完时刻与前方积压字节。 */
 function fakeConnection(buffered = 0) {
@@ -282,9 +283,10 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     const before = await measure(false)
     const after = await measure(true)
     console.info('RPC behind 32 session updates at 1 KiB/ms', { before, after })
-    expect(before.writeMs).toBeGreaterThan(350)
     expect(before.queuedBytes).toBeGreaterThan(4 * 1024 * 1024)
-    expect(before.queueMs).toBeGreaterThan(3500)
+    // It waits for what is on its way at most, whether or not the device says what it shows.
+    expect(before.queueMs).toBe(0)
+    expect(before.writeMs).toBeLessThan(200)
     expect(after.queueMs).toBe(0)
     expect(after.queuedBytes).toBeLessThan(4096)
     expect(after.writeMs).toBeLessThan(30)
@@ -533,13 +535,19 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
     expect(conn.sent).toHaveLength(1)
 
-    // 2. 此时普通窗口已满：入队会话 s-A 的大快照回答（> smallMessageBytes）应留在队列中等待 ack
+    // 2. 窗口满了，大回答（> smallMessageBytes）一次也只放一条：先来的发出，s-A 的大快照留在队列中等待 ack
+    const bigAnswer = { type: 'response', id: 9, result: { blob: 'w'.repeat(2000) } }
+    await outbox.push(
+      { kind: 'json', value: bigAnswer },
+      { kind: 'answer', method: 'sessions.list', startedAt: 90 },
+    )
+    expect(conn.sent).toHaveLength(2)
     const bigSnapshotA = { type: 'response', id: 10, result: { blob: 'x'.repeat(2000) } }
     await outbox.push(
       { kind: 'json', value: bigSnapshotA },
       { kind: 'answer', method: 'sessions.open', sessionId: 's-A', startedAt: 100 },
     )
-    expect(conn.sent).toHaveLength(1)
+    expect(conn.sent).toHaveLength(2)
 
     // 3. 入队会话 s-A 自己的小补丁：虽然是高优小消息，但绝不能越过队列前面尚未发出的 s-A 回答
     const patchA = {
@@ -557,7 +565,7 @@ describe('Outbox 按字节流控与高优插队调度', () => {
       { kind: 'json', value: patchA },
       { kind: 'live', eventType: 'session.patches', sessionId: 's-A', startedAt: 110 },
     )
-    expect(conn.sent).toHaveLength(1)
+    expect(conn.sent).toHaveLength(2)
 
     // 4. 入队会话 s-B 的小补丁、权限等待摘要和小 RPC 回答：必须立即越过 s-A 大快照借高优预留窗口发出
     const patchB = {
@@ -590,18 +598,18 @@ describe('Outbox 按字节流控与高优插队调度', () => {
       { kind: 'answer', method: 'permissions.respond', sessionId: 's-C', startedAt: 130 },
     )
 
-    expect(conn.sent).toHaveLength(4)
-    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+    expect(conn.sent).toHaveLength(5)
+    expect(conn.sent.slice(2).map((item) => item.message)).toEqual([
       { kind: 'json', value: patchB },
       { kind: 'json', value: permSummary },
       { kind: 'json', value: fastAnswer },
     ])
 
-    // 5. 设备确认前 4 条释放普通字节窗口后，s-A 大快照先发出，紧接着才是 s-A 的补丁
-    outbox.ack(4)
-    expect(conn.sent).toHaveLength(6)
-    expect(conn.sent[4]!.message).toEqual({ kind: 'json', value: bigSnapshotA })
-    expect(conn.sent[5]!.message).toEqual({ kind: 'json', value: patchA })
+    // 5. 设备确认前 5 条释放普通字节窗口后，s-A 大快照先发出，紧接着才是 s-A 的补丁
+    outbox.ack(5)
+    expect(conn.sent).toHaveLength(7)
+    expect(conn.sent[5]!.message).toEqual({ kind: 'json', value: bigSnapshotA })
+    expect(conn.sent[6]!.message).toEqual({ kind: 'json', value: patchA })
   })
 
   it('排队总字节超出 queuedBytes 上限时丢弃积压补丁并下发 resync', async () => {
@@ -852,7 +860,7 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     outbox.attach(conn.connection, 0)
 
     await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
-    const bulkSnapshot = { type: 'response', id: 2, result: { blob: 'y'.repeat(2000) } }
+    const bulkSnapshot = { type: 'response', id: 2, result: { blob: 'y'.repeat(70_000) } }
     const closedA = {
       type: 'event',
       event: {
@@ -1165,5 +1173,406 @@ describe('States waiting for a slow device', () => {
     await outbox.push(moved)
     for (let i = 0; i < 3; i++) await outbox.push(plain)
     expect(release()).toEqual([moved, plain])
+  })
+})
+
+describe('What a slow line carries first', () => {
+  /** A message as the tests know it, and when it came. */
+  interface Arrival {
+    name: string
+    at: number
+    size: number
+    batch?: { sessionId: string; from?: number; seq: number }
+  }
+
+  const json = (value: object) => ({ kind: 'json' as const, value })
+  const bytes = (length: number) => ({
+    kind: 'bytes' as const,
+    stream: 2,
+    data: new Uint8Array(length),
+  })
+  const event = (value: object) => json({ type: 'event', event: value })
+  const bot = (id: string, length = 100) =>
+    event({ type: 'bot.changed', bot: { id, roleMarkdown: 'r'.repeat(length) } })
+  const summary = (id: string, rev: number, length = 100) =>
+    event({ type: 'session.summary', rev, summary: { id, title: 't'.repeat(length) } })
+  const patches = (sessionId: string, seq: number, length: number) =>
+    event({
+      type: 'session.patches',
+      batch: {
+        sessionId,
+        seq,
+        patches: [{ op: 'entry.appendText', id: 'e', text: 'x'.repeat(length) }],
+      },
+    })
+  const answer = (id: number, length: number) =>
+    json({ type: 'response', id, result: 'r'.repeat(length) })
+  const to = (method: string, sessionId?: string): OutboxTrace => ({
+    kind: 'answer',
+    method,
+    startedAt: 0,
+    ...(sessionId ? { sessionId } : {}),
+  })
+
+  function arrival(message: ChannelMessage, at = 0): Arrival {
+    if (message.kind === 'bytes') return { name: 'bytes', at, size: message.data.length }
+    const { type, id, event } = message.value as {
+      type: string
+      id?: number
+      event?: {
+        type: string
+        bot?: { id: string }
+        summary?: { id: string }
+        batch?: Arrival['batch']
+      }
+    }
+    const size = Buffer.byteLength(JSON.stringify(message.value))
+    const batch = event?.batch
+    if (batch) {
+      const { sessionId, seq, from = seq } = batch
+      return { name: `${sessionId} ${from}-${seq}`, at, size, batch }
+    }
+    const words = event ? [event.type, (event.bot ?? event.summary)?.id] : [type, id]
+    return { name: words.join(' ').trim(), at, size }
+  }
+
+  /** What a device gets, one by one, of what waited while it had yet to acknowledge something. */
+  it.each<{ rule: string; waiting: [ChannelMessage, OutboxTrace?][]; order: string[] }>([
+    {
+      rule: 'sends a page after the patches from before it',
+      waiting: [[patches('open', 1, 20_000)], [answer(1, 100), to('sessions.page', 'open')]],
+      order: ['open 1-1', 'response 1'],
+    },
+    {
+      rule: 'sends the patches a page waits for ahead of the rest',
+      waiting: [
+        [bot('a', 4000)],
+        [patches('hidden', 1, 20_000)],
+        [answer(1, 100), to('sessions.entry', 'hidden')],
+      ],
+      order: ['hidden 1-1', 'response 1', 'bot.changed a'],
+    },
+    {
+      rule: 'merges no patches from before a snapshot with those from after it',
+      waiting: [
+        [patches('open', 1, 100)],
+        [answer(1, 20_000), to('sessions.open', 'open')],
+        [patches('open', 2, 100)],
+      ],
+      order: ['response 1', 'open 1-1', 'open 2-2'],
+    },
+    {
+      rule: 'keeps the answers about one session in order',
+      waiting: [
+        [answer(1, 20_000), to('sessions.open', 'open')],
+        [answer(2, 100), to('sessions.setMode', 'open')],
+      ],
+      order: ['response 1', 'response 2'],
+    },
+    {
+      rule: 'lets no event pass an answer from before it',
+      waiting: [
+        [answer(1, 20_000), to('sessions.prepare')],
+        [answer(2, 20_000), to('sessions.list')],
+        [summary('a', 1)],
+      ],
+      order: ['response 1', 'response 2', 'session.summary a'],
+    },
+    {
+      rule: 'keeps the states of the session list in order when an answer holds one',
+      waiting: [
+        [answer(1, 20_000), to('sessions.open', 'open')],
+        [answer(2, 20_000), to('sessions.open', 'a')],
+        [summary('a', 1)],
+        [summary('b', 2)],
+      ],
+      order: ['response 1', 'response 2', 'session.summary a', 'session.summary b'],
+    },
+    {
+      rule: 'sends what no one waits for after all that came before it',
+      waiting: [[summary('a', 1, 20_000)], [summary('b', 2, 20_000)], [bot('c')]],
+      order: ['session.summary a', 'session.summary b', 'bot.changed c'],
+    },
+    {
+      rule: 'opens a stream before it sends its bytes',
+      waiting: [
+        [answer(1, 20_000), to('sessions.list')],
+        [answer(2, 20_000), to('sessions.open', 'open')],
+        [json({ type: 'response.stream', id: 3, stream: 2 }), to('sessions.open', 'open')],
+        [bytes(100)],
+      ],
+      order: ['response 1', 'response 2', 'response.stream 3', 'bytes'],
+    },
+    {
+      rule: 'has a phone fetch a session again before it sends what came later',
+      waiting: [
+        [answer(1, 10_000), to('sessions.list')],
+        [patches('open', 1, 300_000)],
+        [patches('open', 2, 100)],
+      ],
+      order: ['response 1', 'resync', 'open 2-2'],
+    },
+    {
+      rule: 'has it fetch the session again after the answers from before',
+      waiting: [
+        [answer(1, 20_000), to('sessions.open', 'open')],
+        [answer(2, 100), to('sessions.setMode', 'open')],
+        [patches('open', 1, 300_000)],
+      ],
+      order: ['response 1', 'response 2', 'resync'],
+    },
+    {
+      rule: 'keeps a long list of Bots among their events',
+      waiting: [[bot('a')], [answer(1, 20_000), to('bots.list')], [bot('b')]],
+      order: ['bot.changed a', 'response 1', 'bot.changed b'],
+    },
+    {
+      rule: 'keeps the end of a streamed list of Bots there too',
+      waiting: [
+        [bot('a')],
+        [bot('b')],
+        [json({ type: 'response.stream', id: 1, stream: 2 }), to('bots.list')],
+        [bytes(10)],
+        [json({ type: 'stream.end', stream: 2 })],
+      ],
+      order: ['response.stream 1', 'bytes', 'bot.changed a', 'bot.changed b', 'stream.end'],
+    },
+    {
+      rule: 'sends all of the open session ahead of its state in the list',
+      waiting: [
+        [summary('open', 1)],
+        [patches('open', 1, 20_000)],
+        [summary('a', 2)],
+        [patches('open', 2, 100)],
+      ],
+      order: ['open 1-2', 'session.summary open', 'session.summary a'],
+    },
+  ])('$rule', ({ waiting, order }) => {
+    const { connection, sent } = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(connection)
+    outbox.setFront(new Set(['open']))
+    outbox.showSessions(new Set(['open']))
+    void outbox.push(answer(0, 1), to('sessions.show'))
+    for (const [message, trace] of waiting) void outbox.push(message, trace)
+    for (let received = 1; received <= sent.length; received++) outbox.ack(received)
+    expect(sent.slice(1).map(({ message }) => arrival(message).name)).toEqual(order)
+  })
+
+  /**
+   * A line of 15 KB a second, 350 ms there and back, on a clock of its own. Its device acknowledges
+   * as `Acknowledger` does.
+   */
+  function slowLine() {
+    let now = 0
+    let free = 0
+    let received = 0
+    let acked = 0
+    const arrivals: Arrival[] = []
+    const due: { at: number; run: () => void }[] = []
+    const after = (ms: number, run: () => void) => {
+      const at = now + ms
+      const next = due.findIndex((item) => item.at > at)
+      due.splice(next < 0 ? due.length : next, 0, { at, run })
+    }
+    const acknowledge = () => {
+      const count = (acked = received)
+      after(175, () => outbox.ack(count))
+    }
+    const outbox = new Outbox({
+      acks: true,
+      now: () => now,
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach({
+      channel: {
+        send: (message) => {
+          free = Math.max(free, now) + arrival(message).size / 15.36
+          after(free - now + 175, () => {
+            arrivals.push(arrival(message, now))
+            const before = acked
+            if (received++ === before) after(ACK_MS, () => acked === before && acknowledge())
+            if (received - before === ACK_EVERY) acknowledge()
+          })
+          return Promise.resolve()
+        },
+      },
+      transport: { buffered: () => 0, drained: () => Promise.resolve() },
+    })
+    const run = (ms: number) => {
+      const end = now + ms
+      while (due[0] && due[0].at <= end) {
+        const item = due.shift()!
+        now = item.at
+        item.run()
+      }
+      now = end
+    }
+    const every = (ms: number, run: () => void) =>
+      after(ms, () => {
+        run()
+        every(ms, run)
+      })
+    return {
+      outbox,
+      arrivals,
+      after,
+      every,
+      run,
+      /** How long it takes until something comes, or 60 s when it does not. */
+      wait: (found: (arrival: Arrival) => boolean): number => {
+        const [start, from] = [now, arrivals.length]
+        while (now < start + 60_000 && !arrivals.slice(from).some(found)) run(10)
+        return now - start
+      },
+    }
+  }
+
+  /** One that is 3 MB behind with what no one waits for and more of it coming, which shows `open`. */
+  function busyLine() {
+    const line = slowLine()
+    void line.outbox.push(answer(0, 1), to('sessions.show'))
+    line.outbox.setFront(new Set(['open']))
+    line.run(1000)
+    let count = 0
+    const state = () => {
+      const id = `${count++}`
+      const work = { id, botId: 'bot', text: 'w'.repeat(4000) }
+      const states = [
+        bot(id, 4000),
+        event({ type: 'bot.request', request: work }),
+        summary(id, count, 4000),
+        patches(`hidden-${id}`, 1, 4000),
+      ]
+      void line.outbox.push(states[count % 4]!)
+    }
+    for (let i = 0; i < 800; i++) state()
+    line.every(400, state)
+    line.run(20_000)
+    return line
+  }
+
+  // Wherever the line is between two acknowledgements.
+  it.each([0, 170, 340, 510, 680])('brings a 32 KB answer within 3 s (%i ms)', (moment) => {
+    const line = busyLine()
+    line.run(moment)
+    void line.outbox.push(answer(1, 32 * 1024), to('sessions.prepare'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(3000)
+  })
+
+  it.each([0, 170, 340, 510, 680])(
+    'brings the open session a long piece and short ones within 5 s (%i ms)',
+    (moment) => {
+      const line = busyLine()
+      line.run(moment)
+      void line.outbox.push(patches('open', 1, 40 * 1024))
+      for (let seq = 2; seq <= 6; seq++) {
+        line.after(100 * seq, () => void line.outbox.push(patches('open', seq, 800)))
+      }
+      const last = ({ batch }: Arrival) => batch?.sessionId === 'open' && batch.seq === 6
+      expect(line.wait(last)).toBeLessThan(5000)
+      const seqs = line.arrivals.flatMap(({ batch }) => {
+        if (batch?.sessionId !== 'open') return []
+        const { seq, from = seq } = batch
+        return Array.from({ length: seq - from + 1 }, (_, i) => from + i)
+      })
+      expect(seqs).toEqual([1, 2, 3, 4, 5, 6])
+    },
+  )
+
+  it('answers within 5 s while the open session has 200 KB to catch up on', () => {
+    const line = busyLine()
+    for (let seq = 1; seq <= 40; seq++) void line.outbox.push(patches('open', seq, 5000))
+    line.run(1000)
+    void line.outbox.push(answer(1, 32 * 1024), to('sessions.prepare'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(5000)
+  })
+
+  it('lets no session on screen keep another there waiting', () => {
+    const line = busyLine()
+    line.outbox.setFront(new Set(['open', 'beside']))
+    let seq = 0
+    line.every(100, () => void line.outbox.push(patches('open', ++seq, 2000)))
+    line.run(5000)
+    void line.outbox.push(patches('beside', 1, 500))
+    expect(line.wait(({ batch }) => batch?.sessionId === 'beside')).toBeLessThan(10_000)
+  })
+
+  it('has a file come in small pieces once the line has shown to be slow', () => {
+    expect(slowLine().outbox.highWater()).toBe(128 * 1024)
+    expect(busyLine().outbox.highWater()).toBe(16 * 1024)
+  })
+
+  it('sends a short answer ahead of a long one that waits', () => {
+    const line = busyLine()
+    void line.outbox.push(answer(1, 32 * 1024), to('sessions.prepare'))
+    void line.outbox.push(answer(2, 32 * 1024), to('sessions.list'))
+    void line.outbox.push(answer(3, 500), to('settings.get'))
+    line.wait(({ name }) => name === 'response 2')
+    const answers = line.arrivals.filter(({ name }) => name.startsWith('response'))
+    expect(answers.map(({ name }) => name)).toEqual([
+      'response 0',
+      'response 1',
+      'response 3',
+      'response 2',
+    ])
+  })
+
+  it('keeps every kind moving while someone never stops clicking', () => {
+    const line = busyLine()
+    // A file, whose bytes wait for the ones before them as those of a download do.
+    line.every(50, () => {
+      while (line.outbox.buffered() <= line.outbox.highWater()) void line.outbox.push(bytes(4096))
+    })
+    let seq = 0
+    line.every(5000, () => void line.outbox.push(patches('open', ++seq, 20_000)))
+    // Three long answers wait at any time.
+    let asked = 0
+    line.every(50, () => {
+      const answered = line.arrivals.filter(({ name }) => name.startsWith('response')).length - 1
+      while (asked < answered + 3) {
+        void line.outbox.push(answer(++asked, 32 * 1024), to('sessions.list'))
+      }
+    })
+    line.run(20_000)
+    const from = line.arrivals.length
+    line.run(60_000)
+    const sizes: Record<string, number> = {}
+    for (const { name, size } of line.arrivals.slice(from)) {
+      const kind = name.split(/[ -]/)[0]!
+      sizes[kind] = (sizes[kind] ?? 0) + size
+    }
+    const { response, open, bytes: file, 'session.summary': list, ...rest } = sizes
+    // The answers still get most of the 900 KB the line carries meanwhile, and a file no more than
+    // the states and the hidden sessions behind it.
+    expect(response).toBeGreaterThan(450 * 1024)
+    expect(open).toBeGreaterThan(45 * 1024)
+    expect(Object.keys(rest).sort()).toEqual(['bot.changed', 'bot.request', 'hidden'])
+    for (const size of [list!, Object.values(rest).reduce((sum, size) => sum + size)]) {
+      expect(size).toBeGreaterThan(file! / 2)
+    }
+  })
+
+  it('gives a long answer its turn, its bytes between its header and its end', () => {
+    const line = busyLine()
+    const header = { type: 'response.stream', id: 1, stream: 2, size: 50 * 4096 }
+    void line.outbox.push(json(header), to('sessions.open', 'open'))
+    let left = 50
+    line.every(50, () => {
+      while (left > 0 && line.outbox.buffered() <= line.outbox.highWater()) {
+        void line.outbox.push(bytes(4096))
+        if (--left === 0) void line.outbox.push(json({ type: 'stream.end', stream: 2 }))
+      }
+    })
+    expect(line.wait(({ name }) => name === 'stream.end')).toBeLessThan(60_000)
+    expect(
+      line.arrivals.map(({ name }) => name).filter((name) => /stream|bytes/.test(name)),
+    ).toEqual(['response.stream 1', ...Array<string>(50).fill('bytes'), 'stream.end'])
   })
 })

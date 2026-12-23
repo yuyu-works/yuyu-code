@@ -230,6 +230,23 @@ describe.each([
     expect(connections()).toBe(1)
   })
 
+  it.concurrent('brings the session on screen first', { timeout: 20_000 }, async (context) => {
+    const patches = (sessionId: string) => ({
+      type: 'session.patches',
+      batch: { sessionId, seq: 1, patches: [{ op: 'test', text: base64(randomBytes(3072)) }] },
+    })
+    const { client, agent } = await connect(context, make, (agent, { id }) => {
+      agent.send({ type: 'response', id, result: null })
+    })
+    await client.request('sessions.show', { sessionIds: ['shown'] })
+    // 1 MB of the others, of which the line takes 128 KB at once.
+    for (let i = 0; i < 256; i++) agent.send({ type: 'event', event: patches(`hidden-${i}`) })
+    const shown = patches('shown')
+    agent.send({ type: 'event', event: shown })
+    await expect.poll(() => client.events, { timeout: 10_000 }).toContainEqual(shown)
+    expect(client.events.length).toBeLessThan(128)
+  })
+
   it.concurrent('carries a picture once', { timeout: 20_000 }, async (context) => {
     const picture = new Uint8Array(randomBytes(LONG))
     const { client, connections } = await connect(context, make, (agent, { id }) => {

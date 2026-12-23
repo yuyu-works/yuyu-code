@@ -1,8 +1,9 @@
 // What the host sends one device session, in order. A device of version 2 acknowledges what it
 // applies: each message is numbered as it is written and kept until then, so the connection that
 // takes the session over gets again what the last one may have lost. Past a window of messages it
-// has not acknowledged the rest wait; session patches waiting merge, go at the pace the device asks
-// for, and are dropped once too much waits, the device told to fetch its sessions again. Without
+// has not acknowledged the rest wait, what the user asked for and the sessions on screen before
+// everything else; session patches waiting merge, go at the pace the device asks for, and are
+// dropped once too much waits, the device told to fetch its sessions again. Without
 // acknowledgements, as with a version 1 device, messages go straight to the channel.
 
 import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/channel'
@@ -10,7 +11,7 @@ import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import { coalescePatches, type Patch } from '@shared/thread'
 import { HIGH_WATER } from './downloads'
-import { StreamWindow, type Departure } from './stream-window'
+import { START_WINDOW, StreamWindow, type Departure } from './stream-window'
 
 export interface OutboxLimits {
   /** Messages written and not acknowledged, past which the next ones wait. */
@@ -47,6 +48,51 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 
 /** 视为大块消息的字节阈值，高于该值的 JSON 回答排入低优大块通道。 */
 const BULK_MESSAGE_BYTES = 64 * 1024
+
+/**
+ * Where a message waits, most urgent first, as a slow link may take minutes for all that waits:
+ * - `control`: signaling of other connections.
+ * - `asked`: short answers and the channel's own words.
+ * - `long`: answers of up to `BULK_MESSAGE_BYTES`.
+ * - `front`: what happens in the sessions the device shows.
+ * - `stream`: the bytes of files, pictures and longer answers.
+ * - `list`: the numbered events of the session list.
+ * - `rest`: everything else, which passes nothing.
+ */
+const LANES = ['control', 'asked', 'long', 'front', 'stream', 'list', 'rest'] as const
+type Lane = (typeof LANES)[number]
+
+/** The lanes that share what the ones before them leave, in equal parts. */
+const BEHIND: ReadonlySet<Lane> = new Set(['stream', 'list', 'rest'])
+
+/**
+ * What waits is owed a part of the bytes that go ahead of it, so that nothing waits for good: the
+ * lanes `BEHIND` share the first of what the others send, and each of those is owed the second.
+ */
+const SHARE_BEHIND = 1 / 8
+const SHARE_ALIKE = 1 / 2
+
+/**
+ * Answers clients put under what they already show, without a number to tell which patches are in
+ * them. Their session's earlier patches go first, or the text of those would be added twice.
+ */
+const AFTER_PATCHES: ReadonlySet<string> = new Set([
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+])
+
+/**
+ * Answers that stay among the events when they are long, as an event from before one of them does
+ * harm after it: work of a Bot that ended would run again, inbox items marked read would be read
+ * again, a canvas would repeat an edit and a terminal its output. Short ones go ahead all the same.
+ */
+const IN_PLACE: ReadonlySet<string> = new Set([
+  'bots.list',
+  'agentInbox.list',
+  'artifacts.canvas',
+  'terminals.attach',
+])
 
 export interface OutboxConnection {
   channel: Pick<Channel, 'send'>
@@ -103,11 +149,22 @@ export interface OutboxOptions {
   now?: () => number
 }
 
-interface Batch {
-  sessionId: string
+/** A session's patches from one flush of the agent host, with their length as they came. */
+interface Part {
   from: number
   seq: number
   patches: Patch[]
+  size: number
+}
+
+interface Batch {
+  sessionId: string
+  /** What merged into it, in order; a slow link takes it in pieces of these. */
+  parts: Part[]
+  /** What comes now may not go with it: an answer about the session did, or it goes in pieces. */
+  closed: boolean
+  /** That answer waits for it, whether or not the device shows the session. */
+  awaited: boolean
 }
 
 interface PatchGap {
@@ -115,21 +172,23 @@ interface PatchGap {
   deferred: boolean
 }
 
-type Priority = 'control' | 'high' | 'normal' | 'bulk'
-
 interface Entry {
   message: ChannelMessage
   /** A JSON message's length as text, or a bytes message's bytes. */
   size: number
   stream: boolean
-  /** 调度优先级：高优小消息可在遵守会话顺序前提下越过排队的普通/大块消息。 */
-  priority: Priority
+  /** Where it waits. A batch's follows what the device shows, and is set as the batch leaves. */
+  lane: Lane
+  /** A short update, or one of something the user has to allow, which goes beside a full window. */
+  quick: boolean
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
   sessionId: string | null
   /** 是否为针对设备请求的回答（response/error）。 */
   isAnswer: boolean
-  /** Whether this entry carries a session-list revision (`session.summary` / `session.removed`). */
-  listEvent: boolean
+  /** An answer of `AFTER_PATCHES`. */
+  afterPatches: boolean
+  /** An event, which never passes an answer from before it: the answer may say what was then. */
+  event: boolean
   /** Its number once written, counted from 1. */
   seq: number
   /** A `session.patches` event's batch, which later ones of its session may merge into. */
@@ -165,10 +224,14 @@ export class Outbox {
   private queuedBytes = 0
   /** 已写出但尚未收到设备确认的总字节数。 */
   private unackedBytes = 0
-  /** 已写出但尚未确认的高优消息字节数（计入高优预留窗口）。 */
-  private unackedHighBytes = 0
-  /** Signaling bytes awaiting acknowledgement. */
-  private unackedControlBytes = 0
+  /** Those of each lane, and those of short updates. */
+  private unackedOf = perLane()
+  private unackedQuick = 0
+  /** The bytes each lane is owed, and goes first for once they cover its next message or a window. */
+  private readonly owed = perLane()
+  /** The bytes each lane `BEHIND` had. One that had nothing to send starts where the last went. */
+  private readonly had = perLane()
+  private lastHad = 0
   /** 已交给 channel.send 但最后一帧尚未写完的总字节数。 */
   private writingBytes = 0
   private written = 0
@@ -188,6 +251,10 @@ export class Outbox {
   private readonly flushes = new Set<() => void>()
   /** Null until a phone reports its first screen. An empty set means no session is visible. */
   private shown: ReadonlySet<string> | null = null
+  /** The sessions the device shows; null until it says, when it may be any. */
+  private front: ReadonlySet<string> | null = null
+  /** The streams of `IN_PLACE` answers, whose end is when the device reads them. */
+  private readonly inPlace = new Set<unknown>()
   // Keep the watermark for the watch. A transport ACK does not mean a snapshot was applied.
   private readonly gaps = new Map<string, PatchGap>()
   /** The Bots, by state key, that had work queued. */
@@ -258,12 +325,19 @@ export class Outbox {
     else this.pump()
   }
 
+  /** The sessions the device shows from now on, whose patches go before what it does not show. */
+  setFront(sessionIds: ReadonlySet<string>): void {
+    this.front = sessionIds
+    this.pump()
+  }
+
   unwatch(sessionId: string): void {
     this.gaps.delete(sessionId)
   }
 
   private skipPatch(batch: Batch, size: number): PatchGap | null {
-    const { sessionId, seq } = batch
+    const { sessionId } = batch
+    const { seq } = batch.parts.at(-1)!
     if (!this.shown) return null
     const visible = this.shown.has(sessionId)
     const gap = this.gaps.get(sessionId)
@@ -287,7 +361,7 @@ export class Outbox {
       if (batch) {
         const gap = this.gaps.get(batch.sessionId)
         if (gap?.deferred) {
-          gap.seq = Math.max(gap.seq, batch.seq)
+          gap.seq = Math.max(gap.seq, batch.parts[0]!.seq)
           return Promise.resolve()
         }
       }
@@ -296,6 +370,7 @@ export class Outbox {
       // Checked here, as the channel would, so a message that cannot go never takes a number.
       size = Buffer.byteLength(text)
       if (batch) {
+        batch.parts[0]!.size = size
         const gap = this.skipPatch(batch, size)
         if (gap) {
           if (this.shown?.has(batch.sessionId)) this.resync(batch.sessionId, gap)
@@ -370,12 +445,8 @@ export class Outbox {
       departure = entry.departure
       bytes += entry.size
       this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
-      if (entry.priority === 'high') {
-        this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
-      }
-      if (entry.priority === 'control') {
-        this.unackedControlBytes = Math.max(0, this.unackedControlBytes - entry.size)
-      }
+      this.unackedOf[entry.lane] -= entry.size
+      if (entry.quick) this.unackedQuick -= entry.size
       if (entry.stream) {
         this.streamBytes -= entry.size
         freed += entry.size
@@ -408,7 +479,10 @@ export class Outbox {
 
   /** The stream bytes past which streams wait for some to arrive, as the device's link goes. */
   highWater(): number {
-    return this.options.acks ? this.streamWindow.bytes : HIGH_WATER
+    if (!this.options.acks) return HIGH_WATER
+    const { bytes } = this.streamWindow
+    // Beside all else streams may never fill their window, nor show in it that the link is slow.
+    return this.slow ? Math.min(bytes, this.window.bytes) : bytes
   }
 
   /** Settles once some stream bytes on their way have arrived, or the session ended. */
@@ -445,8 +519,8 @@ export class Outbox {
     this.queuedOther = 0
     this.queuedBytes = 0
     this.unackedBytes = 0
-    this.unackedHighBytes = 0
-    this.unackedControlBytes = 0
+    this.unackedOf = perLane()
+    this.unackedQuick = 0
     this.writingBytes = 0
     this.streamBytes = 0
     this.wake()
@@ -455,6 +529,8 @@ export class Outbox {
 
   private enqueue(entry: Entry): void {
     if (entry.batch && this.merge(entry.batch, entry.size, entry.trace)) return this.pump()
+    if (entry.isAnswer) this.answered(entry)
+    this.placeEnd(entry)
     // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
     // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
     if (entry.key !== null) this.coalesceQueuedState(entry)
@@ -470,6 +546,32 @@ export class Outbox {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /** The end of a streamed answer of `IN_PLACE` stays among the events, as the answer would. */
+  private placeEnd(entry: Entry): void {
+    if (entry.message.kind !== 'json') return
+    const { type, stream } = (entry.message.value ?? {}) as { type?: unknown; stream?: unknown }
+    if (type === 'response.stream') {
+      if (entry.trace?.kind === 'answer' && IN_PLACE.has(entry.trace.method)) {
+        this.inPlace.add(stream)
+      }
+    } else if (entry.lane === 'stream' && this.inPlace.delete(stream)) {
+      entry.lane = 'rest'
+    }
+  }
+
+  /**
+   * An answer about a session may hold what its waiting patches say and go before them. What comes
+   * after the answer then merges into none of those: the device would take the lot for a gap.
+   */
+  private answered(answer: Entry): void {
+    if (answer.sessionId === null) return
+    for (const { batch } of this.queued) {
+      if (batch?.sessionId !== answer.sessionId) continue
+      batch.closed = true
+      if (answer.afterPatches) batch.awaited = true
+    }
   }
 
   /**
@@ -504,15 +606,16 @@ export class Outbox {
   }
 
   /**
-   * Adds a batch to the waiting one of its session it follows, when only patches wait after that
-   * one, so nothing else changes places with it.
+   * Adds a batch to the waiting one of its session it follows, before all that waits after that
+   * one. No event says anything of a session's content, and `answered` sees to the answers.
    */
   private merge(batch: Batch, size: number, trace: OutboxTrace | null): boolean {
     for (let i = this.queued.length - 1; i >= 0; i--) {
       const waiting = this.queued[i]!
-      if (!waiting.batch) return false
-      if (waiting.batch.sessionId !== batch.sessionId) continue
-      if (waiting.batch.seq + 1 !== batch.from) return false
+      if (waiting.resync) return false
+      if (waiting.batch?.sessionId !== batch.sessionId) continue
+      if (waiting.batch.closed) return false
+      if (waiting.batch.parts.at(-1)!.seq + 1 !== batch.parts[0]!.from) return false
       if (waiting.size + size > this.limits.mergedBytes) return false
       if (
         this.shown &&
@@ -520,17 +623,10 @@ export class Outbox {
         waiting.size + size > BULK_MESSAGE_BYTES
       )
         return false
-      waiting.batch.seq = batch.seq
-      for (const patch of batch.patches) waiting.batch.patches.push(patch)
+      waiting.batch.parts.push(...batch.parts)
       waiting.size += size
       waiting.merged += 1
       if (!waiting.trace && trace) waiting.trace = trace
-      waiting.priority = classifyPriority(
-        waiting.message,
-        waiting.size,
-        waiting.batch,
-        this.limits.smallMessageBytes,
-      )
       this.queuedBytes += size
       return true
     }
@@ -598,24 +694,16 @@ export class Outbox {
     const connection = this.connection
     if (!connection || this.closed || !this.options.acks) return
     while (this.queued.length > 0 && this.unacked.length < this.limits.inFlight) {
-      const picked = this.pickNextIndex()
-      if (picked === 'pace') {
-        const due = this.lastPatches + this.paceMs - this.now()
-        if (due > 0) return this.schedulePace(due)
-        continue
-      }
-      if (picked < 0) break
-      const [entry] = this.queued.splice(picked, 1)
+      // Patches keep their pace while nothing else waits.
+      const due = this.queuedOther === 0 ? this.lastPatches + this.paceMs - this.now() : 0
+      if (this.paceMs > 0 && due > 0) return this.schedulePace(due)
+      const entry = this.next()
       if (!entry) break
-      this.queuedBytes = Math.max(0, this.queuedBytes - entry.size)
-      if (entry.batch) this.lastPatches = this.now()
-      else this.queuedOther--
-      entry.message = finished(entry)
       entry.seq = ++this.written
       this.unacked.push(entry)
       this.unackedBytes += entry.size
-      if (entry.priority === 'high') this.unackedHighBytes += entry.size
-      if (entry.priority === 'control') this.unackedControlBytes += entry.size
+      this.unackedOf[entry.lane] += entry.size
+      if (entry.quick) this.unackedQuick += entry.size
       this.transmit(connection, entry)
     }
     if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
@@ -623,79 +711,175 @@ export class Outbox {
   }
 
   /**
-   * 按字节预算与优先级挑选下一条可写出的排队消息：
-   * - 高优小消息可越过前面排队的大块/普通消息，但绝不打破同会话补丁顺序、不越过同会话回答、不越过 resync 与同 stateKey 状态；
-   * - 当普通字节窗口被在途大消息占满时，高优小消息仍可使用独立的预留字节预算穿透发送；
-   * - 通道完全空闲（unacked 为空）时允许任意单条超大消息发出，避免饥饿。
+   * Takes what goes next out of the queue, when the link has room for it: a lane that is owed its
+   * message, then the most urgent. Of those `BEHIND` only the one that had the least may go, so a
+   * long message there waits for room and not for all the short ones of the others.
    */
-  private pickNextIndex(): number | 'pace' {
-    const paceBlocked =
-      this.queuedOther === 0 && this.paceMs > 0 && this.lastPatches + this.paceMs - this.now() > 0
-
-    // Only the first signal may go. A small candidate must never pass a larger answer.
-    const control = this.queued.findIndex((entry) => entry.priority === 'control')
-    if (control >= 0 && this.fitsByteWindow(this.queued[control]!)) return control
-
-    // Other high-priority messages can use their own reserve.
-    for (let i = 0; i < this.queued.length; i++) {
-      const entry = this.queued[i]!
-      if (entry.priority !== 'high') continue
-      if (entry.batch && paceBlocked) continue
-      if (!this.fitsByteWindow(entry)) continue
-      if (i > 0 && !this.canOvertake(i, entry)) continue
-      return i
+  private next(): Entry | null {
+    const ready = this.ready()
+    const waiting = LANES.filter((lane) => ready.has(lane))
+    const start = (lane: Lane) => Math.max(this.had[lane], this.lastHad)
+    const [behind] = waiting.filter((lane) => BEHIND.has(lane)).sort((a, b) => start(a) - start(b))
+    // On a link that is not slow, what is short in the list needs no turn.
+    const lanes = waiting.filter(
+      (lane) => !BEHIND.has(lane) || lane === behind || (!this.slow && ready.get(lane)!.quick),
+    )
+    const most = this.window.bytes
+    const owed = lanes.filter(
+      (lane) => this.owed[lane] >= Math.min(most, firstBytes(ready.get(lane)!)),
+    )
+    let turn = true
+    for (const lane of new Set([...owed, ...lanes])) {
+      const shares = BEHIND.has(lane)
+      const mayPass = turn || (shares && owed.includes(lane))
+      const room = this.roomFor(ready.get(lane)!, lane, mayPass)
+      if (room === 0) {
+        turn &&= shares
+        continue
+      }
+      const entry = this.take(ready.get(lane)!, lane, room)
+      this.owed[lane] = Math.max(0, this.owed[lane] - entry.size)
+      if (shares) {
+        const from = start(lane)
+        if (lane === behind) this.lastHad = from
+        this.had[lane] = from + entry.size
+        return entry
+      }
+      for (const other of lanes) {
+        if (other === lane) continue
+        const share = BEHIND.has(other) ? SHARE_BEHIND : SHARE_ALIKE
+        this.owed[other] = Math.min(most, this.owed[other] + entry.size * share)
+      }
+      return entry
     }
+    return null
+  }
 
-    // Fall back to the head of the queue.
-    const head = this.queued[0]
-    if (!head) return -1
-    if (head.batch && paceBlocked) return 'pace'
-    if (this.fitsByteWindow(head)) return 0
-    return paceBlocked ? 'pace' : -1
+  private get slow(): boolean {
+    return this.window.bytes < START_WINDOW
+  }
+
+  private laneOf(entry: Entry): Lane {
+    const { batch } = entry
+    if (!batch) return entry.lane
+    return batch.awaited || this.isFront(batch.sessionId) ? 'front' : 'rest'
+  }
+
+  private isFront(sessionId: string): boolean {
+    return !this.front || this.front.has(sessionId)
   }
 
   /**
-   * 检查该消息是否满足当前在途字节流控窗口（通道空闲必放行，高优可使用独立预留额度）。
-   * The window follows the link: an update once written holds up every answer after it, and a newer
-   * one can no longer take its place.
+   * The first waiting message of each lane that may go before all that came before it:
+   * - A state never passes an older one of its key, nor one event of the session list another.
+   * - A session's patches stay in order, and pass no resync and no answer about the session.
+   * - The answers about a session stay in order, those of `AFTER_PATCHES` behind its patches too.
+   * - An event passes no answer that came first and may hold an older state, as one about another
+   *   session does not, and a stream none at all, as that may be what opens it.
    */
-  private fitsByteWindow(entry: Entry): boolean {
-    if (this.unacked.length === 0) return true
-    const link = this.window.bytes
-    if (this.unackedBytes + entry.size <= Math.min(this.limits.inFlightBytes, link)) return true
-    if (entry.priority === 'control') {
-      return this.unackedControlBytes + entry.size <= this.limits.controlPriorityReserveBytes
+  private ready(): Map<Lane, Entry> {
+    const ready = new Map<Lane, Entry>()
+    const seen = new Set<Lane>()
+    const keys = new Set<string>()
+    const patched = new Set<string>()
+    const answered = new Set<string | null>()
+    let resync = false
+    for (const entry of this.queued) {
+      const { batch, key, sessionId } = entry
+      const lane = this.laneOf(entry)
+      let held = (key !== null && keys.has(key)) || (entry.resync && seen.has('asked'))
+      if (batch) {
+        held ||= resync || patched.has(batch.sessionId) || answered.has(batch.sessionId)
+      } else if (entry.isAnswer && sessionId !== null) {
+        held ||= answered.has(sessionId) || (entry.afterPatches && patched.has(sessionId))
+      } else if (entry.event && sessionId !== null) {
+        held ||= answered.has(sessionId) || answered.has(null)
+      } else if (entry.event || BEHIND.has(lane)) {
+        held ||= answered.size > 0
+      }
+      // Within these three the next may go when the first is held; the others stay in order.
+      const loose = lane === 'asked' || lane === 'long' || lane === 'front'
+      if (lane === 'rest') held ||= entry !== this.queued[0]
+      if (!held && !ready.has(lane) && (loose || !seen.has(lane))) ready.set(lane, entry)
+      seen.add(lane)
+      if (key !== null) keys.add(key)
+      if (batch) patched.add(batch.sessionId)
+      if (entry.isAnswer && (sessionId === null ? !BEHIND.has(lane) : lane !== 'rest')) {
+        answered.add(sessionId)
+      }
+      if (entry.resync) resync = true
     }
-    if (entry.priority === 'high') {
-      const reserve = Math.min(this.limits.highPriorityReserveBytes, link)
-      return this.unackedHighBytes + entry.size <= reserve
-    }
-    // A longer one still gets its turn, or small ones would keep it waiting for good.
-    return this.unackedBytes === this.unackedHighBytes + this.unackedControlBytes
+    return ready
   }
 
-  /** Check whether this high-priority message can safely pass earlier entries. */
-  private canOvertake(index: number, entry: Entry): boolean {
-    for (let i = 0; i < index; i++) {
-      const earlier = this.queued[i]!
-      // 补丁绝不越过 resync 屏障，也不越过同会话更早的补丁、回答或任何同会话消息
-      if (entry.batch) {
-        if (earlier.resync) return false
-        if (earlier.sessionId !== null && earlier.sessionId === entry.batch.sessionId) return false
-      }
-      // 同一会话的回答之间保持 FIFO；同会话回答不越过该会话更早的同状态或回答
-      if (entry.isAnswer && entry.sessionId !== null) {
-        if (earlier.isAnswer && earlier.sessionId === entry.sessionId) return false
-      }
-      // 相同状态键（例如同一会话的两条 session.summary）严格保序，防止旧状态覆盖新状态
-      if (entry.key !== null && earlier.key === entry.key) return false
-      // Keep session-list events (`session.summary` / `session.removed`) strictly ordered so a
-      // higher `rev` never arrives before an earlier list transition and skips it on delta sync.
-      if (entry.listEvent && earlier.listEvent) return false
-      // resync 屏障不越过它前面的高优控制消息
-      if (entry.resync && earlier.priority === 'high') return false
+  /**
+   * The bytes an entry may put on the link now, at least those of its first part, or 0. The window
+   * follows the link: an update once written holds up every answer after it, and a newer one can no
+   * longer take its place. Past a full window go signaling, short answers and short updates, each
+   * out of a reserve, and whatever has its `turn`, one of its kind at a time: a message longer than
+   * the window would wait for good.
+   */
+  private roomFor(entry: Entry, lane: Lane, turn: boolean): number {
+    const { limits, unackedOf } = this
+    const size = firstBytes(entry)
+    const link = this.window.bytes
+    const free = Math.min(limits.inFlightBytes, link) - this.unackedBytes
+    if (size <= free) return free
+    if (this.unacked.length === 0) return size
+    if (lane === 'control') {
+      return unackedOf.control + size <= limits.controlPriorityReserveBytes ? size : 0
     }
-    return true
+    const reserve = Math.min(limits.highPriorityReserveBytes, link)
+    if (lane === 'asked' && unackedOf.asked + size <= reserve) return size
+    // Short updates too, but few of them on a slow link, where an answer would wait for them.
+    const left = (this.slow ? link / 4 : reserve) - this.unackedQuick
+    if (size <= left && isQuick(entry, lane, size, limits.smallMessageBytes)) return left
+    const alike = BEHIND.has(lane)
+      ? unackedOf.stream + unackedOf.list + unackedOf.rest
+      : unackedOf[lane]
+    return turn && alike === 0 ? Math.max(size, link / 2) : 0
+  }
+
+  /**
+   * Takes an entry out of the queue, or of a merged batch the first parts that fit in `room`, so it
+   * never holds a slow link up for long; the others keep its place.
+   */
+  private take(entry: Entry, lane: Lane, room: number): Entry {
+    const { batch } = entry
+    const small = this.limits.smallMessageBytes
+    let { message, size } = entry
+    let count = batch?.parts.length ?? 1
+    if (batch && count > 1) {
+      message = messageOf(batch.sessionId, batch.parts)
+      size = Buffer.byteLength(JSON.stringify(message.value))
+      if (size > room) {
+        // Text that merges takes less than its parts did, and a part as much less as the whole.
+        let left = room * (entry.size / size)
+        count = Math.max(
+          1,
+          batch.parts.findIndex((part) => (left -= part.size) < 0),
+        )
+      }
+    }
+    if (!batch || count === batch.parts.length) {
+      this.queued.splice(this.queued.indexOf(entry), 1)
+      this.queuedBytes = Math.max(0, this.queuedBytes - entry.size)
+      if (batch) this.lastPatches = this.now()
+      else this.queuedOther--
+      return Object.assign(entry, { message, size, lane, quick: isQuick(entry, lane, size, small) })
+    }
+    // Closed, or a session with much to say would keep its place here and all others from theirs.
+    batch.closed = true
+    const parts = batch.parts.splice(0, count)
+    const taken = parts.reduce((sum, part) => sum + part.size, 0)
+    entry.size -= taken
+    entry.merged -= count
+    this.queuedBytes -= taken
+    if (batch.parts.length === 1) entry.message = messageOf(batch.sessionId, batch.parts)
+    message = messageOf(batch.sessionId, parts)
+    size = Buffer.byteLength(JSON.stringify(message.value))
+    const quick = isQuick(entry, lane, size, small)
+    return { ...entry, batch: { ...batch, parts }, message, size, lane, quick, merged: count }
   }
 
   private transmit(connection: OutboxConnection, entry: Entry): void {
@@ -755,6 +939,10 @@ export class Outbox {
   }
 }
 
+function perLane(): Record<Lane, number> {
+  return { control: 0, asked: 0, long: 0, front: 0, stream: 0, list: 0, rest: 0 }
+}
+
 function entryOf(
   message: ChannelMessage,
   size: number,
@@ -765,24 +953,24 @@ function entryOf(
   batch: Batch | null,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
-  const isAnswer =
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as { type?: unknown }).type === 'response' ||
-      (value as { type?: unknown }).type === 'response.stream' ||
-      (value as { type?: unknown }).type === 'error')
+  const { type } = (value ?? {}) as { type?: unknown }
   const sessionId =
     batch?.sessionId ??
     (trace?.kind === 'control' ? null : trace?.sessionId) ??
     eventSessionId(value)
+  const method = trace?.kind === 'answer' ? trace.method : null
+  const lane = laneFor(message, size, method, smallMessageBytes)
+  const { event } = (value ?? {}) as { event?: unknown }
   return {
     message,
     size,
     stream: message.kind === 'bytes',
-    priority: classifyPriority(message, size, batch, smallMessageBytes),
+    lane,
+    quick: lane === 'list' && isPressing(event, size, smallMessageBytes),
     sessionId,
-    isAnswer,
-    listEvent: isSessionListEvent(value),
+    isAnswer: ANSWER_TYPES.has(type),
+    afterPatches: method !== null && AFTER_PATCHES.has(method),
+    event: type === 'event' && batch === null,
     seq: 0,
     batch,
     key: stateKey(value),
@@ -816,54 +1004,54 @@ const HIGH_CONTROL_TYPES: ReadonlySet<string> = new Set([
   'notifications.withdrawn',
 ])
 
-/** 根据消息种类与大小判定发件箱调度优先级。 */
-function classifyPriority(
+const ANSWER_TYPES: ReadonlySet<unknown> = new Set(['response', 'response.stream', 'error'])
+
+/** Where a message waits, unless it is a session's patches. */
+function laneFor(
   message: ChannelMessage,
   size: number,
-  batch: Batch | null,
+  method: string | null,
   smallMessageBytes: number,
-): Priority {
-  if (message.kind === 'bytes') return 'bulk'
-  const value = message.value
-  if (typeof value !== 'object' || value === null) {
-    return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
+): Lane {
+  if (message.kind === 'bytes') return 'stream'
+  const { type, event } = (message.value ?? {}) as { type?: unknown; event?: unknown }
+  if (typeof type !== 'string') return 'rest'
+  if (CONTROL_SIGNAL_TYPES.has(type)) return 'control'
+  if (HIGH_CONTROL_TYPES.has(type)) return 'asked'
+  if (type === 'stream.end' || type === 'stream.cancel') return 'stream'
+  if (ANSWER_TYPES.has(type)) {
+    if (size <= smallMessageBytes) return 'asked'
+    if (method === null || IN_PLACE.has(method)) return 'rest'
+    return size <= BULK_MESSAGE_BYTES ? 'long' : 'stream'
   }
-  const { type, event } = value as { type?: unknown; event?: unknown }
-  if (typeof type === 'string' && CONTROL_SIGNAL_TYPES.has(type)) return 'control'
-  if (typeof type === 'string' && HIGH_CONTROL_TYPES.has(type)) return 'high'
-  if (type === 'response' || type === 'response.stream' || type === 'error') {
-    if (size <= smallMessageBytes) return 'high'
-    return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
-  }
-  if (batch !== null) {
-    if (size <= smallMessageBytes) return 'high'
-    return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
-  }
-  if (type === 'event' && typeof event === 'object' && event !== null) {
-    const ev = event as Record<string, unknown>
-    if (ev.type === 'workflows.suggestion' || ev.type === 'session.removed') return 'high'
-    if (ev.type === 'session.summary' && typeof ev.summary === 'object' && ev.summary !== null) {
-      if (size <= smallMessageBytes) return 'high'
-      const summary = ev.summary as { permissionCount?: unknown; attention?: unknown }
-      if (
-        (typeof summary.permissionCount === 'number' && summary.permissionCount > 0) ||
-        summary.attention === 'permission'
-      ) {
-        return 'high'
-      }
-    }
-  }
-  return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
+  if (type !== 'event') return 'rest'
+  const { type: kind, rev } = (event ?? {}) as { type?: unknown; rev?: unknown }
+  if (kind === 'workflows.suggestion') return 'asked'
+  if (kind !== 'session.summary' && kind !== 'session.removed') return 'rest'
+  if (typeof rev === 'number') return 'list'
+  // A New session page's summary has no `rev` and moves no delta cursor, so nothing waits for it.
+  return isPressing(event, size, smallMessageBytes) ? 'asked' : 'rest'
 }
 
-/** Whether a channel message carries a monotonically numbered session-list event. */
-function isSessionListEvent(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const { type, event } = value as { type?: unknown; event?: unknown }
-  if (type !== 'event' || typeof event !== 'object' || event === null) return false
-  // A New session page's summary has no `rev` and moves no delta cursor, so nothing waits for it.
-  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
-  return (kind === 'session.summary' || kind === 'session.removed') && typeof rev === 'number'
+function isQuick(entry: Entry, lane: Lane, size: number, smallMessageBytes: number): boolean {
+  return lane === 'front' ? size <= smallMessageBytes : entry.quick
+}
+
+/** How long the least of an entry is that may go: a merged batch goes in parts on a slow link. */
+function firstBytes({ batch, size }: Entry): number {
+  return batch && batch.parts.length > 1 ? batch.parts[0]!.size : size
+}
+
+/** Whether an event of the session list is short, or tells of something the user has to allow. */
+function isPressing(event: unknown, size: number, smallMessageBytes: number): boolean {
+  if (size <= smallMessageBytes) return true
+  const { type, summary } = event as {
+    type?: unknown
+    summary?: { permissionCount?: unknown; attention?: unknown } | null
+  }
+  if (type === 'session.removed') return true
+  const count = summary?.permissionCount
+  return (typeof count === 'number' && count > 0) || summary?.attention === 'permission'
 }
 
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */
@@ -884,16 +1072,11 @@ function eventSessionId(value: unknown): string | null {
   return null
 }
 
-/** The message an entry sends: a merged batch says the first seq it covers. */
-function finished(entry: Entry): ChannelMessage {
-  const { batch } = entry
-  if (!batch || entry.merged === 1) return entry.message
-  const { sessionId, from, seq } = batch
-  const merged = { sessionId, seq, from, patches: coalescePatches(batch.patches) }
-  return {
-    kind: 'json',
-    value: { type: 'event', event: { type: 'session.patches', batch: merged } },
-  }
+/** The message of batches that go as one, which says the first seq it covers. */
+function messageOf(sessionId: string, parts: Part[]): { kind: 'json'; value: unknown } {
+  const patches = coalescePatches(parts.flatMap((part) => part.patches))
+  const batch = { sessionId, seq: parts.at(-1)!.seq, from: parts[0]!.from, patches }
+  return { kind: 'json', value: { type: 'event', event: { type: 'session.patches', batch } } }
 }
 
 /** The batch of a `session.patches` event, copied so merging leaves the message as it was. */
@@ -909,7 +1092,8 @@ function batchOf(value: unknown): Batch | null {
   if (from !== undefined && (typeof from !== 'number' || !Number.isSafeInteger(from) || from > seq))
     return null
   if (!Array.isArray(patches)) return null
-  return { sessionId, from: from ?? seq, seq, patches: [...(patches as Patch[])] }
+  const part = { from: from ?? seq, seq, patches: [...(patches as Patch[])], size: 0 }
+  return { sessionId, parts: [part], closed: false, awaited: false }
 }
 
 /**
