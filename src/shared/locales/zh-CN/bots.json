@@ -1865,7 +1865,7 @@
       "approveInKettu": "批准只在 Kettu 里",
       "memoryAsks": "要记东西先给你看",
       "newGroupAsks": "新群先问你",
-      "notKettu": "碰不到 Kettu 本身",
+      "notKettu": "动 Kettu 先问你",
       "noSecrets": "凭据不给 Agent"
     },
     "rulesHint": {

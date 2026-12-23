@@ -1933,7 +1933,7 @@
       "approveInKettu": "Approvals only in Kettu",
       "memoryAsks": "Memory asks you first",
       "newGroupAsks": "New groups ask you first",
-      "notKettu": "Kettu itself is out of reach",
+      "notKettu": "Changes to Kettu ask you first",
       "noSecrets": "No credentials for the agent"
     },
     "rulesHint": {
