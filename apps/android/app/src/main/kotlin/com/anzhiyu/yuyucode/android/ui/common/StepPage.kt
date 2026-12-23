@@ -128,7 +128,8 @@ internal fun StepWindow(activity: ComponentActivity, onBack: () -> Unit, content
         ) {
             FillScreen()
             HiddenFromRecents(activity)
-            content()
+            // The insets go by how large the content is, so there is some also while one page follows another.
+            Box(Modifier.fillMaxSize().background(Palette.colors.app)) { content() }
         }
     }
 }
