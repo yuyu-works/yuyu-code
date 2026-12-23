@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { evaluateEffectivePolicy } from '../instances'
 import { compareGitRemoteToLocator, isGitHostAllowed, normalizeGitRemoteUrl } from './git-url'
 
 describe('normalizeGitRemoteUrl', () => {
@@ -29,6 +30,36 @@ describe('normalizeGitRemoteUrl', () => {
     expect(normalizeGitRemoteUrl('/Users/dev/local-repo')).toBeNull()
     expect(normalizeGitRemoteUrl('file:///tmp/repo')).toBeNull()
     expect(normalizeGitRemoteUrl('http://insecure.example/org/repo')).toBeNull()
+  })
+})
+
+describe('isGitHostAllowed', () => {
+  const [a, b, c] = ['a.example', 'b.example', 'c.example']
+
+  it.each([
+    ['all when neither side has a list', undefined, undefined, [a, b, c]],
+    ['those of the computer when only that has a list', [a, b], undefined, [a, b]],
+    ['those of the server when only that has a list', undefined, [b, c], [b, c]],
+    ['those that both lists name', [a, b], [b, c], [b]],
+    ['those that both lists name in their own way', ['https://A.example/', b], [a, c], [a]],
+    ['none when the lists have none in common', [a], [c], []],
+    ['none when the computer has the only list and it is empty', [], undefined, []],
+    ['none when the server has the only list and it is empty', undefined, [], []],
+  ])('allows %s', (_, computer, server, expected) => {
+    const { allowedGitHosts } = evaluateEffectivePolicy({
+      activeInstance: {
+        id: '00000000-0000-4000-8000-000000000010',
+        origin: 'https://yuyu.company.example',
+        mode: 'self-hosted',
+        egress: 'internal',
+        minimumClientVersion: '0.2.0',
+        policy: { policyVersion: 1, allowedGitHosts: server },
+        lastPolicyVersion: 0,
+      },
+      managedPolicy: { schemaVersion: 1, policyVersion: 1, allowedGitHosts: computer },
+      clientVersion: '0.2.5',
+    })
+    expect([a, b, c].filter((host) => isGitHostAllowed(host, allowedGitHosts))).toEqual(expected)
   })
 })
 

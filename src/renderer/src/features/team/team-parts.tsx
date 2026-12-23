@@ -25,8 +25,9 @@ import {
   formatCertificateFingerprintLines,
   isPageFingerprint,
   type CertificateTrustRecord,
-  type InstanceEgress,
-  type InstanceRecovery,
+  type EffectiveInstancePolicy,
+  type InstancePolicyDocument,
+  type SavedInstanceRecord,
 } from '@shared/instances'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -447,55 +448,52 @@ export function TeamCardSkeleton({ rows = 3 }: { rows?: number }) {
 
 /** Shared right-column explanation cards (Internet use + Who can recover team content). */
 export function ServerAsideCards({
-  egress,
-  recovery,
-  allowedModelEndpoints = [],
-  allowedGitHosts = [],
+  server: { egress, recovery, policy: serverPolicy },
+  policy,
 }: {
-  egress: InstanceEgress
-  recovery: InstanceRecovery
-  allowedModelEndpoints?: readonly string[]
-  allowedGitHosts?: readonly string[]
+  server: Pick<SavedInstanceRecord, 'egress' | 'recovery'> & {
+    policy?: InstancePolicyDocument | null
+  }
+  /** What is in force at this server, or null while that is not known. */
+  policy: EffectiveInstancePolicy | null
 }) {
   const { t } = useTeamText()
-  const internetItems: TeamMarkEntry[] =
+  const addresses = (
+    list: 'allowedModelEndpoints' | 'allowedGitHosts',
+    text: string,
+    glyph: IconSvgElement,
+  ): TeamMarkEntry[] => {
+    const allowed = policy?.[list]
+    // Settings that cannot be read do not say that nothing is allowed.
+    if (!allowed || policy.blockedReason === 'managed-policy-unreadable') return []
+    if (allowed.length) return [{ kind: 'info', text, note: allowed.join(', '), glyph }]
+    // The server allows some, so this computer has a list too.
+    const note = serverPolicy?.[list]?.length
+      ? t('teamInstances.addServer.internetNoneInCommon')
+      : t('teamInstances.addServer.internetNoneAllowed')
+    return [{ kind: 'warn', text, note, glyph }]
+  }
+  const internetItems: TeamMarkEntry[] = [
     egress === 'internal'
-      ? [
-          {
-            kind: 'no',
-            text: t('teamInstances.addServer.internetOffTitle'),
-            note: t('teamInstances.addServer.internetOffNote'),
-            glyph: GlobalIcon,
-          },
-          ...(allowedModelEndpoints.length > 0
-            ? [
-                {
-                  kind: 'info' as const,
-                  text: t('teamInstances.addServer.internetModelsLabel'),
-                  note: allowedModelEndpoints.join(', '),
-                  glyph: CpuIcon,
-                },
-              ]
-            : []),
-          ...(allowedGitHosts.length > 0
-            ? [
-                {
-                  kind: 'info' as const,
-                  text: t('teamInstances.addServer.internetGitLabel'),
-                  note: allowedGitHosts.join(', '),
-                  glyph: GitBranchIcon,
-                },
-              ]
-            : []),
-        ]
-      : [
-          {
-            kind: 'info',
-            text: t('teamInstances.addServer.internetOnTitle'),
-            note: t('teamInstances.addServer.internetOnNote'),
-            glyph: GlobalIcon,
-          },
-        ]
+      ? {
+          kind: 'no',
+          text: t('teamInstances.addServer.internetOffTitle'),
+          note: t('teamInstances.addServer.internetOffNote'),
+          glyph: GlobalIcon,
+        }
+      : {
+          kind: 'info',
+          text: t('teamInstances.addServer.internetOnTitle'),
+          note: t('teamInstances.addServer.internetOnNote'),
+          glyph: GlobalIcon,
+        },
+    ...addresses(
+      'allowedModelEndpoints',
+      t('teamInstances.addServer.internetModelsLabel'),
+      CpuIcon,
+    ),
+    ...addresses('allowedGitHosts', t('teamInstances.addServer.internetGitLabel'), GitBranchIcon),
+  ]
 
   const recoveryItems: TeamMarkEntry[] =
     recovery === 'company-optional'

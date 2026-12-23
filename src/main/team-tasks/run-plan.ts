@@ -103,10 +103,7 @@ export async function planRun(
   }
   if (resources.some(({ withdrawn }) => withdrawn)) problems.add('resource_withdrawn')
 
-  const origins = allowedModelOrigins(
-    loads?.modelOrigins ?? [],
-    scope.ctx!.allowedModelEndpoints ?? [],
-  )
+  const origins = allowedModelOrigins(loads?.modelOrigins ?? [], scope.ctx!.allowedModelEndpoints)
   const policy = policyOf(loads?.policyVersion ?? 0, origins)
   const { models, model, destination, ...choice } = chooseModel(
     providers,

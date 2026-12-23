@@ -19,6 +19,9 @@ const HIGH_WATER = 256 * 1024
 /** Deeper than any request nests. */
 const MAX_DEPTH = 64
 
+/** How often the asker hears that an answer keeps coming: well within any request's limit. */
+const PROGRESS_MS = 1_000
+
 /** The session requests go on. */
 export interface RequestWire {
   send(value: unknown): void
@@ -49,6 +52,8 @@ interface Awaited {
   message: Record<string, unknown>
   streams: number[]
   left: number
+  /** When the asker last heard that it keeps coming. */
+  toldAt?: number
 }
 
 type Download =
@@ -222,6 +227,16 @@ export class LinkRequests {
     }
     download.chunks.push(data.slice())
     download.received += data.length
+    this.progress(download.awaited)
+  }
+
+  /** An answer that takes long over a slow line is not given up while its parts come. */
+  private progress(awaited: Awaited): void {
+    const id = awaited.message.id as number
+    const now = performance.now()
+    if (this.own.has(id) || now - (awaited.toldAt ?? -Infinity) < PROGRESS_MS) return
+    awaited.toldAt = now
+    this.options.toMain({ type: 'progress', id })
   }
 
   private post(wire: RequestWire, outgoing: Outgoing): void {

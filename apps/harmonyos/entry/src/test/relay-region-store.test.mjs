@@ -1938,12 +1938,12 @@ test('RD never takes grants from mirrors, a forwarded list or disk, even after a
   assert.equal(await f.store.rdGrant(), null);
   assert.equal(f.store.isRdGrantCurrent(grant), true);
   const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: withdrawal, regions: [] });
   assert.equal(f.store.isRdGrantCurrent(grant), false);
   assert.equal(f.store.isSponsorOrigin(grant.node.ordinary), true);
   assert.equal(f.store.isSponsorOrigin(grant.node.origin), true);
   const newList = await f.fakeCatalog(catalog.serial + 2);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: newList, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: newList, regions: [] });
   assert.deepEqual(f.snapshot().rdNodes, []);
   f.answer.sponsors = newList;
   await f.store.refreshList();
@@ -2092,7 +2092,7 @@ test('a withdrawn RD node must obtain a new grant before it can be used again', 
   const first = await f.store.rdGrant();
   assert.ok(first);
   const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: withdrawal, regions: [] });
   assert.equal(f.store.isRdGrantCurrent(first), false);
   f.account.rdRelayToken = async () => null;
   f.answer.sponsors = await f.fakeCatalog(catalog.serial + 2);
@@ -2704,7 +2704,7 @@ test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and h
     { id: 's-prem', origin: premOrigin, pool: 'sponsor', pro: true },
     { id: 's-ord', origin: ordOrigin, pool: 'premium', pro: true },
   ]);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
   assert.equal(f.store.proPool(premOrigin), 'premium');
   assert.equal(f.store.proPool(ordOrigin), 'sponsor');
 

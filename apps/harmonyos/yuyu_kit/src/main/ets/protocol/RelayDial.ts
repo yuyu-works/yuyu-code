@@ -40,6 +40,8 @@ export interface RelayEndpoint {
   own?: boolean;
   /** A node someone shares, even when it races alongside official nodes. */
   isSponsor?: boolean;
+  /** The region id of a node someone shares: it is given the token made for it, never the account's. */
+  node?: string;
   /** Routing pool within a signed Pro sponsor view; omitted for non-Pro and older catalogs. */
   proPool?: ProSponsorPool;
   /** The relay picked by hand: unless cooling down, it is tried before the rest of its tier. */
@@ -59,8 +61,9 @@ export interface RelayEndpoint {
   isWorthMoving?: boolean;
 }
 
-/** How one relay's try ended, mirroring iOS RelayAttempt. */
-export type RelayAttempt = 'joined' | 'unreachable' | 'answered';
+/** How one relay's try ended, mirroring iOS RelayAttempt: `refusedNodeToken` is a node that did not
+ * take the token made for it. */
+export type RelayAttempt = 'joined' | 'unreachable' | 'answered' | 'refusedNodeToken';
 
 /** How asking a host's relays to join it ended, mirroring iOS RelayDialResult. */
 export type RelayDialResult =
@@ -242,11 +245,14 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         }
         const cancelled = localCancel.signal.aborted || error instanceof RelayDialCancelledError;
         if (error instanceof HostClosedError) {
-          if (!cancelled) {
-            options.attempted?.(endpoint.origin, 'answered', endpoint);
-          }
           const rawRefusal: RelayRefusal = isRelayRefusal(error.reason) ? error.reason : 'offline';
-          refusals.push({ reason: rawRefusal, sendsToken: endpoint.sendsToken });
+          // What a node says of its own token says nothing of the account or the host.
+          const nodeRefused = endpoint.node !== undefined &&
+            (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden');
+          if (!cancelled) {
+            options.attempted?.(endpoint.origin, nodeRefused ? 'refusedNodeToken' : 'answered', endpoint);
+          }
+          refusals.push({ reason: nodeRefused ? 'offline' : rawRefusal, sendsToken: endpoint.sendsToken });
         } else if (!cancelled) {
           options.attempted?.(endpoint.origin, 'unreachable', endpoint);
         }

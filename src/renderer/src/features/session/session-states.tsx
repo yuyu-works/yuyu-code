@@ -157,6 +157,16 @@ export function StartingAgent({ agentId, hostId }: { agentId: AgentId; hostId: s
   )
 }
 
+/** What a composer waits for, where its prompt goes. A short wait passes without it. */
+export function WaitingLine({ text, installing = false }: { text: string; installing?: boolean }) {
+  return (
+    <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
+      <TurnDots phase="working" className={cn(installing && 'text-info')} />
+      <StatusGlintLabel text={text} />
+    </span>
+  )
+}
+
 /**
  * The composer's frame while a session opens, saying what it waits for where the prompt goes:
  * "Starting Codex…", or "Loading the conversation…" once the agent runs, with the agent's latest
@@ -182,10 +192,7 @@ export function ComposerPlaceholder({
           role="status"
           className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[1.55] text-muted-foreground"
         >
-          <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
-            <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
-            <StatusGlintLabel text={text} />
-          </span>
+          <WaitingLine text={text} installing={state === 'installing'} />
         </div>
         <InputGroupAddon
           align="inline-end"

@@ -82,7 +82,10 @@ async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<C
   main.onMessage((data) => {
     const message = data as Record<string, unknown>
     if (message.type === 'event') events.push(message.event)
-    else answers.get(message.id)?.(message)
+    // Only these two answer a request, as in main: `progress` says that its answer still comes.
+    else if (message.type === 'response' || message.type === 'error') {
+      answers.get(message.id)?.(message)
+    }
   })
   const client = new HostClient({
     key,

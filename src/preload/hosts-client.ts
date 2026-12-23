@@ -24,6 +24,8 @@ export interface HostsTransport {
 interface Pending {
   resolve(value: unknown): void
   reject(error: PortRejection): void
+  /** The answer keeps coming, in parts. */
+  progress?(): void
 }
 
 interface InFlight extends Pending {
@@ -72,14 +74,14 @@ export class HostsClient {
   }
 
   /**
-   * The request's callbacks, failing it with `timeout` once its limit passes without an answer,
-   * queued or in flight; an answer that comes later is dropped.
+   * The request's callbacks, failing it with `timeout` once its limit passes without an answer or
+   * another part of one, queued or in flight; an answer that comes later is dropped.
    */
   private limited(method: string, pending: Pending): Pending {
     const limitMs = this.transport.limitMs?.(method) ?? null
     if (limitMs === null) return pending
     let settled = false
-    const timer = setTimeout(() => {
+    const expire = (): void => {
       if (settled) return
       settled = true
       for (const [id, entry] of this.inFlight) {
@@ -90,7 +92,8 @@ export class HostsClient {
       pending.reject(
         portError('timeout', `The remote host did not answer ${method} in ${seconds} s`),
       )
-    }, limitMs)
+    }
+    let timer = setTimeout(expire, limitMs)
     const limited: Pending = {
       resolve: (value) => {
         if (settled) return
@@ -103,6 +106,11 @@ export class HostsClient {
         settled = true
         clearTimeout(timer)
         pending.reject(error)
+      },
+      progress: () => {
+        if (settled) return
+        clearTimeout(timer)
+        timer = setTimeout(expire, limitMs)
       },
     }
     return limited
@@ -150,8 +158,8 @@ export class HostsClient {
     port.start()
     const queued = this.queued
     this.queued = []
-    for (const { hostId, method, params, resolve, reject } of queued) {
-      this.post(port, 'main', hostId, method, params, { resolve, reject })
+    for (const { hostId, method, params, ...pending } of queued) {
+      this.post(port, 'main', hostId, method, params, pending)
     }
   }
 
@@ -213,6 +221,7 @@ export class HostsClient {
     if (!pending) return
     const expectedPort = pending.via === 'direct' ? this.eventPort : this.port
     if (sourcePort !== expectedPort || pending.hostId !== message.hostId) return
+    if (inner.type === 'progress') return pending.progress?.()
     this.inFlight.delete(inner.id)
     if (inner.type === 'response') pending.resolve(inner.result)
     else pending.reject(toError(inner.error))

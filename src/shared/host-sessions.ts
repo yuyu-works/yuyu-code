@@ -70,10 +70,14 @@ export interface ToHosts {
 
 /**
  * What a host's session sends beyond the host protocol: a resync, after the host dropped patches,
- * and the terminals that ended when its terminal host did.
+ * the terminals that ended when its terminal host did, and, from this computer's end of the
+ * connection, that the parts of a request's answer keep coming.
  */
 export type HostSessionMessage =
-  FromPort<HostEvent | TerminalEvent | RemoteDesktopEvent> | { type: 'resync' } | TerminalsRestarted
+  | FromPort<HostEvent | TerminalEvent | RemoteDesktopEvent>
+  | { type: 'resync' }
+  | TerminalsRestarted
+  | { type: 'progress'; id: number }
 
 /** What main sends a window. */
 export type FromHosts =

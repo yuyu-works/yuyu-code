@@ -47,7 +47,8 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const snapshot = useInstancesStore((s) => s.snapshot)
   const instance = snapshot?.instances.find((item) => item.id === instanceId) ?? null
   const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
-  const policy = snapshot?.effectivePolicy ?? null
+  // The one in force is that of the server in use, which may be another by now.
+  const policy = snapshot?.activeInstanceId === instanceId ? snapshot.effectivePolicy : null
   const teamsSnap = useTeamsStore((s) => s.snapshot)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -154,14 +155,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
         </span>
       }
       tone={signedIn ? 'ok' : undefined}
-      aside={
-        <ServerAsideCards
-          egress={instance.egress}
-          recovery={instance.recovery}
-          allowedModelEndpoints={policy?.allowedModelEndpoints ?? []}
-          allowedGitHosts={policy?.allowedGitHosts ?? []}
-        />
-      }
+      aside={<ServerAsideCards server={instance} policy={policy} />}
     >
       <Head title={t('teamInstances.addServer.serverCard')} />
       <TeamCard>

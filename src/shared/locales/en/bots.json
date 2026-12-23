@@ -1308,6 +1308,7 @@
     "archiveNote": "Archiving a chat doesn't stop the work it handed out; archived chats can be restored above anytime.",
     "emptyTitle": "New chat",
     "emptyBody": "Shares {{name}}'s memory, workspace and grants from a clean context. Progress and approvals of the work you hand out here come back to this chat.",
+    "starting": "Starting a new chat…",
     "starterWork": "See what's on its plate",
     "starterWeek": "Summarize this week's changes",
     "placeholderNew": "Say what this chat is for…",

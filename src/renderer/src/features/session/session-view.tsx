@@ -99,6 +99,7 @@ import {
   ThreadSkeleton,
 } from './session-states'
 import { SignIn } from './sign-in'
+import { StaleRow } from './stale-row'
 import { BotWorkBar } from './bot-work-bar'
 import { SubagentBar } from './subagent-bar'
 import { Thread } from './thread'
@@ -448,7 +449,16 @@ function SessionBody({
     ) : null
   // One state at a time, the one that most stands in the way first.
   const stateRow =
-    session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
+    session && replicaStatus !== 'ready' && !away ? (
+      <StaleRow
+        reason={replicaError}
+        error={actionError}
+        onRetry={() => {
+          setActionError(null)
+          void focusSession(sessionId)
+        }}
+      />
+    ) : session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
       <AccountMovedRow
         agent={name}
         to={movedToName ?? movedTo}

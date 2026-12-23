@@ -1956,6 +1956,15 @@ test('RegionListCache parses and serializes bounded forwardedSigned entries whil
   // Keeps the newest MAX_FORWARDED_SIGNED_LISTS entries.
   assert.equal(parsed.forwardedSigned[0].payload, 'payload_4');
   assert.equal(parsed.forwardedSigned.at(-1).payload, `payload_${MAX_FORWARDED_SIGNED_LISTS + 3}`);
+  // The sponsors' serial is kept beside the official one; without a sound one, the rest still holds.
+  assert.equal(legacy.sponsorSerial, undefined);
+  const cache = { version: 1, signed: mk(0), etag: null, serial: 5 };
+  assert.equal(parseRegionCache(serializeRegionCache({ ...cache, sponsorSerial: 0 })).sponsorSerial, 0);
+  for (const sponsorSerial of [null, '7', -2, 1.5]) {
+    const kept = parseRegionCache(JSON.stringify({ ...cache, sponsorSerial }));
+    assert.equal(kept.serial, 5);
+    assert.equal(kept.sponsorSerial, undefined);
+  }
   // Non-array forwardedSigned is rejected.
   assert.equal(parseRegionCache(JSON.stringify({ version: 1, signed: null, etag: null, serial: 1, forwardedSigned: 'bad' })), null);
 });
