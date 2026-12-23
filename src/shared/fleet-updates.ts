@@ -153,6 +153,16 @@ export function canOfferSelfVersionToHost(input: {
   return compareFleetVersions(selfVersion, hostVersion) > 0
 }
 
+/**
+ * Whether a host's own updater failed to check for or download a release. A WSL distribution on
+ * this machine then updates through this computer, which downloads the package itself.
+ */
+export function failedToReachReleases(status: UpdateStatus | null | undefined): boolean {
+  if (status?.state.kind !== 'error') return false
+  const code = status.outcome?.code
+  return code === 'check_failed' || code === 'download_failed'
+}
+
 export type FleetUpdateStrategy = 'whenIdle' | 'now' | 'downloadOnly'
 
 export type FleetNodeChannel =
@@ -221,7 +231,9 @@ export interface FleetSshState {
 export interface FleetLegacySshWaiting {
   targetVersion: string
   sessions: number
+  /** Busy terminals, the background ones included. */
   terminals: number
+  backgroundTerminals: number
 }
 
 export interface FleetNodeInput {
@@ -235,6 +247,10 @@ export interface FleetNodeInput {
   hostInfo: HostInfo | null
   status: UpdateStatus | null
   sshUpdate: FleetSshState | null
+  /** A WSL distribution on this machine, which this computer can update itself. */
+  isLocalWsl?: boolean
+  /** True while this computer installs its version inside the WSL distribution. */
+  wslUpdating?: boolean
   /** Set while a legacy SSH daemon auto-update waits for active sessions/terminals to finish. */
   legacySshWaiting?: FleetLegacySshWaiting | null
   restartSession: FleetRestartSession | null
@@ -351,6 +367,12 @@ export const FLEET_UPDATE_NOT_STARTED_ERROR = 'update_not_started'
 
 /** Machine-readable error code when a beta desktop refuses to push over a stable legacy SSH host. */
 export const FLEET_CHANNEL_MISMATCH_ERROR = 'channel_mismatch'
+
+/** Machine-readable error code when another change, such as an update, already runs on the host. */
+export const FLEET_HOST_BUSY_ERROR = 'busy'
+
+/** Machine-readable error code when what runs on a host could not be read before its restart. */
+export const FLEET_WORK_CHECK_FAILED_ERROR = 'work_check_failed'
 
 export type RemoteUpdateTriggerOutcome =
   | { kind: 'started' }
@@ -701,6 +723,8 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     hostInfo,
     status,
     sshUpdate,
+    isLocalWsl = false,
+    wslUpdating = false,
     legacySshWaiting = null,
     restartSession,
     completedFromVersion,
@@ -830,6 +854,18 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     }
   }
 
+  // The distribution goes offline while this computer updates it.
+  if (isLocalWsl && wslUpdating) {
+    return {
+      ...base,
+      channel: 'remote-admin',
+      phase: 'restarting',
+      targetVersion: selfVersion,
+      canTrigger: false,
+      inPrimaryList: true,
+    }
+  }
+
   // 2. Recently completed batch update (verified after reconnect or self-restart).
   // Drop stale completion snapshots once the host advances to a newer version out-of-band.
   if (
@@ -925,6 +961,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         progress: 100,
         busySessions: legacySshWaiting.sessions,
         busyTerminals: legacySshWaiting.terminals,
+        backgroundTerminals: legacySshWaiting.backgroundTerminals,
         canTrigger: false,
         inPrimaryList: true,
       }
@@ -1039,6 +1076,20 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   }
 
   const channel: FleetNodeChannel = isSelf ? 'local' : 'remote-admin'
+
+  if (isLocalWsl && legacySshWaiting) {
+    return {
+      ...base,
+      channel,
+      phase: 'waiting_idle',
+      targetVersion: legacySshWaiting.targetVersion,
+      busySessions: legacySshWaiting.sessions,
+      busyTerminals: legacySshWaiting.terminals,
+      backgroundTerminals: legacySshWaiting.backgroundTerminals,
+      canTrigger: false,
+      inPrimaryList: true,
+    }
+  }
 
   // 6. Status not yet loaded from host (or stale pre-upgrade snapshot dropped).
   if (!effectiveStatus) {
@@ -1323,10 +1374,45 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       }
     }
     case 'error': {
+      const viaSelf = isLocalWsl && failedToReachReleases(effectiveStatus)
+      const checkFailed = viaSelf && effectiveStatus.outcome?.code === 'check_failed'
+      if (
+        checkFailed &&
+        selfVersion &&
+        !isDevPlaceholderVersion(selfVersion) &&
+        compareFleetVersions(selfVersion, effectiveCurrent) === 0
+      ) {
+        return {
+          ...base,
+          channel,
+          phase: 'uptodate',
+          error: null,
+          skipReason: 'uptodate',
+          canTrigger: false,
+          inPrimaryList: false,
+        }
+      }
+      const selfTarget =
+        viaSelf &&
+        effectiveSelfVersion &&
+        compareFleetVersions(effectiveSelfVersion, effectiveCurrent) > 0
+          ? effectiveSelfVersion
+          : null
+      if (checkFailed && selfTarget && !effectiveLocalError && !batchSkipped) {
+        return {
+          ...base,
+          channel,
+          phase: 'available',
+          targetVersion: selfTarget,
+          canTrigger: true,
+          inPrimaryList: true,
+        }
+      }
       const trailsFleet = Boolean(
         effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
       )
-      const fallbackTarget = base.targetVersion ?? (trailsFleet ? effectiveFleetLatest : null)
+      const fallbackTarget =
+        selfTarget ?? base.targetVersion ?? (trailsFleet ? effectiveFleetLatest : null)
       if (batchSkipped) {
         return {
           ...base,
@@ -1342,7 +1428,11 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         channel,
         phase: 'failed',
         targetVersion: fallbackTarget,
-        error: effectiveStatus.state.message || effectiveLocalError || 'Update failed',
+        error:
+          (selfTarget && effectiveLocalError) ||
+          effectiveStatus.state.message ||
+          effectiveLocalError ||
+          'Update failed',
         canTrigger: true,
         inPrimaryList: true,
       }

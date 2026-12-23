@@ -66,9 +66,10 @@ import {
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { InstalledStatePill } from './item-page-parts'
+import { glideListRows } from './list-glide'
 import { VerifiedBadge } from './market-card'
 import { McpConnectionStage } from './mcp-connection-stage'
-import { McpSignIn } from './mcp-library'
+import { McpSignIn } from './mcp-sign-in'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
 import { TerminalManageDialog } from './mcp-terminal'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
@@ -559,7 +560,7 @@ export function McpInstalledPage({
 
       <section className="mx-group">
         <h3>{t('marketplace:redesign.mcpPage.whoCanUse')}</h3>
-        <div className="mx-list">
+        <div ref={glideListRows} className="mx-list">
           <div className="mx-row" data-plain="">
             <div className="mx-row__text">
               <b>{t('marketplace:redesign.mcpPage.allAgents')}</b>
@@ -639,7 +640,7 @@ export function McpInstalledPage({
             </small>
           )}
         </h3>
-        <div className="mx-list">
+        <div ref={glideListRows} className="mx-list">
           {changes && (
             <div className="mx-row mx-row--banner" data-plain="">
               <McpToolChangesBanner changes={changes} review={() => setReviewingTools(true)} />
@@ -734,7 +735,7 @@ export function McpInstalledPage({
       {showAccountCard && (
         <section className="mx-group">
           <h3>{t('marketplace:redesign.mcpPage.account')}</h3>
-          <div className="mx-list">
+          <div ref={glideListRows} className="mx-list">
             {hasOAuth && !showProminentOAuth && (
               <McpConnectionStage server={server} compactConnected />
             )}
@@ -761,7 +762,7 @@ export function McpInstalledPage({
       )}
 
       <section className="mx-group">
-        <div className="mx-list">
+        <div ref={glideListRows} className="mx-list">
           <div className="mx-row" data-plain="">
             <div className="mx-row__text">
               <b>

@@ -2,6 +2,7 @@ import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-hos
 import {
   buildProviderEffortOption,
   decodeProviderModelChoice,
+  isKettuManagedModelChoice,
   providerEffortOptionId,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
@@ -292,6 +293,26 @@ export function startConfig(
 }
 
 /**
+ * The prepared session's options with the agent's own models. One that runs on a model provider can
+ * list nothing but the model Kettu gave its process, as Kimi Code's does, so the cached models stand
+ * in for it and stay in the menu.
+ */
+export function withOwnModels(
+  config: readonly ConfigOption[],
+  entry: AgentOptions | undefined,
+): readonly ConfigOption[] {
+  const own = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
+  if (!own?.choices?.some((choice) => !isKettuManagedModelChoice(choice))) return config
+  return config.map((option) =>
+    option.category === 'model' &&
+    option.choices?.length &&
+    option.choices.every(isKettuManagedModelChoice)
+      ? own
+      : option,
+  )
+}
+
+/**
  * The prepared session's options, as its agent reports them, with what New session set that the
  * agent has not answered yet. While a model is picked, the level and speed options are the ones
  * that model offered when last seen, and a picked level it lacks shows as the nearest lower one.
@@ -448,7 +469,7 @@ export function startValues(
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
   const config = flags.prepared
     ? preparedConfig(
-        flags.prepared,
+        withOwnModels(flags.prepared, entry),
         entry?.levels ?? {},
         picks,
         entry?.noLevels,
@@ -580,7 +601,9 @@ export function resolveProviderChoiceEffortLabel(
   const decoded = decodeProviderModelChoice(modelValue)
   if (!decoded) return null
   const provider = providers.find((p) => p.id === decoded.providerId)
-  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
+  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? {
+    id: decoded.modelId,
+  }
   const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
   return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
 }

@@ -78,13 +78,26 @@
     "commands_other": "{{count}} commands",
     "monitors_one": "{{count}} monitor",
     "monitors_other": "{{count}} monitors",
+    "workflows_one": "{{count}} workflow",
+    "workflows_other": "{{count}} workflows",
     "scheduled_one": "{{count}} scheduled task",
     "scheduled_other": "{{count}} scheduled tasks",
     "timerLeft": "timer ({{left}} left)",
     "cronExpr": "scheduled ({{cron}})",
     "listSeparator": ", ",
     "both": "{{subagents}} and {{commands}}",
-    "openBoard": "Open board"
+    "openBoard": "Open board",
+    "openInBoard": "Show {{title}} on the board",
+    "longest": "longest",
+    "longRunning": "Running for a while",
+    "kind": {
+      "subagent": "Sub-agent",
+      "command": "Command",
+      "workflow": "Workflow",
+      "monitor": "Monitor",
+      "timer": "Timer",
+      "cron": "Scheduled"
+    }
   },
   "tool": {
     "verb": {
@@ -106,7 +119,10 @@
     "showAll": "Show all",
     "showFullDiff": "Show full diff",
     "mcp": "{{server}}: {{tool}}",
-    "hookFailed": "Hook failed"
+    "hookFailed": "Hook failed",
+    "hookName": "{{event}} hook",
+    "hookNameMatcher": "{{event}} hook ({{matcher}})",
+    "hookOrigin": "This hook comes from the agent’s own settings, not from Kettu."
   },
   "kettuTool": {
     "read_kettu_guide": "Read Kettu guide",
@@ -490,10 +506,22 @@
       "timeout": "Not answered"
     },
     "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}.",
+    "instructions": {
+      "where": "{{files}} is not loaded. Trust this folder and new sessions here load its instructions by themselves; until then this session works without them.",
+      "trust": "Trust folder",
+      "skip": "Don’t trust",
+      "answer": {
+        "use": "Folder trusted",
+        "skip": "Not trusted, project instructions not loaded",
+        "timeout": "Not answered, project instructions not loaded. The session asks again when it next starts"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "Project config was skipped for this folder — project skills and settings are not loaded",
       "messageMcp": "Project MCP config was skipped for this folder — project MCP servers are not loaded",
       "messageBoth": "Project config was skipped for this folder — project skills and MCP servers are not loaded",
+      "messageInstructions": "Project instructions are not loaded because this folder is not trusted",
+      "messageInstructionsMcp": "Project instructions and MCP servers are not loaded because they were skipped for this folder",
       "filesTooltip": "{{message}} ({{files}})",
       "allowReload": "Allow & reload",
       "reloading": "Reloading…",
@@ -904,6 +932,8 @@
       "elicitationBare": "waits for an answer",
       "open": "Open {{title}}"
     },
+    "workStall_one": "is still running, with no activity for {{count}} minute",
+    "workStall_other": "is still running, with no activity for {{count}} minutes",
     "resumed": {
       "cut": "The computer was cut off; Kettu asked this work to continue from where it stopped",
       "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
@@ -1267,24 +1297,8 @@
     "undo": "Undo",
     "comments_one": "{{count}} comment · {{text}}",
     "comments_other": "{{count}} comments · {{text}}",
-    "more_one": "{{count}} more",
-    "more_other": "{{count}} more",
-    "header_one": "{{count}} queued",
-    "header_other": "{{count}} queued",
-    "headerNote": "Sent top to bottom after this turn",
-    "headerPaused": "Paused · resume to send them top to bottom",
-    "next": "Next",
-    "hide": "Hide",
-    "removeAll": "Remove all",
-    "removeAllAsk_one": "Remove {{count}} queued message?",
-    "removeAllAsk_other": "Remove all {{count}} queued messages?",
-    "removeAllNote": "This can't be undone",
-    "above_one": "{{count}} more above",
-    "above_other": "{{count}} more above",
-    "below_one": "{{count}} more below",
-    "below_other": "{{count}} more below",
-    "commentsTag_one": "{{count}} comment",
-    "commentsTag_other": "{{count}} comments"
+    "count_one": "{{count}} queued",
+    "count_other": "{{count}} queued"
   },
   "interSessionQueue": {
     "label": "Waiting tasks: {{count}}",
@@ -1316,7 +1330,11 @@
   "failed": {
     "reportProblem": "Report a problem",
     "install": "Install…",
-    "installing": "Installing…"
+    "installing": "Installing…",
+    "accessStale": "macOS file access for Kettu went stale. Restart Kettu to restore it.",
+    "restartKettu": "Restart Kettu",
+    "accessMissing": "macOS blocked this location. Turn on Full Disk Access for Kettu, then retry.",
+    "openPrivacySettings": "Open Privacy Settings"
   },
   "pending": {
     "back": "Back",
@@ -1484,6 +1502,7 @@
       "attachScopeNotice": "Temporarily attached for this session only — does not change sidebar project settings.",
       "up": "Up one folder",
       "location": "Location",
+      "editPath": "Edit path",
       "list": "Folders in {{folder}}",
       "folders": "Folders",
       "goIn": "Go in",
@@ -1713,14 +1732,9 @@
       "aiPrefParallel": "Allow parallel & cross-host steps",
       "libraryGroup": "My workflows",
       "libraryMeta": "My workflow · {{count}} steps",
-      "marketGroup": "Marketplace workflows",
-      "marketGroupHint": "Click to preview blueprint",
-      "marketAutoAddMeta": "Marketplace · {{handle}} · Auto-adds on start",
-      "marketSignedOut": "Sign in to your Kettu account to browse and pick Marketplace templates.",
-      "marketEmpty": "No more matching Marketplace workflow templates.",
-      "pickerSearch": "Search my workflows or Marketplace templates…",
+      "pickerSearch": "Search approved workflows",
       "pickerFooter": "Select any template to preview its execution blueprint",
-      "browseMarketplace": "Marketplace →",
+      "browseMarketplace": "Find in Marketplace",
       "editSchema": "Edit",
       "reviewBadge": "Review",
       "crossReviewBadge": "Cross-check",
@@ -1728,7 +1742,7 @@
       "autoNode": "Auto model",
       "nodeClickHint": "Click any agent step to pin a specific model or computer",
       "toolsLabel": "Tools",
-      "needsApprovalHint": "This workflow is pending approval or changed. Approve it to start.",
+      "needsApprovalHint": "This workflow isn’t approved, or a new version is waiting for approval. Review its flow on its page and approve it there.",
       "approveNow": "Approve",
       "approvedToast": "Approved \"{{name}}\"",
       "stepStrategyLabel": "Step \"{{step}}\" model:",
@@ -1742,8 +1756,6 @@
       "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "Agents pick the best model for each step automatically. Click to adjust.",
-      "autoApproveNotice": "Approves automatically when started",
-      "autoInstallNotice": "Installs & approves automatically when started",
       "aiPlanTitle": "Plan a workflow in place",
       "aiPlanInputPlaceholder": "Describe the steps you want (e.g. brief input, collaborative design, parallel build & test, final review)…",
       "aiPlanButton": "Plan workflow",
@@ -1761,7 +1773,8 @@
         "input": "Input",
         "collab": "Collab",
         "review": "Review"
-      }
+      },
+      "approveOnPage": "Review and approve"
     }
   },
   "signIn": {
@@ -1865,6 +1878,7 @@
       "titleCrash": "Interrupted when Kettu exited unexpectedly",
       "note": "Review where it left off, then continue",
       "noteWaiting": "It was waiting for your input",
+      "noteScheduled": "Its loop or timer is paused until you continue",
       "continue": "Continue",
       "continuing": "Continuing…",
       "dismiss": "Dismiss"
@@ -1941,6 +1955,8 @@
       "working": "Working"
     },
     "modelWait": {
+      "preparing": "Preparing the next step",
+      "silentFor": "no new output for <time/>",
       "retrying": "Retrying · {{attempt}}",
       "retryingOf": "Retrying {{attempt}}/{{max}}",
       "waitedPrefix": "idle ",
@@ -2020,13 +2036,34 @@
       "labelWith": "Jump to latest, {{state}}",
       "tooltipWith": "{{state}} · Jump to latest",
       "failed": "Stopped with an error"
-    }
+    },
+    "openWorkflow": "Open workflow",
+    "undoWorkflow": "Undo",
+    "workflowRemoved": "Removed from your library."
   },
   "routine": {
     "link": "Open the routine {{name}}",
     "sent": "Sent by {{name}} · Run now",
     "due": "Sent by {{name}} · due {{when}}",
     "catchUp": "Sent by {{name}} · Catch-up for {{when}}"
+  },
+  "threadRef": {
+    "copyId": "Copy ID",
+    "copied": "Copied the ID",
+    "copiedLink": "Copied the link",
+    "archived": "Archived",
+    "offline": "Computer offline",
+    "gone": "Not in this window’s list; it may be archived or deleted.",
+    "state": {
+      "waiting": "Waiting for you",
+      "queued": "Queued",
+      "running": "Running",
+      "background": "Still running in background",
+      "interrupted": "Interrupted by restart",
+      "failed": "Failed",
+      "done": "Done",
+      "idle": "Idle"
+    }
   },
   "link": {
     "title": "Open link?",
@@ -2088,6 +2125,7 @@
     "copyMarkdown": "Copy as Markdown",
     "downloadCsv": "Download CSV",
     "expandTable": "Expand table",
+    "foldedColumns": "Folded below each row",
     "tableDialogTitle": "Table",
     "filterTable": "Filter rows…",
     "tableFilteredCount": "{{shown}} / {{total}}",
@@ -2329,6 +2367,7 @@
       "app": "use an app",
       "projectMcp": "start MCP servers",
       "projectSettings": "use this project’s own settings",
+      "projectInstructions": "load this folder’s instructions",
       "projectHooks": "run commands this project sets to run automatically",
       "projectEnv": "use environment variables this project sets",
       "projectHooksEnv": "run commands and use environment variables this project sets"
@@ -2479,7 +2518,7 @@
       "modeAll": "All allowed models",
       "modePool": "Selected models",
       "modePoolCount": "Selected ({{count}})",
-      "allHint": "Auto may pick any model from agents allowed in Settings › Agents.",
+      "allHint": "Auto may pick any model from agents allowed in Settings › Workflows.",
       "removeCandidate": "Remove {{agent}} · {{model}}",
       "emptyWarning": "No models selected. Auto steps will pause until at least one candidate is added or you switch back to all allowed models.",
       "noneUsableWarning": "None of the selected candidates are currently usable. Enable an agent or allow Auto in Settings, or adjust this pool.",
@@ -2673,6 +2712,7 @@
           "document": "It wrote the document it hands in during this step",
           "deliverables": "The files it hands over are there",
           "committed": "Its changes are committed",
+          "allowed_paths": "Its changes stay within the allowed paths",
           "merged": "The merge is committed",
           "picks": "Its picks hold"
         },
@@ -2724,6 +2764,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "Full access, done without asking",
+      "handle": "Publisher name set to @{{handle}}, which cannot be changed later",
+      "item": "Open the listing",
+      "page": "Open the publish page",
+      "published": "Open Publish"
+    },
+    "ready": {
+      "title": "Ready — take a look",
+      "version": "{{name}} {{version}} is ready — take a look",
+      "text": "The agent filled in the listing. Open its publish page to see it as everyone will, change what you like, and publish it from there.",
+      "old": "This card is from an older version of Kettu. Find it in Marketplace › Publish.",
+      "look": "Take a look"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "Plugin",
@@ -2734,6 +2788,7 @@
       "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
+      "link": "Anyone with the link",
       "public": "Everyone",
       "private": "Only me",
       "unlisted": "Unlisted"
@@ -2965,7 +3020,7 @@
       "keys": "{{send}} asks · Esc back to the conversation",
       "runningQueue": "{{queue}} queues · Esc back to the conversation",
       "runningSteer": "{{queue}} queues · {{steer}} guides",
-      "close": "{{keys}} hides"
+      "close": "{{keys}} focuses, or hides if focused"
     },
     "queue": {
       "label": "Queued side questions: {{count}}",
@@ -2982,6 +3037,7 @@
     "send": "Ask",
     "quoted": "Quoted passage",
     "removeQuote": "Remove the quote",
+    "quoteTooLong": "The two quotes together are over {{max}} characters. Remove the one in the draft first.",
     "images": {
       "add": "Add image",
       "list": "Attached images",
@@ -3447,7 +3503,15 @@
       "settledAbortedCanary": "Aborted rollout after canary",
       "settledDenied": "SSH command cancelled",
       "settledTimeout": "SSH command approval timed out",
-      "settledCancelled": "SSH command interrupted"
+      "settledCancelled": "SSH command interrupted",
+      "rowOk_one": "Succeeded on {{count}} server",
+      "rowOk_other": "Succeeded on {{count}} servers",
+      "rowPartial": "{{succeeded}} succeeded, {{failed}} failed",
+      "rowSkipped": "{{succeeded}} succeeded, {{failed}} failed, {{skipped}} skipped",
+      "ran_one": "Ran {{count}} SSH command on {{servers}}",
+      "ran_other": "Ran {{count}} SSH commands on {{servers}}",
+      "servers_one": "{{count}} server",
+      "servers_other": "{{count}} servers"
     },
     "canary": {
       "cardLabel": "SSH canary verification",

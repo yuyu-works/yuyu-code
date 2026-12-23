@@ -23,7 +23,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import {
   fileManagerName,
   formatShortcut,
-  hasBand,
+  hasCaptionButtons,
   hostPlatform,
   isMod,
   isWeb,
@@ -817,16 +817,21 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
         onKeyDown={onKeyDown}
         className="fixed inset-0 z-50 flex flex-col text-foreground outline-none app-region-no-drag"
       >
+        {/* The band stays empty under the window controls, so their close is never beside the
+            viewer's own. */}
+        {hasCaptionButtons && (
+          <div aria-hidden className="h-(--title-row) shrink-0 app-region-drag" />
+        )}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: closing ? 0 : 1 }}
           transition={fade}
-          // Level with the window controls: on macOS its controls sit below the gap above the
-          // sheets, as the sidebar header's do; elsewhere it is as tall as the band.
+          // On macOS level with the traffic lights: its controls sit below the gap above the
+          // sheets, as the sidebar header's do. Elsewhere it is a row of its own under the band.
           className={cn(
             'flex shrink-0 items-center gap-3 pr-2.5 pl-5 app-region-drag',
-            hasBand
-              ? 'h-(--title-bar) pr-[calc(100vw-env(titlebar-area-x,0px)-env(titlebar-area-width,100vw)+10px)]'
+            hasCaptionButtons
+              ? 'h-(--title-row)'
               : 'h-top-bar pl-[calc(36px+var(--traffic-lights))]',
           )}
         >

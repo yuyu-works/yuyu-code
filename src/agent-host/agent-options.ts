@@ -5,7 +5,11 @@
 
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
-import { isKettuManagedModelChoice, isKettuManagedModelValue } from '@shared/agent-providers'
+import {
+  isKettuManagedModelChoice,
+  isKettuManagedModelValue,
+  moveProviderRefs,
+} from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
@@ -25,6 +29,7 @@ import {
   type SlashCommand,
 } from '@shared/thread'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
+import { nameDevinModels } from './acp/devin-models'
 import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -469,8 +474,8 @@ export function preValidateStartValues(
 
 function isSyntheticModelInConfig(model: ConfigOption | undefined, modelValue: string): boolean {
   if (isKettuManagedModelValue(modelValue)) return true
-  const choice = model?.choices?.find((item) => item.value === modelValue)
-  return choice !== undefined && isKettuManagedModelChoice(choice)
+  const matches = model?.choices?.filter((item) => item.value === modelValue) ?? []
+  return matches.length > 0 && matches.every(isKettuManagedModelChoice)
 }
 
 /**
@@ -507,6 +512,8 @@ function stripSyntheticModelsFromConfig(
           kept.push(choice)
         }
       }
+      // A native model can share its value with a synthetic one, and its cached data stays.
+      for (const choice of kept) removedModelValues.delete(choice.value)
       const valueIsSynthetic =
         typeof option.value === 'string' &&
         (isKettuManagedModelValue(option.value) || removedModelValues.has(option.value))
@@ -589,6 +596,8 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
           kept.push(choice)
         }
       }
+      // A native model can share its value with a synthetic one, and its cached data stays.
+      for (const choice of kept) removedModelValues.delete(choice.value)
       const valueIsSynthetic =
         typeof option.value === 'string' &&
         (isKettuManagedModelValue(option.value) || removedModelValues.has(option.value))
@@ -959,6 +968,14 @@ export class AgentOptionsStore {
     }
     this.put(cleaned.entry)
     return true
+  }
+
+  /** Points remembered model choices at a provider's new id. */
+  moveProvider(fromId: string, toId: string): void {
+    for (const entry of [...this.byAgent.values()]) {
+      const next = moveProviderRefs(entry, fromId, toId)
+      if (next !== entry) this.put(next)
+    }
   }
 
   flush(): Promise<void> {
@@ -1372,7 +1389,15 @@ export class AgentOptionsStore {
     }
   }
 
-  private put(next: AgentOptions): void {
+  private put(entry: AgentOptions): void {
+    // The levels kept here also name the models a new session has not shown the effort of yet.
+    const next =
+      harnessOf(entry.agentId) === 'devin'
+        ? {
+            ...entry,
+            config: nameDevinModels(entry.config, new Map(Object.entries(entry.levels))),
+          }
+        : entry
     const before = this.byAgent.get(next.agentId)
     this.byAgent.set(next.agentId, next)
     if (before && contentOf(before) === contentOf(next)) {

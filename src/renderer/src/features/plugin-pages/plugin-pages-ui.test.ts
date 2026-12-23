@@ -45,6 +45,7 @@ vi.mock('@renderer/lib/platform', () => ({
   hasBand: false,
   isMod: (event: { metaKey?: boolean }) => Boolean(event.metaKey),
   platform: 'darwin',
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/stores/plugin-surfaces', () => ({

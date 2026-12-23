@@ -177,7 +177,7 @@ describe("the words of a host's templates", () => {
     const words = noticeTemplateText(offline, ZH)
     expect(words.title).toBe('连不上 DeepSeek')
     expect(words.description).toBe(
-      '检查网络或代理后点「重试」。也可以在「设置 › 模型 API › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway',
+      '检查网络或代理后点「重试」。也可以在「设置 › 模型服务商 › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway',
     )
     expect(noticeTemplateText(offline, 'en')).toEqual({
       title: offline.title,

@@ -24,6 +24,7 @@ import {
 } from '@shared/overview-sessions'
 import { scopedRoutineBotId } from '@shared/routine-bot'
 import type { RoutineRun, RoutineView } from '@shared/routines'
+import { latestActivityOf } from '@shared/session-pin'
 import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
 import { joinBackground, type Background } from '@renderer/features/sidebar/row-status'
@@ -119,12 +120,14 @@ export function sessionBackground(node: SessionNode): Background | null {
   const subagents = Math.max(joined?.subagents ?? 0, liveSubagents)
   const commands = joined?.commands ?? 0
   const monitors = joined?.monitors ?? 0
+  const workflows = joined?.workflows ?? 0
   const scheduled = joined?.scheduled ?? 0
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }
@@ -167,12 +170,13 @@ function buildStandaloneSessionNode(
   seen = new Set<string>(),
 ): SessionNode {
   seen.add(summary.id)
-  const rawChildren = getChildren
-    ? getChildren(summary.id)
-    : sessionsById
-      ? Object.values(sessionsById).filter((item) => item.parentId === summary.id)
-      : []
-  const direct = rawChildren.filter((item) => !item.archivedAt && !seen.has(item.id))
+  const childrenOf = (id: string): readonly SessionSummary[] =>
+    getChildren
+      ? getChildren(id)
+      : sessionsById
+        ? Object.values(sessionsById).filter((item) => item.parentId === id)
+        : []
+  const direct = childrenOf(summary.id).filter((item) => !item.archivedAt && !seen.has(item.id))
   const subagents = direct.filter((item) => item.origin === 'subagent')
   const children = direct
     .filter((item) => item.origin !== 'subagent')
@@ -192,6 +196,7 @@ function buildStandaloneSessionNode(
     permissionCount,
     running,
     own: { permissionCount: summary.permissionCount, running: ownRunning },
+    latestAt: latestActivityOf(childrenOf)(summary),
   }
 }
 

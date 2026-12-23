@@ -30,6 +30,9 @@ import {
   reviewItemToDraftComment,
 } from './file-review-actions'
 import { quoteInComposer } from './mention-lines'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const REVIEWS_GLIDE = rowGlide('.kp-review-dock__row')
 
 interface FileReviewDockProps {
   panel: string
@@ -96,7 +99,11 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
   return (
     <section className="kp-review-dock" aria-label={t('files:review.dockLabel')}>
       {expanded && (
-        <ol className="kp-review-dock__list" onPointerLeave={() => hoverFileReview(null)}>
+        <ol
+          ref={REVIEWS_GLIDE}
+          className="kp-review-dock__list"
+          onPointerLeave={() => hoverFileReview(null)}
+        >
           {reviews.map((item, index) => (
             <ReviewDockRow
               key={item.id}

@@ -39,6 +39,7 @@ vi.mock('@renderer/lib/platform', () => ({
   platform: 'darwin',
   hostPlatform: () => 'darwin',
   syncHostPlatforms: () => {},
+  TITLE_ROW: 44,
 }))
 
 vi.mock('react-i18next', async (importOriginal) => {

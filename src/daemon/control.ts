@@ -365,6 +365,14 @@ export class NotRunning extends Error {
   }
 }
 
+/** The daemon took the connection, then dropped it without an answer, as one that is closing does. */
+export class ConnectionLost extends Error {
+  constructor() {
+    super('The daemon closed the connection before it answered')
+    this.name = 'ConnectionLost'
+  }
+}
+
 type Request = { type: 'request'; id: number; method: string; params: unknown }
 type Reply =
   | { type: 'response'; id: number; result: unknown }
@@ -909,7 +917,11 @@ export async function connectControl(socketPath: string): Promise<ControlClient>
     port = await connectPort(socketPath)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ECONNREFUSED') throw new NotRunning()
+    // macOS/BSD returns ENOTSOCK when a stray non-socket entry occupies a Unix socket path
+    // (Linux returns ECONNREFUSED); either way, no daemon is listening there.
+    if (code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'ENOTSOCK') {
+      throw new NotRunning()
+    }
     throw error
   }
   const pending = new Map<number, (reply: Reply | null) => void>()
@@ -939,7 +951,7 @@ export async function connectControl(socketPath: string): Promise<ControlClient>
         pending.set(id, (reply) => {
           clearTimeout(timer)
           pending.delete(id)
-          if (!reply) reject(new Error('The daemon closed the connection before it answered'))
+          if (!reply) reject(new ConnectionLost())
           else if (reply.type === 'response') resolve(reply.result as Result<typeof method>)
           else if (reply.type === 'error') {
             reject(new ControlError(reply.error.code, reply.error.message))

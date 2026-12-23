@@ -39,6 +39,7 @@ import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorMessage } from '@renderer/lib/host'
 import { useDefaultBrowser } from '@renderer/stores/site-icons'
 import { openSettingsRow } from '@renderer/stores/view'
@@ -52,6 +53,11 @@ import {
 } from '@renderer/stores/sign-ins'
 import { BrowserMark, KeychainPrompt, SiteTile } from './sign-in-parts'
 import { safeStorageItem, shortBrowserName, usedAgo } from './sign-in-text'
+
+// Browsers that cannot be read and Google's own site, which cannot be brought, are no rows to pick.
+const attachSignInsGlide = glideRef({
+  resolve: (target) => target.closest('.ksi-src:not([data-disabled]), .ksi-site:not([data-off])'),
+})
 
 /** The dialog that brings sign-ins from the user's own browsers, mounted once for the window. */
 export function SignInsDialog() {
@@ -356,6 +362,7 @@ function Sources({
       ) : (
         <>
           <RadioGroup
+            ref={attachSignInsGlide}
             aria-label={t('signIns.browsers')}
             value={choice?.browser ?? null}
             onValueChange={(browser) => {
@@ -482,11 +489,11 @@ function ProfileMenu({
         {label}
         <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={1.9} aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" className="max-w-(--available-width)">
         <DropdownMenuRadioGroup value={profile} onValueChange={(value: string) => onProfile(value)}>
           {source.profiles.map((p) => (
-            <DropdownMenuRadioItem key={p.id} value={p.id}>
-              {profileLabel(p)}
+            <DropdownMenuRadioItem key={p.id} value={p.id} title={profileLabel(p)}>
+              <span className="truncate">{profileLabel(p)}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -554,7 +561,7 @@ function Sites({
           onChange={(event) => setQuery(event.currentTarget.value)}
         />
       </label>
-      <div className="ksi-scroll">
+      <div ref={attachSignInsGlide} className="ksi-scroll">
         {groups.none && (
           <p className="ksi-empty">{t('signIns.noMatch', { query: query.trim() })}</p>
         )}

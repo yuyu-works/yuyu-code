@@ -345,6 +345,8 @@ function Head({
   when: string | null
 }) {
   const { t } = useTranslation('git')
+  // A transferred issue is named by where it lives now, not by the link that led to it.
+  const place = data?.kind === 'issue' ? data.issue : reference
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -353,7 +355,10 @@ function Head({
         </Pill>
       )}
       <span className="min-w-0 truncate text-xs text-tertiary">
-        {referenceHeadLabel(reference, t)}
+        {referenceHeadLabel(
+          { ...reference, owner: place.owner, repo: place.repo, number: place.number },
+          t,
+        )}
       </span>
       {when && (
         <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-tertiary tabular">

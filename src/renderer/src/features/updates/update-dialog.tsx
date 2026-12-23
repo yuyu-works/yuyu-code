@@ -418,6 +418,7 @@ export function UpdateDialogView({
 
   return (
     <AlertDialog
+      protected
       surface="update"
       open={open}
       onOpenChange={(next) => {
