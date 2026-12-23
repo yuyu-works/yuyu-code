@@ -1299,6 +1299,32 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     requests: [],
   }
 
+  it('asks the computer behind the sending device whether its work may run again', async () => {
+    const DEVICE_ID = 'd'.repeat(32)
+    const asked: string[] = []
+    const retry = (hostOfDevice: (id: string) => string | null, hostId = DEVICE_ID) =>
+      handleBotRemoteCall({
+        call: { kind: 'work_retry', hostId, sessionId: 'work-1', action: 'check' },
+        hosts: [makeHost()],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'host-self', accessToken: null }),
+        callHost: async (id) => {
+          asked.push(id)
+          return true
+        },
+        hostOfDevice,
+      })
+
+    expect(await retry((id) => (id === DEVICE_ID ? HOST_ID : null))).toEqual({
+      ok: true,
+      data: true,
+    })
+    expect(asked).toEqual([HOST_ID])
+    // Without a confirmed pairing nobody is asked.
+    expect(await retry(() => null)).toMatchObject({ ok: false, code: 'offline' })
+    expect(asked).toEqual([HOST_ID])
+  })
+
   it('routes all 18 remote Bot calls and their results', async () => {
     const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
     const accountContext: BotAccountContextData = {

@@ -14,6 +14,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
+import type { PortDevice } from '@shared/remote/device'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { hostDisplayName, type HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
@@ -1129,7 +1130,9 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     const event = { type: 'event', event: { type: 'session.removed', sessionId: 'queued' } }
     const received: unknown[] = []
     t.studioClient.options.dispatchToMain = (_, message) => received.push(message)
-    t.laptop.options.openAgentPort = async () => {
+    const opened: PortDevice[] = []
+    t.laptop.options.openAgentPort = async (device) => {
+      opened.push(device)
       const [bridge, agent] = memoryPorts()
       agent.send(event)
       return bridge
@@ -1138,6 +1141,8 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     await expect.poll(() => t.prompts.length, POLL).toBe(1)
     t.a.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
+    // The agent host hears which computer the device is, from the pairing alone.
+    expect(opened.map((device) => device.hostId)).toEqual([t.host.id])
     const messages = sent.mock.calls.flatMap(([m]) => (m.kind === 'json' ? [m.value] : []))
     expect(
       messages.filter((m) => {

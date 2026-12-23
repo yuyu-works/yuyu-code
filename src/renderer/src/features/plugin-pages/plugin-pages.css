@@ -2328,6 +2328,7 @@
   grid-template-columns: minmax(0, 1fr) 280px;
   gap: calc(16px * var(--spacing-scale));
   min-height: 460px;
+  outline: none;
 }
 
 .kpp-viewer[data-zoomed],

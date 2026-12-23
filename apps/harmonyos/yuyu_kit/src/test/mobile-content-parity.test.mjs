@@ -477,10 +477,11 @@ test('P1: FromYuyuEvent discriminated object parsing and divider vs inline class
 
   const inboxAns = parseFromKettuEvent({
     kind: 'kettu',
-    event: { kind: 'inbox_answer', inboxId: 'ib-1', inboxKind: 'permission', title: 'Build', label: 'Allow once', note: 'OK' },
+    event: { kind: 'inbox_answer', inboxId: 'ib-1', inboxKind: 'permission', title: 'Build', label: 'Allow once', note: 'OK', answeredAt: 1734000000000 },
   });
   assert.ok(inboxAns);
   assert.equal(inboxAns.inboxKind, 'permission');
+  assert.equal(inboxAns.answeredAt, 1734000000000);
   assert.equal(isKettuInlineEvent(inboxAns), true);
 
   const fileAllowed = parseFromKettuEvent({ kind: 'kettu', event: { kind: 'file_access_allowed', label: 'Desktop' } });

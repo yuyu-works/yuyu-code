@@ -304,6 +304,12 @@ export function RoutineCard({
     )
   }
 
+  const from = routine.syncedFrom
+  const synced = !from
+    ? null
+    : from.name === null
+      ? t('card.syncedFromOther')
+      : t(routine.state === 'off' ? 'card.syncedFromOff' : 'card.syncedFrom', { host: from.name })
   const where = [
     host ?? (hostAway ? hostName(routineOn) : null),
     routine.botId && routine.projectPath === null ? null : (projectName ?? t('routine.noProject')),
@@ -422,6 +428,7 @@ export function RoutineCard({
             onViewRun={viewRun}
             openingRun={openingRun}
           />
+          {synced && <small className="k-rk__sub">{synced}</small>}
         </div>
         <div className="k-rk__runs">
           <RunStrip

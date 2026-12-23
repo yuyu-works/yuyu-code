@@ -315,7 +315,7 @@
     "failure": {
       "networkHost": "Network or proxy error reaching {{host}}",
       "network": "Network or proxy error",
-      "proxyHint": "Set a per-agent proxy in <link>Settings › Agents</link>",
+      "proxyHint": "Set a per-agent proxy in <a>Settings › Agents</a>",
       "verifyAccount": "Account verification required",
       "verifyAction": "Verify account",
       "learnMore": "Learn more",

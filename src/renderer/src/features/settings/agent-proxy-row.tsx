@@ -109,7 +109,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 i18nKey="agents.proxy.followGlobalCustomNote"
                 values={{ url: notice.redactedUrl }}
                 components={{
-                  link: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+                  a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
                 }}
               />
             ) : (
@@ -117,7 +117,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 ns="settings"
                 i18nKey="agents.proxy.followEnvironmentNote"
                 components={{
-                  link: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+                  a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
                 }}
               />
             )}

@@ -58,6 +58,7 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MAX_WEBHOOKS,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_EXPORT_MAX_BYTES,
@@ -2157,7 +2158,7 @@ export class BotManager {
   private readonly workStallSessionToRequest = new Map<string, string>()
   /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
   private readonly seenSignatures = new Map<string, number>()
-  /** Webhook work being started, by entry and key, which a call with the same key waits for. */
+  /** Webhook calls being taken, by entry and key or by delivery; one with the same waits for it. */
   private readonly webhookStarts = new Map<string, Promise<void>>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
@@ -4032,6 +4033,54 @@ export class BotManager {
       ...(request ? { request } : {}),
     }
     return { grants, proposer: { createdBy } }
+  }
+
+  /**
+   * yuyu: Whether a session is an open chat of the user's beside its Bot's main one, with something
+   * in it. The main chat always stays, one bound to an outside chat still gets that chat's messages,
+   * and archiving an empty one would delete it.
+   */
+  isSideChat(sessionId: string): boolean {
+    const found = this.loaded && !this.disposed ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    const { bot, chat } = found
+    return (
+      chat.kind === 'user' &&
+      !chat.archived &&
+      !bot.relocatedTo &&
+      bot.mainSessionId !== sessionId &&
+      !isBotDefaultChat(bot, chat) &&
+      this.deps.sessions.isBotMainNonEmpty?.(sessionId) === true
+    )
+  }
+
+  /** yuyu: Archives such a chat, in the Bot's list and with its session; false when it is not one. */
+  async archiveSideChat(sessionId: string): Promise<boolean> {
+    const found = this.isSideChat(sessionId) ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    await this.archiveChat(found.bot.id, found.chat.id)
+    return true
+  }
+
+  /** yuyu: Whether what the Bots still have to do is not known: not read yet, or damaged. */
+  get workUnread(): boolean {
+    return !this.loaded || this.storage.workUnread
+  }
+
+  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
+  hasOpenWorkFrom(sessionId: string): boolean {
+    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
+      for (const handoff of handoffs.values()) {
+        if (handoff.sourceSessionId === sessionId) return true
+      }
+    }
+    for (const req of this.requests.values()) {
+      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
+      if (hasPendingBotDelivery(req.delivery)) return true
+    }
+    return false
   }
 
   /**
@@ -16157,6 +16206,8 @@ export class BotManager {
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
   private resetRequestForRestart(request: BotRequest): void {
     this.rememberIgnoredRemoteSession(request)
+    // The next session starts from the prompt, which lacks what was sent into the last one.
+    if (request.startedAt !== null) delete request.joinedDedupKeys
     request.sessionId = null
     request.startedAt = null
     request.archivedAt = null
@@ -19389,7 +19440,7 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call, secret)
+    const outcome = this.takeWebhookCall(bot, hook, call, secret)
       .catch((error: unknown): RoutedWebhookCall => {
         if (isQueueFull(error)) {
           return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
@@ -19462,28 +19513,70 @@ export class BotManager {
     )
   }
 
-  private async routeWebhookCall(
+  /**
+   * The work a delivery was taken for, which it started or joined. Work that failed or expired,
+   * and its latest retry too, leaves the delivery free to start it again; work the user stopped,
+   * took over or gave to another Bot does not.
+   */
+  private workOfDelivery(dedupKey: string): BotRequest | undefined {
+    return [...this.requests.values()].find(
+      (r) =>
+        (r.dedupKey === dedupKey || r.joinedDedupKeys?.includes(dedupKey)) &&
+        [r, this.latestAttempt(r)].some(
+          ({ status }) => status !== 'failed' && status !== 'expired',
+        ),
+    )
+  }
+
+  /**
+   * Routes a call unless its delivery was taken before. A sender that waited too long for the
+   * answer sends the same delivery again, often while the first call is still on its way to a
+   * session, so calls of one delivery go one at a time.
+   */
+  private async takeWebhookCall(
     bot: Bot,
     hook: BotWebhook,
     call: WebhookCall,
     redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
     const deliveryKey =
       headerToken(call.headers['x-github-delivery']) ??
       headerToken(call.headers['x-kettu-delivery'])
     // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
-    const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
-    const findDelivered = () =>
-      dedupKey
-        ? [...this.requests.values()].find(
-            (r) => r.dedupKey === dedupKey && r.status === 'delivered',
-          )
-        : undefined
-    const delivered = findDelivered()
-    if (delivered) {
-      return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: delivered.id }
+    if (!deliveryKey) return this.routeWebhookCall(bot, hook, call, redactSecret, null)
+    const dedupKey = `webhook:${hook.id}:${deliveryKey}`
+    while (true) {
+      const taken = this.workOfDelivery(dedupKey)
+      if (taken) {
+        return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: taken.id }
+      }
+      const taking = this.webhookStarts.get(dedupKey)
+      if (!taking) break
+      await taking
     }
+    let release!: () => void
+    this.webhookStarts.set(
+      dedupKey,
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
+    try {
+      return await this.routeWebhookCall(bot, hook, call, redactSecret, dedupKey)
+    } finally {
+      this.webhookStarts.delete(dedupKey)
+      release()
+    }
+  }
+
+  private async routeWebhookCall(
+    bot: Bot,
+    hook: BotWebhook,
+    call: WebhookCall,
+    redactSecret: string | null,
+    dedupKey: string | null,
+  ): Promise<RoutedWebhookCall> {
+    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
     const slot = key ? `${hook.id}\n${key}` : null
     if (slot) {
       while (true) {
@@ -19491,18 +19584,10 @@ export class BotManager {
         if (!starting) break
         await starting
       }
-      const deliveredAfterWait = findDelivered()
-      if (deliveredAfterWait) {
-        return {
-          answer: { status: 'accepted' },
-          outcome: 'repeat',
-          requestId: deliveredAfterWait.id,
-        }
-      }
     }
     const open = key ? this.openWebhookWork(bot, hook, key) : undefined
     if (open) {
-      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
+      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret, dedupKey)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     // Claim the singleflight slot synchronously before any async work (such as refreshRole)
@@ -19569,16 +19654,24 @@ export class BotManager {
     call: WebhookCall,
     key: string | null,
     redactSecret: string | null,
+    dedupKey: string | null,
   ): Promise<void> {
     const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
       await this.sendToWorkSession(request.id, data, {
         from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
       })
-      return
+      if (dedupKey === null) return
+    } else {
+      request.prompt = `${request.prompt}\n\n${data}`
+      request.updatedAt = this.now()
     }
-    request.prompt = `${request.prompt}\n\n${data}`
-    request.updatedAt = this.now()
+    // Only now: a delivery that did not reach the work may come again.
+    if (dedupKey !== null) {
+      request.joinedDedupKeys = [...(request.joinedDedupKeys ?? []), dedupKey].slice(
+        -BOT_MAX_JOINED_DEDUP_KEYS,
+      )
+    }
     await this.persistRequests()
   }
 
@@ -26826,17 +26919,20 @@ function projectRequestForClient(request: BotRequest): BotRequest {
     prompt === request.prompt &&
     summary === request.summary &&
     error === request.error &&
-    asked === request.source.asked
+    asked === request.source.asked &&
+    request.joinedDedupKeys === undefined
   ) {
     return request
   }
-  return {
+  const view: BotRequest = {
     ...request,
     prompt,
     summary,
     error,
     source: asked === request.source.asked ? request.source : { ...request.source, asked },
   }
+  delete view.joinedDedupKeys
+  return view
 }
 
 /** A request as a row of the receipt in the chat that handed it out. */

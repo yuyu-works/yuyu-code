@@ -28,9 +28,10 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostPluginsSettingsPage {
@@ -94,8 +95,8 @@ export struct HostPluginsSettingsPage {
     try {
       await this.store.checkHostPluginUpdates(this.hostId);
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language));
     } finally {
       this.checking = false;
     }
@@ -160,9 +161,9 @@ export struct HostPluginsSettingsPage {
                     ? '#FFFFFF' : this.palette.ink2)
                   .backgroundColor((plugin.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
                     ? this.palette.control : this.palette.subtle)
-                  .onClick((): void => {
-                    void this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, opt.value);
-                  });
+                  .onClick((): void => toastFailure(
+                    this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, opt.value),
+                    this.strings.language));
               }, (opt: PluginSettingOption): string => opt.value);
             }
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
@@ -199,10 +200,10 @@ export struct HostPluginsSettingsPage {
               .onClick((): void => {
                 const v = (this.secretDrafts[this.draftKey(plugin.id, setting.key)] ?? '').trim();
                 if (v.length === 0) return;
-                void this.store.setHostPluginSecret(this.hostId, plugin.id, setting.key, v).then((): void => {
+                toastFailure(this.store.setHostPluginSecret(this.hostId, plugin.id, setting.key, v).then((): void => {
                   this.secretDrafts = this.setDraft(this.secretDrafts, this.draftKey(plugin.id, setting.key), '');
                   showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-                });
+                }), this.strings.language);
               });
           }.width('100%');
         }.alignItems(HorizontalAlign.Start).width('100%');
@@ -231,9 +232,9 @@ export struct HostPluginsSettingsPage {
               .onClick((): void => {
                 const v = this.textDrafts[this.draftKey(plugin.id, setting.key)] ??
                   plugin.values[setting.key]?.textValue ?? '';
-                void this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, v).then((): void => {
+                toastFailure(this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, v).then((): void => {
                   showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-                });
+                }), this.strings.language);
               });
           }.width('100%');
         }.alignItems(HorizontalAlign.Start).width('100%');
@@ -336,12 +337,14 @@ export struct HostPluginsSettingsPage {
                         .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                         .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                        .onClick((): void => { void this.store.applyHostPluginUpdate(this.hostId, plugin.id); });
+                        .onClick((): void => toastFailure(
+                          this.store.applyHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
                       Button(hostAdminStrings(this.strings.language).pluginsDeclineUpdate)
                         .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                        .onClick((): void => { void this.store.declineHostPluginUpdate(this.hostId, plugin.id); });
+                        .onClick((): void => toastFailure(
+                          this.store.declineHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
                     }
                   }
                   .alignItems(HorizontalAlign.Start)
@@ -433,7 +436,8 @@ export struct HostPluginsSettingsPage {
                         .height(34).padding({ left: 12, right: 12 }).borderRadius(10)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                        .onClick((): void => { void this.store.rollBackHostPlugin(this.hostId, plugin.id); });
+                        .onClick((): void => toastFailure(
+                          this.store.rollBackHostPlugin(this.hostId, plugin.id), this.strings.language));
                     }
                     if (this.confirmUninstallId === plugin.id) {
                       Button(hostAdminStrings(this.strings.language).cancel)
@@ -447,7 +451,7 @@ export struct HostPluginsSettingsPage {
                         .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
                         .onClick((): void => {
                           this.confirmUninstallId = '';
-                          void this.store.uninstallHostPlugin(this.hostId, plugin.id);
+                          toastFailure(this.store.uninstallHostPlugin(this.hostId, plugin.id), this.strings.language);
                         });
                     } else {
                       Button(hostAdminStrings(this.strings.language).pluginsUninstall)

@@ -88,6 +88,7 @@ export * from './model/PlanDiff';
 export * from './model/OpenRequests';
 export * from './model/BotModels';
 export * from './model/BotModelsV2';
+export * from './model/BotChatsOrder';
 export * from './model/BotNoticeDisplay';
 export * from './model/MarkdownPlainText';
 export * from './model/PersonalAgentModels';

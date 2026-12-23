@@ -33,6 +33,7 @@ import {
   BOT_HANDOFF_TITLE_CHARS,
   BOT_ID_RE,
   BOT_MAX_AUTHORIZED_ROOTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -1442,6 +1443,11 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
+  const joinedDedupKeys = Array.isArray(o.joinedDedupKeys)
+    ? o.joinedDedupKeys
+        .filter((key): key is string => typeof key === 'string')
+        .slice(-BOT_MAX_JOINED_DEDUP_KEYS)
+    : []
   const deliverables = normalizeBotDeliverables(o.deliverables)
   const routingReason = cleanBotRoutingReason(o.routingReason)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
@@ -1527,6 +1533,7 @@ function parseRequest(raw: unknown): BotRequest | null {
         }
       : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
+    ...(joinedDedupKeys.length > 0 ? { joinedDedupKeys } : {}),
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
@@ -2576,6 +2583,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2857,13 +2867,24 @@ export class BotStorage {
   /** Loads the Home Host local dispatch ledger and offline pending queue. */
   async loadRequests(): Promise<BotRequest[]> {
     const text = await readText(this.requestsFile)
-    if (!text) return []
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return []
+    }
     try {
       const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+      if (!Array.isArray(parsed.requests)) {
+        this.workUnread = true
+        return []
+      }
+      const requests = parsed.requests
+        .map(parseRequest)
+        .filter((item): item is BotRequest => item !== null)
+      if (requests.length < parsed.requests.length) this.workUnread = true
+      return requests
     } catch (error) {
       this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return []
     }
   }
@@ -2907,7 +2928,10 @@ export class BotStorage {
     requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
+    }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2915,6 +2939,9 @@ export class BotStorage {
             .map(parseHandoff)
             .filter((item): item is BotHandoffRecord => item !== null)
         : []
+      if (!Array.isArray(parsed.handoffs) || handoffs.length < parsed.handoffs.length) {
+        this.workUnread = true
+      }
       const history = Array.isArray(parsed.history)
         ? parsed.history
             .map(parseHandoffView)
@@ -2933,6 +2960,7 @@ export class BotStorage {
       return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }

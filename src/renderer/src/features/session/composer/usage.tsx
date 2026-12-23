@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import { sessionCostAmounts } from '@shared/turn-usage'
+import { displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels' // yuyu: ours
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -98,6 +99,7 @@ import {
   windowLabel,
 } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n' // yuyu: ours
 import { limitPercent, shownPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -637,6 +639,7 @@ export function ContextButton({
                 managed={pushed !== undefined && direct}
                 model={model}
                 subagent={subagent}
+                onLeave={() => setOpen(false)} // yuyu
               />
             )}
             <UsageLines sessionId={sessionId} usage={shown} />
@@ -1074,6 +1077,7 @@ function ContextPart({
   managed,
   model,
   subagent,
+  onLeave,
 }: {
   sessionId: string
   agentId: AgentId
@@ -1091,6 +1095,7 @@ function ContextPart({
   managed: boolean
   model: string | null
   subagent?: boolean
+  onLeave: () => void // yuyu
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
@@ -1403,11 +1408,14 @@ function ContextPart({
                                   </li>
                                 ) : (
                                   list.items.map((item, index) => {
+                                    const own = ownToolLabel(item.name) // yuyu
                                     const itemLabel = paths
                                       ? middlePath(item.name)
-                                      : item.detail && !bare
-                                        ? `${item.name} · ${item.detail}`
-                                        : item.name
+                                      : own && !bare
+                                        ? own
+                                        : item.detail && !bare
+                                          ? `${item.name} · ${item.detail}`
+                                          : item.name
                                     const parsed = parseTokens(item.tokens)
                                     return (
                                       <li key={index}>
@@ -1475,6 +1483,7 @@ function ContextPart({
                 sessionId={sessionId}
                 closed={closed}
                 agentName={agentName}
+                onLeave={onLeave} // yuyu
               />
             )}
           </div>
@@ -1996,6 +2005,12 @@ function BreakdownError({ message, onRetry }: { message: string; onRetry: () => 
   )
 }
 
+/** yuyu: One of the app's own tools by the names it shows, without its server's beside it; else null. */
+function ownToolLabel(name: string): string | null {
+  const label = displayToolTitle(name, currentLocale())
+  return label === name ? null : label
+}
+
 function ListPart({ list }: { list: ContextList }) {
   const empty = list.items.length === 0
   return (
@@ -2017,15 +2032,18 @@ function ListPart({ list }: { list: ContextList }) {
       </CollapsibleTrigger>
       <CollapsibleContent className={PANEL}>
         <ul className="mb-1 grid max-h-40 grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 overflow-y-auto pl-4.25 text-small tabular">
-          {list.items.map((item, index) => (
-            <li key={index} className="contents">
-              <span className="truncate" title={item.detail ?? item.name}>
-                {item.name}
-                {item.detail && <span className="text-tertiary"> · {item.detail}</span>}
-              </span>
-              <span className="text-right text-tertiary">{item.tokens}</span>
-            </li>
-          ))}
+          {list.items.map((item, index) => {
+            const own = ownToolLabel(item.name) // yuyu
+            return (
+              <li key={index} className="contents">
+                <span className="truncate" title={own ?? item.detail ?? item.name}>
+                  {own ?? item.name}
+                  {item.detail && !own && <span className="text-tertiary"> · {item.detail}</span>}
+                </span>
+                <span className="text-right text-tertiary">{item.tokens}</span>
+              </li>
+            )
+          })}
         </ul>
       </CollapsibleContent>
     </Collapsible>
@@ -2042,12 +2060,14 @@ function ContextEstimatePart({
   sessionId,
   closed,
   agentName,
+  onLeave,
 }: {
   sessionId: string
   closed: boolean
   agentName?: string
+  onLeave: () => void // yuyu
 }) {
-  const { t } = useTranslation('composer')
+  const { t } = useTranslation(['composer', 'yuyu'])
   const [reading, setReading] = useState<EstimateReading | null>(null)
   const [attempt, setAttempt] = useState(0)
 
@@ -2070,6 +2090,14 @@ function ContextEstimatePart({
   const estimates = reading && 'estimates' in reading ? reading.estimates : null
   const disconnected = closed || (reading !== null && 'estimates' in reading && !estimates)
   const failed = !disconnected && reading !== null && !estimates?.skills && !estimates?.mcpServers
+  // yuyu
+  const agent = agentName || t('usage.estimates.agentFallback')
+  const servers = estimates?.mcpServers?.map((server) => ({
+    ...server,
+    name: displayServerName(server.name, currentLocale()),
+  }))
+  const onDemand = servers?.length ? estimates?.toolsOnDemand : undefined
+  const mayBeSent = Boolean(servers?.length) && onDemand !== true
   return (
     <section className="kettu-ctx__defs" aria-label={t('usage.estimates.title')}>
       <div className="kettu-ctx__defs-head">
@@ -2103,10 +2131,36 @@ function ContextEstimatePart({
           <EstimateList name={t('usage.estimates.skills')} items={estimates?.skills ?? null} />
           <EstimateList
             name={t('usage.estimates.mcpServers')}
-            items={estimates?.mcpServers ?? null}
+            items={servers ?? null}
+            // yuyu
+            tag={
+              onDemand === undefined
+                ? undefined
+                : t(onDemand ? 'yuyu:contextTools.onDemand' : 'yuyu:contextTools.everyRequest')
+            }
           />
           <p className="kettu-ctx__defs-note">
-            {t('usage.estimates.note', { agent: agentName || t('usage.estimates.agentFallback') })}
+            {/* yuyu */}
+            {onDemand
+              ? t('yuyu:contextTools.onDemandNote')
+              : onDemand === false
+                ? t('yuyu:contextTools.everyRequestNote', { agent })
+                : mayBeSent
+                  ? t('yuyu:contextTools.unsureNote', { agent })
+                  : t('usage.estimates.note', { agent })}
+            {mayBeSent && (
+              <button
+                type="button"
+                className="ml-1 text-secondary underline underline-offset-2 outline-none hover:text-foreground focus-ring"
+                onClick={() => {
+                  onLeave()
+                  const hostId = sessionHost(sessionId)
+                  openMarketplace({ tab: 'installed', subtab: 'builtin', hostId })
+                }}
+              >
+                {t('yuyu:contextTools.turnOff')}
+              </button>
+            )}
           </p>
         </>
       )}
@@ -2118,9 +2172,11 @@ function ContextEstimatePart({
 function EstimateList({
   name,
   items,
+  tag,
 }: {
   name: string
   items: ContextDefinitionEstimate[] | null
+  tag?: string // yuyu
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
@@ -2148,6 +2204,7 @@ function EstimateList({
             />
           )}
         </span>
+        {tag && <span className="kettu-ctx__tag">{tag}</span>}
         {partial && <span className="kettu-ctx__tag">{t('usage.estimates.partial')}</span>}
         <span className="kettu-ctx__def-value tabular">{estimate(unknown ? null : total)}</span>
       </CollapsibleTrigger>

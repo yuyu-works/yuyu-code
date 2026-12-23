@@ -103,6 +103,11 @@ export interface PortDevice {
   livePortId?: string
   id: string
   name: string
+  /**
+   * The computer this device is, as this one connects to it: set only from a two-way pairing both
+   * owners confirmed, never from what the device says of itself.
+   */
+  hostId?: string
   /** The device is a desktop app, whose main runs the browser calls of the turns it sends. */
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
@@ -115,6 +120,14 @@ export interface PortDevice {
   structuredDiff?: true
   /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
   deviceListWatch?: true
+}
+
+/** The computer a paired device is, from a two-way pairing both owners confirmed, or null. */
+export function hostOfDevice(
+  devices: readonly Pick<PairedDevice, 'id' | 'twoWayHostId'>[],
+  id: string,
+): string | null {
+  return devices.find((device) => device.id === id)?.twoWayHostId ?? null
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -158,6 +171,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
   const {
     id,
     name,
+    hostId,
     browser,
     imageRefs,
     toolDigests,
@@ -170,6 +184,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
   return {
     id,
     name,
+    ...(typeof hostId === 'string' && DEVICE_ID.test(hostId) ? { hostId } : {}),
     ...(typeof livePortId === 'string' && /^[a-f0-9-]{36}$/.test(livePortId) ? { livePortId } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),

@@ -8,6 +8,7 @@ import {
 } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
+import { hostOfDevice } from '@shared/remote/device'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -26,6 +27,7 @@ import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
   botHost,
   errorMessage,
+  followComputerIds,
   followRemoteHosts,
   forgetSessionHost,
   fromLocalHostEvent,
@@ -163,6 +165,7 @@ import {
   botsHostOpened,
   followBotHosts,
   followBotOrders,
+  relinkSentWork,
   resolveShownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
@@ -231,7 +234,7 @@ import {
   useHostsStore,
 } from '@renderer/stores/hosts'
 import { receiveProvidersChanged } from '@renderer/stores/providers'
-import { initRemote } from '@renderer/stores/remote'
+import { initRemote, useRemoteStore } from '@renderer/stores/remote'
 import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
@@ -290,6 +293,7 @@ import {
   hostRequestsClosed,
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
+import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { reportWindowContent } from './window-content'
@@ -966,6 +970,36 @@ let wasDisconnected = false
  * Starts loading what the shell shows; resolves once the settings and the themes are in, or
  * failed to load.
  */
+/** Tells which computer a device ID is, and points work sent between computers at its Bot again. */
+function followComputers(): void {
+  const devices = () => useRemoteStore.getState().status?.devices ?? []
+  const self = () => useHostsStore.getState().status?.self
+  followComputerIds({
+    hostOfDevice: (id) => hostOfDevice(devices(), id),
+    isSelf: (id) => {
+      const own = self()
+      if (id === own?.deviceId || id === own?.hostId) return true
+      return own?.deviceId === undefined ? null : false
+    },
+  })
+  const known = () =>
+    JSON.stringify([
+      self()?.deviceId,
+      self()?.hostId,
+      devices().map((device) => [device.id, device.twoWayHostId]),
+      otherHosts(useHostsStore.getState()).map((other) => other.id),
+    ])
+  let last = known()
+  const changed = (): void => {
+    const next = known()
+    if (next === last) return
+    last = next
+    relinkSentWork()
+  }
+  useRemoteStore.subscribe(changed)
+  useHostsStore.subscribe(changed)
+}
+
 export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
@@ -1022,6 +1056,7 @@ export function bootstrap(): Promise<unknown> {
     hostBrowserTabsOpened(null)
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
     void removeEmptySessions()
+    draftReportHostOpened(null)
     void loadHostState()
     artifactsChanged()
     refreshHostPlugins(null, { loadSurfaces: true })
@@ -1119,6 +1154,7 @@ export function bootstrap(): Promise<unknown> {
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)
     followRemoteHosts(knowsRemoteHost)
     followBotHosts(knowsRemoteHost)
+    followComputers()
     initFleetUpdates()
     initBrowserExtensionUpdates()
     void loadHosts()
@@ -1126,6 +1162,7 @@ export function bootstrap(): Promise<unknown> {
       event: (hostId, event) => onHostEvent(event, hostId),
       connected: (hostId) => rewatchHost(hostId),
       opened: (hostId) => {
+        draftReportHostOpened(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
@@ -1154,6 +1191,7 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
@@ -1237,6 +1275,7 @@ export function bootstrap(): Promise<unknown> {
   void takeReturnedMessages()
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
+  draftReportHostOpened(null)
   refreshLocalArtifacts()
   followBotOrders(receiveBotOrder)
   const sessionState = loadSessionState()

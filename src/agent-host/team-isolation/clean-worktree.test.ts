@@ -507,9 +507,22 @@ describe('clean-worktree resource validation', () => {
     await mkdir(path.join(workspacePath, 'vendor', 'lib', '.git'), { recursive: true })
     await writeFile(path.join(workspacePath, 'new.txt'), 'unfinished\n')
     expect(await inspectIsolatedWorktree(params)).toMatchObject({
-      dirtyFiles: ['?? new.txt'],
+      dirtyFiles: ['new.txt'],
       aheadCommits: 1,
     })
+  })
+
+  it('has the files that are not committed by their names', async () => {
+    const { params } = await attemptWorktree()
+    const { workspacePath } = params
+    const changed = async () => (await inspectIsolatedWorktree(params)).dirtyFiles.toSorted()
+    await appendFile(path.join(workspacePath, 'lib', 'app.sh'), 'more\n')
+    expect(await changed()).toEqual(['lib/app.sh'])
+
+    await gitRun(['mv', 'lib/app.sh', 'lib/run.sh'], workspacePath)
+    const added = ['my notes.txt', '\u8bf4\u660e.md']
+    for (const name of added) await writeFile(path.join(workspacePath, name), 'unfinished\n')
+    expect(await changed()).toEqual(['lib/run.sh', ...added])
   })
 
   it('names the last commit of a worktree while there is one', async () => {

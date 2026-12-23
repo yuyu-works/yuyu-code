@@ -1521,6 +1521,7 @@ export interface FromYuyuEvent {
   title?: string;
   inboxId?: string;
   inboxKind?: string;
+  answeredAt?: number;
   hostName?: string;
   carriedText?: string;
   rawEvent: string;

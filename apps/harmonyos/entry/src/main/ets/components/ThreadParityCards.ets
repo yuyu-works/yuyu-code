@@ -25,6 +25,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { formatRoutineDateTime } from '../theme/RoutineStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -312,6 +313,26 @@ export struct YuyuEventLine {
     return 'info';
   }
 
+  private inboxAnswerText(): string {
+    const s = sessionStrings(this.lang);
+    const title = this.event.title ?? '';
+    const label = this.event.label ?? '';
+    const note = this.event.note ?? '';
+    if (label.length > 0 && note.length > 0) {
+      return s.kettuInboxAnswerWithLabelAndNote
+        .replace('{title}', title)
+        .replace('{label}', label)
+        .replace('{note}', note);
+    }
+    if (label.length > 0) {
+      return s.kettuInboxAnswerWithLabel.replace('{title}', title).replace('{label}', label);
+    }
+    if (note.length > 0) {
+      return s.kettuInboxAnswerWithNote.replace('{title}', title).replace('{note}', note);
+    }
+    return s.kettuInboxAnswerBare.replace('{title}', title);
+  }
+
   private messageText(): string {
     const s = sessionStrings(this.lang);
     const e = this.event;
@@ -362,22 +383,9 @@ export struct YuyuEventLine {
       return s.kettuDecisionUndo;
     }
     if (e.kind === 'inbox_answer') {
-      const title = e.title ?? '';
-      const label = e.label ?? '';
-      const note = e.note ?? '';
-      if (label.length > 0 && note.length > 0) {
-        return s.kettuInboxAnswerWithLabelAndNote
-          .replace('{title}', title)
-          .replace('{label}', label)
-          .replace('{note}', note);
-      }
-      if (label.length > 0) {
-        return s.kettuInboxAnswerWithLabel.replace('{title}', title).replace('{label}', label);
-      }
-      if (note.length > 0) {
-        return s.kettuInboxAnswerWithNote.replace('{title}', title).replace('{note}', note);
-      }
-      return s.kettuInboxAnswerBare.replace('{title}', title);
+      const line = this.inboxAnswerText();
+      const at = e.answeredAt;
+      return at !== undefined && at > 0 ? `${line} · ${formatRoutineDateTime(at, this.lang)}` : line;
     }
     return this.fallbackText.trim().length > 0 ? this.fallbackText.trim() : s.kettuResumedTitle;
   }
