@@ -249,6 +249,8 @@ export interface TaskSessions {
   pendingRequests?(sessionId: string): readonly PendingSessionRequest[]
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   /** Whether a step session lacks Kettu MCP and reports via a fenced JSON block. */
   usesStructuredReport?(sessionId: string): boolean
   /** Updates structured workflow step metadata (dynamic title, task title, round) on the session. */
@@ -1075,9 +1077,7 @@ export class TaskEngine implements TaskSessionHooks {
               if (interactiveWorking && round.awaitingUser === true) {
                 // 交互式步骤在重启前已处于等待用户自由回复态：保持存活静候用户输入，绝不误发催促续跑消息。
                 if (!this.deps.sessions.has(round.sessionId)) {
-                  this.bySession.delete(round.sessionId)
-                  round.sessionId = null
-                  this.stick(round, 'session_gone', null)
+                  this.stickWithoutSession(round, round.sessionId)
                   changed = true
                 }
                 continue
@@ -6665,6 +6665,17 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
+  /** Sticks a round whose session is not listed; one that only did not read stays the round's. */
+  private stickWithoutSession(round: RoundRecord, sessionId: string): void {
+    if (this.deps.sessions.mayBeDamaged?.(sessionId)) {
+      this.stick(round, 'start_failed', t('session.recordDamaged'))
+      return
+    }
+    this.bySession.delete(sessionId)
+    round.sessionId = null
+    this.stick(round, 'session_gone', null)
+  }
+
   private stick(round: RoundRecord, reason: StuckReason, detail: string | null): void {
     round.state = 'stuck'
     round.stuck = { reason, detail: detail?.slice(0, 2_000) ?? null }
@@ -8095,9 +8106,7 @@ export class TaskEngine implements TaskSessionHooks {
             } else if (this.deps.sessions.has(round.sessionId)) {
               void this.message(round.sessionId, message)
             } else {
-              this.bySession.delete(round.sessionId)
-              round.sessionId = null
-              this.stick(round, 'session_gone', null)
+              this.stickWithoutSession(round, round.sessionId)
             }
           } else {
             round.state = 'queued'
@@ -8549,9 +8558,7 @@ export class TaskEngine implements TaskSessionHooks {
           ) {
             return
           }
-          this.bySession.delete(sessionId)
-          found.round.sessionId = null
-          this.stick(found.round, 'session_gone', null)
+          this.stickWithoutSession(found.round, sessionId)
           this.save(found.task)
           this.pump()
         })

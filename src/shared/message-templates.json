@@ -51,6 +51,10 @@
     "en": "Task was interrupted before its work session started.",
     "zh-CN": "工作会话启动前任务已中断。"
   },
+  "bot_session_damaged": {
+    "en": "The record of its work session could not be read.",
+    "zh-CN": "工作会话的记录没读出来。"
+  },
   "bot_session_gone": {
     "en": "Work session no longer exists.",
     "zh-CN": "工作会话已不存在。"

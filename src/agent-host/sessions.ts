@@ -685,6 +685,7 @@ import {
   type SteerOutcome,
   type SteerReceipt,
 } from './connection'
+import type { DamagedRecords } from './damaged-records'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { exitReason, type AgentExitDetail } from './exit-reason'
@@ -1537,6 +1538,8 @@ export interface SessionManagerDeps {
   /** Compares the files of a paired computer's step with its `allowedPaths`; without it none are. */
   stepGit?: StepPathsGit
   file: JsonFile<SessionsFile>
+  /** The sessions missing from the list because their records did not read. */
+  damaged?: Pick<DamagedRecords, 'has' | 'mayBe' | 'mayUse'>
   /** External content-addressed store for frozen prompt prefixes; defaults next to `sessions.json`. */
   promptPrefixes?: PromptPrefixStore
   /** Live snapshot of actively running user sessions for restart/crash interruption detection. */
@@ -4580,8 +4583,14 @@ export class SessionManager {
 
   private recordOf(sessionId: string): SessionRecord {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record) throw notFound(t('session.notFound'))
+    if (!record) throw this.notListed(sessionId)
     return record
+  }
+
+  /** The error for a session that is not listed, which says so when it only did not read. */
+  private notListed(sessionId: string): HostError {
+    const damaged = this.deps.damaged?.mayBe('sessions', sessionId)
+    return notFound(t(damaged ? 'session.recordDamaged' : 'session.notFound'))
   }
 
   has(sessionId: string): boolean {
@@ -5664,7 +5673,10 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live?.prepared) return { summary: null }
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return { summary: null }
+    if (!record) {
+      if (this.deps.damaged?.mayBe('sessions', sessionId)) throw this.notListed(sessionId)
+      return { summary: null }
+    }
 
     const summary = this.summary(sessionId)
     const relatedIds: string[] = []
@@ -12352,6 +12364,8 @@ export class SessionManager {
     } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    // The worktree of a session that only did not read is still there.
+    if (!record && this.deps.damaged?.mayBe('sessions', sessionId)) return 'kept'
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
@@ -12386,6 +12400,7 @@ export class SessionManager {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
+    const shared = state.others.length > 0 || this.deps.damaged?.mayUse(worktree.path) === true
     if (why === 'merged') {
       const unsettled = worktreeUnsettled(state, this.partlyRemovedWorktrees.has(key))
       if (unsettled !== null) {
@@ -12401,8 +12416,8 @@ export class SessionManager {
         )
         return 'merged_kept'
       }
-      if (state.others.length > 0) return 'merged_kept'
-    } else if (state.others.length > 0) {
+      if (shared) return 'merged_kept'
+    } else if (shared) {
       return 'kept'
     }
     // Discarded work takes the branch Kettu made for it too, merged or not.
@@ -31282,7 +31297,7 @@ export class SessionManager {
       this.promptPrefixSweepTimer = null
     }
     this.promptPrefixSweepPending = false
-    if (this.deps.file.readOnly) return 0
+    if (this.deps.file.readOnly || this.deps.damaged?.has('sessions')) return 0
     return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
   }
 
@@ -31379,7 +31394,7 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+    await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(
@@ -54619,7 +54634,8 @@ export class SessionManager {
     const cutoffMs = this.now() - retentionDays * RETENTION_DAY_MS
     const makeContext = (heldTeardownIds?: ReadonlySet<string>) => ({
       cutoffMs,
-      hasRecord: (id: string) => this.records.has(id),
+      hasRecord: (id: string) =>
+        this.records.has(id) || this.deps.damaged?.mayBe('sessions', id) === true,
       isArchived: (record: SessionRecord) => this.isArchived(record),
       isLive: (id: string) => this.live.has(id),
       isActive: (id: string) => this.isWorkSessionActive(id),

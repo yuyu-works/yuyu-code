@@ -81,5 +81,7 @@ export interface RoutineSessions {
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

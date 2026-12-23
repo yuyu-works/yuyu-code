@@ -90,6 +90,7 @@
   "bot_no_answer": {"en":"No one answered within {{hours}} hours.","zh":"{{hours}} 小时内无人回应。"},
   "bot_offline": {"en":"{{host}} did not come back online within {{hours}} hours.","zh":"{{host}} 在 {{hours}} 小时内未恢复在线。"},
   "bot_routine_interrupted": {"en":"Routine interrupted","zh":"例行任务已中断"},
+  "bot_session_damaged": {"en":"The record of its work session could not be read.","zh":"工作会话的记录没读出来。"},
   "bot_session_failed": {"en":"Session failed.","zh":"会话失败。"},
   "bot_session_gone": {"en":"Work session no longer exists.","zh":"工作会话已不存在。"},
   "bot_time_limit": {"en":"Stopped at the {{minutes}}-minute time limit.","zh":"已达到 {{minutes}} 分钟的时限，任务已停止。"},

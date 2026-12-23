@@ -84,6 +84,8 @@ const ACTIVE = new Set<RoutineRun['status']>(['queued', 'starting', 'running', '
 /** The thread worker's run records, whose calls a test can hold until it releases them. */
 class FakeRuns {
   readonly runs = new Map<string, RoutineRun>()
+  /** The sessions of runs past those a routine keeps. */
+  beyond: { sessionId: string }[] = []
   private readonly gates = new Map<RoutineCallName, Promise<void>>()
   private readonly waits = new Map<RoutineCallName, number>()
 
@@ -158,8 +160,9 @@ class FakeRuns {
         return null
       }
       case 'active':
-      case 'beyond':
         return []
+      case 'beyond':
+        return this.beyond
       case 'markSeen':
         return null
     }
@@ -184,6 +187,7 @@ function setup(overrides?: {
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
   onDeleteSession?: (sessionId: string) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
+  mayBeDamaged?: (sessionId: string) => boolean
   sessionSummary?: (
     params: Parameters<RoutineSessions['createRun']>[0],
     id: string,
@@ -247,6 +251,7 @@ function setup(overrides?: {
       manager.hooks.sessionGone(sessionId)
     },
     has: (sessionId) => live.has(sessionId),
+    mayBeDamaged: (sessionId) => overrides?.mayBeDamaged?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -1766,6 +1771,35 @@ describe('RoutinesManager', () => {
       agentId: 'opencode',
       options: { model: encodedGateway, effort: 'high' },
     })
+  })
+
+  it('keeps an old run linked to a session whose record did not read', async () => {
+    const h = setup({ mayBeDamaged: (id) => id === 's-damaged' })
+    const run: RoutineRun = {
+      id: 'run-1',
+      routineId: ID,
+      trigger: 'schedule',
+      scheduledFor: null,
+      count: 1,
+      status: 'succeeded',
+      reason: null,
+      sessionId: 's-gone',
+      startedAt: 1,
+      endedAt: 2,
+      workingMs: 1,
+      stopReason: 'end_turn',
+      error: null,
+      output: null,
+      usage: null,
+      changedFiles: [],
+      seen: true,
+    }
+    h.store.runs.set(run.id, run)
+    h.store.runs.set('run-2', { ...run, id: 'run-2', sessionId: 's-damaged' })
+    h.store.beyond = [{ sessionId: 's-gone' }, { sessionId: 's-damaged' }]
+    await h.manager.load()
+    await h.manager.update(ID, { keptRunSessions: 25 })
+    expect([...h.store.runs.values()].map((item) => item.sessionId)).toEqual([null, 's-damaged'])
   })
 
   it('orders the changes of a routine even when the clock stands still or goes back (#8763)', async () => {

@@ -286,6 +286,8 @@ async function harness(
     pendingRequests?: (sessionId: string) => readonly PendingSessionRequest[]
     /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
     usesStructuredReport?: (sessionId: string) => boolean
+    /** Sessions that are not listed because their records did not read. */
+    mayBeDamaged?: (sessionId: string) => boolean
     /** Optional non-blocking Agent inbox callbacks for verifying task lifecycle resolution. */
     agentInbox?: TaskEngineDeps['agentInbox']
     optionsOf?: TaskEngineDeps['optionsOf']
@@ -403,6 +405,7 @@ async function harness(
         sessions.delete(sessionId)
       },
       has: (sessionId) => sessions.has(sessionId),
+      ...(options.mayBeDamaged ? { mayBeDamaged: options.mayBeDamaged } : {}),
       ...(options.usesStructuredReport
         ? { usesStructuredReport: options.usesStructuredReport }
         : {}),
@@ -5910,9 +5913,31 @@ steps:
     await h4.settle()
     expect(h4.engine.get(task.id).rounds[0]).toMatchObject({
       state: 'stuck',
+      sessionId: null,
       stuck: { reason: 'session_gone' },
     })
     h4.engine.close()
+
+    // 4. A session whose record did not read is not gone: the step stops and stays linked to it.
+    for (const stored of [persisted!, midTurn]) {
+      const h5 = await harness({
+        workflows: { flow: INTERACTIVE_FLOW },
+        stored: [stored],
+        live: [],
+        mayBeDamaged: (id) => id === sid,
+        send: async () => {
+          throw new HostError('not_found', 'No such session')
+        },
+        useRealDefault: true,
+      })
+      await h5.settle()
+      expect(h5.engine.get(task.id).rounds[0]).toMatchObject({
+        state: 'stuck',
+        sessionId: sid,
+        stuck: { reason: 'start_failed', detail: "The session's record could not be read" },
+      })
+      h5.engine.close()
+    }
   })
 
   it('#4724：interactive: true 步骤遇到真实报错、显式取消、删会话或 picking 漏选时不吞错，且兼容本地结构化回报', async () => {

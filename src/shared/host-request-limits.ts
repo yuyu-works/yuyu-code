@@ -236,6 +236,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'host.shortage.watch': HOST_MS, // yuyu: ours
   'host.shortage.unwatch': HOST_MS, // yuyu: ours
   'host.shortage.stop': STOP_MS, // yuyu: ours
+  'host.takeDamagedRecords': HOST_MS, // yuyu: ours
   'sessions.stopTask': AGENT_MS,
   'sessions.taskOutput': AGENT_MS,
   'sessions.taskLog': AGENT_MS,

@@ -343,6 +343,7 @@ import {
 } from '@shared/thread'
 import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
+import type { DamagedRecords } from '../damaged-records'
 import type {
   BotWorkActivitySnapshot,
   BotWorkPermissionReason,
@@ -797,6 +798,8 @@ export interface BotSessionBridge {
   }[]
   /** Whether a chat's session is open, archived or gone. */
   chatSessionState?(sessionId: string, botId: string): 'active' | 'archived' | 'missing'
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   /** Brings an archived chat session back as a chat, never as a user's own session. */
   restoreBotChat?(sessionId: string): Promise<void>
   /** Puts a chat session at another level: what it answers itself and the agent's mode. */
@@ -1131,6 +1134,8 @@ export interface BotWebhookDeps {
 
 export interface BotManagerDeps {
   userDataPath: string
+  /** Keeps count of the requests and hand-offs that did not read. */
+  damaged?: Pick<DamagedRecords, 'note' | 'mayBe' | 'mayUse'>
   allowsFullRoutineDispatch?(sessionId: string, botId: string): boolean
   allowsFullRoutineWork?(routineId: string, botId: string, child: boolean): boolean
   platform: Platform
@@ -2221,7 +2226,9 @@ export class BotManager {
   readonly avatarPacks: AvatarPackStore
 
   constructor(private readonly deps: BotManagerDeps) {
-    this.storage = new BotStorage(deps.userDataPath, deps.log)
+    this.storage = new BotStorage(deps.userDataPath, deps.log, {
+      onDamaged: async (kind, damaged) => deps.damaged?.note(kind, damaged),
+    })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
@@ -2399,14 +2406,15 @@ export class BotManager {
   /**
    * Clears stale mainSessionId pointers whose sessions were deleted, archived, or detached, and
    * brings the other chats in line with their sessions: one archived elsewhere reads archived,
-   * one whose session is gone leaves the list.
+   * one whose session is gone leaves the list, and one whose session did not read starts over.
    */
   private async reconcileMainSessions(): Promise<void> {
     const hasActive = this.deps.sessions.hasActiveMainSession
     const stateOf = this.deps.sessions.chatSessionState
     const staleIds = new Set<string>()
     for (const original of this.bots.values()) {
-      let bot = original
+      let bot = this.startDamagedChatsOver(original)
+      if (bot !== original) staleIds.add(bot.id)
       if (hasActive && bot.mainSessionId && !hasActive(bot.mainSessionId, bot.id)) {
         this.deps.log(
           'warn',
@@ -2428,6 +2436,7 @@ export class BotManager {
           if (!chat.sessionId) continue
           const state = stateOf(chat.sessionId, bot.id)
           if (state === 'missing') {
+            if (this.deps.sessions.mayBeDamaged?.(chat.sessionId)) continue
             bot = this.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
           } else if (state === 'archived' && !chat.archived) {
@@ -2447,6 +2456,38 @@ export class BotManager {
     if (staleIds.size > 0) {
       await Promise.all([...staleIds].map((id) => this.persistBot(id)))
     }
+  }
+
+  /**
+   * `bot` with every open chat whose session did not read started over under its own name and
+   * level; an archived chat keeps the link to that session.
+   */
+  private startDamagedChatsOver(bot: Bot): Bot {
+    const before = botChats(bot)
+    const chats = before.flatMap((chat): BotChat[] =>
+      chat.archived || !chat.sessionId || !this.deps.sessions.mayBeDamaged?.(chat.sessionId)
+        ? [chat]
+        : [
+            { ...chat, sessionId: null },
+            {
+              ...chat,
+              id: makeId('chat'),
+              kind: chat.kind === 'main' ? 'user' : chat.kind,
+              archived: true,
+            },
+          ],
+    )
+    if (chats.length === before.length) return bot
+    const defaultChatId = botDefaultChat(bot)?.id
+    return this.capChats(
+      this.syncDefaultChat({
+        ...bot,
+        chats,
+        ...(defaultChatId ? { defaultChatId } : {}),
+        mainSessionId: null,
+        updatedAt: this.now(),
+      }),
+    )
   }
 
   /**
@@ -4183,10 +4224,13 @@ export class BotManager {
   /**
    * Fail-closed guard for archived `bot_work` retention cleanup: returns true if BotManager is
    * not yet loaded, or if `sessionId` has any pending permission, active lifecycle hook,
-   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request.
+   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request,
+   * or may have a request, or a session under it, that did not read.
    */
   isWorkSessionProtectedForRetention(sessionId: string): boolean {
     if (!this.loaded) return true
+    const { damaged } = this.deps
+    if (damaged?.mayBe('bot-requests', sessionId) || damaged?.mayUse(sessionId)) return true
     if (this.isStoppingSession(null, sessionId)) return true
     for (const perm of this.workPermissions.values()) {
       if (perm.snapshot.workSessionId === sessionId) return true
@@ -13527,6 +13571,9 @@ export class BotManager {
       }
     }
     if (!chat.archived) return this.emitBotChanged(bot)
+    if (chat.sessionId && this.deps.sessions.mayBeDamaged?.(chat.sessionId)) {
+      throw new HostError('conflict', t('session.recordDamaged'))
+    }
     if (chat.sessionId) await this.deps.sessions.restoreBotChat?.(chat.sessionId)
     const latest = this.bots.get(botId) ?? bot
     const now = this.now()
@@ -20377,7 +20424,7 @@ export class BotManager {
     const failedNow = new Set(affected.map((r) => r.id))
     for (const request of affected) {
       if (this.disposed) return
-      await this.failMissingWork(request)
+      await this.failMissingWork(request, true)
     }
     if (this.disposed) return
     await this.removeEndedRequestsForSession(null, sessionId, failedNow)
@@ -21722,8 +21769,11 @@ export class BotManager {
     }
   }
 
-  /** 将底层工作会话已丢失（本机或远端）的未终结任务结算为失败，并清空失效 sessionId 释放并发槽位。 */
-  private async failMissingWork(request: BotRequest): Promise<void> {
+  /**
+   * 将底层工作会话已丢失（本机或远端）的未终结任务结算为失败，并清空失效 sessionId 释放并发槽位。
+   * A request whose session only did not read keeps it, unless the session was just `removed`.
+   */
+  private async failMissingWork(request: BotRequest, removed = false): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) return
     const prevStatus = request.status
@@ -21745,9 +21795,19 @@ export class BotManager {
     request.escalatedEntryId = null
     request.escalatedSessionId = null
     this.rememberIgnoredRemoteSession(request)
-    request.sessionId = null
     request.status = 'failed'
-    setWorkError(request, 'Work session no longer exists.', 'bot_session_gone')
+    if (
+      !removed &&
+      request.targetHostId === null &&
+      request.sessionId !== null &&
+      this.deps.sessions.mayBeDamaged?.(request.sessionId)
+    ) {
+      const error = 'The record of its work session could not be read.'
+      setWorkError(request, error, 'bot_session_damaged')
+    } else {
+      request.sessionId = null
+      setWorkError(request, 'Work session no longer exists.', 'bot_session_gone')
+    }
     request.summary = null
     request.endedAt = now
     request.updatedAt = now
@@ -26284,6 +26344,7 @@ export class BotManager {
     let dirty = false
     for (const reqId of [...this.requestChildHandoffs.keys()]) {
       const req = this.requests.get(reqId)
+      if (!req && this.deps.damaged?.mayBe('bot-requests', reqId)) continue
       if (
         !req ||
         req.archivedAt !== null ||

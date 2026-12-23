@@ -1757,6 +1757,15 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
+/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
+export interface DamagedRecordsNotice {
+  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
+  /** How many records did not read, or null when the file gave nothing at all. */
+  count: number | null
+  /** The copy's path on the host's computer. */
+  backup: string
+}
+
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
 export interface SessionPullRequest {
   url: string
@@ -3978,6 +3987,8 @@ export interface HostContract {
     params: { id: string; confirmed: boolean }
     result: ShortageStopResult
   }
+  // yuyu: the files that did not all read since the last time anyone asked, each told once
+  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -5680,6 +5691,7 @@ export const HOST_METHODS = [
   'host.shortage.watch', // yuyu: ours
   'host.shortage.unwatch', // yuyu: ours
   'host.shortage.stop', // yuyu: ours
+  'host.takeDamagedRecords', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',

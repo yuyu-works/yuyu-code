@@ -1,11 +1,15 @@
 // The sessions of a Bot's jobs are the user's work: a host deletes archived ones on its own only
 // after the days its settings name.
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
 import type { HostSettings } from '@shared/settings'
 import { hostSettings, parseSettingsFile } from '../../main/settings-schema'
 import { SessionManager } from '../sessions'
 import { RETENTION_DAY_MS } from '../sessions/bot-work-retention'
+import type { SessionsFile } from '../storage'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -138,6 +142,41 @@ it('removes them after the days the settings file names', async () => {
 
   const later = await startToday(dir, { archivedWorkRetentionDays: 30 })
   await expect.poll(() => archived(later), PATIENT).toEqual([])
+})
+
+it('keeps a job whose request did not read', async () => {
+  const { dir, jobs } = await jobsArchived40DaysAgo()
+  const beta = jobs[1]!
+  const file = path.join(dir, 'state', 'bots-requests.json')
+  const ledger = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
+  const requests = ledger.requests.map((request) =>
+    request.id === beta.requestId ? { ...request, status: 7 } : request,
+  )
+  await writeFile(file, JSON.stringify({ ...ledger, requests }))
+
+  const window = await startToday(dir, { archivedWorkRetentionDays: 30 })
+  await expect.poll(() => archived(window), PATIENT).toEqual([beta.sessionId])
+  await twoPasses(window)
+  expect(await archived(window)).toEqual([beta.sessionId])
+})
+
+it('keeps jobs tied to a session that did not read', async () => {
+  const { dir, jobs } = await jobsArchived40DaysAgo()
+  const [alpha, beta, gamma] = jobs as [Job, Job, Job]
+  const file = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+  const sessions = saved.sessions.map((session) => {
+    if (session.id === alpha.sessionId) return { ...session, parentId: 'starter' }
+    if (session.id === beta.sessionId) return { ...session, leftSubSessions: ['left'] }
+    return session
+  })
+  const damaged = [{ id: 'starter' }, { id: 'left' }, { id: 'under', parentId: gamma.sessionId }]
+  await writeFile(file, JSON.stringify({ ...saved, sessions: [...sessions, ...damaged] }))
+
+  const window = await startToday(dir, { archivedWorkRetentionDays: 30 })
+  await twoPasses(window)
+  const kept = hosts.at(-1)!.host.sessions
+  expect(jobs.filter((job) => !kept.has(job.sessionId))).toEqual([])
 })
 
 it('still deletes the jobs the user picks', async () => {

@@ -1821,6 +1821,7 @@ export class RoutinesManager {
       })
       for (const { sessionId } of beyond) {
         if (!this.deps.sessions.has(sessionId)) {
+          if (this.deps.sessions.mayBeDamaged?.(sessionId)) continue
           await this.call('clearSession', { sessionId }).catch(() => {})
           continue
         }

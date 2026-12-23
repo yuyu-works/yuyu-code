@@ -1,0 +1,159 @@
+// The records the host left out of its files because they did not read. Such a record was not
+// deleted, so whatever cleans up after sessions and Bot work that are gone asks here first.
+
+import { access } from 'node:fs/promises'
+import path from 'node:path'
+import type { DamagedRecordsNotice } from '@shared/agent-host'
+import { JsonFile, type DamagedFile, type LogFn } from './storage'
+
+export type DamagedKind = DamagedRecordsNotice['kind']
+
+const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs']
+
+interface DamagedEntry {
+  kind: DamagedKind
+  /** The name of the copy, which lies beside the file. */
+  backup: string
+  /** How many records did not read, or null when the file gave nothing at all. */
+  count: number | null
+  /** The sessions and requests the records were for, or null when one does not tell. */
+  ids: string[] | null
+  /** The parents and worktrees of the sessions that did not read, or null when one does not tell. */
+  uses: string[] | null
+  told: boolean
+}
+
+interface DamagedRecordsFile {
+  version: 1
+  files: DamagedEntry[]
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isNames = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((name) => typeof name === 'string')
+
+function isEntry(value: unknown): value is DamagedEntry {
+  return (
+    isRecord(value) &&
+    KINDS.includes(value.kind as DamagedKind) &&
+    typeof value.backup === 'string' &&
+    (value.count === null || typeof value.count === 'number') &&
+    (value.ids === null || isNames(value.ids)) &&
+    (value.uses === null || isNames(value.uses)) &&
+    typeof value.told === 'boolean'
+  )
+}
+
+/** What the records tell, `[]` being what one does without, or null when one does not tell. */
+function allTold(
+  records: readonly unknown[],
+  tell: (record: Record<string, unknown>) => unknown[],
+): string[] | null {
+  const told = records.map((record) => (isRecord(record) ? tell(record) : null)).flat(2)
+  return isNames(told) ? told : null
+}
+
+export class DamagedRecords {
+  private readonly state: string
+  private readonly file: JsonFile<DamagedRecordsFile>
+  private entries: DamagedEntry[] = []
+
+  constructor(userDataPath: string, log: LogFn) {
+    this.state = path.join(userDataPath, 'state')
+    this.file = new JsonFile<DamagedRecordsFile>({
+      file: path.join(this.state, 'damaged-records.json'),
+      version: 1,
+      migrations: {},
+      parse: ({ files }) =>
+        Array.isArray(files) && files.every(isEntry)
+          ? { version: 1, files }
+          : 'files is not a list of damaged files',
+      empty: () => ({ version: 1, files: [] }),
+      log,
+      debounceMs: 0,
+    })
+  }
+
+  async load(): Promise<void> {
+    const { files } = await this.file.load()
+    const kept = await Promise.all(files.map((entry) => this.isKept(entry)))
+    // Whoever removes the copy has no more use for what it holds.
+    this.entries = files.filter((_, index) => kept[index])
+    if (this.file.status === 'corrupt') {
+      const backup = path.basename(this.file.backupPath!)
+      this.entries = KINDS.map((kind) => {
+        return { kind, backup, count: null, ids: null, uses: null, told: true }
+      })
+      this.save()
+    }
+  }
+
+  flush(): Promise<void> {
+    return this.file.flush()
+  }
+
+  /** Remembers what a file left out. Never rejects, since the host goes on either way. */
+  async note(kind: DamagedKind, { backup, records }: DamagedFile): Promise<void> {
+    this.entries.push({
+      kind,
+      backup: path.basename(backup),
+      count: records === null ? null : records.length,
+      ids: records && allTold(records, ({ id, sessionId }) => [id, sessionId ?? []]),
+      // Every session listed after a file that gave nothing is newer than the ones it held.
+      uses:
+        records && kind === 'sessions'
+          ? allTold(records, ({ parentId, worktree }) => [
+              parentId ?? [],
+              isRecord(worktree) ? worktree.path : (worktree ?? []),
+            ])
+          : [],
+      told: false,
+    })
+    this.save()
+    await this.file.flush()
+  }
+
+  /** Whether records of the kind did not read. */
+  has(kind: DamagedKind): boolean {
+    return this.file.readOnly || this.entries.some((entry) => entry.kind === kind)
+  }
+
+  /** Whether what is missing from the list may be one of the records that did not read. */
+  mayBe(kind: DamagedKind, id: string): boolean {
+    return (
+      this.file.readOnly ||
+      this.entries.some((entry) => entry.kind === kind && (entry.ids?.includes(id) ?? true))
+    )
+  }
+
+  /** Whether a session that did not read may be under this one, or work in the worktree there. */
+  mayUse(idOrPath: string): boolean {
+    return this.file.readOnly || this.entries.some(({ uses }) => uses?.includes(idOrPath) ?? true)
+  }
+
+  /** What the user was not told of yet, given once. */
+  async take(): Promise<DamagedRecordsNotice[]> {
+    const entries = [...this.entries]
+    const kept = await Promise.all(entries.map((entry) => this.isKept(entry)))
+    const fresh = entries.filter((entry, index) => kept[index] && !entry.told)
+    if (fresh.length === 0) return []
+    for (const entry of fresh) entry.told = true
+    this.save()
+    return fresh.map(({ kind, count, backup }) => {
+      return { kind, count, backup: path.join(this.state, backup) }
+    })
+  }
+
+  private isKept(entry: DamagedEntry): Promise<boolean> {
+    return access(path.join(this.state, entry.backup)).then(
+      () => true,
+      () => false,
+    )
+  }
+
+  private save(): void {
+    this.file.save({ version: 1, files: this.entries })
+  }
+}

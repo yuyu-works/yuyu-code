@@ -385,6 +385,17 @@
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
   },
+  "damaged": {
+    "sessions_one": "{{count}} session could not be read",
+    "sessions_other": "{{count}} sessions could not be read",
+    "sessionList": "The session list could not be read",
+    "jobs_one": "{{count}} Bot job record could not be read",
+    "jobs_other": "{{count}} Bot job records could not be read",
+    "jobList": "The Bot job records could not be read",
+    "kept": "Nothing was deleted, and the original file is kept.",
+    "keptOn": "Nothing was deleted, and the original file is kept on “{{host}}”.",
+    "show": "Show file"
+  },
   "agentInstall": {
     "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
     "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
