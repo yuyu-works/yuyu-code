@@ -7193,7 +7193,7 @@ steps:
       runGit(repo, 'worktree', 'remove', wt.path)
     }
 
-    return { fixture, repo, runGit, commitFile, realGit, createWorktree, removeWorktree }
+    return { fixture, repo, gitEnv, runGit, commitFile, realGit, createWorktree, removeWorktree }
   }
 
   async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
@@ -7490,6 +7490,172 @@ steps:
       await waitFor(() => join().state === 'working')
       expect(existsSync(path.join(main.path, 'two.txt'))).toBe(true)
       h.engine.close()
+    })
+  })
+
+  describe('what a multi-repository task has checked out at a split (#949)', () => {
+    /** A task over two real repositories, reported as split once `work` is done in its folder. */
+    async function splitAfter(
+      work: (fixture: ReturnType<typeof makeGitRepoFixture>, worktree: WorktreeRecord) => void,
+      refuse: () => boolean = () => false,
+    ) {
+      const fixture = makeGitRepoFixture('kettu-wf-split-')
+      const second = path.join(fixture.fixture, 'second')
+      mkdirSync(second)
+      fixture.runGit(second, 'init', '-q', '-b', 'main')
+      fixture.commitFile(second, 'second.txt', 'second\n', 'second')
+      const worktrees = createWorktreeGit({
+        exec: createExec(() => fixture.gitEnv).exec,
+        platform: process.platform as Platform,
+        homeDir: path.join(fixture.fixture, 'home'),
+        random: () => 'fedcba9876',
+      })
+      const setup = {
+        projectPath: fixture.repo,
+        workflows: { parallel: PARALLEL },
+        useRealDefault: true,
+        git: fixture.realGit,
+        createWorktree: async (
+          projectPath: string,
+          request: Parameters<NonNullable<TaskEngineDeps['worktrees']>['create']>[1],
+        ) => {
+          if (request.branch && refuse()) throw new Error('disk full')
+          return worktrees.create({
+            projectPath,
+            projectRoot: fixture.repo,
+            projectRepositories: [fixture.repo, second],
+            root: path.join(fixture.fixture, 'worktrees'),
+            template: 'kettu/{slug}',
+            ...request,
+          })
+        },
+      }
+      const h = await harness(setup)
+      const task = await h.start('parallel', { model: 'opus' })
+      const roundOf = (stepId: string, on = h) =>
+        on.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
+      const worktreeOf = (stepId: string, on = h) =>
+        on.created.find((entry) => entry.task.stepId === stepId)!.worktree!
+      const settled = (stepId: string) =>
+        ['working', 'stuck'].includes(roundOf(stepId)?.state ?? '')
+      await waitFor(() => settled('split'))
+      const main = worktreeOf('split')
+      work(fixture, main)
+      const report = await h.engine.report(h.sessionOf(task.id, 'split'), {
+        outcome: 'Done',
+        note: 'split',
+        artifactId: null,
+      })
+      expect(report.accepted).toBe(true)
+      await waitFor(() => settled('front') && settled('back'))
+      return { h, setup, fixture, task, main, roundOf, worktreeOf }
+    }
+
+    it.each([
+      ['a new branch', ['switch', '-q', '-c', 'fix/elsewhere'], 'fix/elsewhere'],
+      ['a detached HEAD', ['switch', '-q', '--detach'], null],
+    ])('starts branch steps from commits made on %s', async (_name, leave, branch) => {
+      const { h, fixture, main, roundOf, worktreeOf } = await splitAfter((fixture, worktree) => {
+        const second = worktree.repositories![1]!.path
+        fixture.runGit(second, ...leave)
+        fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+      })
+      const [a, b] = main.repositories!
+      const tip = fixture.runGit(b!.path, 'rev-parse', 'HEAD')
+      for (const stepId of ['front', 'back']) {
+        expect(roundOf(stepId)?.state).toBe('working')
+        const lane = worktreeOf(stepId).repositories!
+        expect(existsSync(path.join(lane[1]!.path, 'elsewhere.txt'))).toBe(true)
+        expect(lane[1]).toMatchObject({ base: branch ?? tip, baseOid: tip })
+        expect(lane[0]).toMatchObject({ base: main.branch, baseOid: a!.baseOid })
+      }
+      h.engine.close()
+    })
+
+    it('starts from the branch of the task where the step stayed on it', async () => {
+      const { h, fixture, main, worktreeOf } = await splitAfter((fixture, worktree) =>
+        fixture.commitFile(worktree.repositories![0]!.path, 'given.txt', 'given\n', 'given'),
+      )
+      const front = worktreeOf('front')
+      expect(front.base).toBe(main.branch)
+      expect(front.repositories).toEqual(
+        main.repositories!.map((entry) =>
+          expect.objectContaining({
+            repo: entry.repo,
+            base: main.branch,
+            baseOid: fixture.runGit(entry.path, 'rev-parse', 'HEAD'),
+          }),
+        ),
+      )
+      h.engine.close()
+    })
+
+    it.each([
+      [
+        'has no commit',
+        (fixture: ReturnType<typeof makeGitRepoFixture>, folder: string) => {
+          fixture.runGit(folder, 'switch', '-q', '--orphan', 'empty')
+        },
+        (fixture: ReturnType<typeof makeGitRepoFixture>, folder: string) => {
+          fixture.runGit(folder, 'switch', '-q', '--detach', 'main')
+        },
+      ],
+      [
+        'is in the middle of a bisect',
+        (fixture: ReturnType<typeof makeGitRepoFixture>, folder: string) => {
+          fixture.commitFile(folder, 'one.txt', 'one\n', 'one')
+          fixture.commitFile(folder, 'two.txt', 'two\n', 'two')
+          fixture.runGit(folder, 'bisect', 'start', 'HEAD', 'main')
+        },
+        (fixture: ReturnType<typeof makeGitRepoFixture>, folder: string) => {
+          fixture.runGit(folder, 'bisect', 'reset')
+        },
+      ],
+    ])('stops and names the repository that %s', async (_name, breakIt, mend) => {
+      const { h, fixture, task, main, roundOf } = await splitAfter((fixture, worktree) =>
+        breakIt(fixture, worktree.repositories![1]!.path),
+      )
+      const folder = main.repositories![1]!.path
+      expect(roundOf('front')).toMatchObject({
+        state: 'stuck',
+        stuck: { reason: 'start_failed', detail: expect.stringContaining('second: ') },
+      })
+      mend(fixture, folder)
+      await h.engine.retry(task.id, 'front', null)
+      await waitFor(() => roundOf('front')?.state === 'working')
+      h.engine.close()
+    })
+
+    it.each([
+      ['keeps the recorded starts over a restart', false],
+      ['starts a task stored without them from its branch', true],
+    ])('%s', async (_name, older) => {
+      let full = true
+      const { h, setup, fixture, task, main, roundOf, worktreeOf } = await splitAfter(
+        (fixture, worktree) => {
+          const second = worktree.repositories![1]!.path
+          fixture.runGit(second, 'switch', '-q', '-c', 'fix/elsewhere')
+          fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+        },
+        () => full,
+      )
+      expect(roundOf('front')?.state).toBe('stuck')
+      h.engine.close()
+      full = false
+      // Later work in the folder is not what the branch steps were split from.
+      fixture.commitFile(main.repositories![1]!.path, 'later.txt', 'later\n', 'later')
+      const stored = structuredClone(h.store.get(task.id)!)
+      if (older) for (const lane of stored.lanes) delete lane.repositoryBases
+      const record = taskRecordOf(JSON.parse(JSON.stringify(stored)))
+      expect(record).not.toBeNull()
+
+      const again = await harness({ ...setup, stored: [record!] })
+      await again.engine.retry(task.id, 'front', null)
+      await waitFor(() => roundOf('front', again)?.state === 'working')
+      const folder = worktreeOf('front', again).repositories![1]!.path
+      expect(existsSync(path.join(folder, 'elsewhere.txt'))).toBe(!older)
+      expect(existsSync(path.join(folder, 'later.txt'))).toBe(false)
+      again.engine.close()
     })
   })
 
