@@ -790,6 +790,22 @@ import Testing
     #expect(store.activeInstance.isOfficial)
   }
 
+  /// What it says of itself is read again each minute.
+  @Test func aServerThatWasAddedStaysACompanysWhateverItSaysLater() throws {
+    let dir = try Self.tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = InstanceStore(file: dir.appending(path: "server-instances.json"), managedConfig: { nil })
+    #expect(!store.activeInstance.isPrivate)
+    let origin = "https://yuyu.shanque.example"
+    var discovery = Self.companyDiscovery()
+    try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil, activate: true)
+    #expect(store.activeInstance.isPrivate)
+    (discovery.mode, discovery.egress, discovery.recovery) = (.hosted, .hosted, .membersOnly)
+    try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
+    #expect(store.activeInstance.mode == .hosted && store.activeInstance.origin == origin)
+    #expect(store.activeInstance.isPrivate)
+  }
+
   @Test func revalidatesPersistedRegistryOnLoadAndSetsRestrictivePermissions() throws {
     let dir = try Self.tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
