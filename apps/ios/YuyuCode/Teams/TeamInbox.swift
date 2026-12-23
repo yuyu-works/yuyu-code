@@ -59,8 +59,10 @@ private struct TeamInboxRow<Mark: View>: View {
   let isDone: Bool
   @ViewBuilder var mark: Mark
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
+    let isLarge = textSize.isAccessibilitySize
     Button {
       app.open(.team(TeamRoute(team: team.id, page: .members)))
     } label: {
@@ -72,18 +74,15 @@ private struct TeamInboxRow<Mark: View>: View {
               .font(Typography.scaled(16, isDone ? .regular : .medium, relativeTo: .body))
               .tracking(-0.16)
               .foregroundStyle(isDone ? Palette.ink2 : Palette.ink)
-              .lineLimit(2)
+              .lineLimit(isLarge ? nil : 2)
             Spacer(minLength: 0)
-            time
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
-              .fixedSize()
+            if !isLarge { time }
           }
           Text(verbatim: note)
             .font(Typography.scaled(13.5, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
+            .lineLimit(isLarge ? nil : 1)
+          if isLarge { time }
         }
       }
       .padding(.leading, 22)
@@ -94,12 +93,18 @@ private struct TeamInboxRow<Mark: View>: View {
     .buttonStyle(RowPressStyle())
   }
 
-  @ViewBuilder private var time: some View {
+  private var time: some View {
     let at = at.timeIntervalSince1970 * 1000
-    if isDone {
-      Text(verbatim: RelativeTime.clock(at))
-    } else {
-      TimelineView(.periodic(from: .now, by: 30)) { Text(verbatim: RelativeTime.short(at, now: $0.date)) }
+    return Group {
+      if isDone {
+        Text(verbatim: RelativeTime.clock(at))
+      } else {
+        TimelineView(.periodic(from: .now, by: 30)) { Text(verbatim: RelativeTime.short(at, now: $0.date)) }
+      }
     }
+    .font(Typography.scaled(13, relativeTo: .footnote))
+    .foregroundStyle(Palette.ink3)
+    .monospacedDigit()
+    .fixedSize()
   }
 }

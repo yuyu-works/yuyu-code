@@ -260,13 +260,15 @@ private struct TeamHome: View {
       HStack(spacing: 12) {
         Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 22)
           .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: title).font(Typography.body).fontWeight(.medium).foregroundStyle(Palette.ink)
-          if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if let value {
-          Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+        TeamLine {
+          VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: title).font(Typography.body).fontWeight(.medium).foregroundStyle(Palette.ink)
+            if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+          }
+        } trail: {
+          if let value {
+            Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+          }
         }
         Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
           .accessibilityHidden(true)

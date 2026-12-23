@@ -79,13 +79,15 @@ private struct PersonRow<Trail: View>: View {
   var body: some View {
     HStack(spacing: 12) {
       TeamAvatar(account: account, name: team.name(of: account), size: 30)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: team.listedName(of: account)).foregroundStyle(Palette.ink)
-          .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-        if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+      TeamLine {
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verbatim: team.listedName(of: account)).foregroundStyle(Palette.ink)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+          if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+        }
+      } trail: {
+        trail
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      trail
     }
     .accessibilityElement(children: .combine)
   }
@@ -507,12 +509,13 @@ private struct TeamDevicesPage: View {
     Form {
       if let this = team.devices.first(where: \.isThis) {
         Section {
-          LabeledContent {
-            Pill(Text("Approved device", tableName: "Yuyu"), tone: .ok)
-          } label: {
+          TeamLine {
             TwoLineLabel(
               title: Text("This phone", tableName: "Yuyu"), note: Text(verbatim: this.approved), icon: .phone)
+          } trail: {
+            Pill(Text("Approved device", tableName: "Yuyu"), tone: .ok)
           }
+          .accessibilityElement(children: .combine)
           link(.device(this.id)) {
             Label {
               VStack(alignment: .leading, spacing: 1) {

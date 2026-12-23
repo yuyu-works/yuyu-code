@@ -81,6 +81,23 @@ struct TeamTile: View {
   }
 }
 
+/// What a row says and something small after it, which goes under it with the largest text sizes.
+struct TeamLine<Words: View, Trail: View>: View {
+  @ViewBuilder var words: Words
+  @ViewBuilder var trail: Trail
+  @Environment(\.dynamicTypeSize) private var textSize
+
+  var body: some View {
+    let layout =
+      textSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+    layout {
+      words.frame(maxWidth: .infinity, alignment: .leading)
+      trail
+    }
+  }
+}
+
 /// A row on a team's home: its mark, a title and a line under it. Both wrap rather than end in an ellipsis at once.
 struct TeamRow<Lead: View>: View {
   let title: String
@@ -88,6 +105,7 @@ struct TeamRow<Lead: View>: View {
   /// A chevron, for a row that opens a page.
   var opens = false
   @ViewBuilder var lead: Lead
+  @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
     HStack(spacing: 12) {
@@ -96,7 +114,7 @@ struct TeamRow<Lead: View>: View {
         Text(verbatim: title).font(Typography.body).fontWeight(.medium).foregroundStyle(Palette.ink)
         if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
       }
-      .lineLimit(2)
+      .lineLimit(textSize.isAccessibilitySize ? nil : 2)
       .frame(maxWidth: .infinity, alignment: .leading)
       if opens {
         Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
