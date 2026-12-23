@@ -431,6 +431,7 @@ describe('which server answered a sign-in', () => {
     ['group_not_allowed', 'not-provisioned'],
     ['provider_failed', 'provider-failed'],
     ['server_error', 'service'],
+    ['constructor', 'service'],
   ])('is told why the server it began at let nobody in, as for %s', async (error, failure) => {
     server.minimumClientVersion = '2.0.0'
     await start()

@@ -136,13 +136,13 @@ interface ServerInfo {
 }
 
 /** What the sign-in page sends back instead of a code. */
-const CALLBACK_FAILURES: Partial<Record<string, InstanceSignInFailure>> = {
-  account_disabled: 'disabled',
-  client_upgrade_required: 'upgrade-required',
-  group_not_allowed: 'not-provisioned',
-  provider_failed: 'provider-failed',
-  upgrade_required: 'upgrade-required',
-}
+const CALLBACK_FAILURES = new Map<string, InstanceSignInFailure>([
+  ['account_disabled', 'disabled'],
+  ['client_upgrade_required', 'upgrade-required'],
+  ['group_not_allowed', 'not-provisioned'],
+  ['provider_failed', 'provider-failed'],
+  ['upgrade_required', 'upgrade-required'],
+])
 
 export interface InstanceManagerOptions {
   userDataPath: string
@@ -1621,7 +1621,7 @@ export class InstanceManager {
         return
       }
       if (callback.kind === 'error') {
-        const failure = CALLBACK_FAILURES[callback.error] ?? 'service'
+        const failure = CALLBACK_FAILURES.get(callback.error) ?? 'service'
         fail(400, {
           failure,
           state: failure === 'disabled' ? 'disabled' : 'signed-out',
