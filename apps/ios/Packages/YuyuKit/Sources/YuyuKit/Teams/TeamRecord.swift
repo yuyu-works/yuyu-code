@@ -48,7 +48,7 @@ struct TeamRecord: Sendable {
     else { throw TeamProtocolError(.invalidFormat) }
     let commit = try TeamCommit.parse(body)
     let own = TeamSuite.commitHash(body)
-    guard given.seq == commits.count, commit.seq == UInt64(given.seq), TeamSuite.constantTimeEqual(hash, own) else {
+    guard UInt64(exactly: given.seq) == commit.seq, TeamSuite.constantTimeEqual(hash, own) else {
       throw TeamProtocolError(.chainConflict)
     }
     var snapshot: TeamChainState?
@@ -56,9 +56,6 @@ struct TeamRecord: Sendable {
       guard let team, let head = commit.teamHead else { throw TeamProtocolError(.chainConflict) }
       guard head.seq < UInt64(team.states.count) else { throw TeamProtocolError(.syncRequired) }
       snapshot = team.states[Int(head.seq)]
-    }
-    if case .genesis(_, let recovery, _)? = commit.ops.first, state.mode == 1, recovery == 2 {
-      throw TeamProtocolError(.commitForbidden)
     }
     let signer = snapshot?.devices[commit.signer] ?? state.devices[commit.signer]
     let next = try TeamChain.receive(
@@ -88,9 +85,8 @@ struct TeamRecord: Sendable {
         guard let device = state.devices[id], device.kind <= 2, let account = device.account else { continue }
         let isLast = !next.devices.values.contains { !$0.revoked && $0.kind <= 2 && $0.account == account }
         if isLast { emptied.insert(account) }
-      case .addDevice(let account?, _, let kind, let method, _):
-        // 3, 4 and 5 are approvals by somebody else than the account itself.
-        if kind <= 2, method >= 3, emptied.contains(account) { replaced[account] = commit.seq }
+      case .addDevice(let account?, _, let kind, _, _):
+        if kind <= 2, emptied.remove(account) != nil { replaced[account] = commit.seq }
       default: break
       }
     }
@@ -105,6 +101,19 @@ struct TeamRecord: Sendable {
     }
     return nil
   }
+
+  /// The commit that let in the device of a request.
+  func approval(of request: Data) -> TeamVerifiedCommit? {
+    verified.last { entry in
+      entry.commit.ops.contains {
+        if case .addDevice(_, _, _, _, let answered?) = $0 { answered == request } else { false }
+      }
+    }
+  }
+}
+
+extension TeamVerifiedCommit {
+  var date: Date { Date(timeIntervalSince1970: TimeInterval(commit.time)) }
 }
 
 /// Ids as the server writes them and as the record holds them.
