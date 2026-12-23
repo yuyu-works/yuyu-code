@@ -86,6 +86,9 @@ const END_REASONS: Record<string, SessionEnd> = {
   signed_out_by_admin: 'signed-out-by-admin',
 }
 
+/** The words a server gives a reason with. */
+const WITH_REASON = new Set(['invalid_grant', 'invalid_session_proof', 'account_disabled'])
+
 export function errorOf(body: Record<string, unknown> | null): string {
   return typeof body?.error === 'string' ? body.error : ''
 }
@@ -140,42 +143,35 @@ export function readRenewalAnswer({ status, headers, body }: TokenAnswer): Renew
       pauseMs: retryAfterMs(headers, 0),
     }
   }
-  switch (error) {
-    case 'refresh_in_progress':
+  switch (`${status} ${error}`) {
+    case '409 refresh_in_progress':
       return { kind: 'busy', pauseMs: retryAfterMs(headers, 2_000) }
-    case 'unsupported_grant_type':
+    case '400 unsupported_grant_type':
       return { kind: 'off' }
-    case 'group_not_allowed':
+    case '403 group_not_allowed':
       return { kind: 'ended', failure: 'no-access' }
-    case 'account_disabled':
+    case '403 account_disabled':
       return { kind: 'ended', failure: 'disabled' }
-    case 'forbidden':
-      // The server turns every request down for now, which says nothing about this sign-in.
-      return {
-        kind: 'trouble',
-        trouble: { failure: 'service' },
-        pauseMs: retryAfterMs(headers, 0),
-      }
-    case 'invalid_session_proof':
-      // Signed again already. Only a wrong key means that this is not the sign-in's own.
-      return body?.reason === 'clock_skew' || body?.reason === 'replayed'
-        ? { kind: 'trouble', trouble: { failure: 'service' }, pauseMs: 0 }
-        : { kind: 'ended', failure: null }
-    case 'invalid_grant': {
+    case '400 invalid_grant': {
       const reason = typeof body?.reason === 'string' ? body.reason : ''
       return { kind: 'ended', failure: END_REASONS[reason] ?? null }
     }
-    default:
-      return { kind: 'ended', failure: null }
+    case '400 invalid_session_proof':
+      // The key is not this sign-in's. Refused for anything else, it was signed again already.
+      if (body?.reason === 'signature') return { kind: 'ended', failure: null }
   }
+  // The server has the words above for a sign-in that is over. Any other can be from a proxy of the
+  // company's, and one that is not set up as it has to be gives it to every request.
+  return { kind: 'trouble', trouble: { failure: 'service' }, pauseMs: retryAfterMs(headers, 0) }
 }
 
 /** Only what names a problem: a response can hold anything, and this goes into the log. */
 function forLog(answer: TokenAnswer): string {
   const word = (value: unknown): string =>
     typeof value === 'string' && /^[\w.-]{1,64}$/.test(value) ? value : '?'
-  const reason = answer.body?.reason === undefined ? '' : ` (${word(answer.body.reason)})`
-  return `${answer.status} ${word(answer.body?.error)}${reason}, request ${word(answer.headers.get('x-request-id'))}`
+  const error = errorOf(answer.body)
+  const reason = WITH_REASON.has(error) ? ` (${word(answer.body?.reason)})` : ''
+  return `${answer.status} ${word(error)}${reason}, request ${word(answer.headers.get('x-request-id'))}`
 }
 
 interface HeldSession extends StoredSession {

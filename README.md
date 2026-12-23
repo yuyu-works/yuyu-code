@@ -8,7 +8,7 @@
   <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.en.md">English</a></p>
 </div>
 
-_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还没有发布，可以先[从源码编译](./apps/ios/README.md)。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
+_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版在 [TestFlight](https://testflight.apple.com/join/pRDaYPyp) 公开测试，还没有上架 App Store。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
 
 <a href="https://code.anzhiyu.com/">
 <picture>
@@ -27,7 +27,7 @@ Mac 上装了 [Homebrew](https://brew.sh/zh-cn/) 的话，运行这条命令就�
 brew install --cask yuyu-works/tap/yuyu-code
 ```
 
-macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)。
+macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)，iPhone 和 iPad 从那一页的 TestFlight 链接安装。
 
 [鸿蒙版（社区预览）](./apps/harmonyos/README.md) 需要 HarmonyOS NEXT 6.1.0（API 23）及以上，不在华为应用市场提供。请自行签名后用开发者模式安装。远程桌面已随预览版接入，真机仍在验证；不支持华为推送和 App Linking。
 

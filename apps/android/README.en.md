@@ -18,7 +18,8 @@
 </div>
 
 > [!NOTE]
-> Yuyu Code for Android has no release yet. Build it from source to try it.
+> The APK of Yuyu Code for Android is on the
+> [download page](https://code.anzhiyu.com/en/download/). It needs Android 8.0 or later.
 > Its application ID is `com.anzhiyu.yuyucode.android`.
 
 ## Based on Kettu for Android

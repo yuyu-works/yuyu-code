@@ -11,6 +11,8 @@ import { listenLoopback, type Loopback } from './loopback'
 import { AccountApi, type AccountFetch } from './service'
 import { accountFile, readAccount, writeAccount } from './store'
 
+const BASE = 'https://www.kettu.sh'
+
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
 const plainCipher: IdentityCipher = {
@@ -51,7 +53,7 @@ describe('Account.signIn', () => {
   }): Promise<Account> => {
     const account = await Account.load({
       file,
-      api: new AccountApi('https://www.kettu.sh', fetchMock),
+      api: new AccountApi(BASE, fetchMock),
       cipher: overrides?.cipher ?? plainCipher,
       clientInfo: async () => ({
         kind: 'desktop',
@@ -853,7 +855,12 @@ describe('Account.signIn', () => {
     const statusCountAfterSecondStart = statuses.length
 
     // Resolving the stale loopback bind must close it immediately without disturbing the second sign-in.
-    const staleLoopback = await listenLoopback({ state: 'stale', timeoutMs: 5_000 })
+    const staleLoopback = await listenLoopback({
+      state: 'stale',
+      signInServer: BASE,
+      mustNameServer: false,
+      timeoutMs: 5_000,
+    })
     firstBind.resolve(staleLoopback)
     await firstSignIn
     expect(staleLoopback.listening).toBe(false)
@@ -909,6 +916,61 @@ describe('Account.signIn', () => {
       expect(account.status().state).toBe('signed-in')
     })
     await secondLoopback.closed
+  })
+
+  /** Where the browser goes back to from the page it was last sent to, with this answer. */
+  const wayBack = (answer: string, named: readonly string[]): string => {
+    const asked = new URL(openBrowser.mock.lastCall![0]).searchParams
+    const iss = named.map((server) => `&iss=${encodeURIComponent(server)}`).join('')
+    return `${asked.get('redirect_uri')!}?${answer}&state=${asked.get('state')!}${iss}`
+  }
+
+  it.each<[string, string[]]>([
+    ['another server', ['https://account.example.com']],
+    ['its address with a slash after it', [`${BASE}/`]],
+    ['its address with a capital', ['https://WWW.kettu.sh']],
+    ['its address with the port', [`${BASE}:443`]],
+    ['an empty address', ['']],
+    ['its address twice', [BASE, BASE]],
+    ['its address and another', [BASE, 'https://account.example.com']],
+    ['another address and its own', ['https://account.example.com', BASE]],
+  ])('takes no answer that names %s, whatever else it says', async (_, named) => {
+    const account = await load()
+    for (const answer of ['code=code-1', 'error=access_denied', 'error=device_limit']) {
+      await account.signIn()
+      const response = await fetch(wayBack(answer, named), { redirect: 'manual' })
+      expect(response.status).toBe(400)
+      expect(account.status()).toEqual({
+        state: 'signed-out',
+        reason: null,
+        failure: 'wrong-server',
+      })
+      // Not even the right one is waited for any more. The user has to sign in again.
+      await loopbacks.at(-1)!.closed
+      await expect(fetch(wayBack('code=code-1', [BASE]))).rejects.toThrow()
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, string[]]>([
+    ['names the service', [BASE]],
+    // As the service did until it named itself.
+    ['names no server', []],
+  ])('signs in as ever when the answer %s', async (_, named) => {
+    const account = await load()
+    await account.signIn()
+    const back = wayBack('code=code-1', named)
+    expect((await fetch(back, { redirect: 'manual' })).status).toBe(302)
+    expect(account.status().state).toBe('signed-in')
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${BASE}/api/oauth/token`)
+    expect(Object.fromEntries(init.body as URLSearchParams)).toEqual({
+      grant_type: 'authorization_code',
+      client_id: 'yuyu-desktop',
+      code: 'code-1',
+      redirect_uri: back.split('?')[0],
+      code_verifier: expect.stringMatching(/^[\w-]{43}$/) as string,
+    })
   })
 
   it('transitions to signed-out and surfaces the error on a normal non-cancelled sign-in failure', async () => {

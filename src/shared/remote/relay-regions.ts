@@ -86,6 +86,12 @@ export const MAX_SPONSOR_REGIONS = 2
  */
 export const SPONSOR_HANDICAP_MS = 30
 
+/** A sponsor node a host is signed in to gives way only to one whose whole path is this much faster. */
+export const KEEP_SPONSOR_MS = 20
+
+/** What a leg over a node that cannot be used counts as: slower than any that can. */
+const UNUSABLE_MS = 60_000
+
 /** The list as the main relay answers it and the channel carries it. */
 export interface SignedRegionList {
   /** The id of the key that signed it. */
@@ -713,22 +719,86 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
   return picked
 }
 
+/** A device's leg to each sponsor node by id, null for one it cannot use now. */
+export type DeviceLegs = ReadonlyMap<string, number | null>
+
 export interface HostSponsorsInput {
   /** The sponsors' list this host holds. */
   list: RegionList
-  /** The nodes the host's devices find fastest, the device seen last first. */
+  /**
+   * The nodes the host's devices find fastest, the device seen last first; only of the devices
+   * that did not say how far each node is.
+   */
   preferred: readonly string[]
   hostRtt: (region: ListedRegion) => number | null
+  /** Whether the host tried to time the node and could not. */
+  hostFailed?: (region: ListedRegion) => boolean
+  /** The legs of each device that said them. */
+  devices?: readonly DeviceLegs[]
+  /** The nodes picked last time, by id. */
+  held?: ReadonlySet<string>
 }
 
 /**
- * The regions to sign in to with the sponsor nodes added: those the devices find fastest, then
- * the host's own fastest, MAX_SPONSOR_REGIONS at most. The main relay, which comes first, stays.
+ * The two nodes over which the devices reach the host fastest, both legs counted: first by each
+ * device's better one of the two, then by its other one, so that no device takes both from
+ * another, and the order the devices were heard in decides nothing. While a device named its
+ * nodes without its legs, one of the two is the first it named.
+ *
+ * A leg nobody timed yet counts as the median of the same leg over the other nodes; a node that
+ * neither end has timed, or that one end cannot use, comes last.
+ */
+function fastestPair(
+  nodes: readonly ListedRegion[],
+  { preferred, hostRtt, hostFailed, devices = [], held }: HostSponsorsInput,
+): ListedRegion[] {
+  if (nodes.length <= MAX_SPONSOR_REGIONS) return [...nodes]
+  const usual = (legs: readonly (number | null | undefined)[]): number =>
+    percentiles(legs.filter((leg) => typeof leg === 'number'))?.median ?? 0
+  const hostLegs = nodes.map((node) => hostRtt(node))
+  const usualHost = usual(hostLegs)
+  const scores = devices.map((device) => {
+    const deviceLegs = nodes.map(({ id }) => device.get(id))
+    const usualDevice = usual(deviceLegs)
+    return nodes.map((node, i) => {
+      const host = hostLegs[i]!
+      const leg = deviceLegs[i]
+      const unusable =
+        leg === null || (host === null && (leg === undefined || hostFailed?.(node) === true))
+      const path = unusable ? UNUSABLE_MS : (host ?? usualHost) + (leg ?? usualDevice)
+      return rankedRtt(node, path - (held?.has(node.id) ? KEEP_SPONSOR_MS : 0)) + node.penaltyMs
+    })
+  })
+  const named = preferred.find((id) => nodes.some((node) => node.id === id))
+  let best: { pair: ListedRegion[]; nearer: number; other: number } | null = null
+  for (const [i, a] of nodes.entries()) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j]!
+      if (named !== undefined && a.id !== named && b.id !== named) continue
+      let nearer = 0
+      let other = 0
+      for (const score of scores) {
+        nearer += Math.min(score[i]!, score[j]!)
+        other += Math.max(score[i]!, score[j]!)
+      }
+      if (!best || nearer < best.nearer || (nearer === best.nearer && other < best.other)) {
+        best = { pair: [a, b], nearer, other }
+      }
+    }
+  }
+  return best!.pair
+}
+
+/**
+ * The regions to sign in to with the sponsor nodes added, MAX_SPONSOR_REGIONS at most: the fastest
+ * over the whole path for the devices that said their legs. Without any, those the devices named,
+ * then the host's own fastest. The main relay, which comes first, stays.
  */
 export function withSponsors(
   regions: readonly RelayRegion[],
-  { list, preferred, hostRtt }: HostSponsorsInput,
+  input: HostSponsorsInput,
 ): RelayRegion[] {
+  const { list, preferred, hostRtt, devices = [] } = input
   const rank = (region: ListedRegion): number => {
     const index = preferred.indexOf(region.id)
     return index < 0 ? Infinity : index
@@ -738,15 +808,18 @@ export function withSponsors(
     return rtt === null ? Infinity : rankedRtt(region, rtt) + region.penaltyMs
   }
   const order = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
-  const sponsors = list.regions
-    .filter(
-      (region) =>
-        region.state === 'active' &&
-        !regions.some((kept) => kept.url === region.url || kept.id === region.id),
-    )
-    .sort((a, b) => order(rank(a), rank(b)) || order(score(a), score(b)))
-    .slice(0, MAX_SPONSOR_REGIONS)
-    .map(asRelay)
+  const usable = list.regions.filter(
+    (region) =>
+      region.state === 'active' &&
+      !regions.some((kept) => kept.url === region.url || kept.id === region.id),
+  )
+  const picked =
+    devices.length > 0
+      ? fastestPair(usable, input)
+      : usable
+          .sort((a, b) => order(rank(a), rank(b)) || order(score(a), score(b)))
+          .slice(0, MAX_SPONSOR_REGIONS)
+  const sponsors = picked.map(asRelay)
   return [...regions.slice(0, MAX_REGIONS - sponsors.length), ...sponsors]
 }
 
@@ -988,6 +1061,12 @@ export interface RelayPreferMessage {
 /** Device to host: as `relay.prefer`, of the sponsors' list; only to one that reads it. */
 export interface RelayPreferSponsorMessage extends Omit<RelayPreferMessage, 'type'> {
   type: 'relay.prefer-sponsor'
+  /**
+   * The device's leg to each node it timed, null for one it could not use, so that the host can
+   * count both legs. Left out by older devices, and while the user chose one of these nodes:
+   * then `regions` alone decides.
+   */
+  rtts?: { id: string; rtt: number | null }[]
 }
 
 const isRtt = (value: unknown): value is number => isCount(value) && value <= 60_000
@@ -1071,17 +1150,22 @@ export function parseRelaySponsors(value: unknown): RelaySponsorsMessage | null 
 
 function parseHostLegs(value: unknown, type: string): Omit<RelayRegionsMessage, 'type'> | null {
   const fields = record(value)
-  if (fields?.type !== type || !Array.isArray(fields.regions)) return null
+  if (fields?.type !== type) return null
   const list = parseSignedRegionList(fields.list)
-  if (!list || fields.regions.length > MAX_REGIONS) return null
-  const regions: RelayRegionsMessage['regions'] = []
-  for (const entry of fields.regions) {
+  const regions = parseLegs(fields.regions, MAX_REGIONS)
+  return list && regions && { list, regions }
+}
+
+function parseLegs(value: unknown, most: number): RelayRegionsMessage['regions'] | null {
+  if (!Array.isArray(value) || value.length > most) return null
+  const legs: RelayRegionsMessage['regions'] = []
+  for (const entry of value) {
     const { id, rtt } = record(entry) ?? {}
     if (typeof id !== 'string' || !REGION_ID.test(id)) return null
     if (rtt !== null && !isRtt(rtt)) return null
-    if (!regions.some((kept) => kept.id === id)) regions.push({ id, rtt })
+    if (!legs.some((kept) => kept.id === id)) legs.push({ id, rtt })
   }
-  return { list, regions }
+  return legs
 }
 
 /** A `relay.prefer` as a host reads it, or null when it is not one. */
@@ -1093,7 +1177,11 @@ export function parseRelayPrefer(value: unknown): RelayPreferMessage | null {
 /** A `relay.prefer-sponsor` as a host reads it, or null when it is not one. */
 export function parseRelayPreferSponsor(value: unknown): RelayPreferSponsorMessage | null {
   const body = parsePreferred(value, 'relay.prefer-sponsor')
-  return body && { type: 'relay.prefer-sponsor', ...body }
+  if (!body) return null
+  const rtts = record(value)!.rtts
+  if (rtts === undefined) return { type: 'relay.prefer-sponsor', ...body }
+  const legs = parseLegs(rtts, MAX_LISTED_REGIONS)
+  return legs && { type: 'relay.prefer-sponsor', ...body, rtts: legs }
 }
 
 function parsePreferred(value: unknown, type: string): Omit<RelayPreferMessage, 'type'> | null {
