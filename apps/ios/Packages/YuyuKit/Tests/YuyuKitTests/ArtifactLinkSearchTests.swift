@@ -4,7 +4,10 @@ import Testing
 
 @testable import YuyuKit
 
-/// Time that passes only once everything else has settled, so that waiting ten seconds takes none.
+/// Time that passes only once all that runs waits for it, so that waiting ten seconds takes none.
+///
+/// It keeps count of what is at work, rather than guess it from how long nothing happened: what `began()` is, until it
+/// sleeps or `ended()`, and what sleeps is again from the moment its time comes or it is cancelled.
 private final class SettledClock: Clock, Sendable {
   struct Instant: InstantProtocol {
     var offset: Duration = .zero
@@ -14,105 +17,95 @@ private final class SettledClock: Clock, Sendable {
     static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
   }
 
-  private struct Sleeper {
-    let id: UUID
-    let deadline: Instant
-    let wake: CheckedContinuation<Void, any Error>
+  private enum Wake {
+    case sleeper(CheckedContinuation<Void, any Error>)
+    case change(@MainActor () -> Void)
   }
 
   private struct State {
     var now = Instant()
-    var sleepers: [Sleeper] = []
-    var generation = 0
-    var waiters: [CheckedContinuation<Int, Never>] = []
+    var waiting: [(id: UUID, deadline: Instant, wake: Wake)] = []
+    var atWork = 0
+    var settling: CheckedContinuation<Void, Never>?
+
+    /// One less is at work. Gives who waits for that when it was the last.
+    mutating func rest() -> CheckedContinuation<Void, Never>? {
+      atWork -= 1
+      guard atWork == 0 else { return nil }
+      defer { settling = nil }
+      return settling
+    }
   }
 
   private let state = Mutex(State())
 
   var now: Instant { state.withLock { $0.now } }
-  var generation: Int { state.withLock { $0.generation } }
   let minimumResolution = Duration.zero
+
+  func began() { state.withLock { $0.atWork += 1 } }
+
+  func ended() {
+    let settling = state.withLock { $0.rest() }
+    settling?.resume()
+  }
 
   func sleep(until deadline: Instant, tolerance: Duration?) async throws {
     let id = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { wake in
-        let waiters = state.withLock { state -> [CheckedContinuation<Int, Never>]? in
-          guard !Task.isCancelled else { return nil }
-          state.sleepers.append(Sleeper(id: id, deadline: deadline, wake: wake))
-          state.generation += 1
-          let waiters = state.waiters
-          state.waiters = []
-          return waiters
+        let (isCancelled, settling) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+          // Still at work, as it goes on at once.
+          guard !Task.isCancelled else { return (true, nil) }
+          state.waiting.append((id, deadline, .sleeper(wake)))
+          return (false, state.rest())
         }
-        if let waiters {
-          waiters.forEach { $0.resume(returning: self.generation) }
-        } else {
-          wake.resume(throwing: CancellationError())
-        }
+        if isCancelled { wake.resume(throwing: CancellationError()) }
+        settling?.resume()
       }
     } onCancel: {
-      let sleeper = state.withLock { state in
-        state.sleepers.firstIndex { $0.id == id }.map { state.sleepers.remove(at: $0) }
+      let wake = state.withLock { state -> Wake? in
+        guard let index = state.waiting.firstIndex(where: { $0.id == id }) else { return nil }
+        state.atWork += 1
+        return state.waiting.remove(at: index).wake
       }
-      if let sleeper {
-        sleeper.wake.resume(throwing: CancellationError())
-        progressed()
-      }
+      if case .sleeper(let sleeper) = wake { sleeper.resume(throwing: CancellationError()) }
     }
   }
 
-  func progressed() {
-    let waiters = state.withLock { state -> [CheckedContinuation<Int, Never>] in
-      state.generation += 1
-      let waiters = state.waiters
-      state.waiters = []
-      return waiters
-    }
-    waiters.forEach { $0.resume(returning: generation) }
+  /// Makes a change `offset` after the start.
+  func at(_ offset: Duration, _ change: @escaping @MainActor () -> Void) {
+    state.withLock { $0.waiting.append((UUID(), Instant(offset: offset), .change(change))) }
   }
 
-  private func waitForProgress(after generation: Int) async -> Int {
-    await withCheckedContinuation { finished in
-      let current = state.withLock { state -> Int? in
-        guard state.generation == generation else { return state.generation }
-        state.waiters.append(finished)
-        return nil
-      }
-      if let current { finished.resume(returning: current) }
-    }
-  }
-
-  /// Goes on to the next moment something waits for. False once nothing does.
-  private func advance() async -> Bool {
-    let (next, generation) = state.withLock { state -> (Sleeper?, Int) in
-      guard let index = state.sleepers.indices.min(by: { state.sleepers[$0].deadline < state.sleepers[$1].deadline })
-      else { return (nil, state.generation) }
-      state.now = max(state.now, state.sleepers[index].deadline)
-      return (state.sleepers.remove(at: index), state.generation)
-    }
-    guard let next else { return false }
-    next.wake.resume()
-    _ = await waitForProgress(after: generation)
-    return true
-  }
-
-  /// Lets time pass until `work` is done.
+  /// Waits until nothing is at work.
   @MainActor
-  func settle<T: Sendable>(_ work: Task<T, any Error>) async throws -> T {
-    let completed = Mutex(false)
-    let waiter = Task {
-      defer {
-        completed.withLock { $0 = true }
-        self.progressed()
+  func settled() async {
+    await withCheckedContinuation { settling in
+      let isSettled = state.withLock { state in
+        if state.atWork > 0 { state.settling = settling }
+        return state.atWork == 0
       }
-      return try await work.value
+      if isSettled { settling.resume() }
     }
-    var generation = self.generation
-    while !completed.withLock({ $0 }) {
-      if !(await advance()) { generation = await waitForProgress(after: generation) }
+  }
+
+  /// Goes on to the next moment something waits for. False when nothing does.
+  @MainActor
+  func advance() -> Bool {
+    let wake = state.withLock { state -> Wake? in
+      guard let index = state.waiting.indices.min(by: { state.waiting[$0].deadline < state.waiting[$1].deadline })
+      else { return nil }
+      let next = state.waiting.remove(at: index)
+      state.now = max(state.now, next.deadline)
+      if case .sleeper = next.wake { state.atWork += 1 }
+      return next.wake
     }
-    return try await waiter.value
+    switch wake {
+    case .sleeper(let sleeper): sleeper.resume()
+    case .change(let change): change()
+    case nil: return false
+    }
+    return true
   }
 }
 
@@ -142,17 +135,15 @@ private final class Link {
   let computers: [Computer]
   private(set) var waits: [Duration] = []
   private(set) var ended: Duration = .zero
+  private var search: ArtifactLinkSearch?
   private var following: Task<ArtifactLinkSearch.Outcome, any Error>?
+  private var isOver = false
 
   init(_ computers: Computer...) { self.computers = computers }
 
   /// Changes something `seconds` after the start.
   func at(_ seconds: Double, _ change: @escaping @MainActor () -> Void) {
-    Task {
-      try? await clock.sleep(until: .init(offset: .seconds(seconds)), tolerance: nil)
-      change()
-      clock.progressed()
-    }
+    clock.at(.seconds(seconds), change)
   }
 
   /// Whether it was over `seconds` after the start, or with the next look at the computers.
@@ -173,16 +164,45 @@ private final class Link {
         await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
         return false
       }
+      try noteAsking(id)
       if time > .zero { try await clock.sleep(for: time) }
       if computer.fails { throw HostRequestError(code: "failed", message: "") }
       return computer.has
     } onWait: { [self] in
       waits.append(clock.now.offset)
     }
-    let following = Task { try await search.run(clock: clock) }
+    self.search = search
+    isOver = false
+    clock.began()
+    let following = Task {
+      defer {
+        isOver = true
+        clock.ended()
+      }
+      return try await search.run(clock: clock)
+    }
     self.following = following
     defer { ended = clock.now.offset }
-    return try await clock.settle(following)
+    while true {
+      await clock.settled()
+      if isOver { return try await following.value }
+      try #require(clock.advance(), "It waits for something that never comes.")
+    }
+  }
+
+  /// Has the clock count the search's task that asks a computer, in which this is called, until its very end: once it
+  /// has an answer it wakes the search, and one that failed sleeps before that. The task starts before the search
+  /// sleeps, as both do on the main actor, so the clock never misses one.
+  private func noteAsking(_ id: String) throws {
+    let search = try #require(search)
+    let asks = try #require(Mirror(reflecting: search).descendant("asks") as? [String: AnyObject])
+    let ask = try #require(asks[id])
+    let asking = try #require(Mirror(reflecting: ask).descendant("task") as? Task<Void, Never>)
+    clock.began()
+    Task {
+      await asking.value
+      clock.ended()
+    }
   }
 }
 
