@@ -2138,7 +2138,6 @@ class RelayRegionService(
             val lt = healthTier(lhs)
             val rt = healthTier(rhs)
             if (lt != rt) return lt.compareTo(rt)
-            if (lhs.proFallback != rhs.proFallback) return lhs.proFallback.compareTo(rhs.proFallback)
             val (laFull, laDev, laUnknown) = scores(lhs)
             val (rbFull, rbDev, rbUnknown) = scores(rhs)
             return when {
@@ -2177,9 +2176,6 @@ class RelayRegionService(
                 if (aSlot != bSlot) return@sortedWith aSlot.compareTo(bSlot)
                 if (preferredOfficialOrigin != null && a.second.sendsToken && b.second.sendsToken) {
                     if (a.second.isPicked != b.second.isPicked) return@sortedWith if (a.second.isPicked) -1 else 1
-                }
-                if (a.second.proFallback != b.second.proFallback) {
-                    return@sortedWith a.second.proFallback.compareTo(b.second.proFallback)
                 }
                 val aMain = a.third.second
                 val bMain = b.third.second
