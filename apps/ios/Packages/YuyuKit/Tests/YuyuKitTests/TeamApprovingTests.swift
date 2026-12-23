@@ -327,6 +327,7 @@ struct TeamApprovingTests {
     let setting = try Setting()
     let world = setting.world
     let he = world.join("何佳")
+    world.project("对账", with: [he])
     let sync = await setting.opened()
     let newcomer = try await setting.newcomer()
     world.change { $0.instead["/approve"] = .refusal(409, "chain_conflict") }
