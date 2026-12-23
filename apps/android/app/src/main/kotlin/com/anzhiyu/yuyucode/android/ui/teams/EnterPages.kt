@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.TeamErrand
@@ -41,6 +42,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.FadesIn
+import com.anzhiyu.yuyucode.android.ui.common.InStepRoom
 import com.anzhiyu.yuyucode.android.ui.common.Reach
 import com.anzhiyu.yuyucode.android.ui.common.SaysChanges
 import com.anzhiyu.yuyucode.android.ui.common.ScreenStaysOn
@@ -180,14 +182,20 @@ private fun CodePage(place: ErrandPlace, request: RequestView?, onDigits: () -> 
             )
         },
     ) {
-        ApprovalCode(place.codes?.scan.takeIf { request != null })
+        InStepRoom { room ->
+            // The other phone can only read it when all of it is seen.
+            ApprovalCode(
+                code = place.codes?.scan.takeIf { request != null },
+                side = room?.coerceIn(SMALLEST_CODE, LARGEST_CODE) ?: LARGEST_CODE,
+            )
+        }
         OwnFingerprint(request)
     }
 }
 
 /** A code on white in every theme, or room for the one that is still to come. */
 @Composable
-private fun ApprovalCode(code: String?) {
+private fun ApprovalCode(code: String?, side: Dp) {
     val image by produceState<ImageBitmap?>(null, code) {
         value = code?.let { withContext(Dispatchers.Default) { generateQrBitmap(it, CODE_PIXELS) } }
     }
@@ -195,7 +203,7 @@ private fun ApprovalCode(code: String?) {
     val shape = RoundedCornerShape(26.dp)
     Box(
         modifier = Modifier
-            .widthIn(max = 244.dp)
+            .widthIn(max = side)
             .fillMaxWidth()
             .aspectRatio(1f)
             .clip(shape)
@@ -430,7 +438,7 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
         onBack = app.teams::leave,
         note = { StepNotes(place.offlineNote()) },
     ) {
-        DigitRows(place.codes?.digits)
+        InStepRoom { room -> DigitRows(place.codes?.digits, room) }
         when {
             isMatched -> StepRemark(texts.movesOn.withTimeLeft(check.expiresAtMs, now))
             // It may well be approved by now, which the user has to hear from the other side.
@@ -834,6 +842,8 @@ internal val TeamView.isOwnedByMe: Boolean get() = role == TeamRole.OWNER
 /** Enough for the dots to become a check. */
 private const val IN_MS = 520L
 private const val CODE_PIXELS = 720
+private val SMALLEST_CODE = 176.dp
+private val LARGEST_CODE = 244.dp
 private const val COMPARING_CLOCK_MS = 5_000L
 private const val RESTORING_PAUSE_MS = 30_000L
 private const val LISTING_PAUSE_MS = 10_000L

@@ -566,6 +566,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 icon = YuyuIcon.Users,
                 value = YuyuTeamStrings.count(view.members.size, "%@ person", "%@ people"),
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamMembers(view.id)) },
             )
             SettingsRowDivider()
@@ -576,6 +577,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 value = YuyuTeamStrings.count(view.resources.size, "%@ item", "%@ items")
                     .takeIf { trouble == null && knowsResources },
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamResources(view.id)) },
             )
             SettingsRowDivider()
@@ -584,6 +586,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 subtitle = YuyuTeamStrings.t("This phone is approved"),
                 icon = YuyuIcon.ShieldCheck,
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamDevices(view.id)) },
             )
         }

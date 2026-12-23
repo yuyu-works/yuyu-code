@@ -249,7 +249,7 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
     val rights = groups.mapIndexed { index, typed -> typed.length == TypedDigits.GROUP_SIZE && isRight(index, typed) }
     val wrong = groups.indices.firstOrNull { groups[it].length == TypedDigits.GROUP_SIZE && !rights[it] }
     val areAllRight = rights.all { it }
-    val minutes = minutesLeft(check.expiresAtMs, now)
+    val hasLittleTime = minutesLeft(check.expiresAtMs, now) in 1 until FEW_MINUTES
     // The request may be taken back or let in by somebody else meanwhile.
     LookAfter(app, view.id, WAITING_PAUSE_MS)
     SaysTimeLeft(check.expiresAtMs, now)
@@ -299,25 +299,25 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
         DigitFields(
             typed = state.typed,
             rights = rights,
+            hint = DigitHint(
+                text = when {
+                    wrong != null && device.isMine -> YuyuTeamStrings.tf(
+                        "Group %@ doesn’t match. Look at the new %@ again, in case you mistyped it.",
+                        wrong + 1,
+                        device.kind.inText,
+                    )
+                    wrong != null -> YuyuTeamStrings.tf(
+                        "Group %@ doesn’t match. Ask them to read it again, in case you misheard.",
+                        wrong + 1,
+                    )
+                    areAllRight -> t("All 3 groups match")
+                    else -> t("A match moves you to the next group.").takeUnless { hasLittleTime }
+                },
+                isWrong = wrong != null,
+                timeLeft = timeLeft(check.expiresAtMs, now).takeIf { hasLittleTime },
+            ),
             isOpen = !isApproving,
             onType = { state.typed = TypedDigits.after(state.typed, it, isRight) },
-        )
-        DigitHint(
-            text = when {
-                wrong != null && device.isMine -> YuyuTeamStrings.tf(
-                    "Group %@ doesn’t match. Look at the new %@ again, in case you mistyped it.",
-                    wrong + 1,
-                    device.kind.inText,
-                )
-                wrong != null -> YuyuTeamStrings.tf(
-                    "Group %@ doesn’t match. Ask them to read it again, in case you misheard.",
-                    wrong + 1,
-                )
-                minutes in 1 until FEW_MINUTES -> timeLeft(check.expiresAtMs, now).orEmpty()
-                areAllRight -> t("All 3 groups match")
-                else -> t("A match moves you to the next group.")
-            },
-            isWrong = wrong != null,
         )
         if (approving == TeamProgress.Stuck(TeamTrouble.OTHER_PROJECT)) {
             StepFacts(

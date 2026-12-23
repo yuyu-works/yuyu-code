@@ -521,7 +521,7 @@ internal fun NoticeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Palette.colors.desk),
+            .background(Palette.colors.app),
     ) {
         val top = rememberTopSafeInsetDp() + PHONE_TOP_BAR_HEIGHT_DP.dp
         val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -542,7 +542,7 @@ internal fun NoticeScreen(
                 note = note,
             )
         }
-        SettingsTopBar(title = title, onBack = onBack, overlaid = true)
+        SettingsTopBar(title = title, onBack = onBack, overlaid = true, surfaceColor = Palette.colors.app)
     }
 }
 

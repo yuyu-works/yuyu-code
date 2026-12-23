@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.theme.Palette
@@ -296,13 +298,36 @@ internal fun StepDialog(
                 )
                 SaysChanges(note)
                 if (note != null) Text(text = note, style = YuyuType.facts, color = colors.ink3)
-                Row(
-                    modifier = Modifier.padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for ((action, style) in listOf(cancel to YuyuButtonStyle.Subtle, confirm to YuyuButtonStyle.Danger)) {
-                        StepButton(action, style, shownAt, Modifier.weight(1f))
-                    }
+                DialogButtons(confirm, cancel, shownAt, Modifier.padding(top = 8.dp))
+            }
+        }
+    }
+}
+
+/** [confirm] beside [cancel] where what each says fits a line there, and above it otherwise. */
+@Composable
+private fun DialogButtons(confirm: StepAction, cancel: StepAction, shownAt: Long, modifier: Modifier) {
+    Layout(
+        content = {
+            StepButton(cancel, YuyuButtonStyle.Subtle, shownAt)
+            StepButton(confirm, YuyuButtonStyle.Danger, shownAt)
+        },
+        modifier = modifier,
+    ) { buttons, constraints ->
+        val gap = 10.dp.roundToPx()
+        val width = constraints.maxWidth
+        val half = (width - gap) / 2
+        if (buttons.all { it.maxIntrinsicWidth(Constraints.Infinity) <= half }) {
+            val placed = buttons.map { it.measure(Constraints.fixedWidth(half)) }
+            layout(width, placed.maxOf { it.height }) {
+                placed.forEachIndexed { index, button -> button.placeRelative((half + gap) * index, 0) }
+            }
+        } else {
+            val placed = buttons.reversed().map { it.measure(Constraints.fixedWidth(width)) }
+            layout(width, placed.sumOf { it.height } + gap) {
+                placed.fold(0) { top, button ->
+                    button.placeRelative(0, top)
+                    top + button.height + gap
                 }
             }
         }

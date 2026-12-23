@@ -211,6 +211,7 @@ private fun BrokenKey(app: AppModel, view: TeamView, project: String?) {
             title = YuyuTeamStrings.t("The key we received doesn’t work"),
             subtitle = YuyuTeamStrings.t(KEY_FIX),
             icon = YuyuIcon.Key,
+            wraps = true,
         )
         YuyuButton(
             text = YuyuTeamStrings.t("Update team keys"),
@@ -228,7 +229,7 @@ private fun BrokenKey(app: AppModel, view: TeamView, project: String?) {
 @Composable
 private fun RekeyingRow(rekeying: Rekeying) {
     SettingsGroupSection {
-        SettingsItemRow(title = rekeying.title, subtitle = rekeying.text, icon = YuyuIcon.Clock)
+        SettingsItemRow(title = rekeying.title, subtitle = rekeying.text, icon = YuyuIcon.Clock, wraps = true)
     }
 }
 
@@ -266,6 +267,7 @@ private fun ProjectPage(
                         title = YuyuTeamStrings.t(project.keyTitle),
                         subtitle = YuyuTeamStrings.t(view.keyText(project)),
                         icon = YuyuIcon.Key,
+                        wraps = true,
                     )
                 }
             }
@@ -577,6 +579,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                         subtitle = if (isOpen) null else mine.fingerprint.shortened(groups = 3),
                         icon = YuyuIcon.Fingerprint,
                         showChevron = !isOpen,
+                        wraps = true,
                         onClick = { toggle(mine) },
                     )
                     AnimatedVisibility(visible = isOpen) {
@@ -598,6 +601,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                             title = rekeying?.title ?: t(view.access.trouble ?: "All device keys are up to date."),
                             subtitle = rekeying?.text ?: t(KEY_FIX).takeIf { view.access == TeamAccess.BROKEN },
                             icon = YuyuIcon.Key,
+                            wraps = true,
                         )
                     }
                 }
@@ -612,6 +616,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                     titleColor = Palette.colors.primaryInk,
                     showChevron = true,
                     enabled = view.canSign,
+                    wraps = true,
                     onClick = { app.teams.begin(TeamErrand.Scan(view.id)) },
                 )
             }
@@ -629,6 +634,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                         title = t("No other devices"),
                         subtitle = t("Approve one more, so losing this phone won’t lock you out."),
                         icon = YuyuIcon.Devices,
+                        wraps = true,
                     )
                 }
                 others.forEachIndexed { index, device ->
@@ -656,6 +662,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                                 compact = true,
                             )
                         },
+                        wraps = true,
                         onClick = { toggle(device) },
                     )
                     AnimatedVisibility(visible = isOpen) { DeviceDetails(device) }

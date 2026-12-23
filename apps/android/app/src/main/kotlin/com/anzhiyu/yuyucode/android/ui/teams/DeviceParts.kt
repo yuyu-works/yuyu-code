@@ -29,11 +29,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -92,12 +92,15 @@ internal fun fingerprintFact(
     note: String? = null,
 ) = StepFact(label, fingerprint.inLines, spoken = fingerprint.spokenFingerprint, isMono = true, note = note)
 
-/** The digits to compare, a group in each row, or room for them until they are there. They appear together. */
+/**
+ * The digits to compare, a group in each row, or room for them until they are there. They appear together. They and a
+ * line below them are seen at once as far as there is [room] for that.
+ */
 @Composable
-internal fun DigitRows(digits: String?) {
+internal fun DigitRows(digits: String?, room: Dp?) {
     val colors = Palette.colors
     val groups = digits?.split(' ').orEmpty()
-    val rowHeight = if (LocalConfiguration.current.screenHeightDp < SHORT_SCREEN) 54.dp else 68.dp
+    val rowHeight = room?.minus(LINE_BELOW)?.div(TypedDigits.GROUPS)?.coerceIn(LOWEST_ROW, HIGHEST_ROW) ?: HIGHEST_ROW
     // Beside each other they need more room than large type leaves.
     val isStacked = LocalDensity.current.fontScale > 1.4f
     Column(
@@ -241,4 +244,6 @@ internal fun troubleText(trouble: TeamTrouble): String = YuyuTeamStrings.t(
 )
 
 private const val ACTION_REMINDED = "com.anzhiyu.yuyucode.android.TEAM_REMINDED"
-private const val SHORT_SCREEN = 620
+private val LOWEST_ROW = 50.dp
+private val HIGHEST_ROW = 68.dp
+private val LINE_BELOW = 48.dp

@@ -43,15 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -61,12 +61,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.LocalStepWindow
+import com.anzhiyu.yuyucode.android.ui.common.SaysChanges
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.stepBlockColor
 import com.anzhiyu.yuyucode.kit.teams.TypedDigits
@@ -74,12 +75,22 @@ import com.anzhiyu.yuyucode.kit.teams.TypedDigits
 /** How one group of digits stands. */
 private enum class GroupState { TO_COME, CURRENT, RIGHT, WRONG }
 
+/** What to do next with the digits, or what is wrong with the last ones, and how long there is while that is short. */
+internal class DigitHint(val text: String?, val isWrong: Boolean, val timeLeft: String?)
+
 /**
- * The digits that are typed in, a group in each box. The boxes are one field, so the keyboard stays where it is from
- * the first digit to the last, and what is pasted into any of them counts as [TypedDigits.after] has it.
+ * The digits that are typed in, a group in each box, with [hint] about them. The boxes are one field, so the keyboard
+ * stays where it is from the first digit to the last, and what is pasted into any of them counts as [TypedDigits.after]
+ * has it.
  */
 @Composable
-internal fun DigitFields(typed: String, rights: List<Boolean>, isOpen: Boolean, onType: (String) -> Unit) {
+internal fun DigitFields(
+    typed: String,
+    rights: List<Boolean>,
+    hint: DigitHint,
+    isOpen: Boolean,
+    onType: (String) -> Unit,
+) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     val isInFront = LocalWindowInfo.current.isWindowFocused
@@ -108,9 +119,11 @@ internal fun DigitFields(typed: String, rights: List<Boolean>, isOpen: Boolean, 
             else -> GroupState.TO_COME
         }
     }
-    val said = groups.indices.filter { states[it] != GroupState.TO_COME }.joinToString(". ") { index ->
+    val filled = groups.indices.filter { states[it] != GroupState.TO_COME }.map { index ->
         listOf(groupName(index), groups[index].spokenDigits).filter(String::isNotEmpty).joinToString(", ")
     }
+    val said = (filled + listOfNotNull(hint.text, hint.timeLeft)).joinToString(". ")
+    SaysChanges(hint.text)
     var last by remember { mutableStateOf(TextFieldValue(typed)) }
     // The next digit always goes to the end.
     val field = (if (last.text == typed) last else TextFieldValue(typed)).copy(selection = TextRange(typed.length))
@@ -137,34 +150,54 @@ internal fun DigitFields(typed: String, rights: List<Boolean>, isOpen: Boolean, 
             decorationBox = { text ->
                 Box(Modifier.fillMaxWidth()) {
                     Box(Modifier.size(1.dp).alpha(0f)) { text() }
-                    GroupBoxes(groups, states)
+                    GroupBoxes(groups, states, hint)
                 }
             },
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupBoxes(groups: List<String>, states: List<GroupState>) {
+private fun GroupBoxes(groups: List<String>, states: List<GroupState>, hint: DigitHint) {
+    // The keyboard may leave room for little more than the group at hand and what is said about it.
+    val requester = remember { BringIntoViewRequester() }
+    var height by remember { mutableIntStateOf(0) }
+    val window = LocalStepWindow.current
+    LaunchedEffect(groups, states, height, window) {
+        // Where not even that has room, it is the end that is seen.
+        val top = (height - window).coerceAtLeast(0)
+        requester.bringIntoView(Rect(0f, top.toFloat(), 1f, height.toFloat()))
+    }
+    val atHand = Modifier.bringIntoViewRequester(requester).onSizeChanged { height = it.height }
+    val isLow = window > 0 && with(LocalDensity.current) { window.toDp() } < LOW
     BoxWithConstraints(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
         val digitSize = if (maxWidth < NARROW) 20.sp else 23.sp
         // The digits are as wide as each other, at six tenths of their size.
-        val groupWidth = with(LocalDensity.current) { (digitSize * 0.6f * TypedDigits.GROUP_SIZE).toDp() } + 10.dp
+        val groupWidth = with(LocalDensity.current) { digitSize.toDp() } * 0.6f * TypedDigits.GROUP_SIZE + 10.dp
         if (groupWidth * TypedDigits.GROUPS + GAP * (TypedDigits.GROUPS - 1) <= maxWidth) {
-            Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
-                for (index in groups.indices) {
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        GroupLabel(index)
-                        GroupBox(groups[index], states[index], digitSize, Modifier.padding(top = 6.dp))
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
+                    for (index in groups.indices) GroupLabel(index, Modifier.weight(1f))
+                }
+                Column(atHand) {
+                    Row(Modifier.padding(top = if (isLow) 4.dp else 6.dp), Arrangement.spacedBy(GAP)) {
+                        for (index in groups.indices) GroupBox(groups[index], states[index], digitSize, Modifier.weight(1f))
                     }
+                    HintLines(hint, isLow)
                 }
             }
         } else {
+            val current = states.indexOfFirst { it != GroupState.RIGHT }.takeIf { it >= 0 } ?: states.lastIndex
             Column(verticalArrangement = Arrangement.spacedBy(GAP)) {
                 for (index in groups.indices) {
                     Column {
-                        GroupLabel(index)
-                        GroupBox(groups[index], states[index], digitSize, Modifier.padding(top = 4.dp))
+                        GroupLabel(index, Modifier.fillMaxWidth())
+                        Column(if (index == current) atHand else Modifier) {
+                            GroupBox(groups[index], states[index], digitSize, Modifier.padding(top = 4.dp).fillMaxWidth())
+                            // Below all of them it would be out of sight.
+                            if (index == current) HintLines(hint, isLow)
+                        }
                     }
                 }
             }
@@ -173,11 +206,22 @@ private fun GroupBoxes(groups: List<String>, states: List<GroupState>) {
 }
 
 @Composable
-private fun GroupLabel(index: Int) {
-    Text(text = groupName(index), style = YuyuType.facts, color = Palette.colors.ink3)
+private fun HintLines(hint: DigitHint, isLow: Boolean) {
+    val colors = Palette.colors
+    val style = YuyuType.facts.tabular.copy(fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
+    Column(Modifier.fillMaxWidth().padding(top = if (isLow) 8.dp else 12.dp)) {
+        if (hint.text != null) {
+            Text(hint.text, Modifier.fillMaxWidth(), color = if (hint.isWrong) colors.danger else colors.ink3, style = style)
+        }
+        if (hint.timeLeft != null) Text(hint.timeLeft, Modifier.fillMaxWidth(), color = colors.ink3, style = style)
+    }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupLabel(index: Int, modifier: Modifier) {
+    Text(groupName(index), modifier, color = Palette.colors.ink3, style = YuyuType.facts, textAlign = TextAlign.Center)
+}
+
 @Composable
 private fun GroupBox(digits: String, state: GroupState, digitSize: TextUnit, modifier: Modifier) {
     val colors = Palette.colors
@@ -201,13 +245,8 @@ private fun GroupBox(digits: String, state: GroupState, digitSize: TextUnit, mod
         tween(CHANGE_MS),
         label = "groupFill",
     )
-    // Where the groups are below each other, the keyboard may leave room for only one of them.
-    val inView = remember { BringIntoViewRequester() }
-    LaunchedEffect(state, digits) {
-        if (state == GroupState.CURRENT || state == GroupState.WRONG) inView.bringIntoView()
-    }
     val shape = RoundedCornerShape(14.dp)
-    Box(modifier.fillMaxWidth().bringIntoViewRequester(inView)) {
+    Box(modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -256,22 +295,9 @@ private fun VerdictBadge(isRight: Boolean) {
     ) { YuyuIconView(if (isRight) YuyuIcon.Check else YuyuIcon.Close, size = 11.dp, tint = colors.app) }
 }
 
-/** What to do next with the digits, or what is wrong with the last ones. */
-@Composable
-internal fun DigitHint(text: String, isWrong: Boolean) {
-    val colors = Palette.colors
-    Text(
-        text = text,
-        style = YuyuType.facts.tabular.copy(fontSize = 14.sp, lineHeight = 20.sp),
-        color = if (isWrong) colors.danger else colors.ink3,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite }
-            .padding(top = 12.dp),
-    )
-}
-
 private const val CHANGE_MS = 150
 private val GAP = 10.dp
 private val NARROW = 300.dp
+
+/** Where the boxes and what is around them move closer together. */
+private val LOW = 200.dp

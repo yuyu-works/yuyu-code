@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -31,12 +32,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,14 +50,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -64,6 +77,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.settings.hideFromRecents
+import kotlin.math.roundToInt
 
 /** A press this soon after a step appeared was meant for what stood there before it. */
 internal const val SETTLE_MS = 500L
@@ -168,6 +182,19 @@ internal fun ScreenStaysOn(bright: Boolean = false) {
 @Composable
 internal fun stepBlockColor(): Color = Palette.colors.run { if (isDark) card else subtle }
 
+/** How much of a [StepPage] is seen at once above its buttons, in pixels. Zero until that is known. */
+internal val LocalStepWindow = compositionLocalOf { 0 }
+
+/** Shows [content], which gets the height that is seen at once from where it begins, or null until that is known. */
+@Composable
+internal fun InStepRoom(content: @Composable (Dp?) -> Unit) {
+    val window = LocalStepWindow.current
+    var top by remember { mutableIntStateOf(0) }
+    Box(Modifier.onPlaced { top = it.positionInParent().y.roundToInt() }, contentAlignment = Alignment.TopCenter) {
+        content(if (window == 0) null else with(LocalDensity.current) { (window - top).toDp() })
+    }
+}
+
 /** One step on a page of its own: how far it is, what it is about and what to do. */
 @Composable
 internal fun StepPage(
@@ -188,6 +215,9 @@ internal fun StepPage(
 ) {
     val colors = Palette.colors
     val shownAt = remember { SystemClock.uptimeMillis() }
+    val scroll = rememberScrollState()
+    var window by remember { mutableIntStateOf(0) }
+    var buttons by remember { mutableIntStateOf(0) }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -197,46 +227,73 @@ internal fun StepPage(
         contentAlignment = Alignment.TopCenter,
     ) {
         val isTight = maxHeight < TIGHT
+        val whole = constraints.maxHeight
+        // Where the buttons would take most of the page, they scroll along with what is above them.
+        val isLong = buttons > whole * MOST
+        // What the keyboard leaves of a small screen has room for the title only beside Back.
+        val hasBar = !isLong && reach == null && onBack != null && maxHeight < LOW &&
+            isShortTitle(title, minOf(maxWidth, WIDEST))
         // The same on every step, so the mark and the title stay put; short screens give it up first.
         val above = when {
+            hasBar -> 0.dp
             reach != null -> (maxHeight - 648.dp).coerceIn(if (isTight) 10.dp else 20.dp, 92.dp)
-            onBack == null || isTight -> 52.dp
+            onBack == null || isTight -> BAR
             else -> 72.dp
         }
         val side = if (maxWidth < NARROW) 16.dp else 24.dp
-        Column(modifier = Modifier.widthIn(max = 480.dp).fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = WIDEST)
+                .fillMaxSize()
+                .then(if (isLong) Modifier.verticalScroll(scroll) else Modifier),
+        ) {
+            if (hasBar) {
+                Box(Modifier.fillMaxWidth().height(LOW_BAR).padding(horizontal = BESIDE_TITLE), Alignment.Center) {
+                    Text(
+                        text = title,
+                        style = YuyuType.navTitle,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+            }
             Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(
+                        if (isLong) Modifier else Modifier.weight(1f).onSizeChanged { window = it.height }.verticalScroll(scroll),
+                    )
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(start = side, end = side, top = above, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (reach != null) ReachMark(reach, marks, nodeSize = if (isTight) 48.dp else 60.dp)
-                Text(
-                    text = title,
-                    style = YuyuType.navTitle.copy(fontSize = 22.sp, lineHeight = 30.sp, letterSpacing = (-0.2).sp),
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .padding(top = if (reach == null) 0.dp else if (isTight) 12.dp else 22.dp)
-                        .semantics { heading() },
-                )
+                if (!hasBar) {
+                    Text(
+                        text = title,
+                        style = YuyuType.navTitle.copy(fontSize = 22.sp, lineHeight = 30.sp, letterSpacing = (-0.2).sp),
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(top = if (reach == null) 0.dp else if (isTight) 12.dp else 22.dp)
+                            .semantics { heading() },
+                    )
+                }
                 if (lead != null) {
                     Text(
                         text = lead,
                         style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 22.sp),
                         color = colors.ink2,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = if (hasBar) 0.dp else 6.dp),
                     )
                 }
-                Spacer(Modifier.height(if (isTight) 14.dp else 24.dp))
-                content()
+                Spacer(Modifier.height(if (hasBar) 10.dp else if (isTight) 14.dp else 24.dp))
+                CompositionLocalProvider(LocalStepWindow provides if (isLong) whole else window) { content() }
             }
             Column(
                 modifier = Modifier
+                    .onSizeChanged { buttons = it.height }
                     .fillMaxWidth()
                     .padding(start = side, end = side, top = if (isTight) 6.dp else 14.dp, bottom = if (isTight) 6.dp else 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -255,16 +312,43 @@ internal fun StepPage(
                 }
             }
         }
+        // Once the button can be pressed it is what to go on to.
+        val isReady = primary?.isEnabled == true
+        var wasReady by remember { mutableStateOf(isReady) }
+        LaunchedEffect(isReady) {
+            if (isLong && isReady && !wasReady) scroll.animateScrollTo(scroll.maxValue)
+            wasReady = isReady
+        }
         if (onBack != null) {
-            Box(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+            Box(
+                Modifier
+                    .widthIn(max = WIDEST)
+                    .fillMaxWidth()
+                    // It goes with the title that it stands above.
+                    .offset { IntOffset(0, if (hasBar) 0 else -scroll.value) },
+            ) {
                 YuyuGlassIconButton(
                     icon = YuyuIcon.Back,
                     contentDescription = YuyuStrings.t("Back"),
                     onClick = onBack,
-                    modifier = Modifier.padding(start = 6.dp, top = 6.dp),
+                    modifier = Modifier.padding(start = 6.dp, top = if (hasBar) 0.dp else 6.dp),
                     hazeState = null,
                 )
             }
+        }
+    }
+}
+
+/** Whether [title] has room beside Back on a page that is [width] wide. */
+@Composable
+private fun isShortTitle(title: String, width: Dp): Boolean {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = YuyuType.navTitle
+    return remember(title, width, density, style) {
+        with(density) {
+            val room = Constraints(maxWidth = (width - BESIDE_TITLE * 2).roundToPx().coerceAtLeast(0))
+            measurer.measure(title, style, constraints = room).size.height <= LOW_BAR.roundToPx()
         }
     }
 }
@@ -406,8 +490,22 @@ private val DOTS_WIDTH: Dp = 38.dp
 private val STILL_DOTS = floatArrayOf(0.35f, 0.6f, 1f, 1f)
 private const val DONE_MS = 180
 
+private val WIDEST = 480.dp
+
 /** Where the sides of a page give way to what is in it. */
 private val NARROW = 340.dp
 
 /** Where everything moves closer together, so that a small screen shows the whole of a step. */
 private val TIGHT = 560.dp
+
+/** What the keyboard leaves of a small screen is lower than this. */
+private val LOW = 400.dp
+
+/** The height of Back with what is around it. */
+private val BAR = 52.dp
+
+/** The same where the title stands beside it, and how far that keeps from both sides. */
+private val LOW_BAR = 46.dp
+private val BESIDE_TITLE = 60.dp
+
+private const val MOST = 0.6f

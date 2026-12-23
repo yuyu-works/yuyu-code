@@ -830,6 +830,8 @@ internal fun SettingsItemRow(
     showExternal: Boolean = false,
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    /** Whether long text goes on in more lines instead of being cut. */
+    wraps: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -858,7 +860,7 @@ internal fun SettingsItemRow(
                     text = title,
                     style = YuyuType.rowTitle,
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (wraps) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -866,7 +868,7 @@ internal fun SettingsItemRow(
                         text = subtitle,
                         style = YuyuType.facts,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = if (wraps) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
