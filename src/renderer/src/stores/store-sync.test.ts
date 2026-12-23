@@ -6607,7 +6607,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(afterBackward.state?.byId['e-79400']).toBeDefined()
 
-      // 5. Resync snapshot (seq gap) requests `from: gap.before` (NOT 0!) and preserves the jumped prefix.
+      // 5. Resync snapshot (seq gap) asks for the latest page alone and preserves the jumped prefix.
       threadsMod.receiveBatch({
         sessionId: 'S-long',
         seq: 50,
@@ -6615,7 +6615,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       await flushMicrotasks()
       await vi.waitFor(() => expect(snapshotCalls.length).toBe(1))
-      expect(snapshotCalls[0]).toEqual({ sessionId: 'S-long', from: 79400 })
+      expect(snapshotCalls[0]).toEqual({ sessionId: 'S-long', from: undefined })
       const afterResync = threadsMod.useThreadsStore.getState().replicas['S-long']!
       expect(afterResync.older).toBeNull()
       expect(afterResync.state?.byId['e-0']).toBeDefined()
@@ -7309,7 +7309,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(loadingLoaded?.error).toBeNull()
       expect(loadingLoaded?.older).toBe(500)
       expect(loadingLoaded?.state?.session.title).toBe('loaded-v1')
-      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err', from: 500 })
+      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err' })
 
       retrySnap.resolve({ ...makeSnapshot('S-loaded-err', 2, 'loaded-v2'), older: 500 })
       await loadedRetry
@@ -7318,6 +7318,376 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(readyLoaded?.error).toBeNull()
       expect(readyLoaded?.seq).toBe(2)
       expect(readyLoaded?.state?.session.title).toBe('loaded-v2')
+    })
+  })
+
+  describe('refreshing a loaded thread over a slow line (#1104)', () => {
+    const PAGE = 60
+    const KB = 1024
+
+    /** Another computer: its threads by session, and the one line its answers come over. */
+    function farHost(bytesPerSecond = Infinity) {
+      interface Thread {
+        rows: { pos: number; entry: ThreadEntry }[]
+        nextPos: number
+        seq: number
+        session: Partial<SessionSnapshot['session']>
+      }
+      const threads = new Map<string, Thread>()
+      const asked: { method: string; sessionId: string; from?: number; entryId?: string }[] = []
+      const line = { bytesPerSecond, freeAt: 0 }
+      let snapshots = 0
+      const most = { snapshots: 0 }
+      const thread = (id: string): Thread => {
+        const known = threads.get(id)
+        if (known) return known
+        const made: Thread = { rows: [], nextPos: 0, seq: 1, session: {} }
+        threads.set(id, made)
+        return made
+      }
+      /** The rows from `start` on up to `end`, and the cursor for the page before them. */
+      const cut = ({ rows }: Thread, start: number, end = rows.length) => ({
+        entries: rows.slice(start, end).map((row) => row.entry),
+        older: start > 0 && start < rows.length ? rows[start]!.pos : null,
+      })
+      const at = ({ rows }: Thread, pos: number): number => {
+        const index = rows.findIndex((row) => row.pos >= pos)
+        return index < 0 ? rows.length : index
+      }
+      const read = (method: string, params: Record<string, unknown>): unknown => {
+        const id = params.sessionId as string
+        const known = thread(id)
+        const from = params.from as number | undefined
+        switch (method) {
+          case 'sessions.open':
+          case 'sessions.snapshot': {
+            const start =
+              from === undefined ? Math.max(0, known.rows.length - PAGE) : at(known, from)
+            const base = makeSnapshot(id, known.seq, id)
+            const plan = known.rows.slice(0, start).findLast((row) => row.entry.kind === 'plan')
+            return {
+              ...base,
+              session: { ...base.session, ...known.session },
+              ...cut(known, start),
+              plan: plan?.entry ?? null,
+            }
+          }
+          case 'sessions.page': {
+            const end = at(known, params.before as number)
+            return cut(known, Math.max(0, end - PAGE), end)
+          }
+          case 'sessions.pageWindow': {
+            const start = at(known, from ?? 0)
+            const bound = at(known, params.before as number)
+            const end = Math.min(bound, start + PAGE)
+            return { ...cut(known, start, end), newer: end < bound ? known.rows[end]!.pos : null }
+          }
+          case 'sessions.entry': {
+            const row = known.rows.find(({ entry }) => entry.id === params.entryId)
+            if (!row) throw Object.assign(new Error('No such entry'), { code: 'not_found' })
+            return row.entry
+          }
+        }
+        return undefined
+      }
+      hostMock.mockImplementation((method: string, params: Record<string, unknown> = {}) => {
+        const isSnapshot = method === 'sessions.snapshot' || method === 'sessions.open'
+        if (method.startsWith('sessions.') && !method.endsWith('watch')) {
+          asked.push({ method, ...params } as (typeof asked)[number])
+        }
+        let answer: unknown
+        try {
+          answer = structuredClone(read(method, params))
+        } catch (error) {
+          return Promise.reject(error as Error)
+        }
+        if (answer === undefined) return Promise.resolve(undefined)
+        if (isSnapshot) most.snapshots = Math.max(most.snapshots, ++snapshots)
+        const size = JSON.stringify(answer).length
+        const now = Date.now()
+        line.freeAt = Math.max(now, line.freeAt) + (size / line.bytesPerSecond) * 1000
+        const wait = line.freeAt - now
+        return new Promise((resolve, reject) => {
+          // The limit of a request to the host, whose answer is dropped when it comes later.
+          const late = wait > 30_000
+          setTimeout(
+            () => {
+              if (isSnapshot) snapshots--
+              if (late) reject(Object.assign(new Error('timed out'), { code: 'timeout' }))
+              else resolve(answer)
+            },
+            late ? 30_000 : wait,
+          )
+        })
+      })
+      return {
+        asked,
+        line,
+        most,
+        /** Puts entries at the thread's end, `skip` positions after its last. */
+        add(id: string, entries: ThreadEntry[], skip = 0) {
+          const known = thread(id)
+          known.nextPos += skip
+          for (const entry of entries) known.rows.push({ pos: known.nextPos++, entry })
+          known.seq += entries.length
+        },
+        set(id: string, entry: ThreadEntry) {
+          const known = thread(id)
+          known.rows.find((row) => row.entry.id === entry.id)!.entry = entry
+          known.seq++
+        },
+        /** Takes back everything from the entry on, as an edit of an earlier message does. */
+        rewind(id: string, entryId: string) {
+          const known = thread(id)
+          known.rows.splice(known.rows.findIndex((row) => row.entry.id === entryId))
+          known.seq++
+        },
+        session(id: string, changes: Partial<SessionSnapshot['session']>) {
+          const known = thread(id)
+          known.session = { ...known.session, ...changes }
+          known.seq++
+        },
+        ids: (id: string) => thread(id).rows.map((row) => row.entry.id),
+        entries: (id: string) => thread(id).rows.map((row) => row.entry),
+      }
+    }
+
+    const texts = (prefix: string, start: number, count: number, bytes = 20): ThreadEntry[] =>
+      Array.from({ length: count }, (_, i) => ({
+        kind: 'agent' as const,
+        id: `${prefix}${start + i}`,
+        markdown: `${start + i} `.padEnd(bytes, 'x'),
+        attachments: [],
+        streaming: false,
+      }))
+
+    const tool = (id: string, status: ToolEntry['status']): ToolEntry => ({
+      kind: 'tool',
+      id,
+      title: 'npm test',
+      toolKind: 'execute',
+      status,
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    })
+
+    /** A window that shows `sessionId` with its latest `pages` pages loaded. */
+    async function shown(sessionId: string, pages: number) {
+      const threads = await import('./threads')
+      threads.keepWatched([sessionId])
+      const run = async (work: Promise<unknown> | undefined): Promise<void> => {
+        let done = false
+        void Promise.resolve(work).finally(() => (done = true))
+        while (!done) await vi.advanceTimersByTimeAsync(1)
+      }
+      await run(threads.focusSession(sessionId))
+      for (let page = 1; page < pages; page++) await run(threads.loadOlder(sessionId))
+      const replica = () => threads.useThreadsStore.getState().replicas[sessionId]!
+      return {
+        threads,
+        run,
+        replica,
+        order: () => replica().state!.order,
+        held: () => replica().state!.order.map((id) => replica().state!.byId[id]),
+        reconnect: async (ms = 1000) => {
+          threads.rewatchAll()
+          await vi.advanceTimersByTimeAsync(ms)
+        },
+        /** Reads the gap until it closes, each part showing more, then back to the start. */
+        readAll: async (direction: 'after' | 'before') => {
+          while (replica().gap) {
+            const { length } = replica().state!.order
+            await run(threads.loadGap(sessionId, direction, true))
+            expect(replica().state!.order.length).toBeGreaterThan(length)
+          }
+          while (replica().older !== null) await run(threads.loadOlder(sessionId, true))
+        },
+      }
+    }
+
+    it.each(['desktop', 'web'] as const)(
+      'shows the latest state of a long thread within 30 s of a reconnect at 60 KB/s on the %s client',
+      async (client) => {
+        kettuClient = client
+        const host = farHost()
+        host.add('S-long', texts('e', 0, 899, 4.6 * KB))
+        host.add('S-long', [tool('run', 'in_progress')])
+        const waiting = { id: 'q1', content: [{ type: 'text' as const, text: 'next' }], at: 1 }
+        host.session('S-long', { status: 'running', turnStartedAt: 1, queue: [waiting] })
+        const others = Array.from({ length: 8 }, (_, i) => `S-other${i}`)
+        for (const id of others) host.add(id, texts(id, 0, 200, 2.5 * KB))
+        const threads = await import('./threads')
+        for (const id of others) {
+          const opening = threads.focusSession(id)
+          await vi.advanceTimersByTimeAsync(0)
+          await opening
+        }
+        const view = await shown('S-long', 15)
+        expect(view.order()).toHaveLength(900)
+        expect(JSON.stringify(view.held()).length).toBeGreaterThan(4 * KB * KB)
+
+        // The other computer's app starts again while this one is not connected, over a slow line.
+        host.set('S-long', tool('run', 'completed'))
+        host.add('S-long', texts('new', 0, 3, 4 * KB))
+        host.session('S-long', { status: 'ready', turnStartedAt: null, queue: [] })
+        for (const id of others) host.add(id, texts(`${id}-new`, 0, 1))
+        host.line.bytesPerSecond = 60 * KB
+        host.asked.length = 0
+        host.most.snapshots = 0
+        threads.rewatchAll()
+        // What they missed shows on the first patch of each, which is no reason to ask for them all.
+        for (const id of others) threads.receiveBatch({ sessionId: id, seq: 900, patches: [] })
+        await vi.advanceTimersByTimeAsync(30_000)
+
+        expect(view.replica()).toMatchObject({
+          status: 'ready',
+          error: null,
+          older: null,
+          gap: null,
+        })
+        expect(view.replica().state!.session).toMatchObject({ status: 'ready', queue: [] })
+        expect(view.order()).toEqual(host.ids('S-long'))
+        expect(view.held()).toEqual(host.entries('S-long'))
+        expect(host.asked[0]).toEqual({ method: 'sessions.snapshot', sessionId: 'S-long' })
+
+        // The sessions not on screen follow, one at a time.
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(host.most.snapshots).toBe(1)
+        for (const [id, replica] of Object.entries(threads.useThreadsStore.getState().replicas)) {
+          expect(replica.status).toBe('ready')
+          expect(replica.state!.order.at(-1)).toBe(host.ids(id).at(-1))
+        }
+      },
+    )
+
+    it('keeps what is loaded when a refresh times out, and Retry brings the latest state', async () => {
+      const host = farHost()
+      host.add('S-long', texts('e', 0, 899, 4.6 * KB))
+      const view = await shown('S-long', 15)
+      const before = view.order()
+
+      host.add('S-long', texts('new', 0, 2, 4 * KB))
+      host.line.bytesPerSecond = 1
+      await view.reconnect(30_000)
+      expect(view.replica()).toMatchObject({ status: 'error', error: 'timed out' })
+      expect(view.order()).toEqual(before)
+
+      // Everything loaded would time out here again; the latest page comes in time.
+      host.line.bytesPerSecond = 60 * KB
+      host.line.freeAt = 0
+      void view.threads.focusSession('S-long')
+      expect(view.replica()).toMatchObject({ status: 'loading', error: null })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+      expect(view.order()).toEqual(host.ids('S-long'))
+    })
+
+    it('joins the latest page to the pages read before it', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 400))
+      const view = await shown('S', 4)
+      expect(view.replica().older).toBe(160)
+
+      host.add('S', texts('new', 0, 20))
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'ready', older: 160, gap: null })
+      expect(view.order()).toEqual(host.ids('S').slice(160))
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it.each(['after', 'before'] as const)(
+      'leaves a gap when the thread went further than a page, and closes it going %s',
+      async (direction) => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 150))
+        // An edit took a long turn back earlier, which leaves its positions unused.
+        host.add('S', texts('f', 0, 70), 100)
+        const view = await shown('S', 3)
+        expect(view.replica().older).toBe(40)
+        const loaded = view.order()
+
+        host.add('S', texts('new', 0, 200))
+        await view.reconnect()
+        const latest = host.ids('S').slice(-PAGE)
+        expect(view.replica()).toMatchObject({ status: 'ready', older: 40 })
+        expect(view.replica().gap).toMatchObject({ beforeEntryId: latest[0], failure: null })
+        expect(view.order()).toEqual([...loaded, ...latest])
+
+        await view.readAll(direction)
+        expect(view.held()).toEqual(host.entries('S'))
+      },
+    )
+
+    it('reads again what was still going on in the pages it keeps', async () => {
+      const host = farHost()
+      host.add('S', [...texts('e', 0, 5), tool('run', 'in_progress'), ...texts('f', 0, 60)])
+      const view = await shown('S', 2)
+
+      host.set('S', tool('run', 'completed'))
+      host.add('S', texts('new', 0, 20))
+      await view.reconnect()
+      expect(host.asked.filter(({ method }) => method === 'sessions.entry')).toEqual([
+        { method: 'sessions.entry', sessionId: 'S', entryId: 'run' },
+      ])
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('drops pages the other computer took back while the connection was gone', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 150))
+      const view = await shown('S', 3)
+
+      host.rewind('S', 'e100')
+      host.add('S', texts('new', 0, 90))
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'ready', gap: null })
+      expect(view.order()).toEqual(host.ids('S').slice(-PAGE))
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('asks at once for a session opened while it waits its turn', async () => {
+      const host = farHost()
+      for (const id of ['S-a', 'S-b', 'S-c']) host.add(id, texts(id, 0, 100, 5 * KB))
+      const threads = await import('./threads')
+      for (const id of ['S-a', 'S-b']) {
+        const opening = threads.focusSession(id)
+        await vi.advanceTimersByTimeAsync(0)
+        await opening
+      }
+      const view = await shown('S-c', 1)
+      host.line.bytesPerSecond = 60 * KB
+      host.asked.length = 0
+      await view.reconnect(1000)
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c'])
+      threads.keepWatched(['S-a'])
+      void threads.focusSession('S-a')
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a'])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a', 'S-b'])
+    })
+
+    it('keeps the earlier part a reader jumped to', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 600))
+      const view = await shown('S', 1)
+      await view.run(view.threads.loadForJump('S', { pos: 100, entryId: 'e100' }))
+      const jumped = view.order().slice(0, PAGE)
+      expect(jumped).toContain('e100')
+
+      host.add('S', texts('new', 0, 10))
+      await view.reconnect()
+      expect(view.order()).toEqual([...jumped, ...host.ids('S').slice(-PAGE - 10)])
+      host.add('S', texts('later', 0, 200))
+      await view.reconnect()
+      expect(view.order()).toEqual([...jumped, ...host.ids('S').slice(-PAGE)])
+      expect(view.replica().gap).toMatchObject({ from: 100 + PAGE })
+
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
     })
   })
 
