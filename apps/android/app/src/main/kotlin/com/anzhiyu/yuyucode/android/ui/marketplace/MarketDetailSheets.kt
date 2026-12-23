@@ -95,6 +95,7 @@ import com.anzhiyu.yuyucode.kit.model.CommunityWorkflow
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketShownText
 import com.anzhiyu.yuyucode.kit.model.McpDiscoveryRow
 import com.anzhiyu.yuyucode.kit.model.McpImportPick
 import com.anzhiyu.yuyucode.kit.model.McpImportPlan
@@ -468,11 +469,11 @@ internal fun MarketDetailSheet(
                     if (loadingDetail) {
                         MarketLoadingCard(YuyuStrings.t("Loading details…"))
                     } else {
-                        val about = listed?.listing?.about?.takeIf { it.isNotBlank() }
-                            ?: listed?.listing?.shownDescription(locale)?.takeIf { it.isNotBlank() }
-                            ?: ci.shownDescription(locale)
-                        if (about.isNotBlank()) {
-                            YuyuMarkdown(markdown = about, modifier = Modifier.fillMaxWidth(), onLinkClick = onOpenUrl)
+                        val lead = listed?.listing?.shownLead(locale)?.takeIf { it.text.isNotBlank() }
+                            ?: MarketShownText(ci.shownDescription(locale))
+                        if (lead.englishFallback) MarketEnglishOriginalTag()
+                        if (lead.text.isNotBlank()) {
+                            YuyuMarkdown(markdown = lead.text, modifier = Modifier.fillMaxWidth(), onLinkClick = onOpenUrl)
                         }
 
                         // 社区 Workflow 装前预览步骤树与依赖（接通 communityWorkflow）

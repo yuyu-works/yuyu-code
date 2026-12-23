@@ -957,14 +957,21 @@ private fun MarketItemContent(
                 }
 
                 // 5. About section (when distinct long-form documentation exists)
-                val aboutText = listed?.listing?.about?.trim()?.takeIf { it.isNotBlank() && it != description.trim() }
-                if (aboutText != null) {
+                val about = listed?.listing?.shownAbout(locale)?.takeIf { it.text != description.trim() }
+                if (about != null) {
                     item(key = "item_about") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MarketGroupHeader(title = YuyuStrings.t("About"))
+                            MarketGroupHeader(
+                                title = YuyuStrings.t("About"),
+                                trailing = if (about.englishFallback) {
+                                    { MarketEnglishOriginalTag() }
+                                } else {
+                                    null
+                                },
+                            )
                             Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                                 YuyuMarkdown(
-                                    markdown = aboutText,
+                                    markdown = about.text,
                                     modifier = Modifier.fillMaxWidth(),
                                     onLinkClick = { confirmUrl = it },
                                 )
