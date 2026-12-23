@@ -490,7 +490,12 @@ accounts use the same rules. The request parameter alone grants nothing.
   expiry, preserving each login, account, node and generation. No expiry grace.
   Close on expiry, failed renewal, either family's revocation or loss of policy.
   Host authorization failures use 4401, device failures 4403. A device whose host
-  disappears or loses authorization sees 4404.
+  disappears or loses authorization sees 4404, or 1000 when the host's accepted socket
+  goes before its registration. Both codes come alike from a host that ended the picture
+  and from one whose line broke. So before a viewer opens the picture again by itself, it
+  asks the host over the control connection it prepared the pair on, and leaves it to the
+  user if that answers within three seconds. A host that names `remote-desktop-replaces`
+  in its features needs no asking: it turns away a viewer its owner disconnected.
 - A pending or joined pair occupies one slot until it ends. A registration or accept
   socket takes no additional slot. Inside the encrypted data connection the peers
   enforce pairing, one prepared viewer and only its control and video streams.
