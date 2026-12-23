@@ -235,10 +235,10 @@ export struct HostDiagnosticsPage {
               .width('100%');
             } else {
               Button(hostAdminStrings(this.strings.language).removeAllSessions)
-                .width('100%').height(44).borderRadius(14)
+                .width('100%').height(44)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.dangerBorder })
+                .border({ width: 0.5, color: this.palette.dangerBorder }).borderRadius(14)
                 .onClick((): void => { this.confirmRemoveSessions = true; });
             }
           }

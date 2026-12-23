@@ -2162,9 +2162,9 @@ export struct InstalledThemesSection {
           }
           .width('100%')
           .height(42)
-          .borderRadius(14)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .borderRadius(14)
           .onClick((): void => {
             this.importError = '';
             this.importZipBase64 = '';

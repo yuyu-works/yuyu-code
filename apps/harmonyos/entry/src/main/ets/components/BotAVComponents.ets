@@ -737,8 +737,8 @@ export struct BotAVSegmentPreview {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.card)
-                .borderRadius(9)
                 .border({ width: 0.5, color: this.palette.line })
+                .borderRadius(9)
                 .enabled(this.hostOnline() && this.busyProposalId.length === 0)
                 .onClick((): void => { void this.answerProposal(prop, false); });
               Button(botV2Strings(this.lang).rememberAction, { type: ButtonType.Normal })
@@ -1821,8 +1821,8 @@ export struct BotColumnSheet {
               .height(40)
               .padding({ left: 14, right: 14 })
               .backgroundColor(this.palette.card)
-              .borderRadius(12)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(12)
               .enabled(this.hostOnline())
               .onClick((): void => {
                 void this.store.setBotPaused(this.hostId, this.bot.id, !this.bot.paused).catch(() => {});

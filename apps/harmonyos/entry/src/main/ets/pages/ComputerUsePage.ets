@@ -1384,11 +1384,11 @@ export struct ComputerUsePage {
 
                 Row({ space: 10 }) {
                   Button(hostAdminStrings(this.strings.language).computerUseHandBack)
-                    .height(42).borderRadius(12).layoutWeight(1)
+                    .height(42).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
                     .fontColor(this.use.canHandBack ? this.palette.ink : this.palette.disabled)
                     .backgroundColor(this.palette.card)
-                    .border({ width: 0.5, color: this.palette.line })
+                    .border({ width: 0.5, color: this.palette.line }).borderRadius(12)
                     .enabled(this.use.canHandBack && !this.busyControl)
                     .onClick((): void => { void this.triggerHandBack(); });
 

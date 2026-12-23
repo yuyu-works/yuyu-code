@@ -989,6 +989,7 @@ export struct BotChatPage {
             }
             YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center);
 
           Text(`${bot.name} · ${this.hostName()}`)

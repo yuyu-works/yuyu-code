@@ -1134,12 +1134,12 @@ export struct HostViewPage {
                 Button(hostAdminStrings(this.strings.language).hostRemoveComputer)
                   .width('100%')
                   .height(44)
-                  .borderRadius(14)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.dangerStrong)
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.dangerBorder })
+                  .borderRadius(14)
                   .onClick((): void => { this.confirmRemoveHost = true; });
               }
             }

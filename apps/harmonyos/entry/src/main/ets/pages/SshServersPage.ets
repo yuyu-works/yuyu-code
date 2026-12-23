@@ -820,11 +820,11 @@ export struct SshServersPage {
                     : providersThemesStrings(this.lang).sshTierProduction)
                   .layoutWeight(1)
                   .height(32)
-                  .borderRadius(999)
                   .fontSize(scaledFont(13, this.textScaleIndex))
                   .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
                   .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)
                   .border({ width: 0.5, color: this.tierFilter === f ? this.palette.control : this.palette.line })
+                  .borderRadius(999)
                   .onClick(() => { this.tierFilter = f; })
               }, (f: string) => f)
           }
@@ -1411,11 +1411,11 @@ export struct SshServersPage {
               Button(act === 'all' ? providersThemesStrings(this.lang).sshAuditFilterAll : act)
                 .height(30)
                 .padding({ left: 12, right: 12 })
-                .borderRadius(999)
                 .fontSize(scaledFont(12, this.textScaleIndex))
                 .fontColor(this.auditActionFilter === act ? '#FFFFFF' : this.palette.ink2)
                 .backgroundColor(this.auditActionFilter === act ? this.palette.control : this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
+                .borderRadius(999)
                 .onClick(() => {
                   this.auditActionFilter = act;
                   void this.loadAudit();

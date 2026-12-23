@@ -190,9 +190,9 @@ export struct NoticeCard {
               .height(32)
               .padding({ left: 10, right: 10 })
               .margin({ right: 6, top: 6 })
-              .borderRadius(9)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
               .enabled(!this.actionBusy)
               .opacity(this.actionBusy ? 0.55 : 1)
               .onClick((): void => this.onRetry());
@@ -209,9 +209,9 @@ export struct NoticeCard {
               .height(32)
               .padding({ left: 10, right: 10 })
               .margin({ right: 6, top: 6 })
-              .borderRadius(9)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
               .enabled(!this.actionBusy)
               .opacity(this.actionBusy ? 0.55 : 1)
               .onClick((): void => this.onResume());
@@ -230,9 +230,9 @@ export struct NoticeCard {
               .height(32)
               .padding({ left: 10, right: 10 })
               .margin({ right: 6, top: 6 })
-              .borderRadius(9)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
               .enabled(!this.actionBusy)
               .opacity(this.actionBusy ? 0.55 : 1)
               .onClick((): void => this.onSwitchAgent());
@@ -271,9 +271,9 @@ export struct NoticeCard {
               .height(32)
               .padding({ left: 10, right: 10 })
               .margin({ right: 6, top: 6 })
-              .borderRadius(9)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
               .onClick((): void => this.onViewUsage());
             }
 

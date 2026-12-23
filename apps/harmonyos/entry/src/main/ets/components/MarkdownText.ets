@@ -183,8 +183,8 @@ struct MarkdownCode {
             .padding({ left: 10, right: 10, top: 5, bottom: 5 });
           }
           .backgroundColor(this.palette.card)
-          .borderRadius(999)
           .border({ width: 0.5, color: this.palette.lineSubtle })
+          .borderRadius(999)
           .onClick((): void => { this.expanded = !this.expanded; });
         }
         .width('100%')

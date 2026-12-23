@@ -161,8 +161,8 @@ export struct ProjectBotsAtWorkSheet {
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink)
                       .backgroundColor(this.palette.card)
-                      .borderRadius(10)
                       .border({ width: 0.5, color: this.palette.line })
+                      .borderRadius(10)
                       .onClick((): void => {
                         const bid = s.bot!.botId;
                         const hid = this.resolveHomeHostId(s);

@@ -213,9 +213,9 @@ export struct UsageRangeSheet {
           .fontWeight(FontWeight.Medium).fontColor(this.palette.ink).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
       }.alignItems(HorizontalAlign.Start).width('100%').padding(12);
-    }.layoutWeight(1).constraintSize({ minHeight: 56 }).borderRadius(14).backgroundColor(this.palette.card)
+    }.layoutWeight(1).constraintSize({ minHeight: 56 }).backgroundColor(this.palette.card)
       .border({ width: this.pickingEnd === end ? 1.5 : 0.5,
-        color: this.pickingEnd === end ? this.palette.control : this.palette.lineSubtle })
+        color: this.pickingEnd === end ? this.palette.control : this.palette.lineSubtle }).borderRadius(14)
       .accessibilitySelected(this.pickingEnd === end)
       .onClick((): void => {
         this.pickingEnd = end;

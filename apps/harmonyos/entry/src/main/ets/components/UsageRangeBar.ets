@@ -72,11 +72,11 @@ export struct UsageRangeBar {
         .height(34)
         .padding({ left: item.id === '1' ? 4 : 2, right: item.id === '1' ? 4 : 2 })
         .backgroundColor(this.isSelected(item) ? this.palette.card : Color.Transparent)
-        .borderRadius(9)
         .border({
           width: this.isSelected(item) ? 0.5 : 0,
           color: this.isSelected(item) ? this.palette.lineSubtle : Color.Transparent,
         })
+        .borderRadius(9)
         .shadow(this.isSelected(item)
           ? { radius: 3, color: '#14000000', offsetY: 1 }
           : { radius: 0, color: '#00000000', offsetY: 0 })

@@ -232,12 +232,12 @@ export struct MemoryDegradedGuideCard {
         Button(hostAdminStrings(this.language).memoryDegradedSwitchToBuiltin, { type: ButtonType.Normal })
           .width('100%')
           .height(40)
-          .borderRadius(12)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
           .border({ width: 0.5, color: this.palette.line })
+          .borderRadius(12)
           .enabled(!this.busy)
           .onClick((): void => this.onSwitchToBuiltin());
       }

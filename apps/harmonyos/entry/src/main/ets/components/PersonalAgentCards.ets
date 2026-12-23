@@ -822,9 +822,9 @@ export struct PersonalAgentResultCard {
     .flexGrow(1)
     .height(42)
     .padding({ left: 14, right: 14 })
-    .borderRadius(21)
     .backgroundColor(strong ? this.palette.controlTint : this.palette.card)
     .border({ width: strong ? 0.8 : 0.5, color: strong ? this.palette.control : this.palette.lineStrong })
+    .borderRadius(21)
     .enabled(!needsHost || this.store.isHostConnected(this.hostId))
     .opacity(!needsHost || this.store.isHostConnected(this.hostId) ? 1 : 0.45)
     .onClick(onTap);
