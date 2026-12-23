@@ -131,6 +131,8 @@ public enum SignedOutReason: String, Hashable, Sendable {
   case expired
   /// The service no longer knows the sign-in, as after the account was deleted.
   case invalid
+  /// The company lets this account use its server no more (`group_not_allowed`).
+  case noAccess = "no-access"
 
   /// The reason behind the `reason` of the service's `invalid_grant`.
   init(serviceReason: String?) {
@@ -142,6 +144,30 @@ public enum SignedOutReason: String, Hashable, Sendable {
     case "expired": self = .expired
     default: self = .invalid
     }
+  }
+}
+
+/// Why a company sign-in that is still good gives no access for now.
+public enum RenewalTrouble: Hashable, Sendable {
+  /// The company server does not answer.
+  case unreachable
+  case serverError
+  /// The company server cannot reach the company's own sign-in service.
+  case unconfirmed
+  /// The company server serves only newer versions of the app; `minimum` is the oldest, where it says so.
+  case updateRequired(minimum: String?)
+}
+
+/// What there is to say of a company sign-in that is renewed. Nothing at all, most of the time.
+public struct SignInRenewal: Hashable, Sendable {
+  /// Set only while it keeps the user from something: access that still lasts hides it.
+  public var trouble: RenewalTrouble?
+  /// When the browser is needed again whatever happens, once that is less than an hour away.
+  public var endsSoon: Date?
+
+  public init(trouble: RenewalTrouble? = nil, endsSoon: Date? = nil) {
+    self.trouble = trouble
+    self.endsSoon = endsSoon
   }
 }
 
@@ -169,6 +195,8 @@ public enum SignInFailure: String, Hashable, Sendable {
   case certificateUntrusted = "certificate-untrusted"
   /// The company's own sign-in service could not finish (`provider_failed`).
   case providerFailed = "provider-failed"
+  /// The company server did not say how it signs people in, so the sign-in did not begin.
+  case serverError = "server-error"
 
   init(_ error: any Error) {
     if error is InstanceCertificateChangedError {

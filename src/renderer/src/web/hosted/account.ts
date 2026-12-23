@@ -15,6 +15,7 @@ import type {
 import {
   AccountApi,
   AccountServiceError,
+  answeredBy,
   clientInfo,
   DEVICE_LIMIT,
   isRevokedRefreshError,
@@ -403,6 +404,11 @@ export class HostedAccount {
     const back = pending?.back ?? '/'
     const code = url.searchParams.get('code')
     if (!pending || url.searchParams.get('state') !== pending.state) return back
+    // An older website does not name itself.
+    if (answeredBy(url.searchParams, this.options.accountUrl) === 'another') {
+      this.signedOut = { reason: null, failure: 'wrong-server' }
+      return back
+    }
     if (!code) {
       // Cancelled on the website, or stopped there with the account's devices full.
       if (url.searchParams.get('error') === DEVICE_LIMIT) {

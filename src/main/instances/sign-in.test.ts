@@ -4,11 +4,13 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type {
-  CertificateSummary,
-  InstanceAccountSession,
-  InstanceSignInFailure,
+import {
+  OFFICIAL_INSTANCE_ID,
+  type CertificateSummary,
+  type InstanceAccountSession,
+  type InstanceSignInFailure,
 } from '@shared/instances'
 import { InstanceManager } from './manager'
 import {
@@ -17,15 +19,9 @@ import {
   registryFilePath,
   writeInstanceRegistry,
 } from './storage'
-import {
-  everythingIn,
-  fakeKeychain,
-  FakeCompanyServer,
-  leaveSignedIn,
-  quietLog,
-  reply,
-} from './testing'
+import { everythingIn, fakeKeychain, FakeCompanyServer, leaveSignedIn, reply } from './testing'
 
+const OFFICIAL_ORIGIN = 'https://account.example.com'
 const INFO_PATH = '/api/v1/instance'
 const TOKEN_PATH = '/api/oauth/token'
 const ME_PATH = '/api/v1/me'
@@ -50,6 +46,8 @@ const certificate: CertificateSummary = {
 let server: FakeCompanyServer
 /** Where the same installation answers after a move. */
 let moved: FakeCompanyServer
+/** Another company's. */
+let other: FakeCompanyServer
 let id: string
 let userDataPath: string
 let file: string
@@ -60,12 +58,16 @@ let opened: string[]
 let broughtToFront: number
 /** How long each connection may take, where the app says so. */
 let transportWaits: (number | undefined)[]
+let logged: string[]
 
 async function start(): Promise<void> {
+  const log = (message: string, data?: unknown): void => {
+    logged.push(`${message} ${inspect(data)}`)
+  }
   app = await InstanceManager.load({
     userDataPath,
     clientVersion: '1.4.0',
-    officialAccountOrigin: 'https://account.example.com',
+    officialAccountOrigin: OFFICIAL_ORIGIN,
     openBrowser: async (url) => {
       opened.push(url)
     },
@@ -76,12 +78,12 @@ async function start(): Promise<void> {
     cipher: keychain.cipher,
     deviceInfo: async () => ({ name: 'Studio', os: 'macOS 27', arch: 'arm64', version: '1.4.0' }),
     changed: () => {},
-    log: quietLog,
+    log: { debug: log, info: log, warn: log, error: log },
     managedPolicyPath: path.join(userDataPath, 'no-policy.json'),
     inspectCertificate: async () => certificate,
     createFetch: (origin, _trust, options) => {
       transportWaits.push(options?.timeoutMs)
-      return (origin === moved.origin ? moved : server).fetch
+      return ([moved, other].find((known) => known.origin === origin) ?? server).fetch
     },
     createProbedFetch: () => moved.fetch,
   })
@@ -111,6 +113,10 @@ function answerInfo(response: () => Response): void {
 beforeEach(async () => {
   server = new FakeCompanyServer()
   moved = new FakeCompanyServer('https://moved.corp.example')
+  other = new FakeCompanyServer(
+    'https://other.corp.example',
+    '0190f3a4-5b6c-7d8e-9fa0-111111111111',
+  )
   id = server.instanceId
   userDataPath = mkdtempSync(path.join(tmpdir(), 'yuyu-sign-in-'))
   file = instanceSessionFilePath(userDataPath, server.saved.storageKey)
@@ -118,6 +124,7 @@ beforeEach(async () => {
   opened = []
   broughtToFront = 0
   transportWaits = []
+  logged = []
   await writeInstanceRegistry(userDataPath, {
     version: 1,
     activeInstanceId: id,
@@ -342,6 +349,122 @@ describe('signing in to a company server', () => {
     await app.signIn(id)
     expect(opened).toEqual([])
     expect(session()).toMatchObject({ state: 'signed-out', failure: 'instance-mismatch' })
+  })
+})
+
+describe('which server answered a sign-in', () => {
+  /** What the answer to a sign-in that began at `server` says instead of just that. */
+  const MISNAMED: [string, () => string[]][] = [
+    ['no server', () => []],
+    ['another server', () => [other.origin]],
+    ['the official one', () => [OFFICIAL_ORIGIN]],
+    ['its address with a slash after it', () => [`${server.origin}/`]],
+    ['its address with a capital', () => [server.origin.replace('work', 'Work')]],
+    ['its address with the port', () => [`${server.origin}:443`]],
+    ['an empty address', () => ['']],
+    ['its address twice', () => [server.origin, server.origin]],
+    ['its address and another', () => [server.origin, other.origin]],
+    ['another address and its own', () => [other.origin, server.origin]],
+  ]
+
+  beforeEach(async () => {
+    await writeInstanceRegistry(userDataPath, {
+      version: 1,
+      activeInstanceId: OFFICIAL_INSTANCE_ID,
+      instances: [server.saved, other.saved],
+    })
+  })
+
+  it('takes no code that another server gave, and sends it to neither of them', async () => {
+    await start()
+    await app.signIn(id)
+    expect(await browse(other.signIn(opened[0]!))).toBe(400)
+    await app.flush()
+    expect([...server.to(TOKEN_PATH), ...other.seen]).toEqual([])
+    expect(session()).toMatchObject({ state: 'signed-out', failure: 'wrong-server' })
+    expect(existsSync(file)).toBe(false)
+  })
+
+  describe.each([
+    ['self-hosted', 'company-optional'],
+    // Whatever it says of itself, a server the user added is a company's.
+    ['hosted', 'members-only'],
+  ] as const)('that began at a server which calls itself %s', (mode, recovery) => {
+    beforeEach(async () => {
+      Object.assign(server.saved, { mode, recovery })
+      await writeInstanceRegistry(userDataPath, {
+        version: 1,
+        activeInstanceId: OFFICIAL_INSTANCE_ID,
+        instances: [server.saved, other.saved],
+      })
+    })
+
+    it.each(MISNAMED)('is over when the answer names %s', async (_, iss) => {
+      await start()
+      for (const error of [undefined, 'group_not_allowed']) {
+        await app.signIn(id)
+        expect(await browse(server.signIn(opened.at(-1)!, { iss: iss(), error }))).toBe(400)
+        expect(session()).toMatchObject({ state: 'signed-out', failure: 'wrong-server' })
+        // Not even the right one is waited for any more. The user has to sign in again.
+        expect(await browse(server.signIn(opened.at(-1)!))).toBeNull()
+      }
+      await app.flush()
+      expect([...server.to(TOKEN_PATH), ...other.seen]).toEqual([])
+      // The address the browser came back to has the code in it.
+      expect(logged.join('\n')).not.toMatch(/code-|\/callback/)
+    })
+
+    it('signs in as ever when the answer names it', async () => {
+      await start()
+      await signIn()
+      expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+      expect(server.to(TOKEN_PATH).map(({ form }) => Object.keys(form))).toEqual([
+        ['grant_type', 'client_id', 'redirect_uri', 'code', 'code_verifier', 'bind_pk'],
+      ])
+    })
+  })
+
+  it.each<[string, InstanceSignInFailure]>([
+    ['access_denied', 'cancelled'],
+    ['account_disabled', 'disabled'],
+    ['client_upgrade_required', 'upgrade-required'],
+    ['group_not_allowed', 'not-provisioned'],
+    ['provider_failed', 'provider-failed'],
+    ['server_error', 'service'],
+  ])('is told why the server it began at let nobody in, as for %s', async (error, failure) => {
+    server.minimumClientVersion = '2.0.0'
+    await start()
+    await app.signIn(id)
+    expect(await browse(server.signIn(opened[0]!, { error }))).not.toBeNull()
+    await app.flush()
+    expect(session().failure).toBe(failure)
+    if (failure === 'upgrade-required') expect(session().minimumClientVersion).toBe('2.0.0')
+    expect(server.to(TOKEN_PATH)).toEqual([])
+  })
+
+  it('is settled by where it began, not by which server is open when the answer comes', async () => {
+    await start()
+    await app.signIn(id)
+    await app.switchInstance(other.instanceId)
+    expect(await browse(server.signIn(opened[0]!, { iss: [other.origin] }))).toBe(400)
+    expect(session()).toMatchObject({ state: 'signed-out', failure: 'wrong-server' })
+
+    await app.signIn(id)
+    await app.switchInstance(OFFICIAL_INSTANCE_ID)
+    expect(await browse(server.signIn(opened[1]!))).toBe(200)
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+  })
+
+  it('leaves the sign-in from before as it was when it was not the right one', async () => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    const accessToken = app.getAccessToken(id)
+    await app.signIn(id)
+    expect(await browse(server.signIn(opened[0]!, { iss: [other.origin] }))).toBe(400)
+    await app.flush()
+    expect(app.getAccessToken(id)).toBe(accessToken)
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+    expect(existsSync(file)).toBe(true)
   })
 })
 
