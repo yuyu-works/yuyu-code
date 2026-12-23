@@ -243,6 +243,13 @@ for (const [table, key, en, zh] of [
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
   ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
   ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
+  // Worded as the desktop's agentPicker.noModelSourcesDesc in composer.json.
+  [
+    'ProvidersThemesStrings',
+    'providersNoModelSourcesDesc',
+    'The official source is disabled and no usable model provider is turned on. Open Agent Settings to re-enable the official source or enable a model provider.',
+    '已停用官方来源且尚未开启任何可用模型服务商。前往智能体设置重新启用官方来源，或打开至少一个模型服务商。',
+  ],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:en:${key}`, en)
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
