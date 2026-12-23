@@ -81,8 +81,10 @@ async function probe(name: string): Promise<string> {
           ],
         }
       })
+      const closed = new Promise((resolve) => kettu.on('yuyu.page.closed', resolve))
       kettu.on('yuyu.page.action', async ({ values }) => {
-        const [call, input] = JSON.parse(values.call)
+        const [call, input, late] = JSON.parse(values.call)
+        if (late) await closed
         await run(call, call, input)
         setTimeout(() => run('in a timer', 'yuyu.files.pick'), 0)
       })
@@ -154,9 +156,9 @@ async function start(isDesktopApp = true) {
       first: drawn.result,
       read,
       press,
-      /** Presses the probe's button, for one call in that action. */
-      run: (call: string, input: Record<string, unknown> = {}) =>
-        press('run', { call: JSON.stringify([call, input]) }),
+      /** Presses the probe's button, for one call in that action, or `late` once the page closed. */
+      run: (call: string, input: Record<string, unknown> = {}, late = false) =>
+        press('run', { call: JSON.stringify([call, input, late]) }),
       shown: (ref: string, port = window) =>
         port.request('plugins.pageMedia', { pluginId, instance, ref }),
       /** The user takes images off the page. */
@@ -389,6 +391,34 @@ it('gives images to no other plugin, page or window, and to no one once the page
   await next(two, 'result', 2)
   expect(sent('host:plugin-media-parse')).toHaveLength(2)
   expect(heard(one, 'result')).toHaveLength(1)
+})
+
+it('opens no picker for an action that asks once its page has closed', async () => {
+  const { install, open, decide, pickers, picker, next } = await start()
+  const plugin = await install(await probe('one'))
+  const page = await open(plugin)
+  // The permission is held from here on, so that only the page decides below.
+  void page.run('yuyu.files.pick')
+  await decide(true)
+  ;(await picker()).cancel()
+  await next(plugin, 'result', 1)
+
+  void page.run('yuyu.files.pick', {}, true)
+  await page.close()
+  expect(await next(plugin, 'yuyu.files.pick', 2)).toBe('permission_denied')
+  expect(pickers()).toHaveLength(1)
+})
+
+it('opens no picker when the page closed before its user allowed the permission', async () => {
+  const { window, install, open, asks, decide, pickers, next } = await start()
+  const plugin = await install(await probe('one'))
+  const page = await open(plugin)
+  void page.run('yuyu.files.pick')
+  await window.until(() => asks().length === 1)
+  await page.close()
+  await decide(true)
+  expect(await next(plugin, 'yuyu.files.pick', 1)).toBe('permission_denied')
+  expect(pickers()).toEqual([])
 })
 
 it('lets go of all images when a plugin is loaded again', async () => {

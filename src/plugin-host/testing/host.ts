@@ -265,6 +265,7 @@ export class PluginTestHost {
     const request = pageRequest(name, payload, locale)
     const acting = name === 'yuyu.page.action'
     if (acting) this.action = this.pageAction()
+    if (name === 'yuyu.page.data') api.images?.show()
     if (name === 'yuyu.page.closed') api.images?.close()
     const reply = await manager
       .hook(ID, name, request, acting ? 'action' : 'call', this.action?.id)

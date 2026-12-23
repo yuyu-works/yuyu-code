@@ -456,6 +456,17 @@
         "expect": {}
       },
       {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "keys": ["notice"],
+        "expect": {
+          "notice": "No images were added"
+        }
+      },
+      {
         "event": "yuyu.page.data",
         "payload": {
           "page": "references"

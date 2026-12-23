@@ -1,7 +1,7 @@
 // Images the user chooses in a test. The app's own code checks each call, keeps the limits and hands
 // out the references; only what the user does at the file picker comes from the fixtures.
 import { PluginCallError } from '@shared/plugin-host'
-import { MEDIA_LIMITS, type MediaRef } from '@shared/plugin-media'
+import { MEDIA_LIMITS, validDimensions, type MediaRef } from '@shared/plugin-media'
 import type { TestFixtures, TestImage, TestPick } from '../../../packages/plugin-api/testing'
 import { PluginFilePicks } from '../../agent-host/plugin-runtime/file-picks'
 import type { PluginImagesDeps } from '../../agent-host/plugin-runtime/files-api'
@@ -37,6 +37,8 @@ export class TestImages {
   /** The calls of `yuyu.files.*` and `yuyu.media.*`. */
   readonly calls: PluginImagesDeps
   private readonly picks: PluginFilePicks
+  /** Until a step closes the page. A case may start with an action, whose page is open then. */
+  private pageOpen = true
   private readonly open: string[] = []
   private told = Promise.withResolvers<boolean>()
   private chosen: TestPick = {}
@@ -50,12 +52,16 @@ export class TestImages {
       generation: () => (deps.permissions.includes('yuyu.files.pick') ? 1 : null),
       parse: async (data) => {
         const { mime = 'image/png', width = 1024, height = 1024 } = this.undecoded.shift() ?? {}
+        // The app has this from the image's own header, which the bytes here do not have.
+        if (!validDimensions(width, height))
+          throw new PluginCallError('too_large', 'Image exceeds the size limit')
         return { mime, width, height, data, thumbnail: THUMBNAIL }
       },
       ref: () => `pm_offline-${++timeline.images}`,
     })
     this.picks = new PluginFilePicks({
       window: () => 1,
+      pageOpen: () => this.pageOpen,
       title: () => deps.title,
       open: ({ id }) => {
         this.open.push(id)
@@ -97,8 +103,14 @@ export class TestImages {
     }
   }
 
+  /** The user opened the page, again if a step had closed it. */
+  show(): void {
+    this.pageOpen = true
+  }
+
   /** The page closed, or the script stopped. */
   close(): void {
+    this.pageOpen = false
     this.open.length = 0
     this.picks.close(this.deps.page)
     this.media.close(this.deps.page)
