@@ -4002,8 +4002,10 @@ private fun BotWorkApprovalDock(
 /** Compact managed scope summary shown in the Bot composer tray row. */
 internal fun botProjectsChipText(bot: BotView): String {
     val auth = bot.authorizedHosts
+    // With no project to work in, a Bot still works in the folder of its own.
+    val ownWorkspace = YuyuStrings.tf("%@’s workspace", bot.name)
     if (auth != null) {
-        if (auth.isEmpty()) return YuyuStrings.t("0 computers")
+        if (auth.isEmpty()) return ownWorkspace
         if (auth.size == 1 && auth[0].hostId == null && auth[0].projectMode == BotHostProjectMode.ALL_PROJECTS) {
             return YuyuStrings.t("This computer")
         }
@@ -4012,7 +4014,7 @@ internal fun botProjectsChipText(bot: BotView): String {
         }
         val totalProjects = auth.sumOf { it.projects.size }
         return when (totalProjects) {
-            0 -> YuyuStrings.t("0 projects")
+            0 -> ownWorkspace
             1 -> YuyuStrings.t("1 project")
             else -> YuyuStrings.tf("%lld projects", totalProjects)
         }
@@ -4020,9 +4022,7 @@ internal fun botProjectsChipText(bot: BotView): String {
     if (bot.targetMode == BotTargetMode.Local) {
         return YuyuStrings.t("This computer")
     }
-    if (bot.targetMode == BotTargetMode.Selected && bot.targets.isEmpty()) {
-        return YuyuStrings.t("0 projects")
-    }
+    if (bot.targetMode == BotTargetMode.Selected && bot.targets.isEmpty()) return ownWorkspace
     val count = bot.targets.size
     return when (count) {
         0 -> YuyuStrings.t("Any project")

@@ -8,12 +8,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError
+import com.anzhiyu.yuyucode.kit.model.FleetUpdateCoordinator
 
-/** The longest text a computer takes with `bots.sendMain`; it refuses the whole message over that. */
+/** The longest text a computer before 0.2.7 takes with `bots.sendMain`; it refuses the whole message over that. */
 internal const val MAX_HAND_OVER_TEXT = 4_096
 
-/** How many characters [text] is over what can be handed over at once, 0 when it fits. */
-internal fun handOverTextExcess(text: String): Int = (text.trim().length - MAX_HAND_OVER_TEXT).coerceAtLeast(0)
+/** Whether a computer on [hostVersion] takes a text of any length. A prerelease or an unknown version may not. */
+internal fun takesLongHandOver(hostVersion: String?): Boolean =
+    hostVersion != null && '-' !in hostVersion && FleetUpdateCoordinator.compareVersions(hostVersion, "0.2.6") > 0
+
+/** How many characters [text] is over what the computer takes at once, 0 when it fits. */
+internal fun handOverTextExcess(text: String, takesLongText: Boolean): Int =
+    if (takesLongText) 0 else (text.trim().length - MAX_HAND_OVER_TEXT).coerceAtLeast(0)
 
 /** A share and the Bot it goes to. */
 internal data class ShareToBot(
@@ -22,6 +28,7 @@ internal data class ShareToBot(
     val botName: String,
     val text: String,
     val files: List<SharedFile> = emptyList(),
+    val takesLongText: Boolean = false,
 )
 
 /** Where handing a share over stands, for the share page to show. */
@@ -57,7 +64,7 @@ internal class ShareHandOver(
     /** Starts sending, unless a send is under way or done, or the text is one the computer would refuse. */
     fun start(share: ShareToBot) {
         val busy = _state.value.let { it is ShareHandOverState.Sending || it is ShareHandOverState.Done }
-        if (busy || handOverTextExcess(share.text) > 0) return
+        if (busy || handOverTextExcess(share.text, share.takesLongText) > 0) return
         _state.value = ShareHandOverState.Sending
         sending = launch {
             val outcome = try {

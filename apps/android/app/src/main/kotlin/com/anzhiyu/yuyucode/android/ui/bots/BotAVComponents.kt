@@ -75,6 +75,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -85,6 +86,8 @@ import com.anzhiyu.yuyucode.kit.model.MemoryLayerBackendStatus
 import com.anzhiyu.yuyucode.kit.model.MemoryOverview
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.parsePluginMemoryBackendId
 import java.time.LocalDate
 import java.time.ZoneId
@@ -338,6 +341,17 @@ fun BotAVSegmentedBar(
     }
 }
 
+/** Under a job that waits for the user: that a restart interrupted it, then where it runs. */
+internal fun waitingJobSubtitle(request: BotRequest): String = listOfNotNull(
+    if (request.isInterruptedWaiting) YuyuStrings.t("Interrupted") else null,
+    request.projectName.takeIf { it.isNotBlank() },
+    request.targetHostName.takeIf { it.isNotBlank() },
+).joinToString(" · ").ifBlank { YuyuStrings.t("Waiting for approval") }
+
+/** The same under a job handed to another Bot, which [request] follows. */
+internal fun waitingHandoffSubtitle(handedTo: String, request: BotRequest?): String =
+    if (request?.isCutOff == true) "${YuyuStrings.t("Interrupted")} · $handedTo" else handedTo
+
 /**
  * Compact inline preview for the active Bot A·V segment (`Tasks`, `Memory`, or `Files`),
  * showing top actionable items + a quiet summary footer with `"All ›"` to the full panel.
@@ -480,10 +494,7 @@ internal fun BotAVSegmentPreview(
                                     iconTint = colors.att,
                                     title = req.shownWaitingTitle
                                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Task") } },
-                                    subtitle = listOfNotNull(
-                                        req.projectName.takeIf { it.isNotBlank() },
-                                        req.targetHostName.takeIf { it.isNotBlank() },
-                                    ).joinToString(" · ").ifBlank { YuyuStrings.t("Waiting for approval") },
+                                    subtitle = waitingJobSubtitle(req),
                                     onClick = { onOpenTask(req.id) },
                                 )
                             }
@@ -497,7 +508,10 @@ internal fun BotAVSegmentPreview(
                                     icon = YuyuIcon.Bot,
                                     iconTint = colors.att,
                                     title = ho.title.ifBlank { YuyuStrings.t("Handoff") },
-                                    subtitle = handedTo(ho),
+                                    subtitle = waitingHandoffSubtitle(
+                                        handedTo(ho),
+                                        resolveLinkedHandoffRequest(hostState.botRequests, ho.id),
+                                    ),
                                     onClick = {
                                         if (askedIn != null) onOpenChat(askedIn.id) else onOpenFull(BotPanelSection.Tasks)
                                     },
