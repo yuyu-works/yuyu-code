@@ -17,8 +17,14 @@ export class Phone {
   /** What it put off for a while, in milliseconds. That is done at once here, unless no time goes by. */
   waited = [];
   isStill = false;
+  /** What goes on elsewhere while it waits. */
+  meanwhile = async () => {};
+  /** Between 0 and 1. */
+  chance = 0.5;
   /** The team whose pages are open. */
   open = '';
+  /** What the server knows of the sign-in, which outlives the app. */
+  login = { devices: new Set() };
 
   constructor(world, who) {
     this.world = world;
@@ -32,14 +38,14 @@ export class Phone {
     this.store = new TeamStore(this.files, this.safe, this.scope, this.who.id);
     this.sync = new TeamSync({
       place: { isHosted: this.world.mode === 'hosted', origin: this.world.origin, accountId: this.who.id },
-      store: this.store, sender: this.world.sender(this.who), signer: () => this.signer(),
+      store: this.store, sender: this.world.sender(this.who, this.login), signer: () => this.signer(),
       now: () => this.now, changed: () => { this.changes++; },
       after: (delayMs, run) => {
         this.waited.push(delayMs);
-        const timer = setImmediate(this.isStill ? () => {} : run);
+        const timer = setImmediate(this.isStill ? () => {} : () => this.meanwhile().then(run));
         return () => clearImmediate(timer);
       },
-      first: () => this.open,
+      first: () => this.open, random: () => this.chance,
     });
   }
 
@@ -59,6 +65,12 @@ export class Phone {
   async restart() {
     this.start();
     await this.sync.open();
+  }
+
+  /** Looks at everything, and then does what there is to do without the user. */
+  async look() {
+    await this.sync.refresh();
+    await Promise.all(this.sync.renewing.values());
   }
 
   /** The team as pages show it. */
@@ -124,6 +136,10 @@ export class Phone {
 
   decline(device) {
     return this.sync.decline(this.world.teamId, device);
+  }
+
+  revoke(...devices) {
+    return this.sync.revoke(this.world.teamId, devices.map(({ id }) => id));
   }
 
   /** What the files have. */

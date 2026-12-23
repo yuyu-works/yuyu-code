@@ -66,6 +66,7 @@ export function initializeTeams(filesDir: string): void {
   instanceStore.onServersChanged = (): void => {
     void teams.follow();
   };
+  instanceStore.onServerLeaving = (scopeKey: string): Promise<void> => teams.leave(scopeKey);
   instanceStore.onServerRemoved = (scopeKey: string): Promise<void> => teams.forget(scopeKey);
   observeAccountState((): void => {
     void teams.follow();

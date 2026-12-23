@@ -218,6 +218,17 @@ test('the list of servers says how many teams each has, and none only once a ser
   assert.deepEqual([line('told', 2), line('told', 0)], ['公司服务器 · 2 个团队', '公司服务器 · 没登录']);
 });
 
+test('nothing can be tapped in the list of servers while one of them is removed', async () => {
+  const { pages } = await twoTeams();
+  const page = pages.open('InstanceServerPage');
+  const isFree = () => all(page, 'Column').find(({ enabled }) => enabled).enabled[0];
+  const look2 = () => [textOn(page).includes('移除这台服务器…'), all(page, 'TurnDots').length, isFree()];
+  assert.deepEqual(look2(), [true, 0, true]);
+  pages.instance = { ...pages.instance, leavingId: 'shanque' };
+  look(pages, page);
+  assert.deepEqual(look2(), [false, 1, false]);
+});
+
 test('the official service in the list of servers stands for the computers there', async () => {
   const { pages } = await twoTeams();
   const page = pages.open('InstanceServerPage', { onSwitched: () => pages.did.push('switched') });

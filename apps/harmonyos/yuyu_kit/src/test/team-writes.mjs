@@ -27,19 +27,19 @@ class Refusal extends Error {
   }
 }
 
-function demand(isRight, status, code) {
+export function demand(isRight, status, code) {
   if (!isRight) throw new Refusal(status, code);
 }
 
 /** The server takes no field that it does not know. */
-function hasOnly(input, ...names) {
+export function hasOnly(input, ...names) {
   demand(Object.keys(input).every((name) => names.includes(name)), 400, 'invalid_request');
 }
 
 /** What does not pass the rules of a record, as the server puts it. */
 const STATUS = { chain_conflict: 409, stale_epoch: 409, commit_forbidden: 403 };
 
-async function answered(run) {
+export async function answered(run) {
   try {
     return reply(200, await run());
   } catch (error) {
@@ -63,14 +63,15 @@ export class Writes {
     if (invite !== undefined) return answered(() => this.confirm(invite, input, who));
     if (rest === 'envelopes') return answered(() => this.handOver(scope, input, who));
     if (rest === 'objects/wraps') return answered(() => this.wrap(scope, input, who));
+    if (rest === 'chain') return this.world.changes.append(scope, input, who);
+    if (rest === 'chain/anchors' && scope === this.world.team) return this.world.changes.anchors(input, who);
     return reply(405, { error: 'method_not_allowed' });
   }
 
   /** Nothing is written before somebody has set it up, or while a change of keys is due. */
   isOpen(scope) {
     demand(scope.state.head !== undefined, 409, 'not_initialized');
-    const isDue = this.world.rekeys.some(({ projectId = '' }) => projectId === (scope.project ?? ''));
-    demand(!isDue, 409, 'rekey_pending');
+    demand(this.world.changes.openIn(scope).length === 0, 409, 'rekey_pending');
   }
 
   /** What a commit makes of a scope, if it is the one that comes next and `who` wrote it. */
@@ -80,7 +81,6 @@ export class Writes {
     const { head } = scope.state;
     demand(commit.seq === head.seq + 1 && bytesEqual(commit.previous, head.hash), 409, 'chain_conflict');
     demand(team === undefined || teamHeadMatches(commit.teamHead, team.head), 409, 'chain_conflict');
-    demand(commit.events.length + commit.anchors.length === 0, 400, 'invalid_commit');
     this.isTheirs(idText(commit.signer), who, 'commit_forbidden');
     const state = await applyTeamCommit(scope.state, record, team);
     return { scope, record, commit, state, isNewKey: state.epoch > scope.state.epoch };
@@ -132,6 +132,7 @@ export class Writes {
   /** The one operation that lets in the device that made a request, and nothing beside it that has no place there. */
   admissionOf({ commit, state }, row) {
     const { account, kem, kind, request, sign } = parseTeamEnrollment(bytesOf(row.body));
+    demand(commit.events.length + commit.anchors.length === 0, 400, 'invalid_commit');
     demand(commit.ops.every(({ code }) => [2, 6, 8].includes(code)), 403, 'commit_forbidden');
     const [added, ...others] = commit.ops.filter(({ code }) => code === 6);
     const isIt = added !== undefined && others.length === 0 && added.kind === kind && added.request !== undefined &&

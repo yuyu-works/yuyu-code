@@ -209,12 +209,26 @@ export interface TeamRequestState {
   declinedByName: string;
 }
 
+/** The last commit that a project's record has by what the server says. */
+export interface TeamAnchorRow {
+  projectId: string;
+  seq: number;
+  /** In base64. */
+  hash: string;
+}
+
 /** A change of keys that is still to be made. */
 export interface TeamRekeyRow {
   id: string;
   /** '' for the team's own. */
   projectId: string;
   reason: string;
+  /** Who is out, or ''. */
+  accountId: string;
+  /** Which device is, or ''. */
+  deviceId: string;
+  /** The projects that the commit names which takes them out of the team. */
+  anchors: TeamAnchorRow[];
   createdAt: number;
 }
 
@@ -230,6 +244,7 @@ const BUSY_MS = 1000;
 const LINKS = '/api/v1/team-invites';
 /** What one pass asks for at most. A server takes 120 requests a minute from an account. */
 const MOST_ASKED = 100;
+const HASH_BYTES = 32;
 /** Servers name their errors like this. What stands in front of one answers in prose, HTML or not at all. */
 const SERVER_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -436,6 +451,15 @@ function readRequestState(answer: TeamJson): TeamRequestState {
     declinedBy: isTeamUuid(declinedBy) ? declinedBy : '',
     declinedByName: cleanTeamName(optionalText(answer, 'declinedByDisplayName')),
   };
+}
+
+function readAnchors(answer: TeamJson, name: string): TeamAnchorRow[] {
+  return answer[name] === undefined ? [] : readList(answer, name, (row: TeamJson): TeamAnchorRow => {
+    if (binary(row, 'hash').length !== HASH_BYTES) {
+      throw notTheServer();
+    }
+    return { projectId: id(row, 'projectId'), seq: count(row, 'seq'), hash: text(row, 'hash') };
+  });
 }
 
 function signedJson({ body, signature }: TeamSignedRecord): TeamJson {
@@ -668,9 +692,31 @@ export class TeamApi {
 
   async rekeys(teamId: string): Promise<TeamRekeyRow[]> {
     return readList(await this.get(`${teamPath(teamId)}/rekey`), 'tasks', (row: TeamJson): TeamRekeyRow => ({
-      id: id(row, 'id'), projectId: optionalText(row, 'projectId'), reason: text(row, 'reason'),
-      createdAt: time(row, 'createdAt'),
+      id: id(row, 'id'), projectId: optionalId(row, 'projectId'), reason: text(row, 'reason'),
+      accountId: optionalId(row, 'targetAccountId'), deviceId: optionalId(row, 'targetDeviceId'),
+      anchors: readAnchors(row, 'projectAnchors'), createdAt: time(row, 'createdAt'),
     }));
+  }
+
+  /** Puts a commit on a record that takes something away, or only makes another key. */
+  async append(teamId: string, projectId: string, draft: TeamDraft): Promise<void> {
+    await this.post(`${teamPath(teamId, projectId)}/chain`,
+      { commit: signedJson(draft.record), envelopes: newKeysJson(draft) });
+  }
+
+  /** The projects that a commit has to name which takes devices of this account out of the team. */
+  async anchors(teamId: string, deviceIds: string[]): Promise<TeamAnchorRow[]> {
+    const answer = await this.post(`${teamPath(teamId)}/chain/anchors`, { deviceIds });
+    if (answer['anchors'] === undefined) {
+      throw notTheServer();
+    }
+    return readAnchors(answer, 'anchors');
+  }
+
+  /** Has the server let a device of this account do nothing more, also when it is the last one. */
+  async shutOut(teamId: string, deviceId: string): Promise<void> {
+    const path = `${teamPath(teamId)}/devices/${deviceId}`;
+    await this.ask({ method: 'DELETE', path, headers: { 'Yuyu-Confirm': 'last_device' } });
   }
 
   /** The commits from `seq` on, as many as fit a page. */

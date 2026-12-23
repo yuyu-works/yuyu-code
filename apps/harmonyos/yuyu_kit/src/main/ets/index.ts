@@ -182,6 +182,7 @@ export * from './team/TeamObjects';
 export * from './team/TeamObstacle';
 export * from './team/TeamPass';
 export * from './team/TeamRecord';
+export * from './team/TeamRenewing';
 export * from './team/TeamRequests';
 export * from './team/TeamSigner';
 export * from './team/TeamStore';

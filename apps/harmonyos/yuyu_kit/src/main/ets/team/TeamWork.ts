@@ -106,6 +106,8 @@ export interface TeamWork {
   asking: TeamAskingNow;
   /** What the devices have to show that this one compares digits with, by request. */
   expected: Map<string, TeamExpectedDigits>;
+  /** The scopes whose next key is left to other devices, with the time until when, in milliseconds. */
+  leftUntil: Map<string, number>;
 }
 
 /**
@@ -134,6 +136,6 @@ export function newTeamWork(teamId: string, saved: TeamSaved, content: TeamSaved
   return {
     teamId, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(), hasNewRows: false,
     hasNewKeys: false, hasNewMarks: false, asking: emptyTeamAskingNow(),
-    expected: new Map<string, TeamExpectedDigits>(),
+    expected: new Map<string, TeamExpectedDigits>(), leftUntil: new Map<string, number>(),
   };
 }

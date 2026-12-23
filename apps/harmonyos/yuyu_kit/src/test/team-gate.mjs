@@ -32,25 +32,25 @@ export class Gate {
     return status === 'pending' && Date.parse(expiresAt) <= this.world.time ? 'expired' : status;
   }
 
-  /** An approved device that is still in the team, in the record's own words. */
+  /** An approved device that is still in the team, in the record's own words. One that is shut out no longer counts. */
   deviceIn(id) {
     const device = this.world.team.state.devices.get(hexOf(id));
-    return device?.revoked === false ? device : undefined;
+    return device?.revoked === false && !this.world.changes.isLeaving(id) ? device : undefined;
   }
 
   devicesOf(accountId) {
-    return [...this.world.team.state.devices.values()].filter(({ account, kind, revoked }) =>
-      account === hexOf(accountId) && kind <= 2 && !revoked);
+    return [...this.world.team.state.devices.values()].filter(({ account, id, kind }) =>
+      account === hexOf(accountId) && kind <= 2 && this.deviceIn(idText(id)) !== undefined);
   }
 
   isManager(accountId) {
     return this.world.roleOf(accountId) !== 'member';
   }
 
-  route(method, rest, body, who) {
+  route(method, rest, body, who, login) {
     const { requests } = this.world;
     if (rest === '') {
-      return method === 'GET' ? this.list(who) : method === 'POST' ? this.ask(JSON.parse(body), who) : null;
+      return method === 'GET' ? this.list(who) : method === 'POST' ? this.ask(JSON.parse(body), who, login) : null;
     }
     const [, id, action = ''] = rest.match(/^\/([^/]+)(?:\/(.*))?$/) ?? [];
     const row = requests.find(({ requestId }) => requestId === id);
@@ -73,7 +73,7 @@ export class Gate {
     return refuse(405, 'method_not_allowed');
   }
 
-  async ask({ body, signature, deviceName, deviceModel }, who) {
+  async ask({ body, signature, deviceName, deviceModel }, who, login) {
     const { world } = this;
     if (world.isOld && (deviceName ?? deviceModel) !== undefined) return refuse(400, 'invalid_request');
     if (world.team.rows.length === 0) return refuse(409, 'not_initialized');
@@ -101,6 +101,7 @@ export class Gate {
       requestId, accountId: who.id, displayName: who.name, deviceId, deviceName, deviceModel, kind: enrollment.kind,
       body, signature, inviteId: inviteId === '' ? undefined : inviteId, expiresAt, at: world.time, checks: [],
     });
+    login?.devices.add(deviceId);
     return reply(201, { requestId, deviceId, expiresAt });
   }
 

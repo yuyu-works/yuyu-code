@@ -21,7 +21,7 @@ import { askTwiceIfBusy, asTeamRequestError, MOST_TEAM_KEYS } from './TeamHttp';
 import type { TeamApi, TeamChallengeRow, TeamInviteRow, TeamRequestError, TeamRequestState } from './TeamHttp';
 import { teamIdBytes, teamIdText, teamScopeKeys } from './TeamKeys';
 import type { TeamGivenCheck, TeamOwnDevice } from './TeamKeys';
-import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
+import { TeamObstacle, teamObstacleOf, teamRefusalOf } from './TeamObstacle';
 import type { TeamObstacleReason } from './TeamObstacle';
 import type { TeamRecord } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
@@ -130,13 +130,6 @@ const MEMBER = 2;
 
 function random(length: number): Uint8Array {
   return currentCryptoPrimitives().randomBytes(length);
-}
-
-/** Why the server lets no device in. */
-function refusalOf(error: unknown): TeamObstacle {
-  const failure = asTeamRequestError(error);
-  return failure.trouble === 'refused' && failure.status === 403
-    ? new TeamObstacle('not-allowed') : teamObstacleOf(failure);
 }
 
 /** The digits that the other device shows once it gave `revealed`. Null when it had promised another part of them. */
@@ -380,7 +373,7 @@ export class TeamApprover {
         // Somebody has seen to it, it ran out, or this account has no say in it any more.
         throw await this.whyGone(seen);
       }
-      const obstacle = refusalOf(error);
+      const obstacle = teamRefusalOf(error);
       throw obstacle.reason === 'not-allowed' && invite === 'open' ? this.needsLead(inviterId) : obstacle;
     }
     const { content } = this.work;
@@ -486,7 +479,7 @@ export class TeamApprover {
       return true;
     } catch (error) {
       if (asTeamRequestError(error).code !== 'team_conflict') {
-        throw refusalOf(error);
+        throw teamRefusalOf(error);
       }
       // It may be there already, when only the answer was lost.
       return false;
@@ -633,7 +626,7 @@ export class TeamApprover {
       // Whoever is not in a project is not told that it comes with an invitation.
       return this.needsLead(invite.inviterId);
     }
-    throw refusalOf(failure);
+    throw teamRefusalOf(failure);
   }
 
   /** Takes a device off the list that is in the team now. The record will say so. */

@@ -6,6 +6,7 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
 /**
  * - `unreached`: nobody answered for the server.
  * - `sign-in`: the server wants a new sign-in first.
+ * - `sign-in-again`: it does this only for a sign-in from a moment ago.
  * - `cannot-keep`: this device cannot write down what it would need later.
  * - `too-many-waiting`: as many devices of the account wait as may at a time.
  * - `too-many-devices`: the account has as many devices in the team as it may.
@@ -31,10 +32,10 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
  * - `refused`: the server says no, and nothing better can be said about why.
  */
 export type TeamObstacleReason =
-  'unreached' | 'sign-in' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' | 'restoring' |
-  'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
-  'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'another-team' | 'mismatch' |
-  'refused';
+  'unreached' | 'sign-in' | 'sign-in-again' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' |
+  'restoring' | 'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
+  'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'another-team' |
+  'mismatch' | 'refused';
 
 export class TeamObstacle extends Error {
   readonly reason: TeamObstacleReason;
@@ -66,6 +67,13 @@ export function teamObstacleOf(error: TeamRequestError): TeamObstacle {
     return new TeamObstacle(error.trouble === 'signed-out' ? 'sign-in' : 'unreached');
   }
   return new TeamObstacle(error.isDenial ? 'gone' : 'refused');
+}
+
+/** The same where a refusal is about what the account may do, and not about what it asks for. */
+export function teamRefusalOf(error: unknown): TeamObstacle {
+  const failure = asTeamRequestError(error);
+  return failure.trouble === 'refused' && failure.status === 403
+    ? new TeamObstacle('not-allowed') : teamObstacleOf(failure);
 }
 
 /** The same for whatever something ended with. What is not of the server went wrong on this device. */

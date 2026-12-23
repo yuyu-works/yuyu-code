@@ -9,7 +9,9 @@ import { prepareTeamChecks, putTeamRequestAside, readTeamScanCode, TeamApprover,
 import type { TeamCheck, TeamProof, TeamScan } from './TeamApproving';
 import { dropTeamRequest, prepareTeamAsking, TeamAsker, teamAskingOf, teamScanCodeOf } from './TeamAsking';
 import type { TeamAsking } from './TeamAsking';
-import type { TeamContent, TeamContentNotice, TeamSavedContent, TeamWaitingDevice } from './TeamContent';
+import type {
+  TeamContent, TeamContentNotice, TeamProject, TeamSavedContent, TeamWaitingDevice,
+} from './TeamContent';
 import { TEAM_MISSING, teamFaultOf } from './TeamFault';
 import { askTwiceIfBusy, asTeamRequestError, TeamApi, TeamRequestError } from './TeamHttp';
 import type { TeamLinkUse, TeamListing, TeamSender } from './TeamHttp';
@@ -21,6 +23,7 @@ import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
+import { nextTeamRenewal, TeamRenewer } from './TeamRenewing';
 import { TeamSigner } from './TeamSigner';
 import { isTeamAwaited, TeamStoreError } from './TeamStore';
 import type { TeamFarewell, TeamStore } from './TeamStore';
@@ -78,6 +81,8 @@ export interface TeamSyncOptions {
   now: () => number;
   /** Runs something later, unless the result is called first. */
   after: (delayMs: number, run: () => void) => () => void;
+  /** Between 0 and 1. */
+  random?: () => number;
   /** The team to ask about before all others, or ''. */
   first: () => string;
   /** Something that `teams` tells may be different now. */
@@ -114,6 +119,11 @@ const MOST_LOOKS = 3;
 const SAVE_AGAIN_MS = 10 * 60 * 1000;
 /** After this long a server takes as many requests again as before. */
 const REST_MS = 60 * 1000;
+/** How long computers have to make a new key before this phone does, and how much longer it may wait by chance. */
+const OTHERS_FIRST_MS = 8 * 1000;
+const SPREAD_MS = 12 * 1000;
+/** How many new keys this phone makes in a row. */
+const MOST_RENEWALS = 12;
 
 /** Lets only so many requests out at once: a first pass over a big team has hundreds. */
 function limited(sender: TeamSender, most: number): TeamSender {
@@ -138,6 +148,18 @@ function limited(sender: TeamSender, most: number): TeamSender {
       }
     }
   };
+}
+
+/** Runs something again when somebody else changed the team at the same time. */
+async function twice<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof TeamObstacle && error.reason === 'overtaken') {
+      return run();
+    }
+    throw error;
+  }
 }
 
 /** Waits for all of it, and only then fails if any of it did. */
@@ -194,6 +216,7 @@ export class TeamSync {
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly after: (delayMs: number, run: () => void) => () => void;
+  private readonly random: () => number;
   private readonly first: () => string;
   private readonly changed: () => void;
   private readonly entries = new Map<string, Entry>();
@@ -209,6 +232,8 @@ export class TeamSync {
   /** How many there were so far. */
   private refreshes = 0;
   private listed: TeamListAnswer = 'waiting';
+  /** What makes new keys by itself, by team, for as long as it does. */
+  private readonly renewing = new Map<string, Promise<void>>();
   /** Ends each wait for an answer. */
   private readonly waiting = new Set<() => void>();
   private isClosed = false;
@@ -222,6 +247,7 @@ export class TeamSync {
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
     this.after = options.after;
+    this.random = options.random ?? Math.random;
     this.first = options.first;
     this.changed = options.changed;
   }
@@ -360,15 +386,17 @@ export class TeamSync {
           throw new TeamObstacle(entry.connection === 'signed-out' ? 'sign-in' : 'unreached');
         }
       }
-      const { keys } = entry.work.saved;
-      if (keys.device !== null || keys.request !== null) {
+      const { farewell, keys, rows } = entry.work.saved;
+      // A server that went back to before the account came in. The invitation is a new way in, whatever is awaited.
+      const isLost = isTeamAwaited(rows, this.now());
+      if (!isLost && (keys.device !== null || keys.request !== null)) {
         return;
       }
       if (teamFaultOf(entry.work, '').length > 0) {
         throw new TeamObstacle('paused');
       }
-      if (keys.invite?.isTaken !== true) {
-        await this.useInvite(entry, api, invitation, preview);
+      if (isLost || keys.invite?.isTaken !== true) {
+        await this.useInvite(entry, api, invitation, preview, isLost || farewell !== null);
       }
       await this.request(entry, api, model);
     }, name);
@@ -399,6 +427,23 @@ export class TeamSync {
   withdraw(teamId: string): Promise<void> {
     return this.act(teamId, async (entry: Entry, api: TeamApi, listings: TeamListing[]): Promise<void> => {
       await this.takeBack(entry, api, listings);
+    });
+  }
+
+  /** Takes back what another device of the account has asked for. That makes room for a request of this one. */
+  withdrawFor(teamId: string, requestId: string): Promise<void> {
+    return this.inTurn(teamId, async (): Promise<void> => {
+      const api = new TeamApi(this.sender, true);
+      try {
+        await api.withdraw(teamId, requestId);
+      } catch (error) {
+        const failure = asTeamRequestError(error);
+        // It may be over by now.
+        if (failure.code !== 'team_conflict' && !failure.isDenial) {
+          throw teamObstacleOf(failure);
+        }
+      }
+      await this.look(teamId, api);
     });
   }
 
@@ -528,6 +573,46 @@ export class TeamSync {
     return this.approving(teamId, (approver: TeamApprover): Promise<void> => approver.decline(device));
   }
 
+  /**
+   * Takes devices of this account out of a team for good. This phone signs that when it is in there itself, and those
+   * that are left get new keys. When it is not, the server lets them do nothing more, and a device that is left puts it
+   * on the record later. Like an approval it can be done again when nobody answered, and may have to wait for new keys.
+   */
+  revoke(teamId: string, deviceIds: string[]): Promise<void> {
+    return this.takeOut(teamId, deviceIds, false);
+  }
+
+  /**
+   * Takes this phone out of all its teams, for somebody who removes the server from it. What a slow server has not
+   * heard of within `limitMs` is left at that.
+   */
+  async revokeThisPhone(limitMs: number): Promise<void> {
+    const all = [...this.entries.values()].map(async ({ work }: Entry): Promise<void> => {
+      const { device } = work.saved.keys;
+      if (device !== null) {
+        await this.takeOut(work.teamId, [device.id], true);
+      }
+    });
+    await Promise.race([Promise.allSettled(all), this.wait(limitMs)]);
+  }
+
+  /** Has another key made for a team or one of its projects, because the one that came does not open. */
+  replaceKey(teamId: string, projectId: string = ''): Promise<void> {
+    return this.inTeam(teamId, async (entry: Entry): Promise<void> => {
+      await twice(async (): Promise<void> => {
+        const api = new TeamApi(this.sender, true);
+        await this.current(entry, api, projectId, false);
+        const { keyState, projects } = (entry.work.content as TeamSavedContent).view;
+        const project = projects.find(({ id }: TeamProject): boolean => id === projectId);
+        // A good one may have come meanwhile.
+        if ((projectId.length === 0 ? keyState : project?.keyState) === 'broken') {
+          await this.renewer(entry, api).replace(projectId);
+        }
+      });
+      await this.look(teamId, new TeamApi(this.sender, true));
+    });
+  }
+
   /** Ends all of it when another account or server takes over. From now on nothing is saved or shown any more. */
   async close(): Promise<void> {
     this.isClosed = true;
@@ -649,20 +734,117 @@ export class TeamSync {
     });
   }
 
-  /** Runs something about the devices that want to get into a team. */
-  private approving<T>(teamId: string, run: (approver: TeamApprover) => Promise<T>): Promise<T> {
+  private renewer(entry: Entry, api: TeamApi): TeamRenewer {
+    return new TeamRenewer({
+      api, accountId: this.place.accountId, work: entry.work, now: this.now,
+      look: (projectId: string): Promise<TeamRecord> => this.current(entry, api, projectId),
+      wait: (delayMs: number): Promise<void> => this.wait(delayMs),
+    });
+  }
+
+  /** Runs something that goes by the record of a team as it is right then. */
+  private inTeam<T>(teamId: string, run: (entry: Entry, api: TeamApi) => Promise<T>): Promise<T> {
     return this.inTurn(teamId, async (): Promise<T> => {
       const entry = this.entries.get(teamId);
       if (this.isClosed || entry === undefined) {
         throw new TeamObstacle('gone');
       }
+      const api = new TeamApi(this.sender, true);
       try {
-        return await run(this.approver(entry, new TeamApi(this.sender, true)));
+        return await run(entry, api);
+      } catch (error) {
+        if (error instanceof TeamObstacle && error.reason === 'updating') {
+          await this.readTasks(entry, api);
+          this.renewLater(teamId);
+        }
+        throw error;
       } finally {
         this.show();
         await this.keep(entry);
       }
     });
+  }
+
+  /** Runs something about the devices that want to get into a team. */
+  private approving<T>(teamId: string, run: (approver: TeamApprover) => Promise<T>): Promise<T> {
+    return this.inTeam(teamId, (entry: Entry, api: TeamApi): Promise<T> => run(this.approver(entry, api)));
+  }
+
+  private takeOut(teamId: string, deviceIds: string[], isForGood: boolean): Promise<void> {
+    return this.inTeam(teamId, async (entry: Entry, api: TeamApi): Promise<void> => {
+      const { content, saved } = entry.work;
+      const isThisOne = deviceIds.includes(saved.keys.device?.id ?? '');
+      if (isThisOne && content !== null && content.owed.length > 0) {
+        // Those that this phone let in get what it still has for them.
+        await this.look(teamId, new TeamApi(this.sender, true));
+      }
+      let isOut = false;
+      try {
+        isOut = await twice((): Promise<boolean> => this.renewer(entry, api).revoke(deviceIds, isForGood));
+      } catch (error) {
+        // It may have got there the last time, when only the answer was lost.
+        if (!isThisOne || entry.work.saved.farewell === null) {
+          throw error;
+        }
+        return;
+      }
+      if (isOut) {
+        await this.leave(entry, { reason: 'revoked', name: this.nameOf(entry), at: this.now() });
+      } else {
+        await this.look(teamId, new TeamApi(this.sender, true));
+      }
+    });
+  }
+
+  /** Finds out for what a team waits that takes no change until then. */
+  private async readTasks({ work }: Entry, api: TeamApi): Promise<void> {
+    try {
+      const rekeys = await api.rekeys(work.teamId);
+      if (work.content !== null) {
+        work.content.lists.rekeys = rekeys;
+      }
+    } catch (error) {
+      if (!(error instanceof TeamRequestError)) {
+        throw error;
+      }
+    }
+  }
+
+  /** Makes the keys that a team waits for a little later. By then a computer has mostly done so. */
+  private renewLater(teamId: string): void {
+    const entry = this.entries.get(teamId);
+    if (this.isClosed || entry === undefined || this.renewing.has(teamId) ||
+      nextTeamRenewal(entry.work, this.place.accountId, this.now()) === null) {
+      return;
+    }
+    this.renewing.set(teamId, this.makeKeys(teamId).catch((): void => {
+      // The next refresh begins with it again.
+    }).finally((): void => {
+      this.renewing.delete(teamId);
+    }));
+  }
+
+  private async makeKeys(teamId: string): Promise<void> {
+    await this.wait(OTHERS_FIRST_MS + SPREAD_MS * this.random());
+    for (let i = 0; i < MOST_RENEWALS; i++) {
+      if (!await this.inTurn(teamId, (): Promise<boolean> => this.makeKey(teamId))) {
+        break;
+      }
+    }
+    // Whoever made the keys, what they open can be read now.
+    await this.inTurn(teamId, (): Promise<void> => this.look(teamId, new TeamApi(this.sender, true, true)));
+  }
+
+  /** Makes the next one, and says whether to go on. */
+  private async makeKey(teamId: string): Promise<boolean> {
+    const entry = this.entries.get(teamId);
+    if (this.isClosed || entry === undefined) {
+      return false;
+    }
+    const goesOn = await this.renewer(entry, new TeamApi(this.sender, true, true)).renew();
+    this.show();
+    await this.keep(entry);
+    return goesOn;
   }
 
   /** What the user says about a request goes to that very one. */
@@ -690,14 +872,16 @@ export class TeamSync {
     throw new TeamObstacle(isRestoring ? 'restoring' : 'gone');
   }
 
-  /** Has the server take an invitation, unless it did before. */
+  /**
+   * Has the server take an invitation, unless it did before. With `isAnew` the account was in the team, and what is
+   * here of that only goes once it has a place there again.
+   */
   private async useInvite(
-    entry: Entry, api: TeamApi, invitation: TeamInvitation, preview: TeamPreview
+    entry: Entry, api: TeamApi, invitation: TeamInvitation, preview: TeamPreview, isAnew: boolean
   ): Promise<void> {
     const { teamId } = preview;
     const { anchor, secret, token } = invitation.link();
-    const { farewell, keys } = entry.work.saved;
-    const before = keys.invite;
+    const before = entry.work.saved.keys.invite;
     const invite: TeamOwnInvite = {
       id: '', secret: secret === null ? null : new TeamSecret(secret.slice()), anchor,
       preview: preview.isChecked ? null : preview.recovery, inviterId: preview.inviterId,
@@ -709,12 +893,11 @@ export class TeamSync {
       entry.work.hasNewKeys = true;
     };
     const putBack = (): void => {
-      // A team that this device was out of has no keys to put anything beside.
-      if (farewell === null) {
+      if (!isAnew) {
         set(before);
       }
     };
-    if (farewell === null) {
+    if (!isAnew) {
       // The answer may get lost, and the app may be closed before anybody knows what it was.
       set(invite);
       if (!await this.keep(entry)) {
@@ -745,8 +928,7 @@ export class TeamSync {
       putBack();
       throw new TeamObstacle('another-team');
     }
-    if (farewell !== null) {
-      // What says that this device was out of the team stays until it is not true any more.
+    if (isAnew) {
       await this.startAnew(entry);
     }
     invite.id = use.inviteId;
@@ -826,17 +1008,17 @@ export class TeamSync {
   private async look(teamId: string, api: TeamApi): Promise<void> {
     const listings = await this.list(api);
     if (!(listings instanceof TeamRequestError)) {
-      await this.bring(teamId, api, listings, READ_ALL);
+      await this.tend(teamId, api, listings);
     }
   }
 
   /** The record of a team as it is right now, before anything is signed that goes by it. */
-  private async current(entry: Entry, api: TeamApi, projectId: string): Promise<TeamRecord> {
+  private async current(entry: Entry, api: TeamApi, projectId: string, isBrief: boolean = true): Promise<TeamRecord> {
     const listings = await this.list(api);
     if (listings instanceof TeamRequestError) {
       throw teamObstacleOf(listings);
     }
-    const end = await this.bring(entry.work.teamId, api, listings, { isChecking: false, isBrief: true, projectId });
+    const end = await this.bring(entry.work.teamId, api, listings, { isChecking: false, isBrief, projectId });
     const { work } = entry;
     if (end === null || end.leaves !== null) {
       throw new TeamObstacle('gone');
@@ -846,6 +1028,9 @@ export class TeamSync {
     }
     if (this.isRestoring(entry)) {
       throw new TeamObstacle('restoring');
+    }
+    if (!this.isHere(entry)) {
+      throw new TeamObstacle('gone');
     }
     const record = work.records.get('');
     if (!end.isTeamRead || record === undefined) {
@@ -919,14 +1104,15 @@ export class TeamSync {
     }
   }
 
-  /** Brings one team up to date, and does there what this device owes to those that it let in. */
+  /** Brings one team up to date, and does there what this device owes to those that it let in or that are left. */
   private async tend(teamId: string, api: TeamApi, listings: TeamListing[]): Promise<void> {
     const end = await this.bring(teamId, api, listings, READ_ALL);
     const entry = this.entries.get(teamId);
-    if (end !== null && entry !== undefined && entry.work.saved.keys.device !== null) {
+    if (end !== null && entry !== undefined && entry.work.saved.keys.device !== null && this.isHere(entry)) {
       const { accountId } = this.place;
       await new TeamUpkeep({ api, accountId, work: entry.work, now: this.now(), end }).run();
       await this.save(entry);
+      this.renewLater(teamId);
     }
   }
 
@@ -1144,6 +1330,14 @@ export class TeamSync {
   private mayRemove(entry: Entry): boolean {
     const { work } = entry;
     return work.saved.farewell !== null || teamFaultOf(work, '') === TEAM_MISSING || isOver(entry);
+  }
+
+  /**
+   * Whether the server has the account in the team and takes changes to that. As long as it does not, this device signs
+   * nothing and hands nobody a key.
+   */
+  private isHere({ listing }: Entry): boolean {
+    return listing !== null && !listing.isRestoring;
   }
 
   /** Whether the server is being restored, or was a short time ago and does not know the team again yet. */

@@ -306,7 +306,8 @@ export class TeamPass {
     const { invites, people, requests } = this.lists;
     // This device is not in before the user says so, whatever the record has by now.
     const asking = keys.request?.device.id ?? '';
-    const devices = await teamDevicesOf(team, accountId, this.lists.devices, asking);
+    const devices = await teamDevicesOf(team, accountId, this.lists, asking,
+      marks.dropped.map(({ deviceId }): string => deviceId));
     // What the user decided while this pass went on counts too.
     const { content } = this.work;
     const isListed = (id: string): boolean =>

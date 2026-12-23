@@ -83,7 +83,22 @@ export interface TeamDeviceEntry {
   approvedBy: string;
   /** Six groups of digits that stand for its keys. */
   fingerprint: string;
+  /**
+   * - `active`: it can be used, as far as anybody knows.
+   * - `leaving`: the server lets it do nothing more, which has still to get on the record.
+   * - `abandoned`: it was this phone, which has destroyed its keys since.
+   */
+  standing: 'active' | 'leaving' | 'abandoned';
 }
+
+/**
+ * Who can let this phone into a team.
+ * - `own-phone`, `own-computer`: another device of the account, and nobody else.
+ * - `others`: the owner or an admin, since the account has no device in there.
+ * - `lost-devices`: the same, once those are taken out that nobody has any more.
+ * - `recovery-code`: nobody lets the owner in, so it takes a computer and the recovery code.
+ */
+export type TeamWayIn = 'own-phone' | 'own-computer' | 'others' | 'lost-devices' | 'recovery-code';
 
 /** A device that asks to get into the team. */
 export interface TeamWaitingDevice {
@@ -276,10 +291,16 @@ export function teamProjectPeople(project: TeamRecord, team: TeamRecord): TeamPr
   return people.sort((a: TeamProjectPerson, b: TeamProjectPerson): number => Number(b.isLead) - Number(a.isLead));
 }
 
-/** The approved devices of an account, the newest first, without `except`. */
+/**
+ * The approved devices of an account, the newest first, without `except`. `abandoned` are those whose keys this phone
+ * has destroyed.
+ */
 export async function teamDevicesOf(
-  record: TeamRecord, accountId: string, rows: TeamDeviceRow[], except: string = '',
+  record: TeamRecord, accountId: string, { devices: rows, rekeys }: Pick<TeamLists, 'devices' | 'rekeys'>,
+  except: string = '', abandoned: string[] = [],
 ): Promise<TeamDeviceEntry[]> {
+  const leaving = rekeys.filter(({ reason }: TeamRekeyRow): boolean => reason === 'device_revoked')
+    .map(({ deviceId }: TeamRekeyRow): string => deviceId);
   const mine: TeamDevice[] = [];
   record.state.devices.forEach((device: TeamDevice): void => {
     if (!device.revoked && device.kind <= 2 && device.account === teamHex(accountId) &&
@@ -295,8 +316,22 @@ export async function teamDevicesOf(
       id, kind: kindOf(device.kind), name: row?.name ?? '', model: row?.model ?? '',
       approvedAt: record.commits[device.added].commit.time, approvedBy: teamSignerOf(record, device.added),
       fingerprint: await teamFingerprint(device.sign, device.kem),
+      standing: leaving.includes(id) ? 'leaving' : abandoned.includes(id) ? 'abandoned' : 'active',
     };
   }));
+}
+
+/** Who can let a phone of an account into a team that it is not in. */
+export function teamWayIn({ devices, people }: TeamContent, accountId: string): TeamWayIn {
+  const known = devices.filter(({ standing }: TeamDeviceEntry): boolean => standing !== 'leaving');
+  const usable = known.filter(({ standing }: TeamDeviceEntry): boolean => standing === 'active');
+  if (usable.length > 0) {
+    return usable.some(({ kind }: TeamDeviceEntry): boolean => kind === 'phone') ? 'own-phone' : 'own-computer';
+  }
+  if (people.some((person: TeamPerson): boolean => person.accountId === accountId && person.role === 'owner')) {
+    return 'recovery-code';
+  }
+  return known.length > 0 ? 'lost-devices' : 'others';
 }
 
 /** Whose device signed a commit of the team, or '' when that belongs to nobody. */

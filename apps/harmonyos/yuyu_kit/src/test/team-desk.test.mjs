@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import { AccountError, openTeamOf, readTeamInvitation, TeamStore } from '../main/ets/index.ts';
 import { appOf, chensApp, OFFICIAL, SHANQUE, soon, until } from './team-app.mjs';
 import { reply } from './company-server.mjs';
+import { hexOf } from './team-ids.mjs';
 import { newcomer, Phone } from './team-phone.mjs';
-import { person, TeamWorld } from './team-world.mjs';
+import { askToJoin, person, TeamWorld } from './team-world.mjs';
 
 const MINUTE = 60_000;
 
@@ -485,6 +486,66 @@ test('what the user asks for goes to the server in use, and says what stood in t
   app.start();
   assert.deepEqual([(await app.desk.ask(teamId)).reason, app.desk.scanCode(teamId), world.requests.length],
     ['unreached', '', length]);
+});
+
+test('what the user does about devices of their own says what stood in the way as well', async () => {
+  const { app, world, chen, chenComputer, device, settlement } = await chensApp();
+  const { desk } = app;
+  const { teamId } = world;
+  const listed = () => app.team().content.devices.map(({ id }) => id);
+  await askToJoin(world, chen);
+  const { requestId } = await askToJoin(world, chen);
+  await desk.refresh();
+  assert.equal(app.team().content.waiting.length, 2);
+  assert.equal(await desk.withdrawFor(teamId, requestId), null);
+  assert.equal(app.team().content.waiting.length, 1);
+  assert.equal(await desk.revoke(teamId, [chenComputer.id]), null);
+  assert.deepEqual(listed(), [device.id]);
+  // There is a good key here, so no other one is made.
+  const { length } = settlement.rows;
+  assert.deepEqual([await desk.replaceKey(teamId, settlement.project), await desk.replaceKey(teamId)], [null, null]);
+  assert.equal(settlement.rows.length, length);
+  const reasons = async () => (await Promise.all([
+    app.desk.revoke(teamId, [device.id]), app.desk.replaceKey(teamId), app.desk.withdrawFor(teamId, requestId),
+  ])).map((obstacle) => obstacle?.reason);
+  app.broken = () => new AccountError('network');
+  assert.deepEqual(await reasons(), ['unreached', 'unreached', 'unreached']);
+  app.broken = null;
+  assert.equal(await desk.revoke(teamId, [device.id]), null);
+  assert.deepEqual([app.team().farewell.reason, app.logged], ['revoked', []]);
+  // Whoever is on another server asks nobody for anything.
+  await app.use(OFFICIAL, chen);
+  world.seen.length = 0;
+  assert.deepEqual([(await reasons()).slice(0, 2), world.seen], [['gone', 'gone'], []]);
+  app.start();
+  assert.deepEqual([await reasons(), world.seen], [['unreached', 'unreached', 'unreached'], []]);
+});
+
+test('this phone leaves the teams of the server in use, and of no other', async () => {
+  const { app, world, device } = await chensApp();
+  const { desk } = app;
+  const isIn = () => world.team.state.devices.get(hexOf(device.id)).revoked === false;
+  await desk.leave(OFFICIAL.scope);
+  assert.deepEqual([isIn(), app.team().approval], [true, 'approved']);
+  await desk.leave(SHANQUE.scope);
+  assert.deepEqual([isIn(), app.team().farewell.reason, app.logged], [false, 'revoked', []]);
+  app.start();
+  await app.desk.leave(SHANQUE.scope);
+});
+
+test('a server that does not answer holds nobody up for more than ten seconds', async () => {
+  const { app, world, device } = await chensApp();
+  app.delay = () => new Promise(() => {});
+  let isLeft = false;
+  const leaving = app.desk.leave(SHANQUE.scope).then(() => { isLeft = true; });
+  await app.pass(10_000 - 1);
+  assert.equal(isLeft, false);
+  await app.pass(1);
+  await leaving;
+  assert.equal(world.team.state.devices.get(hexOf(device.id)).revoked, false);
+  // What is there of the teams goes all the same.
+  await app.desk.forget(SHANQUE.scope);
+  assert.deepEqual([app.teams, app.safe.keys.size, app.files.find('/record.json')], [{}, 0, []]);
 });
 
 for (const server of [OFFICIAL, SHANQUE]) {

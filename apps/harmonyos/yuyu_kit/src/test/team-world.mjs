@@ -12,6 +12,7 @@ import {
   teamWrapAad,
 } from '../main/ets/index.ts';
 import { reply } from './company-server.mjs';
+import { Changes } from './team-changes.mjs';
 import { Gate } from './team-gate.mjs';
 import { base64Of, bytesOf, hexOf, idBytes, idText } from './team-ids.mjs';
 import { Invites } from './team-invites.mjs';
@@ -61,6 +62,8 @@ class Scope {
   lead;
   /** Who the server has in a project that nobody has set up yet, by account and with their roles. */
   planned = new Map();
+  /** Whom it took out of the project, while the record may still have them. */
+  out = new Set();
 
   constructor(world, project) {
     this.world = world;
@@ -98,8 +101,12 @@ export class TeamWorld {
   /** The invitations by link, the way the server keeps them. */
   invites = [];
   rekeys = [];
+  /** Whether people have signed in a moment ago. */
+  isFresh = true;
   people = new Map();
   suspended = new Set();
+  /** Whom the server took out of the team, while the record may still have them. */
+  out = new Set();
   /** Accounts that came in by an invitation and have no device in the record yet. */
   invited = new Set();
   /** Accounts that the server took out for good, or did once. */
@@ -113,6 +120,7 @@ export class TeamWorld {
   askers = new Map();
   /** What clients told the server that they refused. */
   alarms = [];
+  changes = new Changes(this);
   gate = new Gate(this);
   invitations = new Invites(this);
   writes = new Writes(this);
@@ -215,6 +223,7 @@ export class TeamWorld {
   }
 
   async append(scope, record, next) {
+    const { state: before } = scope;
     const { seq, hash } = next.head;
     scope.rows.push({
       seq, hash: encodeBase64(hash), body: encodeBase64(record.body), signature: encodeBase64(record.signature),
@@ -222,6 +231,7 @@ export class TeamWorld {
     });
     scope.states[seq] = next;
     scope.state = next;
+    this.changes.settle(scope, before, next);
   }
 
   /** Goes back to what a record was `count` commits ago, and returns what brings the rest back. */
@@ -263,6 +273,7 @@ export class TeamWorld {
     const device = await newDevice(who, kind);
     this.people.set(who.id, who);
     this.suspended.delete(who.id);
+    this.out.delete(who.id);
     await this.admit(device, { method, request });
     if (role === ADMIN) await this.commit(this.team, this.computer, [fields(4, idBytes(who.id), ADMIN)]);
     return device;
@@ -295,6 +306,7 @@ export class TeamWorld {
   invite(who) {
     this.people.set(who.id, who);
     this.invited.add(who.id);
+    this.out.delete(who.id);
   }
 
   /** `who` has used a link that was made for anybody. */
@@ -468,12 +480,12 @@ export class TeamWorld {
     return project;
   }
 
-  isIn({ planned, state }, accountId) {
-    return state.members.has(hexOf(accountId)) || planned.has(accountId);
+  isIn({ out, planned, state }, accountId) {
+    return !out.has(accountId) && (state.members.has(hexOf(accountId)) || planned.has(accountId));
   }
 
-  isLead({ planned, state }, accountId) {
-    return (state.members.get(hexOf(accountId))?.role ?? planned.get(accountId)) === LEAD;
+  isLead({ out, planned, state }, accountId) {
+    return !out.has(accountId) && (state.members.get(hexOf(accountId))?.role ?? planned.get(accountId)) === LEAD;
   }
 
   async grant(project, who, role = MEMBER) {
@@ -580,7 +592,7 @@ export class TeamWorld {
 
   isMember(accountId) {
     return (this.team.state.members.has(hexOf(accountId)) || this.invited.has(accountId)) &&
-      !this.suspended.has(accountId);
+      !this.suspended.has(accountId) && !this.out.has(accountId);
   }
 
   roleOf(accountId) {
@@ -589,13 +601,13 @@ export class TeamWorld {
     return this.team.state.members.get(hex)?.role === ADMIN ? 'admin' : 'member';
   }
 
-  /** The way to this server for somebody who is signed in. */
-  sender(who) {
+  /** The way to this server for somebody who is signed in. `login` has the devices that they used with that sign-in. */
+  sender(who, login = { devices: new Set() }) {
     return async (request) => {
       this.seen.push(request);
       const answer = await this.answer?.(request, who);
       try {
-        return answer ?? await this.route(request, who);
+        return answer ?? await this.route(request, who, login);
       } catch (error) {
         // The phone would only take it for a server that cannot be reached.
         console.error(error);
@@ -608,7 +620,7 @@ export class TeamWorld {
     return this.seen.filter(({ path }) => path.includes(part)).length;
   }
 
-  route({ method, path, body }, who) {
+  route({ method, path, body, headers = {} }, who, login = { devices: new Set() }) {
     const { isRestoring: restoreReplayMode } = this;
     if (path === '/api/v1/teams' && method === 'GET') {
       const teams = this.isMember(who.id) ? [{
@@ -630,12 +642,20 @@ export class TeamWorld {
     if (team !== this.teamId || !mayAsk) return reply(404, { error: 'not_found' });
     if (method === 'POST' && rest === 'security-alarms') return this.takeAlarm(JSON.parse(body));
     if (method !== 'GET' && restoreReplayMode) return reply(409, { error: 'restore_replay_mode' });
-    if (rest.startsWith('devices/requests')) return this.gate.route(method, rest.slice(16), body, who);
+    if (rest.startsWith('devices/requests')) return this.gate.route(method, rest.slice(16), body, who, login);
+    const [, device] = method === 'DELETE' ? rest.match(/^devices\/([^/]+)$/) ?? [] : [];
+    if (device !== undefined) return this.changes.remove(device, headers, who, login);
     const [, project, inner = ''] = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/) ?? [];
     const scope = project === undefined ? this.team : this.projects.get(project);
     if (scope === undefined || (project !== undefined && !this.isIn(scope, who.id))) {
       return reply(404, { error: 'not_found' });
     }
+    const isForAll = /^(|members|projects|invites|devices|rekey|chain(\/.*)?)$/.test(rest) ||
+      /^(members|chain(\/.*)?)$/.test(inner);
+    if (!isForAll && this.changes.isLoginOut(login)) return reply(403, { error: 'device_not_allowed' });
+    const [, own] = (inner === '' ? rest : inner).match(/^devices\/([^/]+)\/envelopes\//) ?? [];
+    if (own !== undefined && this.changes.isLeaving(own)) return reply(404, { error: 'not_found' });
+    if (own !== undefined && login.devices.size === 0) login.devices.add(own);
     if (method === 'POST') {
       return this.writes.route(scope, project === undefined ? rest : inner, JSON.parse(body), who);
     }
@@ -690,7 +710,7 @@ export class TeamWorld {
           }),
         });
       case 'rekey':
-        return reply(200, { tasks: this.rekeys });
+        return this.changes.list(who);
     }
     return this.scopeRoute(this.team, rest);
   }

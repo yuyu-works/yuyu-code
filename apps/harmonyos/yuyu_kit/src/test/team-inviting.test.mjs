@@ -733,6 +733,25 @@ test('whoever was removed reads so until the server takes another invitation', a
   assert.deepEqual([phone.team.farewell, phone.asking.step], [null, 'waiting']);
 });
 
+test('an invitation that does not work leaves one that did as it was', async () => {
+  const { world, tang, phone } = await outside();
+  await phone.take(world.invitations.make().web);
+  await compare(world, phone);
+  await letIn(world, phone, 4);
+  const stands = () => [phone.asking?.step, phone.asking?.facts?.wasPreviewed];
+  assert.deepEqual(stands(), ['reviewing', true]);
+  // The server goes back to before that, and somebody sends one more.
+  world.out.add(tang.id);
+  world.invites.length = 0;
+  world.isRestoring = true;
+  await phone.look();
+  world.isRestoring = false;
+  const next = world.invitations.make({ who: tang });
+  answerWith(world, isAt('/claim'), reply(404, { error: 'not_found' }));
+  assert.equal(await obstacleOf(phone.take(next.web)), 'gone');
+  assert.deepEqual([stands(), phone.team.isRestoring], [['reviewing', true], true]);
+});
+
 test('an invitation is only in the sealed file with the keys, for as long as it is needed', async () => {
   const { world, tang, phone } = await outside();
   const sent = world.invitations.make({ who: tang });

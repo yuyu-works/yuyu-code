@@ -100,6 +100,7 @@ interface Held {
 }
 
 const REFRESH_MS = 60 * 1000;
+const LEAVING_MS = 10 * 1000;
 
 export class TeamDesk {
   private readonly options: TeamDeskOptions;
@@ -302,6 +303,30 @@ export class TeamDesk {
   /** Turns the request of a device down. */
   decline(teamId: string, device: TeamWaitingDevice): Promise<TeamObstacle | null> {
     return this.tryTo((sync: TeamSync): Promise<void> => sync.decline(teamId, device));
+  }
+
+  /** Takes back what another device of the user has asked for. */
+  withdrawFor(teamId: string, requestId: string): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.withdrawFor(teamId, requestId));
+  }
+
+  /** Takes devices of the user, this phone or others, out of a team for good. */
+  revoke(teamId: string, deviceIds: string[]): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.revoke(teamId, deviceIds));
+  }
+
+  /** Has another key made for a team or one of its projects, because the one that came does not open. */
+  replaceKey(teamId: string, projectId: string = ''): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.replaceKey(teamId, projectId));
+  }
+
+  /**
+   * Takes this phone out of the teams on a server that is about to go. Only the server in use can be asked for that,
+   * and it gets a few seconds at most.
+   */
+  leave(scope: string): Promise<void> {
+    return scope !== this.seat?.scope ? Promise.resolve()
+      : this.act((sync: TeamSync): Promise<void> => sync.revokeThisPhone(LEAVING_MS));
   }
 
   /** Destroys everything there is of the teams on a server that the app no longer knows. */
