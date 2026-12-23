@@ -241,6 +241,15 @@ describe('remote-desktop protocol codecs & validators', () => {
       sanitizeRemoteDesktopInputEvent({ kind: 'mouseButton', button: 'invalid', action: 'down' }),
     ).toBeNull()
 
+    // A click count it cannot use is dropped, and the click stays.
+    const press = { kind: 'mouseButton', button: 'left', action: 'down' }
+    for (const clicks of [1, 2, 9]) {
+      expect(sanitizeRemoteDesktopInputEvent({ ...press, clicks })).toEqual({ ...press, clicks })
+    }
+    for (const clicks of [0, 10, -1, 1.5, Number.NaN, '2', null, true, [2]]) {
+      expect(sanitizeRemoteDesktopInputEvent({ ...press, clicks })).toEqual(press)
+    }
+
     expect(
       sanitizeRemoteDesktopInputEvent({
         kind: 'key',
