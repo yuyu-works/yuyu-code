@@ -151,6 +151,15 @@ struct ComputerMenuItems: View {
           }
         }
         Button {
+          app.openInvite()
+        } label: {
+          Label {
+            Text("Join with invite link…", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .link, tint: ink)
+          }
+        }
+        Button {
           AddServerFlow.open(in: app)
         } label: {
           Label {
@@ -369,6 +378,18 @@ struct ComputerPickerSheet: View {
           }
         }
       }
+      Button {
+        dismiss()
+        app.openInvite()
+      } label: {
+        Label {
+          Text("Join with invite link…", tableName: "Yuyu")
+        } icon: {
+          Image(icon: .link)
+        }
+        .fontWeight(.medium)
+      }
+      .labelStyle(TintedLabelStyle())
       Button {
         dismiss()
         AddServerFlow.open(in: app)

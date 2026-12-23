@@ -17,6 +17,16 @@ final class TeamsModel {
   private(set) var failures = 0
   /// The attempt in progress has gone on for ten seconds.
   private(set) var isSlow = false
+  /// What covers the screen for a team.
+  var flow: TeamFlow? {
+    didSet { if flow == nil { openNextInvite() } }
+  }
+  /// An invite that was opened while something else covered the screen.
+  @ObservationIgnored var nextInvite: String?
+  /// When somebody was asked to see to a request, by the request.
+  var reminders: [String: Date] = [:]
+  /// Whether the teams of whoever is signed in can be asked for.
+  private(set) var isReady = false
   /// The team that was opened last on the server in use, kept for the next launch.
   private var chosen: String?
   /// The records that do not match which the user has read of and gone on from.
@@ -79,6 +89,15 @@ final class TeamsModel {
   var handled: [TeamRequest<TeamHandledDevice>] {
     all.flatMap { team in team.handled.map { TeamRequest(team: team, device: $0) } }
       .sorted { $0.device.at > $1.device.at }
+  }
+
+  /// Another team that has a device of the user's of this kind too, once theirs is out of one. It has to be taken out
+  /// of each.
+  func alsoIn(_ kind: TeamDeviceKind, besides team: String, isThis: Bool = false) -> TeamDetail? {
+    all.first { other in
+      other.id != team && other.ending == nil && other.phone == .approved
+        && other.devices.contains { $0.kind == kind && $0.standing == .active && $0.isThis == isThis }
+    }
   }
 
   /// Whether the page that stops at a record which does not match comes first.
@@ -144,8 +163,11 @@ final class TeamsModel {
 
   private func replace(with next: TeamAccount?) {
     stop()
+    // An invite goes on with whoever signs in.
+    if case .invite = flow {} else if flow != nil { flow = nil }
     let last = sync
     sync = nil
+    isReady = false
     isListed = false
     failures = 0
     changes += 1
@@ -161,6 +183,7 @@ final class TeamsModel {
   private func begin(_ sync: TeamSync) async {
     self.sync = sync
     take(await sync.load(), from: sync)
+    isReady = sync === self.sync
     Task { [weak self] in
       for await teams in sync.changes { self?.take(teams, from: sync) }
     }
@@ -195,6 +218,14 @@ final class TeamsModel {
       await sync.end()
     }
     if elsewhere != found { elsewhere = found }
+  }
+
+  /// Takes this phone out of the teams on a server that is about to go, where that can still be asked for it. It
+  /// takes a few seconds at most.
+  func leave(_ server: ServerInstance) async {
+    guard server.id == app?.activeInstance.id, let sync, all.contains(where: { $0.phone == .approved }) else { return }
+    stop()
+    await sync.revokeThisPhone()
   }
 
   /// Forgets the teams of a server that was taken off this device: before this returns, so that nothing is left
@@ -291,6 +322,37 @@ final class TeamsModel {
     let came = await sync.check(again: team)
     take(await sync.load(), from: sync)
     return came
+  }
+
+  /// Does something with the teams on the server in use. What came of it shows by the time this returns.
+  func run<Outcome>(
+    _ work: (TeamSync) async throws(TeamObstacle) -> Outcome
+  ) async throws(TeamObstacle) -> Outcome {
+    guard let sync else { throw .unreached }
+    let outcome: Result<Outcome, TeamObstacle>
+    do throws(TeamObstacle) { outcome = .success(try await work(sync)) } catch { outcome = .failure(error) }
+    take(await sync.load(), from: sync)
+    return try outcome.get()
+  }
+
+  private func openNextInvite() {
+    guard let invite = nextInvite else { return }
+    nextInvite = nil
+    // The cover closes before it opens again.
+    Task { [weak app] in
+      try? await Task.sleep(for: .seconds(0.6))
+      if let app, app.teams.flow == nil { app.openInvite(invite) }
+    }
+  }
+
+  /// Asks for this phone to be let into a team again that it was taken out of.
+  func startOver(_ team: String) {
+    guard let sync else { return }
+    Task {
+      await sync.startOver(team)
+      take(await sync.load(), from: sync)
+      app?.join(team)
+    }
   }
 
   func dismiss(_ notice: TeamNotice, in team: String) {
