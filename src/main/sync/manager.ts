@@ -730,6 +730,12 @@ type SyncUpsert = SyncApplyBatch['upserts'][number]
 /** Before the key of a client preference in `held`, which differs from the setting of that key. */
 const HELD_PREF = 'prefs:'
 
+/** What versions before 0.2.8 had for settings that are in px now, which `held` may still note. */
+const EARLIER_VALUES: Readonly<Record<string, readonly unknown[]>> = {
+  'appearance.textSize': ['small', 'default', 'large'],
+  'appearance.codeSize': ['small', 'default', 'large'],
+}
+
 const MEMORY_SETTINGS = 'memory/settings.json'
 /** The one item that says which of its values nobody chose, as `unset` does. */
 const PREFS_ITEM = 'prefs:default'
@@ -3062,7 +3068,7 @@ export class ConfigSyncManager {
 
   /**
    * A preference that has no value here yet is not one the user removed from the last synced, and
-   * one this version cannot hold is not one the user changed.
+   * one this version cannot hold or writes differently is not one the user changed.
    */
   private keepKnownPrefs(
     state: PersistedSyncState,
@@ -3070,14 +3076,19 @@ export class ConfigSyncManager {
     unset: ReadonlySet<string>,
     known: Readonly<Record<string, unknown>>,
   ): void {
-    const missing = Object.entries(known).filter(
-      ([key]) => unset.has(key) || this.isHeld(state, HELD_PREF + key, exported.settings[key]),
-    )
-    if (missing.length === 0) return
+    const kept = Object.entries(known).filter(([key, value]) => {
+      const here = exported.settings[key]
+      return (
+        unset.has(key) ||
+        this.isHeld(state, HELD_PREF + key, here) ||
+        this.isSameHere(key, value, here)
+      )
+    })
+    if (kept.length === 0) return
     const prefs = exported['client-prefs']
     prefs[PREFS_ITEM] = {
       kind: 'client_prefs',
-      fields: { ...prefs[PREFS_ITEM]?.fields, ...Object.fromEntries(missing) },
+      fields: { ...prefs[PREFS_ITEM]?.fields, ...Object.fromEntries(kept) },
     }
   }
 
@@ -4213,7 +4224,7 @@ export class ConfigSyncManager {
   /**
    * A setting as this computer has it, for the cloud. A default nobody chose never uploads, since
    * it would win over a choice that has yet to sync; undefined stands for it. What the cloud has
-   * and this version cannot hold or does not know stays in place.
+   * and this version cannot hold, does not know or writes differently stays in place.
    */
   private ownSetting(state: PersistedSyncState, local: LocalRead, key: string): unknown {
     const value = local.exported.settings[key]
@@ -4221,22 +4232,44 @@ export class ConfigSyncManager {
     const known = field && !field.deleted ? field.value : undefined
     const knownFields = isFields(known) ? known : {}
     if (known !== undefined && this.isHeld(state, key, value)) return known
-    if (!PORTABLE_SETTINGS_SECTIONS.has(key)) return local.unset.has(key) ? undefined : value
+    if (!PORTABLE_SETTINGS_SECTIONS.has(key)) {
+      if (this.isSameHere(key, known, value)) return known
+      return local.unset.has(key) ? undefined : value
+    }
     if (!isFields(value)) return undefined
-    const own = Object.entries(value).filter(
-      ([name, chosen]) =>
-        !local.unset.has(`${key}.${name}`) &&
-        !(Object.hasOwn(knownFields, name) && this.isHeld(state, `${key}.${name}`, chosen)),
-    )
+    const own = Object.entries(value).filter(([part, chosen]) => {
+      const name = `${key}.${part}`
+      if (local.unset.has(name)) return false
+      if (!Object.hasOwn(knownFields, part)) return true
+      return !this.isHeld(state, name, chosen) && !this.isSameHere(name, knownFields[part], chosen)
+    })
     if (own.length === 0) return known
     return { ...knownFields, ...Object.fromEntries(own) }
+  }
+
+  /**
+   * Whether `known`, what the cloud has for a setting, reads here as `value`. An earlier version
+   * may have written the same choice differently, and converting it is no change of the user's.
+   */
+  private isSameHere(name: string, known: unknown, value: unknown): boolean {
+    if (known === undefined || value === undefined) return false
+    const own = checksumOf(value)
+    if (checksumOf(known) === own) return true
+    const here = this.options.adapter.settingHere?.(name, known)
+    return here !== undefined && checksumOf(here) === own
   }
 
   private isHeld(state: PersistedSyncState, name: string, value: unknown): boolean {
     const held = state.held?.[name]
     if (held === undefined) return false
+    if (held === checksumOf(value)) return true
     // Noted by a version that did not export a missing value as a cleared one.
-    return held === checksumOf(value) || (held === null && isClearedSetting(name, value))
+    if (held === null) return isClearedSetting(name, value)
+    // Noted by a version that wrote the same choice differently.
+    const key = name.startsWith(HELD_PREF) ? name.slice(HELD_PREF.length) : name
+    return (EARLIER_VALUES[key] ?? []).some(
+      (earlier) => held === checksumOf(earlier) && this.isSameHere(key, earlier, value),
+    )
   }
 
   /** A setting changed here since it was held is a choice like any other. */
