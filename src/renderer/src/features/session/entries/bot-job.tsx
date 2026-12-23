@@ -118,7 +118,7 @@ export function JobState({
       {status === 'expired'
         ? t('receipt.status.expired')
         : neverStarted
-          ? t('receipt.status.cancelled')
+          ? t(request.supersededBy ? 'receipt.status.redone' : 'receipt.status.cancelled')
           : t('receipt.status.stopped')}
     </span>
   )
