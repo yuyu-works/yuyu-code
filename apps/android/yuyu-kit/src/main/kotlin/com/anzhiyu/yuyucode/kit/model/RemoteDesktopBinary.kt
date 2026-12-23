@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.core.strList
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRelayPolicy
@@ -672,6 +673,8 @@ sealed class RemoteDesktopHostToViewerControl {
         val height: Int,
         val activeController: RemoteDesktopControllerInfo?,
         val agentOperator: RemoteDesktopAgentOperator?,
+        /** As in [RemoteDesktopOpenResult.capabilities]. */
+        val capabilities: List<String> = emptyList(),
     ) : RemoteDesktopHostToViewerControl()
 
     data class DisplaysChanged(
@@ -739,6 +742,7 @@ sealed class RemoteDesktopHostToViewerControl {
                         height = height,
                         activeController = activeController,
                         agentOperator = agentOperator,
+                        capabilities = obj.strList("capabilities"),
                     )
                 }
                 "displays.changed" -> {

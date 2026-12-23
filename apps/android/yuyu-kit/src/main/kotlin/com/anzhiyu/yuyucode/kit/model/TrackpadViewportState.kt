@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.pow
 
 /** Sticky toggle mode for on-screen modifier keys. */
 enum class StickyModifierMode {
@@ -173,30 +172,34 @@ data class TrackpadViewportState(
         )
     }
 
-    /** Applies a trackpad touch delta with nonlinear acceleration, cursor clamping, and edge-follow pan. */
+    /**
+     * Applies a step of the finger with nonlinear acceleration, cursor clamping, and edge-follow pan.
+     * The step and the surface are in dp, and [seconds] is how long the finger took for it.
+     */
     fun applyTrackpadDelta(
-        rawDxPx: Float,
-        rawDyPx: Float,
-        surfaceWidthPx: Float,
-        surfaceHeightPx: Float,
+        dx: Float,
+        dy: Float,
+        seconds: Float,
+        surfaceWidth: Float,
+        surfaceHeight: Float,
         desktopWidth: Int,
         desktopHeight: Int,
         sensitivity: Float = 1.0f,
     ): TrackpadMoveResult {
         val clean = normalized()
-        if (!rawDxPx.isFinite() || !rawDyPx.isFinite() || (rawDxPx == 0f && rawDyPx == 0f)) {
+        if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) {
             return TrackpadMoveResult(clean, 0.0, 0.0)
         }
-        val (accelDxPx, accelDyPx) = accelerateDelta(rawDxPx, rawDyPx, sensitivity)
+        val (accelDx, accelDy) = accelerateDelta(dx, dy, seconds, sensitivity)
 
-        val safeSurfaceW = surfaceWidthPx.takeIf { it.isFinite() && it > 1f } ?: 1080f
-        val safeSurfaceH = surfaceHeightPx.takeIf { it.isFinite() && it > 1f } ?: 1920f
+        val safeSurfaceW = surfaceWidth.takeIf { it.isFinite() && it > 1f } ?: 360f
+        val safeSurfaceH = surfaceHeight.takeIf { it.isFinite() && it > 1f } ?: 640f
         val safeDesktopW = desktopWidth.coerceAtLeast(1)
         val safeDesktopH = desktopHeight.coerceAtLeast(1)
 
         // Dividing by zoom keeps cursor motion visually consistent when zoomed in for fine targets.
-        val normDx = (accelDxPx / safeSurfaceW) / clean.zoom
-        val normDy = (accelDyPx / safeSurfaceH) / clean.zoom
+        val normDx = (accelDx / safeSurfaceW) / clean.zoom
+        val normDy = (accelDy / safeSurfaceH) / clean.zoom
 
         val nextCursorX = (clean.cursorX + normDx).coerceIn(0f, 1f)
         val nextCursorY = (clean.cursorY + normDy).coerceIn(0f, 1f)
@@ -334,6 +337,10 @@ data class TrackpadViewportState(
         const val MAX_ZOOM: Float = 4.0f
         const val EDGE_FOLLOW_MARGIN: Float = 0.14f
 
+        /** Up to the first of these speeds the pointer is slowest, and from the second one fastest. */
+        private const val SLOW_FINGER: Float = 80f
+        private const val FAST_FINGER: Float = 900f
+
         /** How far beyond [MIN_ZOOM] the picture's edges reach those of the clear area. */
         private const val FULL_AREA_ZOOM_STEP: Float = 0.1f
 
@@ -367,23 +374,25 @@ data class TrackpadViewportState(
         }
 
         /**
-         * Nonlinear trackpad acceleration curve.
+         * Nonlinear trackpad acceleration curve, by how fast the finger is in dp a second.
          *
-         * Small slow movements stay sub-1x for accurate clicking of small UI controls, while fast
-         * flicks smoothly accelerate up to ~2.8x so users can traverse a 4K monitor in one swipe.
+         * Slow movements stay at 0.9x for accurate clicking of small UI controls, while fast flicks
+         * smoothly accelerate up to 3x so users can traverse a 4K monitor in one swipe.
          */
         fun accelerateDelta(
-            rawDx: Float,
-            rawDy: Float,
+            dx: Float,
+            dy: Float,
+            seconds: Float,
             sensitivity: Float = 1.0f,
         ): Pair<Float, Float> {
-            if (!rawDx.isFinite() || !rawDy.isFinite()) return 0f to 0f
-            val mag = hypot(rawDx.toDouble(), rawDy.toDouble()).toFloat()
-            if (mag <= 1e-6f) return 0f to 0f
+            if (!dx.isFinite() || !dy.isFinite()) return 0f to 0f
+            val distance = hypot(dx, dy)
+            if (distance <= 1e-6f) return 0f to 0f
             val safeSens = sensitivity.takeIf { it.isFinite() && it > 0f } ?: 1.0f
-            // Smooth curve: ~0.78x at 1px, ~1.18x at 5px, ~1.88x at 20px, capped at 2.85x.
-            val gain = (0.72f + 0.24f * mag.toDouble().pow(0.55).toFloat()).coerceAtMost(2.85f) * safeSens
-            return (rawDx * gain) to (rawDy * gain)
+            val speed = distance / sanitize(seconds, 1f / 60f).coerceIn(0.004f, 0.25f)
+            val t = ((speed - SLOW_FINGER) / (FAST_FINGER - SLOW_FINGER)).coerceIn(0f, 1f)
+            val gain = (0.9f + 2.1f * t * t * (3f - 2f * t)) * safeSens
+            return (dx * gain) to (dy * gain)
         }
 
         private fun sanitize(value: Float, fallback: Float): Float =

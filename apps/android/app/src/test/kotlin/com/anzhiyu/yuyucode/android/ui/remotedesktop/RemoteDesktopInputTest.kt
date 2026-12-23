@@ -19,10 +19,10 @@ class RemoteDesktopInputTest {
 
     private val sent = ArrayList<String>()
 
-    private fun TestScope.input() = RemoteDesktopInput(this) { event ->
+    private fun TestScope.input(takesClicks: Boolean = false) = RemoteDesktopInput(this, { takesClicks }) { event ->
         sent += when (event) {
             is RemoteDesktopInputEvent.MouseButton ->
-                listOf(event.button.rawValue, event.action.rawValue)
+                listOfNotNull(event.button.rawValue, event.action.rawValue, event.clicks)
                     .plus(event.modifiers.map { it.rawValue })
                     .joinToString(" ")
             is RemoteDesktopInputEvent.MouseMoveRel -> "move"
@@ -32,10 +32,10 @@ class RemoteDesktopInputTest {
 
     private val move = RemoteDesktopInputEvent.MouseMoveRel(4.0, 0.0)
 
-    private fun RemoteDesktopInput.down(vararg modifiers: RemoteDesktopModifier) =
-        keyDown(RemoteDesktopMouseButton.LEFT, modifiers.toList())
+    private fun RemoteDesktopInput.down(vararg modifiers: RemoteDesktopModifier, time: Long = 0) =
+        keyDown(RemoteDesktopMouseButton.LEFT, modifiers.toList(), time)
 
-    private fun RemoteDesktopInput.up() = keyUp(RemoteDesktopMouseButton.LEFT)
+    private fun RemoteDesktopInput.up(time: Long = 0) = keyUp(RemoteDesktopMouseButton.LEFT, time)
 
     @Test
     fun `a quick press of the left key is one click`() = runTest {
@@ -123,15 +123,15 @@ class RemoteDesktopInputTest {
     fun `the right and middle keys press at once`() = runTest {
         val input = input()
         for (button in listOf(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseButton.MIDDLE)) {
-            input.keyDown(button, emptyList())
-            input.keyUp(button)
+            input.keyDown(button, emptyList(), time = 0)
+            input.keyUp(button, liftedAt = 0)
         }
         assertEquals(listOf("right down", "right up", "middle down", "middle up"), sent)
 
         // The left key was down first, and the computer hears so.
         sent.clear()
         input.down()
-        input.keyDown(RemoteDesktopMouseButton.RIGHT, emptyList())
+        input.keyDown(RemoteDesktopMouseButton.RIGHT, emptyList(), time = 0)
         assertEquals(listOf("left down", "right down"), sent)
     }
 
@@ -153,13 +153,109 @@ class RemoteDesktopInputTest {
     fun `a touch the system takes away does not click but lets go`() = runTest {
         val input = input()
         input.down()
-        input.keyUp(RemoteDesktopMouseButton.LEFT, lifted = false)
+        input.keyUp(RemoteDesktopMouseButton.LEFT, liftedAt = null)
         advanceUntilIdle()
         assertEquals(emptyList<String>(), sent)
 
         input.down()
         advanceTimeBy(RemoteDesktopInput.HOLD_MS + 1)
-        input.keyUp(RemoteDesktopMouseButton.LEFT, lifted = false)
+        input.keyUp(RemoteDesktopMouseButton.LEFT, liftedAt = null)
         assertEquals(listOf("left down", "left up"), sent)
+    }
+
+    @Test
+    fun `a computer that takes clicks hears of the left key at once`() = runTest {
+        val input = input(takesClicks = true)
+        input.down(time = 1_000)
+        assertEquals(listOf("left down 1"), sent)
+        assertTrue(input.keyHeld)
+        input.send(move)
+        input.up(time = 3_000)
+        assertFalse(input.keyHeld)
+        assertEquals(listOf("left down 1", "move", "left up 1"), sent)
+        advanceUntilIdle()
+        assertEquals(3, sent.size, "nothing was kept back")
+    }
+
+    @Test
+    fun `it hears which press in a row each one is, with the modifiers of the first`() = runTest {
+        val input = input(takesClicks = true)
+        // The first of them uses up what was armed for a single click.
+        input.down(RemoteDesktopModifier.META, time = 1_000)
+        input.up(time = 1_080)
+        input.down(time = 1_200)
+        input.up(time = 1_280)
+        input.down(time = 1_280 + RemoteDesktopTaps.COUNT_MS - 1)
+        input.up(time = 1_700)
+        input.down(time = 1_700 + RemoteDesktopTaps.COUNT_MS)
+        input.up(time = 2_100)
+        assertEquals(
+            listOf(
+                "left down 1 meta", "left up 1", "left down 2 meta", "left up 2", "left down 3 meta", "left up 3",
+                "left down 1", "left up 1",
+            ),
+            sent,
+        )
+
+        sent.clear()
+        repeat(12) {
+            input.down(time = 9_000 + it * 100L)
+            input.up(time = 9_050 + it * 100L)
+        }
+        assertEquals("left down 9", sent[16])
+        assertEquals("left down 9", sent[22], "the protocol counts no further")
+    }
+
+    @Test
+    fun `what comes between two presses may keep them apart`() = runTest {
+        val input = input(takesClicks = true)
+        var time = 1_000L
+
+        /** Which press the second one is, after a first one of [length] and what is done [between] them. */
+        fun second(length: Long = 80, between: () -> Unit): String {
+            sent.clear()
+            time += 10_000
+            input.down(time = time)
+            input.up(time = time + length)
+            between()
+            input.down(time = time + length + 100)
+            input.up(time = time + length + 200)
+            return sent[sent.lastIndex - 1]
+        }
+        fun move(dx: Double) = input.send(RemoteDesktopInputEvent.MouseMoveRel(dx, 0.0))
+
+        assertEquals("left down 2", second {})
+        val trembles: () -> Unit = {
+            repeat(10) {
+                move(6.0)
+                move(-6.0)
+            }
+        }
+        assertEquals("left down 2", second(between = trembles), "a finger on the picture trembles")
+        assertEquals("left down 1", second { repeat(3) { move(6.0) } }, "it is somewhere else")
+        assertEquals("left down 1", second { input.send(RemoteDesktopInputEvent.MouseMove(0.5, 0.5)) })
+        val click = {
+            input.press(RemoteDesktopMouseButton.LEFT, Source.PICTURE)
+            input.release(RemoteDesktopMouseButton.LEFT, Source.PICTURE)
+        }
+        assertEquals("left down 1", second(between = click))
+        assertEquals("left down 1", second(length = 1_000) {}, "the first one was no click")
+        val taken = {
+            input.down(time = time + 90)
+            input.keyUp(RemoteDesktopMouseButton.LEFT, liftedAt = null)
+        }
+        assertEquals("left down 1", second(between = taken), "the system took one away")
+    }
+
+    @Test
+    fun `a button that comes up on another connection is not told of clicks it does not take`() = runTest {
+        var takesClicks = true
+        val input = RemoteDesktopInput(this, { takesClicks }) { event ->
+            sent += "${(event as RemoteDesktopInputEvent.MouseButton).action.rawValue} ${event.clicks}"
+        }
+        input.down()
+        takesClicks = false
+        input.up()
+        assertEquals(listOf("down 1", "up null"), sent)
     }
 }
