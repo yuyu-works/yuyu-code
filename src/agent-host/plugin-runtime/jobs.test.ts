@@ -16,7 +16,9 @@ afterEach(async () => {
     inst.stop()
     await inst.flush()
   }
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })
 
 const SAMPLE_IMAGE: ProcessedImage = {
