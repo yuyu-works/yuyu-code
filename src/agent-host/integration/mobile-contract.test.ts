@@ -23,6 +23,7 @@ const STEADY: Record<string, number> = {
   endedAt: 6000,
   workedMs: 700,
   lastRequestAt: 5500,
+  hostNow: 7000,
   revision: 9,
   seq: 8,
 }

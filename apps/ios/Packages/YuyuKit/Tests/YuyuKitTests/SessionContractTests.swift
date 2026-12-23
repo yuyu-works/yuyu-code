@@ -44,7 +44,8 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
   }
 
   /// Sent by the host and missing from the app's types. Take one out once a type has it.
-  private let summaryGaps: Set = ["routine", "effort", "settledAt", "modelWait", "stillRunning"]
+  private let summaryGaps: Set = ["routine", "effort", "modelWait", "stillRunning"]
+  private let snapshotGaps: Set = ["hostNow"]
   private let viewGaps: Set = ["acpSessionId", "role", "modelWait"]
 
   @Test func listsSessions() async throws {
@@ -114,7 +115,7 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
   @Test(arguments: [false, true]) func opensASession(older: Bool) async throws {
     let snapshot = try await ask("sessions.open", older: older) { try await $0.open("session-1") }
     let sent = samples["sessions.open"]?["result"]
-    #expect(unread(sent, snapshot).isEmpty)
+    #expect(unread(sent, snapshot) == snapshotGaps)
     #expect(snapshot.seq == 8)
     #expect(snapshot.older == nil)
     let view: SessionView = try JSONValue.object(snapshot.session).decode()

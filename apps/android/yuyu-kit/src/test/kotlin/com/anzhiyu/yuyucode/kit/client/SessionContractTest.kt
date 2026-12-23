@@ -42,7 +42,8 @@ class SessionContractTest {
 
     /** Sent by the host and missing from the app's types. Take one out once a type has it. */
     private val summaryGaps =
-        setOf("routine", "effort", "settledAt", "activity", "phase", "modelWait", "stillRunning")
+        setOf("routine", "effort", "activity", "phase", "modelWait", "stillRunning")
+    private val snapshotGaps = setOf("hostNow")
     private val viewGaps = setOf("acpSessionId", "role", "modelWait")
     private val lastTurnGaps = setOf("workedMs")
 
@@ -150,7 +151,7 @@ class SessionContractTest {
     fun `opens a session`() = eachHost { older ->
         val snapshot = ask("sessions.open", older) { open("session-1") }
         val sent = sample("sessions.open").jsonObject
-        assertEquals(emptySet<String>(), unread(sent, snapshot))
+        assertEquals(snapshotGaps, unread(sent, snapshot))
         assertEquals(8, snapshot.seq)
         assertNull(snapshot.older)
         val view = ModelJson.decodeFromJsonElement<SessionView>(snapshot.session)

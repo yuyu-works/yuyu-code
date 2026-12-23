@@ -10,7 +10,7 @@
           "createdAt": 1000, "updatedAt": 2000, "parentId": null, "origin": "user", "routine": null,
           "task": null, "bot": null, "description": null, "missing": false, "branch": null, "pr": null,
           "prs": [], "cache": {"lastRequestAt": 5500, "ttl": null}, "model": "balanced", "effort": "medium",
-          "provider": null, "pinnedAt": null, "archivedAt": null, "settledAt": null, "acpSessionId": "acp-1",
+          "provider": null, "pinnedAt": null, "archivedAt": null, "acpSessionId": "acp-1",
           "plan": null, "turnStartedAt": null, "activity": null, "phase": null, "modelWait": null,
           "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "stillRunning": null
         }
@@ -39,7 +39,7 @@
       "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": 1000, "updatedAt": 2000,
       "parentId": null, "origin": "user", "routine": null, "task": null, "bot": null, "description": null,
       "missing": false, "branch": null, "pr": null, "prs": [], "cache": null, "model": "balanced",
-      "effort": "medium", "provider": null, "pinnedAt": null, "archivedAt": null, "settledAt": null,
+      "effort": "medium", "provider": null, "pinnedAt": null, "archivedAt": null,
       "acpSessionId": "acp-2", "plan": null, "turnStartedAt": null, "activity": null, "phase": null,
       "modelWait": null, "lastTurn": null, "stillRunning": null
     },
@@ -123,7 +123,7 @@
           "description": "Runs the login tests"
         }
       ],
-      "seq": 8, "older": null, "plan": null
+      "seq": 8, "older": null, "plan": null, "hostNow": 7000
     },
     "olderResult": {
       "session": {
