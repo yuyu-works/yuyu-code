@@ -1,0 +1,34 @@
+{
+  "domain": "yuyu-instance/v1/session-proof\u0000",
+  "instance_id": "0190f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506",
+  "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "public_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "bind_pk": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "bind_pk_sha256": "Vkdap1RjR0wChd9dvyvKtz2mUTWIOem3dIGy6rEHcIw",
+  "vectors": [
+    {
+      "name": "exchange",
+      "method": "POST",
+      "path": "/api/oauth/token",
+      "body": "grant_type=authorization_code&code=example-code&code_verifier=example-verifier&client_id=yuyu-desktop&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcallback&bind_pk=A6EHv%2FPOEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg%3D",
+      "body_sha256": "3094a325c8bfed2c1e05750bb938a7ff806085e8495d3d341569c2293bfcf52c",
+      "time": 1797897600,
+      "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "payload": "a600500190f3a45b6c7d8e9fa0b1c2d3e4f5060164504f535402702f6170692f6f617574682f746f6b656e0358203094a325c8bfed2c1e05750bb938a7ff806085e8495d3d341569c2293bfcf52c041a6b29bd800550a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signature": "0e9a5f20f30ef74ad413f3631719eba657d33562a762014d761cc9374d49cb368b87b2dd96aa9c7ed17184335df96c4678093138da5c41deaffa4702ef880e07",
+      "header": "pgBQAZDzpFtsfY6foLHC0+T1BgFkUE9TVAJwL2FwaS9vYXV0aC90b2tlbgNYIDCUoyXIv+0sHgV1C7k4p/+AYIXoSV09NBVpwik7/PUsBBprKb2ABVCgoaKjpKWmp6ipqqusra6v.DppfIPMO90rUE/NjFxnrplfTNWKnYgFNdhzJN01JyzaLh7LdlqqcftFxhDNd+WxGeAkxONpcQd6v+kcC74gOBw=="
+    },
+    {
+      "name": "refresh",
+      "method": "POST",
+      "path": "/api/oauth/token",
+      "body": "grant_type=refresh_token&refresh_token=example-refresh&client_id=yuyu-desktop&client_version=1.4.0",
+      "body_sha256": "ac8fa2a328ed334f3905355502129cbb0c99b10967cd7b46d8b64e459ec0c2f4",
+      "time": 1797898320,
+      "nonce": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "payload": "a600500190f3a45b6c7d8e9fa0b1c2d3e4f5060164504f535402702f6170692f6f617574682f746f6b656e035820ac8fa2a328ed334f3905355502129cbb0c99b10967cd7b46d8b64e459ec0c2f4041a6b29c0500550b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "signature": "5e6812c25c8e80f1305db34560b052c732fbef43aa7b294bcbce19cf4bfc05514ec873539c41cba04a90b48c3f4d0cbf1b100bc56f6382bedb986c2b1f144302",
+      "header": "pgBQAZDzpFtsfY6foLHC0+T1BgFkUE9TVAJwL2FwaS9vYXV0aC90b2tlbgNYIKyPoqMo7TNPOQU1VQISnLsMmbEJZ817Rti2TkWewML0BBprKcBQBVCwsbKztLW2t7i5uru8vb6/.XmgSwlyOgPEwXbNFYLBSxzL770OqeylLy84Zz0v8BVFOyHNTnEHLoEqQtIw/TQy/GxALxW9jgr7bmGwrHxRDAg=="
+    }
+  ]
+}

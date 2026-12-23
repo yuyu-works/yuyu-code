@@ -98,6 +98,32 @@ export struct AccountPill {
   }
 }
 
+/** The last hour of a company sign-in, told on a quiet line that also has the way to go on. */
+@Component
+export struct SignInEndsSoonLine {
+  @Prop text: string = '';
+  @Prop action: string = '';
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number = 2;
+  onSignIn: () => void = () => {};
+
+  build() {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
+      Text(this.text)
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .textAlign(TextAlign.Center);
+      Text(this.action)
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.control)
+        .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+        .onClick((): void => this.onSignIn());
+    }
+    .width('100%');
+  }
+}
+
 /**
  * One plan limit as label, count/storage figure, and horizontal rounded progress bar.
  * `large: false` is used side-by-side on the You card; `large: true` is stacked on the Account page.

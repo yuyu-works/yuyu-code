@@ -1,18 +1,19 @@
 import { common } from '@kit.AbilityKit';
 import { UIContext } from '@kit.ArkUI';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ACCOUNT_ORIGIN, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
   AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
-  encodeBase64Url, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
+  encodeBase64Url, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
 } from '@yuyu/kit';
-import type { AccountInstanceConfig } from '@yuyu/kit';
-import { SecureAccountVault } from './AccountVault';
+import type { AccountInstanceConfig, SessionVault } from '@yuyu/kit';
+import { SecureAccountVault, SecureSessionVault } from './AccountVault';
 import { loadAppearancePrefs } from './AppearancePrefs';
 import { getAppVersionName } from './AppVersion';
+import { keepRunning } from './BackgroundWork';
 import { DaemonRequestStore } from './DaemonRequestStore';
 import { DaemonRequests } from './DaemonRequests';
 
@@ -31,11 +32,13 @@ export interface AccountInstanceBinding {
   filesDir?: string;
   config: AccountInstanceConfig;
   isOutboundAllowed: (url: string, context: AccountOutboundContext) => boolean;
+  /** `quiet` as for `AccountTransport`. */
   pinnedRequest?: (
     path: string,
     method: string,
     headers: Record<string, string>,
     body: string,
+    quiet: boolean,
   ) => Promise<AccountResponse>;
 }
 
@@ -49,7 +52,8 @@ class HarmonyAccountTransport implements AccountTransport {
     this.boundBinding = binding;
   }
 
-  async request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse> {
+  async request(path: string, method: string, headers: Record<string, string>, body: string,
+    quiet: boolean = false): Promise<AccountResponse> {
     // Without a server of its own, a transport speaks to the official service only, if the active server lets it.
     const binding = this.boundBinding;
     const gate = binding !== null ? binding : activeAccountBinding;
@@ -63,7 +67,7 @@ class HarmonyAccountTransport implements AccountTransport {
       if (binding.pinnedRequest === undefined) {
         throw new AccountError('certificate_changed');
       }
-      return await binding.pinnedRequest(path, method, headers, body);
+      return await binding.pinnedRequest(path, method, headers, body, quiet);
     }
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
@@ -111,6 +115,21 @@ export function observeAccountState(observer: AccountStateObserver): void {
   observer(accountSession.state);
 }
 
+const sessionRenewal: SessionRenewal = new SessionRenewal({
+  now: (): number => Date.now(),
+  uptime: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
+  random: (): number => Math.random(),
+  after: (delayMs: number, run: () => void): () => void => {
+    const timer = setTimeout(run, delayMs);
+    return (): void => clearTimeout(timer);
+  },
+  keepRunning: (): () => void => keepRunning('Finish renewing the sign-in'),
+  clientVersion: (): string => getAppVersionName(),
+  log: (line: string): void => {
+    hilog.warn(ACCOUNT_LOG_DOMAIN, ACCOUNT_LOG_TAG, '%{public}s', line);
+  },
+});
+
 // AppStorage contains the public view state only. Credentials stay inside AccountSession and Asset Store.
 const accountVault: SecureAccountVault = new SecureAccountVault();
 export const accountTransport: AccountTransport = new HarmonyAccountTransport();
@@ -122,12 +141,18 @@ export const accountSession: AccountSession = new AccountSession(
       accountStateObservers[i](state);
     }
   },
+  Date.now, sessionRenewal,
 );
 
 const daemonRequestStore: DaemonRequestStore = new DaemonRequestStore();
 export const daemonRequests: DaemonRequests = new DaemonRequests(
   daemonRequestStore, new HarmonyAccountCrypto(), ACCOUNT_ORIGIN,
 );
+
+/** The official service keeps no secrets here. Its refresh token is in the account vault. */
+function sessionVault(binding: AccountInstanceBinding): SessionVault | null {
+  return binding.config.mode === 'self-hosted' ? new SecureSessionVault(binding.scopeKey) : null;
+}
 
 export function applyAccountInstanceBinding(binding: AccountInstanceBinding): void {
   activeAccountBinding = binding;
@@ -144,7 +169,7 @@ export function applyAccountInstanceBinding(binding: AccountInstanceBinding): vo
     binding.config,
   );
   accountSession.setLanguage(accountLanguage());
-  accountSession.reconfigure(service, scopedVault);
+  accountSession.reconfigure(service, scopedVault, sessionVault(binding));
 }
 
 export function isActiveAccountSelfHosted(): boolean {
@@ -178,7 +203,7 @@ export function initializeAccount(filesDir: string): void {
       activeAccountBinding.config,
     );
     accountSession.setLanguage(accountLanguage());
-    accountSession.reconfigure(service, scopedVault);
+    accountSession.reconfigure(service, scopedVault, sessionVault(activeAccountBinding));
     return;
   }
   accountVault.initialize(filesDir);

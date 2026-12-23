@@ -7,16 +7,16 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   accountDisplayName, accountHasDistinctName, AccountLimitSummary, AccountProfile, AccountViewState,
   computeAccountLimits, displayHostOfOrigin, formatCertificateDate, formatClientKettuLine, formatClientLastSeen,
-  initialAccountState, isComputerClient, isTabletClient, ListedClient,
+  initialAccountState, isComputerClient, isTabletClient, ListedClient, OFFICIAL_INSTANCE_ID,
 } from '@yuyu/kit';
-import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
+import { AccountAvatar, AccountLimitBar, AccountPill, SignInEndsSoonLine } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
-import { ACCOUNT_STATE_KEY, accountSession, confirmAccountSignOut, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountMessage, accountSession, confirmAccountSignOut, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
 import { getAppVersionName } from '../state/AppVersion';
-import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -49,7 +49,17 @@ export function companyAccountView(
     hasProfile: (account.reading?.account ?? null) !== null,
     minimumVersion: state.policy.minimumClientVersion,
     currentVersion: getAppVersionName(),
+    accessTrouble: account.accessTrouble,
+    sessionEndsAtMs: account.sessionEndsAt,
+    lastConnectedAtMs: active.lastCheckedAtMs,
+    nowMs: Date.now(),
+    personalAllowed: state.personalAllowed,
   }, language);
+}
+
+/** What came of signing in again while the sign-in before still stands, or ''. */
+export function companySignInAgainProblem(account: AccountViewState, zh: boolean): string {
+  return account.status === 'signedIn' && account.error.length > 0 ? accountMessage(account, zh) : '';
 }
 
 @Component
@@ -100,6 +110,16 @@ export struct AccountPage {
 
   private companyAccountView(): CompanyAccountPageView {
     return companyAccountView(this.instanceState, this.account, this.strings.language);
+  }
+
+  private signInAtCompany(): void {
+    const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+    void signInAccount(ctx, this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+  }
+
+  /** The page is trying again, as it was asked to. */
+  private isRetrying(): boolean {
+    return this.companyAccountView().primaryActionKind === 'retry' && this.account.busy;
   }
 
   private companyAccountDisplayName(): string {
@@ -455,10 +475,31 @@ export struct AccountPage {
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line });
 
+            if (companySignInAgainProblem(this.account, this.isZh()).length > 0) {
+              Text(companySignInAgainProblem(this.account, this.isZh()))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .textAlign(TextAlign.Center)
+                .width('100%');
+            }
+
+            if ((this.companyAccountView().endsSoonText ?? '').length > 0) {
+              SignInEndsSoonLine({
+                text: this.companyAccountView().endsSoonText ?? '',
+                action: this.instanceCopy().actionSignInNow,
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                onSignIn: (): void => this.signInAtCompany(),
+              });
+            }
+
             if (this.companyAccountView().primaryActionKind !== 'none') {
               YuyuButton({
-                text: this.companyAccountView().primaryActionLabel,
+                text: this.isRetrying()
+                  ? this.instanceCopy().actionConnecting
+                  : this.companyAccountView().primaryActionLabel,
                 buttonStyle: this.companyAccountView().primaryActionKind === 'cancelSignIn' ? 'subtle' : 'primary',
+                enabledState: !this.isRetrying(),
                 palette: this.palette,
                 textSizeIndex: this.store.textSizeIndex,
                 onTap: (): void => {
@@ -468,10 +509,23 @@ export struct AccountPage {
                   } else if (kind === 'verifyCert') {
                     this.onOpenVerifyCert(this.instanceState.activeInstance.origin, true);
                   } else if (kind === 'signIn') {
-                    const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
-                    void signInAccount(ctx, this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+                    this.signInAtCompany();
+                  } else if (kind === 'retry') {
+                    void this.refreshAll();
+                  } else if (kind === 'leave') {
+                    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
                   }
                 },
+              });
+            }
+
+            if ((this.companyAccountView().signInAgainLabel ?? '').length > 0) {
+              YuyuButton({
+                text: this.companyAccountView().signInAgainLabel ?? '',
+                buttonStyle: 'subtle',
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                onTap: (): void => this.signInAtCompany(),
               });
             }
 

@@ -167,6 +167,13 @@ test('parseInstanceDiscovery validates discovery contract and rejects malformed,
   assert.equal(ok.document.minimumClientVersion, '0.1.20');
   assert.equal(ok.document.identityProviders[0].start, '/api/auth/oidc/start');
 
+  // Renews sign-ins only when it says so, in the one way this app knows
+  assert.equal(ok.document.renewsSignIns, false);
+  for (const [session, renews] of [[{ renewal: 'idp' }, true], [{ renewal: 'other' }, false], [{}, false], [null, false]]) {
+    const { document } = parseInstanceDiscovery(sampleDiscoveryJson({ session }), COMPANY_ORIGIN_A);
+    assert.equal(document.renewsSignIns, renews);
+  }
+
   // Reject wrong schemaVersion
   assert.equal(parseInstanceDiscovery(sampleDiscoveryJson({ schemaVersion: 2 }), COMPANY_ORIGIN_A).error, 'unsupported_schema');
   // Accept extended policy field names (policyVersion, allowPublicUpdates, allowOfficialMarketplace, allowSiteIcons, disallowPersonalSpace)
