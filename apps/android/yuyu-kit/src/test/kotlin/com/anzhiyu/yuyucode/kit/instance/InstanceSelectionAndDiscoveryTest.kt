@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.instance
 
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.FakeCompanyServer
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -279,6 +282,41 @@ class InstanceSelectionAndDiscoveryTest {
         assertNotNull(reloaded.remove(added.key))
         assertTrue(reloaded.activeInstance.isOfficial)
         assertEquals(1, reloaded.state.value.instances.size)
+    }
+
+    /** Only the service that came with the app is hosted. */
+    @Test
+    fun `a company server that calls itself hosted is not understood, and what is saved of it stays`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val origin = FakeCompanyServer.ORIGIN
+        suspend fun ask(body: String) = InstanceDiscoveryClient.fetch(origin) { AccountHttpResponse(200, body.toByteArray()) }
+
+        val answer = FakeCompanyServer.discovery(renews = true).body
+        val discovery = (ask(answer) as InstanceDiscoveryResult.Success).discovery
+        val file = File(tempDir, "instances.json")
+        val store = InstanceRegistryStore(file)
+        val saved = store.upsert(
+            ServerInstance(
+                key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId),
+                instanceId = discovery.instanceId,
+                origin = origin,
+                mode = discovery.mode,
+                name = discovery.name,
+                discovery = discovery,
+            ),
+        )
+        val written = file.readText()
+        for (egress in listOf("internal", "hosted")) {
+            val hosted = answer.replace(""""mode": "self-hosted"""", """"mode": "hosted"""")
+                .replace(""""egress": "internal"""", """"egress": "$egress"""")
+            assertEquals(InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE), ask(hosted), egress)
+            val read = InstanceDiscovery.parse(Json.parseToJsonElement(hosted), origin) as DiscoveryParseResult.Success
+            assertEquals(InstanceMode.HOSTED, read.discovery.mode)
+            assertNull(store.recordAnswer(saved.key, read.discovery, nowMs = 1L), egress)
+            assertEquals(saved, store.findByKey(saved.key), egress)
+            assertEquals(written, file.readText(), egress)
+        }
     }
 
     @Test

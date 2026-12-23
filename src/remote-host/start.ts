@@ -137,6 +137,7 @@ import {
   type PluginStreamBus,
 } from './plugin-stream-bus'
 import { PluginRemoteBridge } from './plugin-remote'
+import { registrationLost } from './rd-relay-preparations'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
@@ -1211,7 +1212,7 @@ export function startRemoteHost(
             key: relayKey,
             accept: (transport, grant) =>
               server.acceptRdRelay(transport, { regionId: grant.id, generation: grant.generation }),
-            lost: () => server.resetRdRelay(binding),
+            lost: (reason, code) => server.resetRdRelay(binding, registrationLost(reason, code)),
           },
           binding,
           signal,

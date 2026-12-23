@@ -66,6 +66,7 @@ export const CODEX: AgentDefinition = {
   configVariable: CONFIG_VARIABLES.codex,
   mcpConfig: { project: '.codex/config.toml', listCommand: '/mcp' },
   // Codex lists each MCP server as a deferred namespace and loads its tools when the model asks.
+  // yuyu: Only for the models it knows, which `defersMcpToolsFor` of its connection answers.
   defersMcpTools: true,
   // No confirmed prices: the ranks follow the families' sizes, smallest first.
   modelNotes: [

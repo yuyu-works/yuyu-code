@@ -12,6 +12,7 @@ import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.instances.ServerCondition
 import com.anzhiyu.yuyucode.android.ui.instances.activeServerCondition
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
 import com.anzhiyu.yuyucode.kit.teams.TeamReach
 import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.teams.TeamsState
@@ -123,6 +124,8 @@ internal fun ServerCondition.beforeTeams(teams: TeamsState?): ServerCondition = 
 }
 
 internal val TeamView.title: String get() = name.ifBlank { YuyuTeamStrings.t("Unnamed team") }
+
+internal val TeamProjectView.title: String get() = name ?: YuyuTeamStrings.t("Project")
 
 /** What a server is called next to a team. */
 internal val ServerInstance.nameForTeams: String

@@ -29,6 +29,7 @@ import {
   isSchedule,
   isTimeLimit,
   revisedAt,
+  routineSourceOf,
   ROUTINE_ID,
   RUN_OUTPUT_BYTES,
   RUNS_PAGE,
@@ -548,6 +549,8 @@ export class RoutinesManager {
       return { status: 'updated' }
     }
 
+    // Only a new copy notes it: an update must not make a routine of this computer look synced.
+    const syncedFrom = routineSourceOf(item.syncedFrom)
     const created: Routine = {
       id: item.id,
       name: routineName(item.name ?? '', item.prompt),
@@ -568,6 +571,7 @@ export class RoutinesManager {
         : {}),
       timeLimitMinutes: item.timeLimitMinutes,
       keptRunSessions: item.keptRunSessions,
+      ...(syncedFrom ? { syncedFrom } : {}),
       // 安全红线：跨机新建定时任务强制置为暂停态（enabled: false）
       enabled: false,
       createdAt: now,

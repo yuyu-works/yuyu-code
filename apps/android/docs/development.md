@@ -48,10 +48,12 @@ emulator after the interrupted test.
 A sign-in to a company server is renewed without the browser where the server offers it (`session` in
 `GET /api/v1/instance`, read again before each sign-in). `CompanySession` in `yuyu-kit` does the
 renewals: the app has one for each server's encrypted store, however many parts of it use that server.
-`SessionKey` signs the requests with a key made for that one sign-in.
+`SessionKey` signs the requests with a key made for that one sign-in. A company server has to say that its
+`mode` is `self-hosted`. Any other answer counts as one that cannot be read, and nothing of it is saved.
 
 Every sign-in checks which server answered: `iss` in the callback has to be the address the sign-in began
-at, which is kept with its `state`. Only the app's own account service may leave it out.
+at, which is kept with its `state`. Only the app's own account service may leave it out. A callback with
+another `state` is the answer to another sign-in: it is passed over, and this one goes on waiting.
 
 `CompanySessionTest` runs the kit against `FakeCompanyServer`, which keeps the real server's rules and
 answers. `SessionKeyTest` compares the signatures with `session-proof.json`, the vectors the server and
@@ -64,10 +66,12 @@ the other apps check theirs against. Company servers are off in released builds
 `TeamView` it makes. `InstanceManager` has one `ServerTeams` for each server, which goes with whoever is
 signed in there. It asks over that server's own sign-in, so the rules for company servers hold here too.
 
-`TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it, and whatever does
-not match stops the team until `TeamDirectory.resync` finds that all of it does. What was checked stays in
-`TeamStore`, encrypted, so that a team can be read without its server. The keys are in a store of their own
-for each server. Neither is part of a backup (`CredentialBackupTest`).
+`TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it. What does not match
+stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. What
+could not be read is told apart from what is not there: a view says so with `isRepositoryRead`,
+`areResourcesRead` and `lacksTexts`. What was checked stays in `TeamStore`, encrypted, so that a team can be
+read without its server. The keys are in a store of their own for each server. Neither is part of a backup
+(`CredentialBackupTest`).
 
 `TeamDirectoryTest` runs all of it against `TeamWorld`, a server with made-up people that signs and seals
 its content like the real one. Teams are off where company servers are.

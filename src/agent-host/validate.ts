@@ -4444,6 +4444,11 @@ export function createValidators(
         }
         result.limit = o.limit
       }
+      if (o.cursor !== undefined) {
+        // An item's status, its time and its id.
+        result.cursor =
+          o.cursor === null ? null : string(o, 'cursor', AGENT_INBOX_LIMITS.maxIdChars + 32)
+      }
       return result
     },
     'agentInbox.answer': (params) => {

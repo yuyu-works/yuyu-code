@@ -624,6 +624,7 @@ import {
   type RegistryListingFile,
   type HarnessManifestFile,
   type LogFn,
+  type SessionRecord, // yuyu
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { digestEntries } from './threads/digest'
@@ -1422,6 +1423,8 @@ export class AgentHost {
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
+    pageOpen: ({ portId, pluginId, pageInstance = '' }) =>
+      this.pluginPages.origin(portId, pluginId, pageInstance) !== null,
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
@@ -3964,7 +3967,9 @@ export class AgentHost {
           const listing =
             record.provider && harness === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(record.agentId)
+              : this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           return this.agents.mcpServersByName(record.agentId)
@@ -4109,7 +4114,9 @@ export class AgentHost {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(agentId)
+              : record && this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(agentId)
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -4300,6 +4307,14 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
+      onLeftBotChatRemoved: (botId) => {
+        void this.bots?.onLeftChatRemoved(botId).catch((error: unknown) => {
+          this.diagnostics.log(
+            'warn',
+            `Could not remove the folder Bot ${botId} left here: ${(error as Error).message}`,
+          )
+        })
+      },
       botMainContext: (botId, sessionId, options) =>
         this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
@@ -4406,6 +4421,7 @@ export class AgentHost {
           this.agentInbox.add(input)
         },
         blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
+        postedAfter: (sessionId, since) => this.agentInbox.postedAfter(sessionId, since),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
         },
@@ -4811,13 +4827,15 @@ export class AgentHost {
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
-        rebindBotSessionsHome: async (botId, hostId) => {
-          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+        rebindBotSessionsHome: async (botId, hostId, hostName) => {
+          // The chats that stay in the archive still show their pictures.
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId, hostName)
           for (const sessionId of deleted) {
             this.options.send({ type: 'host:media-revoke', sessionId })
           }
           return deleted
         },
+        botCameHome: (botId) => this.sessions.botCameHome(botId),
         releaseBotSessions: async (botId, spaceDir) => {
           const deleted = await this.sessions.releaseBotSessions(botId, spaceDir)
           for (const sessionId of deleted) {
@@ -5699,6 +5717,7 @@ export class AgentHost {
       host.agentInbox.load(),
     ])
     host.sessionsLoaded = true
+    await host.attachments.dropOld(host.sessions.waitingAttachments())
     host.agentProvidersData = loadedAgentProviders
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
@@ -5829,6 +5848,7 @@ export class AgentHost {
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
+    host.attachments.sent.start()
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
@@ -7092,6 +7112,7 @@ export class AgentHost {
         title: open.title,
         label: resolvedLabel,
         ...(text ? { note: text } : {}),
+        ...(item.done ? { answeredAt: item.done.at } : {}),
       }
       await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
     }
@@ -9096,7 +9117,8 @@ export class AgentHost {
 
   busy(requestId: number): void {
     try {
-      this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
+      const sessions = [...this.sessions.busy(), ...this.teamIsolation.busy()]
+      this.options.send({ type: 'host:busy', requestId, sessions })
     } catch (error) {
       writeLog('warn', 'host', `Could not read busy sessions: ${String(error)}`)
     }
@@ -9490,6 +9512,19 @@ export class AgentHost {
       providers: this.providers.list(),
       officialSignedOut: status?.signIn === 'required',
     })
+  }
+
+  /**
+   * yuyu: Whether the session's agent may send every MCP tool with each request although its harness
+   * holds them back for the models it knows, as Codex does for a third-party model.
+   */
+  private sendsEveryTool(record: SessionRecord): boolean {
+    const { agentId } = record
+    const option = this.agentOptions.get(agentId)?.config.find((o) => o.category === 'model')
+    // A new session on the user's own config has no model yet, and opens with the agent's current.
+    const model = record.provider?.model ?? record.model ?? option?.value
+    if (typeof model !== 'string' || model === '') return false
+    return this.agents.runtime(agentId)?.connection.defersMcpToolsFor?.(model) === false
   }
 
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
@@ -11101,6 +11136,7 @@ export class AgentHost {
       this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
+      this.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -11627,7 +11663,10 @@ export class AgentHost {
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
-      'agentInbox.list': (params) => ({ items: this.agentInbox.list(params) }),
+      'agentInbox.list': ({ cursor, ...filter }) =>
+        cursor === undefined
+          ? { items: this.agentInbox.list(filter) }
+          : this.agentInbox.page({ ...filter, cursor }),
       'agentInbox.answer': (params, { portId, device }) =>
         this.answerAgentInbox(params, portId, fromDevice(device)),
       'agentInbox.markRead': ({ id, unread }) => ({
@@ -12718,8 +12757,9 @@ export class AgentHost {
               }
             : { kind: 'main' },
         }),
+      // Requests name the computer that runs them by its host ID, which is not its device ID.
       'bots.workRetry': (params, { device }) =>
-        this.bots.remoteWorkRetry(device?.id ?? null, params),
+        this.bots.remoteWorkRetry(device?.hostId ?? null, params),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),

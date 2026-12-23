@@ -192,7 +192,8 @@ public enum FromYuyuEvent: Hashable, Sendable {
   case decisionAnswer(
     decisionId: String, answer: DecisionAnswerKind, optionId: String?, optionLabel: String?, note: String?)
   case decisionUndo(decisionId: String, title: String?)
-  case inboxAnswer(inboxId: String, inboxKind: String, title: String?, label: String?, note: String?)
+  case inboxAnswer(
+    inboxId: String, inboxKind: String, title: String?, label: String?, note: String?, answeredAt: Double?)
   case other(kind: String)
 
   /// True when this event renders as a full-width Kettu divider rather than a user bubble or inline event line.
@@ -245,7 +246,8 @@ public enum FromYuyuEvent: Hashable, Sendable {
         inboxKind: json["inboxKind"]?.stringValue ?? "confirm",
         title: json["title"]?.stringValue,
         label: json["label"]?.stringValue,
-        note: json["note"]?.stringValue)
+        note: json["note"]?.stringValue,
+        answeredAt: json["answeredAt"]?.numberValue)
     default:
       self = .other(kind: kind)
     }

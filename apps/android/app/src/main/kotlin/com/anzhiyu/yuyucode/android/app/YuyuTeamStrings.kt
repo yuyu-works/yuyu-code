@@ -19,6 +19,7 @@ object YuyuTeamStrings {
         "Company account" to "公司账号",
         "the new member" to "新成员",
         "Unnamed team" to "未命名团队",
+        "Project" to "项目",
         "You" to "你",
         // The home of a team
         "Nothing needs you here" to "这里没有需要你处理的",
@@ -27,6 +28,8 @@ object YuyuTeamStrings {
         "This phone isn’t approved yet" to "这台手机还没核准",
         "Read-only for now" to "现在只能看，不能改",
         "Can’t reach %@. This is what was saved at %@." to "连不上%@，下面是 %@ 存下来的内容。",
+        "Can’t reach %@. This is what was saved on %@." to "连不上%@，下面是 %@存下来的内容。",
+        "Can’t reach %@. It keeps trying on its own." to "连不上%@，会自己隔一会儿再试。",
         "the official service" to "官方服务",
         "Needs your approval" to "等你核准",
         "Projects" to "项目",
@@ -92,7 +95,6 @@ object YuyuTeamStrings {
         "Prompt" to "提示词",
         "Team shared" to "团队通用",
         "Project only" to "项目专用",
-        "Withdrawn" to "已撤回",
         "No resources published in this scope yet." to "这里还没有发布过资源。",
         "This text isn’t on this phone yet." to "这台手机上还没有这段正文。",
         // Keys that are still to come
@@ -121,6 +123,9 @@ object YuyuTeamStrings {
             "这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。",
         "Back to my computer" to "回到我的电脑",
         "Remove from list" to "从列表中移除",
+        "Your access to %@ is suspended" to "你在%@的权限停用了",
+        "This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again." to
+            "这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。",
         "This phone was revoked" to "这台手机被注销了",
         "Its team keys were cleared. To use it again, approve it once more." to "团队密钥已经清掉。还要用，就重新核准一次。",
         "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again." to
@@ -133,6 +138,9 @@ object YuyuTeamStrings {
         "Team actions are paused for safety" to "团队操作已暂停以保护安全",
         "The team record didn’t pass this phone’s safety check. You can still read what’s saved." to
             "团队记录没有通过这台手机的安全校验。存下的内容还能看。",
+        "This project is paused for safety" to "这个项目已暂停以保护安全",
+        "The project record didn’t pass this phone’s safety check. You can still read what’s saved." to
+            "项目记录没有通过这台手机的安全校验。存下的内容还能看。",
         "Resync now" to "重新同步",
         "Checking again…" to "正在重新核对…",
         "It still doesn’t match" to "还是对不上",

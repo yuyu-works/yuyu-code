@@ -98,16 +98,11 @@ internal fun dayText(atMs: Long, nowMs: Long = System.currentTimeMillis()): Stri
     return DateTimeFormatter.ofPattern(pattern, YuyuStrings.activeLocale()).format(day)
 }
 
-/** "9:12", and with the day when it was another one. */
-internal fun clockText(atMs: Long, nowMs: Long = System.currentTimeMillis()): String {
-    val time = DateTimeFormatter.ofPattern("H:mm", YuyuStrings.activeLocale())
-        .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
-    return when {
-        dayOf(atMs) == dayOf(nowMs) -> time
-        YuyuStrings.isChinese() -> "${dayText(atMs, nowMs)} $time"
-        else -> "${dayText(atMs, nowMs)}, $time"
-    }
-}
+/** "9:12" */
+internal fun clockText(atMs: Long): String = DateTimeFormatter.ofPattern("H:mm", YuyuStrings.activeLocale())
+    .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
+
+internal fun isToday(atMs: Long): Boolean = dayOf(atMs) == dayOf(System.currentTimeMillis())
 
 private fun dayOf(atMs: Long): LocalDate = Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()).toLocalDate()
 
@@ -137,10 +132,10 @@ internal val TeamDeviceKind.icon: YuyuIcon
 internal val TeamDeviceKind.label: String
     get() = YuyuTeamStrings.t(if (this == TeamDeviceKind.PHONE) "Phone" else "Computer")
 
-/** Why something cannot be opened, or null when it can. */
+/** Why something cannot be opened, or null when it can or nobody knows yet. */
 internal val TeamAccess.trouble: String?
     get() = when (this) {
-        TeamAccess.READY -> null
+        TeamAccess.UNREAD, TeamAccess.READY -> null
         TeamAccess.WAITING -> "Waiting for its key"
         TeamAccess.BROKEN -> "The key we received doesn’t work"
     }
@@ -280,7 +275,7 @@ internal fun WaitingDeviceMark(device: WaitingDevice, size: Dp = AVATAR_SIZE) {
     }
 }
 
-/** Something about the whole team, at the top of its home. */
+/** A card about the whole of a team or a project, above what is in it. */
 @Composable
 internal fun TeamBanner(
     icon: YuyuIcon,
@@ -292,9 +287,7 @@ internal fun TeamBanner(
 ) {
     val colors = Palette.colors
     YuyuCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth(),
         backgroundColor = if (isAlarming) colors.dangerTint else colors.card,
         borderColor = if (isAlarming) colors.dangerBorder else colors.lineSubtle,
         padding = PaddingValues(16.dp),
@@ -338,6 +331,38 @@ internal fun TeamBanner(
             buttons()
         }
     }
+}
+
+/** Stands in for a row that is still to come, [index] being the how manieth of them. */
+@Composable
+internal fun GreyRow(
+    index: Int = 0,
+    padding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    mark: @Composable () -> Unit = { GreyBar(width = 24.dp, height = 20.dp) },
+) {
+    Row(
+        modifier = Modifier
+            .clearAndSetSemantics {}
+            .padding(padding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        mark()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GreyBar(width = GREY_WIDTHS[index % GREY_WIDTHS.size], height = 10.dp)
+            GreyBar(width = GREY_WIDTHS[(index + 1) % GREY_WIDTHS.size] + 28.dp, height = 8.dp)
+        }
+    }
+}
+
+@Composable
+private fun GreyBar(width: Dp, height: Dp) {
+    Box(
+        modifier = Modifier
+            .size(width = width, height = height)
+            .clip(RoundedCornerShape(5.dp))
+            .background(Palette.colors.subtle),
+    )
 }
 
 /** A quiet remark below a list. */
@@ -440,3 +465,4 @@ internal fun TeamPage(
 
 internal val AVATAR_SIZE = 34.dp
 private const val CLOCK_STEP_MS = 30_000L
+private val GREY_WIDTHS = listOf(92.dp, 70.dp, 108.dp)

@@ -770,7 +770,14 @@ export type FromYuyuEvent =
       title?: string
       label?: string
       note?: string
+      /** When the user answered; missing on answers saved by older versions. */
+      answeredAt?: number
     }
+
+/** A time a `Date` can hold, since the answer's note formats it. */
+function isAnswerTime(value: unknown): value is number {
+  return typeof value === 'number' && value > 0 && value <= 8.64e15
+}
 
 /** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
 export function isYuyuDividerEvent(event: FromYuyuEvent): event is YuyuDividerEvent {
@@ -909,6 +916,7 @@ export function parseFromYuyuEvent(value: unknown): FromYuyuEvent | undefined {
       ...(title !== undefined ? { title } : {}),
       ...(label !== undefined ? { label } : {}),
       ...(note !== undefined ? { note } : {}),
+      ...(isAnswerTime(raw.answeredAt) ? { answeredAt: raw.answeredAt } : {}),
     }
   }
   return undefined

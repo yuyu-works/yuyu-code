@@ -69,6 +69,7 @@ import {
   BotChannelTestResult,
   BotChannelView,
   botChatForSessionId,
+  BotChatsOrder,
   BotChatStart,
   BotCheckFolderDenied,
   BotCheckFolderResult,
@@ -292,6 +293,7 @@ import {
   trackerIsRestartTimedOut,
   trackerReconcileAfterReconnect,
   UpdateConfirmationAction,
+  UpdatePendingAction,
   UpdateOwnRelayInput,
   UserForwardsStatus,
   decodeBase64Url,
@@ -1033,6 +1035,9 @@ export class AppStore {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   offlineBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private botChatsOrder: BotChatsOrder = new BotChatsOrder();
+  // Answers taken as they came in, which the calls they answer hand over again.
+  private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
   private notifiedBotRequestIds: Set<string> = new Set();
@@ -4638,7 +4643,14 @@ export class AppStore {
     });
   }
 
-  private upsertBot(bot: BotView): void {
+  /** Takes a Bot from the answer to a call, or from its computer's own `bot.changed` when `pushed`. */
+  private upsertBot(received: BotView, pushed: boolean = false): void {
+    if (!pushed) {
+      // Newer states may have come before the call hands its answer over.
+      if (this.takenBotAnswers.has(received)) return;
+      this.takenBotAnswers.add(received);
+    }
+    const bot = pushed ? this.botChatsOrder.pushed(received) : this.botChatsOrder.answered(received);
     if (hostBotsShowOrigamiSupport([bot])) {
       this.clearLegacyBotAvatarHost(bot.hostId);
     }
@@ -4651,6 +4663,7 @@ export class AppStore {
 
   private removeBotLocal(hostId: string, botId: string): void {
     this.bots = this.bots.filter((b: BotView): boolean => !(b.hostId === hostId && b.id === botId));
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && r.botId === botId));
     if (this.personalBotIdByHost[hostId] === botId) {
       this.personalBotIdByHost = recordSet(this.personalBotIdByHost, hostId, null);
@@ -5143,6 +5156,7 @@ export class AppStore {
       await Promise.all([
         (async (): Promise<void> => {
           try {
+            const askedAt = this.botChatsOrder.taken;
             const update = await client.call(client.wire.listBots());
             if (this.clients.get(id) !== client || update.botList === undefined) return;
             const list = update.botList;
@@ -5150,8 +5164,10 @@ export class AppStore {
               this.clearLegacyBotAvatarHost(id);
             }
             const prevHostBots = this.bots.filter((b: BotView): boolean => b.hostId === id);
-            const normalizedBots = list.bots.map((b: BotView): BotView => this.normalizeVisibleBot(b));
+            const normalizedBots = list.bots.map((b: BotView): BotView =>
+              this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
+            this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
@@ -8464,6 +8480,7 @@ export class AppStore {
     this.taskViews = {};
     this.threads = {};
     this.bots = [];
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = [];
     this.botChannels = [];
     this.botSessions = [];
@@ -8634,7 +8651,7 @@ export class AppStore {
       const qualifiedId = hostId + '/' + update.browserTabsEvent.sessionId;
       this.browserTabsBySession = recordSet(this.browserTabsBySession, qualifiedId, update.browserTabsEvent.tabs);
     }
-    if (update.botChanged !== undefined) this.upsertBot(update.botChanged);
+    if (update.botChanged !== undefined) this.upsertBot(update.botChanged, update.ack === undefined);
     if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
     if (update.botPersonalState !== undefined) this.applyPersonalState(hostId, update.botPersonalState);
     if (update.botOrder !== undefined) this.applyBotOrder(hostId, update.botOrder);
@@ -10908,6 +10925,7 @@ export class AppStore {
     client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
+      this.botChatsOrder.reconnected(host.id);
     }
     this.showHost(host, 'connected');
     const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
@@ -11445,6 +11463,7 @@ export class AppStore {
     }
     this.taskViews = retainedViews;
     this.bots = this.bots.filter((b: BotView): boolean => b.hostId !== hostId);
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== hostId);
     this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);
     this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
@@ -11653,6 +11672,7 @@ export class AppStore {
     this.hosts = [];
     this.sessions = [];
     this.bots = [];
+    this.botChatsOrder.keepOnly(this.bots);
     this.artifacts = [];
     this.routines = [];
     this.agentInboxState = createEmptyAgentInboxState();
@@ -12057,100 +12077,92 @@ export class AppStore {
     this.hostUpdatesRevision++;
   }
 
-  async checkHostUpdate(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
+  /** Keeps why the computer refused or failed an update request, for the fleet sheet to show. */
+  private failHostUpdate(hostId: string, err: Error, kind: AppStoreFallbackErrorKind): void {
+    if (err.message.trim().length > 0) {
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId,
+        rpcFailureWords(err, this.effectiveAppLanguage()));
+    } else {
+      this.hostUpdateFallbackErrorByHost.set(hostId, kind);
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, this.fallbackError(kind));
+    }
+    this.hostUpdatesRevision++;
+  }
+
+  private clearHostUpdateError(hostId: string): void {
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     this.hostUpdateFallbackErrorByHost.delete(hostId);
+  }
+
+  /** Runs an update request that shows as pending, and puts the tracker back when it fails. */
+  private async runHostUpdate(
+    hostId: string,
+    pending: UpdatePendingAction,
+    kind: AppStoreFallbackErrorKind,
+    expectedRestart: boolean,
+    request: (client: HostSessions) => LiveSessionRequest,
+  ): Promise<void> {
+    this.clearHostUpdateError(hostId);
     try {
+      const client = this.requireHostClient(hostId);
+      const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
+      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, pending));
+      this.hostUpdatesRevision++;
+      const res = await client.call(request(client));
+      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
+      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
+        trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
+      this.hostUpdatesRevision++;
+    } catch (caught) {
+      const err = caught as Error;
+      const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
+      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+      this.hostUpdatesRevision++;
+      // A computer that restarts as asked may drop the connection before it answers.
+      if (expectedRestart && !(err instanceof HostCallError) && trackerIsRestarting(next)) return;
+      this.failHostUpdate(hostId, err, kind);
+      throw err;
+    }
+  }
+
+  async checkHostUpdate(hostId: string): Promise<void> {
+    this.clearHostUpdateError(hostId);
+    try {
+      const client = this.requireHostClient(hostId);
       const res = await client.call(client.wire.updatesCheck());
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
-      const hasMsg = err instanceof Error && err.message.trim().length > 0;
-      const msg = hasMsg ? err.message : this.fallbackError('check_update');
-      if (hasMsg) {
-        this.hostUpdateFallbackErrorByHost.delete(hostId);
-      } else {
-        this.hostUpdateFallbackErrorByHost.set(hostId, 'check_update');
-      }
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
-      this.hostUpdatesRevision++;
-      throw err instanceof Error ? err : new Error(msg);
+      this.failHostUpdate(hostId, err as Error, 'check_update');
+      throw err as Error;
     }
   }
 
   async downloadHostUpdate(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, { kind: 'downloading' }));
-    this.hostUpdatesRevision++;
-    try {
-      const res = await client.call(client.wire.updatesDownload());
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, false, Date.now()));
-      this.hostUpdateFallbackErrorByHost.delete(hostId);
-      this.hostUpdatesRevision++;
-    } catch (err) {
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      const hasMsg = err instanceof Error && err.message.trim().length > 0;
-      const msg = hasMsg ? err.message : this.fallbackError('download_update');
-      if (hasMsg) {
-        this.hostUpdateFallbackErrorByHost.delete(hostId);
-      } else {
-        this.hostUpdateFallbackErrorByHost.set(hostId, 'download_update');
-      }
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
-      this.hostUpdatesRevision++;
-    }
+    await this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload());
   }
 
   async restartHostUpdate(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, { kind: 'restarting' }));
-    this.hostUpdatesRevision++;
-    try {
-      const res = await client.call(client.wire.updatesRestart());
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, true, Date.now()));
-      this.hostUpdateFallbackErrorByHost.delete(hostId);
-      this.hostUpdatesRevision++;
-    } catch (err) {
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      const hasMsg = err instanceof Error && err.message.trim().length > 0;
-      const msg = hasMsg ? err.message : this.fallbackError('restart_update');
-      if (hasMsg) {
-        this.hostUpdateFallbackErrorByHost.delete(hostId);
-      } else {
-        this.hostUpdateFallbackErrorByHost.set(hostId, 'restart_update');
-      }
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
-      this.hostUpdatesRevision++;
-    }
+    await this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart());
   }
 
   async confirmHostUpdate(hostId: string, requestId: string, action: UpdateConfirmationAction): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, { kind: 'confirming', confirmAction: action }));
-    this.hostUpdatesRevision++;
-    try {
-      const res = await client.call(client.wire.updatesConfirm(requestId, action));
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, action === 'now', Date.now()));
-      this.hostUpdatesRevision++;
-    } catch (err) {
-      const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdatesRevision++;
-    }
+    await this.runHostUpdate(hostId, { kind: 'confirming', confirmAction: action }, 'request_failed', action === 'now',
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesConfirm(requestId, action));
   }
 
   async cancelHostUpdate(hostId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.updatesCancel());
-    if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
+    this.clearHostUpdateError(hostId);
+    try {
+      const client = this.requireHostClient(hostId);
+      const res = await client.call(client.wire.updatesCancel());
+      if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
+    } catch (err) {
+      this.failHostUpdate(hostId, err as Error, 'request_failed');
+      throw err as Error;
+    }
   }
 
   async dismissHostUpdate(hostId: string): Promise<void> {
@@ -12158,11 +12170,15 @@ export class AppStore {
     if (cur !== undefined && cur.completedUpdate !== undefined) {
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
       this.hostUpdatesRevision++;
+      // The notice is this device's own, so it is gone whatever the computer answers.
+      const client = this.clients.get(hostId);
+      if (client !== undefined && this.hostOnline(hostId)) {
+        await client.call(client.wire.updatesDismiss()).catch((): void => {});
+      }
+      return;
     }
-    const client = this.clients.get(hostId);
-    if (client !== undefined && this.hostOnline(hostId)) {
-      await client.call(client.wire.updatesDismiss()).catch((): void => {});
-    }
+    const client = this.requireHostClient(hostId);
+    await client.call(client.wire.updatesDismiss());
   }
 
   async fleetCheckAll(): Promise<void> {
@@ -12191,9 +12207,9 @@ export class AppStore {
       if (!item.canTrigger) continue;
       this.fleetInBatchHosts = recordSet(this.fleetInBatchHosts, item.id, true);
       if (item.phase === 'ready' && this.fleetStrategy !== 'downloadOnly') {
-        tasks.push(this.restartHostUpdate(item.id));
+        tasks.push(this.restartHostUpdate(item.id).catch((): void => {}));
       } else if (item.phase === 'available' || item.phase === 'failed') {
-        tasks.push(this.downloadHostUpdate(item.id));
+        tasks.push(this.downloadHostUpdate(item.id).catch((): void => {}));
       }
     }
     this.hostUpdatesRevision++;

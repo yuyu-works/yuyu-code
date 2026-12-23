@@ -2,7 +2,7 @@
 // up on this computer, and some addresses it cannot open at all.
 
 import { BlockList, isIP } from 'node:net'
-import { normalizeAllowedApiOrigins } from '@shared/team-isolation'
+import { modelOriginOf } from '@shared/team-isolation'
 import type { WireModelOrigin } from '../teams/http'
 
 /** An allowed service. Without `cidrs` it has to be on public addresses. */
@@ -22,10 +22,17 @@ const NEVER: Record<Family, Range[]> = {
     ['169.254.0.0', 16],
   ],
   6: [
-    ['::', 127],
     ['fe80::', 10],
-    // IPv4 addresses in another form.
+    // Compatible addresses, with `::` and `::1`, and mapped ones.
+    ['::', 96],
     ['::ffff:0:0', 96],
+    // The IPv4 ranges above behind NAT64 and 6to4, which are of use for other addresses.
+    ['64:ff9b::', 104],
+    ['64:ff9b::7f00:0', 104],
+    ['64:ff9b::a9fe:0', 112],
+    ['2002::', 24],
+    ['2002:7f00::', 24],
+    ['2002:a9fe::', 32],
   ],
 }
 
@@ -61,23 +68,19 @@ function isUsableOrigin(origin: unknown): origin is string {
 }
 
 /**
- * The services of the server's list that count. `narrowed` is what the company set on this
- * computer, by origin or only by host; none means that it set nothing.
+ * The services of the team's list that count. `narrowed` is what the company's settings leave, by
+ * origin or only by host. Without it they set no limit, and an empty one leaves nothing.
  */
 export function allowedModelOrigins(
   listed: readonly WireModelOrigin[],
-  narrowed: readonly string[] = [],
+  narrowed?: readonly string[],
 ): ModelOrigin[] {
-  const within = new Set(
-    normalizeAllowedApiOrigins(
-      narrowed.map((address) => (/^https?:\/\//i.test(address) ? address : `https://${address}`)),
-    ),
-  )
+  const within = narrowed && new Set(narrowed.map(modelOriginOf))
   const allowed = new Map<string, ModelOrigin>()
   for (const entry of listed) {
     const { origin, cidrs: given = [] } = entry ?? {}
     if (!isUsableOrigin(origin) || allowed.has(origin) || !Array.isArray(given)) continue
-    if (narrowed.length && !within.has(origin)) continue
+    if (within && !within.has(origin)) continue
     const cidrs = given.filter(isUsableCidr)
     // Without the ranges it was limited to, it would be allowed on every public address.
     if (given.length && !cidrs.length) continue

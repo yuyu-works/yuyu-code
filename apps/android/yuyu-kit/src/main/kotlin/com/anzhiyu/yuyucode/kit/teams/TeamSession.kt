@@ -180,6 +180,13 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         throw TeamStoreException("Could not read $name", e)
     }
 
+    /** Keeps the checked records that [former] has of a project when not all of them were read again. */
+    fun keepRecords(former: TeamSession, project: String) {
+        val known = former.projects[project] ?: return
+        if (known.size <= (projects[project]?.size ?: 0)) return
+        projects[project] = restored(known.encoded(), PROJECT_RECORDS + project, ledger)
+    }
+
     /** Writes the records first and then what goes by them. */
     fun save(store: TeamStore, account: String) {
         check(isOpen) { "What is kept has not been read" }
@@ -233,6 +240,9 @@ internal class TeamStopException(
     val isAnotherRecord: Boolean = false,
     val head: ChainHead? = null,
 ) : Exception("A team did not pass: $reason") {
+    /** Something is named that the server did not give, which proves nothing yet. */
+    val isShortage: Boolean get() = reason == ProtocolReason.SYNC_REQUIRED.code
+
     constructor(e: TeamCryptoException, project: String?, ledger: TeamLedger?, isAnotherRecord: Boolean) : this(
         reason = e.reason.code,
         project = project,

@@ -263,6 +263,20 @@ export function findModel(models: readonly Model[], modelId: string): Model | un
   return models.find((item) => item.id === modelId) ?? models.find((item) => item.model === modelId)
 }
 
+/**
+ * yuyu: Whether `model` is one of OpenAI's that Codex has in its list, matched as Codex does: a listed
+ * name or a longer one that starts with it, alone or behind one `provider/`. For these Codex leaves
+ * MCP tools out of a request until the model asks for them. It sends every tool each time to a model
+ * it has nothing on, and one that only a catalog of the user's or a relay's lists may be either.
+ * Until the list is read, the family names stand for it.
+ */
+export function codexKnowsModel(models: readonly Model[], model: string): boolean {
+  if (!/gpt|codex/i.test(model)) return false
+  if (models.length === 0) return true
+  const bare = /^[\w-]+\/([^/]+)$/.exec(model)?.[1]
+  return models.some(({ id, model: slug = id }) => model.startsWith(slug) || bare?.startsWith(slug))
+}
+
 /** The other Codex speed option id (`service-tier` <-> `fast-mode`), or null for other options. */
 export function peerSpeedOptionId(optionId: string): string | null {
   if (optionId === SERVICE_TIER_ID) return FAST_ID

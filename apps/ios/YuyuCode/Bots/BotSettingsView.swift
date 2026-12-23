@@ -260,12 +260,7 @@ struct BotSettingsView: View {
           }
           Button("Cancel", role: .cancel) { moveHomeTarget = nil }
         } message: {
-          let fallbackComputer = String(
-            localized: "the other computer", table: "Yuyu",
-            bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
-          Text(
-            "All chats, memory, files, and configuration will move to \(moveHomeTarget?.name ?? fallbackComputer). Make sure no active tasks are running."
-          )
+          Text(verbatim: moveHomeMessage(for: bot))
         }
         .failureAlert($failure)
       } else {
@@ -474,6 +469,27 @@ struct BotSettingsView: View {
         failure = host.words(for: error)
       }
     }
+  }
+
+  /// What moves with the Bot and, when it has chats, what becomes of them.
+  private func moveHomeMessage(for bot: BotView) -> String {
+    let target = moveHomeTarget?.name ?? String(localized: "the other computer", table: "Yuyu")
+    let moves = String(
+      localized:
+        "Its memory, files, and configuration will move to \(target). Make sure no active tasks are running.",
+      table: "Yuyu")
+    // A chat has a session from its first message on.
+    guard bot.allChats.contains(where: { $0.sessionId?.isEmpty == false }) else { return moves }
+    let chats =
+      host.keepsMovedBotChats
+      ? String(
+        localized:
+          "Its chats don’t move: they stay in Archived on \(host.displayName), where you can read but not continue them.",
+        table: "Yuyu")
+      : String(
+        localized: "Its chats don’t move: they will be permanently deleted from \(host.displayName).",
+        table: "Yuyu")
+    return "\(moves)\n\n\(chats)"
   }
 
   private func performMoveHome(to hostId: String) {

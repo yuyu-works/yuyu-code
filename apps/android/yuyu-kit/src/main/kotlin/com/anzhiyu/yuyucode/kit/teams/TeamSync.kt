@@ -56,6 +56,8 @@ internal class TeamSync(
     private val store: TeamStore,
     private val server: TeamServerSource,
     private val nowMs: () -> Long,
+    /** The server is being put back from a backup, and may know less than this phone until that is done. */
+    private val isRestoring: Boolean,
     /** The team as this phone had it, when [session] reads it again from its first record. */
     private val former: TeamSession? = null,
 ) {
@@ -64,9 +66,12 @@ internal class TeamSync(
     private var hasReadServerAgain = false
     private var rejected = 0
     private var isFilling = false
+
+    /** Some skill or prompt is there for this account and not on this phone. */
+    private var lacksResources = false
     private val used = HashSet<String>()
 
-    /** The projects that were not read to the end, of which everything stays. */
+    /** The projects that are not read, or not to the end, of which everything stays. */
     private val untouched = HashSet<String?>()
 
     /** What was taken back, by the project that did it or null for the team. */
@@ -88,42 +93,40 @@ internal class TeamSync(
     val stopped = ArrayList<TeamStopException>()
 
     /** How a run came out, when nothing about the whole team stood in its way. */
-    enum class Outcome {
-        READ,
+    sealed interface Outcome {
+        data object Read : Outcome
 
         /** A server that is being put back from a backup knows less than this phone, so it has no news. */
-        BEHIND,
+        data object Behind : Outcome
 
-        /** This phone was taken out, or its account was. */
-        OUT,
+        /** By the records this phone was taken out, or its account was. */
+        data class Out(val ending: TeamEnding) : Outcome
     }
 
     /** Reads the team. Projects in [skipped] stay as they are. */
-    suspend fun run(isRestoring: Boolean, skipped: Set<String>, onProgress: () -> Unit): Outcome {
+    suspend fun run(skipped: Set<String>, onProgress: () -> Unit): Outcome {
         view = view.copy(isRestoring = isRestoring)
         try {
-            if (!pull(null, isRestoring)) return Outcome.BEHIND
+            if (!withNewest(null) { pull(null) }) return Outcome.Behind
         } catch (e: TeamCallException.Refused) {
             if (e.code != TeamCallException.NOT_INITIALIZED) throw e
-            val known = session.ledger?.head ?: former?.ledger?.head ?: session.keys.head
-            if (known != null) {
-                if (isRestoring) return Outcome.BEHIND
-                throw TeamStopException(ProtocolReason.CHAIN_CONFLICT.code, isAnotherRecord = true, head = known)
-            }
             // A team without any records has nothing yet that this phone could be let in to.
             view = view.copy(standing = TeamStanding.NOT_APPROVED, savedAtMs = nowMs())
-            return Outcome.READ
+            return Outcome.Read
+        } catch (e: TeamStopException) {
+            if (isRestoring && e.isShortage) return Outcome.Behind
+            throw e
         }
+        ending()?.let { return Outcome.Out(it) }
         val ledger = session.ledger!!
         val state = ledger.state!!
         val deviceId = session.deviceId
         if (deviceId == null) {
             view = view.copy(standing = TeamStanding.NOT_APPROVED)
         } else {
-            val device = state.devices[TeamSuite.hexEncode(deviceId)]
-                ?: throw TeamStopException(DEVICE_MISSING, isAlarm = false, head = ledger.head)
-            // Someone who left and came back has to have the phone let in again as well.
-            if (device.revoked || me !in state.members) return Outcome.OUT
+            if (TeamSuite.hexEncode(deviceId) !in state.devices) {
+                throw TeamStopException(DEVICE_MISSING, isAlarm = false, isAnotherRecord = true, head = ledger.head)
+            }
             view = view.copy(standing = TeamStanding.APPROVED, ending = null)
         }
         readPeople(ledger, state)
@@ -132,37 +135,80 @@ internal class TeamSync(
         onProgress()
         if (view.standing == TeamStanding.APPROVED) readContent(state, projects, skipped, onProgress)
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
-        return Outcome.READ
+        return Outcome.Read
     }
 
-    private suspend fun readContent(state: ChainState, projects: List<String>, skipped: Set<String>, onProgress: () -> Unit) {
+    /** Reads nothing but the records of a stopped team on, for how this phone came to be out of it. Null while it is in. */
+    suspend fun look(): TeamEnding? {
+        try {
+            pull(null)
+        } catch (_: TeamStopException) {
+            // It is stopped already, and the records before the one that does not pass count.
+        } catch (e: TeamCallException.Refused) {
+            if (e.code != TeamCallException.NOT_INITIALIZED) throw e
+        }
+        return ending()
+    }
+
+    /** How this phone came to be out of the team by the checked records. Null while it is in, or never was. */
+    private fun ending(): TeamEnding? {
+        val ledger = session.ledger ?: return null
+        val state = ledger.state!!
+        val device = session.deviceId?.let { state.devices[TeamSuite.hexEncode(it)] } ?: return null
+        // Someone who left and came back has to have the phone let in again as well.
+        if (me in state.members) return TeamEnding.REVOKED.takeIf { device.revoked }
+        val removal = ledger.entries.asReversed().firstNotNullOfOrNull { entry ->
+            entry.verified.commit.ops.firstNotNullOfOrNull { op ->
+                (op as? TeamOperation.MemberRemove)?.takeIf { TeamSuite.hexEncode(it.account) == me }
+            }
+        }
+        return if (removal?.reason in SUSPENSIONS) TeamEnding.SUSPENDED else TeamEnding.REMOVED
+    }
+
+    private suspend fun readContent(state: ChainState, listed: List<String>, skipped: Set<String>, onProgress: () -> Unit) {
         view = view.copy(access = takeKeys(null))
         untouched.addAll(skipped)
-        leaveProjects(projects.toSet())
+        leaveProjects(listed.toSet())
         withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
-        for (project in projects) reading(project) { readProject(project, projects) }
-        view = view.copy(projects = view.projects.filter { it.id in projects || it.id in session.projects })
-        onProgress()
-        val known = view.resources.groupBy { it.project }
-        val shown = (listOf(null) + projects).flatMap { project ->
-            val before = known[project].orEmpty()
-            reading(project) { readResources(project, before) } ?: before
+        for (project in listed) {
+            val read = reading(project) { readProject(project) } ?: continue
+            val isShown = view.projects.any { it.id == project }
+            view = view.copy(
+                projects = if (isShown) view.projects.map { if (it.id == project) read else it } else view.projects + read,
+            )
         }
-        view = view.copy(resources = shown)
+        val known = view.projects.associateBy { it.id }
+        val kept = session.projects.keys + former?.projects?.keys.orEmpty()
+        view = view.copy(
+            // One that could not be read is there all the same, and so is one that is kept without the list.
+            projects = listed.map { known[it] ?: TeamProjectView(it) } +
+                known.values.filter { it.id !in listed && it.id in kept },
+        )
+        onProgress()
+        val before = view.resources.groupBy { it.project }
+        val shown = (listOf(null) + view.projects.map { it.id }).flatMap { project ->
+            val kept = before[project].orEmpty()
+            reading(project) { readResources(project, kept) } ?: kept.also { lacksResources = true }
+        }
+        view = view.copy(resources = shown, areResourcesRead = !lacksResources)
         dropUnused()
     }
 
-    /** Runs [block] for one project. What goes wrong there leaves it as it was, and the others go on. */
-    private suspend fun <T : Any> reading(project: String?, block: suspend () -> T): T? {
+    /**
+     * Runs [block] for one project. When it comes to nothing or goes wrong the project stays as it
+     * was, and the others go on.
+     */
+    private suspend fun <T : Any> reading(project: String?, block: suspend () -> T?): T? {
         if (project in untouched) return null
         try {
-            return block()
+            block()?.let { return it }
         } catch (e: TeamStopException) {
             if (e.project == null) throw e
-            stopped.add(e)
+            // A server that is being put back still has to get the rest.
+            if (!isRestoring || !e.isShortage) stopped.add(e)
         } catch (e: TeamCallException.Refused) {
             // Someone taken out of it meanwhile finds it gone from the next list.
-            if (!e.isNotThere) throw e
+            if (!e.isNotThere && e.code != TeamCallException.NOT_INITIALIZED) throw e
         }
         untouched.add(project)
         return null
@@ -170,8 +216,11 @@ internal class TeamSync(
 
     // Signed records.
 
-    /** Reads on to the server's last record. False when this phone has checked later ones than that. */
-    private suspend fun pull(project: String?, isRestoring: Boolean = false): Boolean {
+    /**
+     * Reads on to the server's last record. False when this phone has checked later ones than that,
+     * which is only right while the server is being put back.
+     */
+    private suspend fun pull(project: String?): Boolean {
         val ledger = session.ledgerOf(project) ?: TeamLedger(
             TeamSession.scope(server.get(), team, project),
             server.get().mode,
@@ -180,12 +229,21 @@ internal class TeamSync(
         if (!ledger.scope.instance.contentEquals(server.get().instance)) throw TeamCallException.Unreachable()
         val known = listOfNotNull(ledger.head, former?.ledgerOf(project)?.head, session.keys.head.takeIf { project == null })
         try {
-            val isCurrent = pull(ledger, TeamPlace(team, project), isRestoring)
+            val isCurrent = pull(ledger, TeamPlace(team, project))
             val later = known.filter { it.seq >= ledger.size }
             if ((later.isNotEmpty() && !isRestoring) || !(known - later.toSet()).all(ledger::holds)) {
                 throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
             }
             return isCurrent && later.isEmpty()
+        } catch (e: TeamCallException.Refused) {
+            if (e.code != TeamCallException.NOT_INITIALIZED || known.isEmpty()) throw e
+            if (isRestoring) return false
+            throw TeamStopException(
+                ProtocolReason.CHAIN_CONFLICT.code,
+                project,
+                isAnotherRecord = true,
+                head = known.maxByOrNull { it.seq },
+            )
         } catch (e: TeamCryptoException) {
             // Only what was checked before can tell another record from one that contradicts itself.
             val isAnother = known.isNotEmpty() && e.reason == ProtocolReason.CHAIN_CONFLICT
@@ -198,7 +256,7 @@ internal class TeamSync(
         }
     }
 
-    private suspend fun pull(ledger: TeamLedger, place: TeamPlace, isRestoring: Boolean): Boolean {
+    private suspend fun pull(ledger: TeamLedger, place: TeamPlace): Boolean {
         while (true) {
             val page = api.chain(place, ledger.size)
             val last = ledger.size - 1
@@ -238,16 +296,23 @@ internal class TeamSync(
         throw TeamStopException(e, project, session.ledgerOf(project), isAnotherRecord = false)
     }
 
-    /** Runs [block], and once more after reading on when it went by a record that is not here yet. */
-    private suspend fun <T> withNewest(project: String?, block: suspend (isNewest: Boolean) -> T): T {
-        try {
-            return block(false)
-        } catch (e: TeamStopException) {
-            if (e.reason != ProtocolReason.SYNC_REQUIRED.code) throw e
+    /**
+     * Runs [block], and again after reading on when it went by a record that is not here yet. A record
+     * that was made in between comes with the next look. The server holds back one that never comes.
+     */
+    private suspend fun <T> withNewest(project: String?, block: suspend (isLast: Boolean) -> T): T {
+        var looks = 0
+        while (true) {
+            try {
+                if (looks > 0) {
+                    pull(null)
+                    if (project != null) pull(project)
+                }
+                return block(looks == MORE_LOOKS)
+            } catch (e: TeamStopException) {
+                if (!e.isShortage || looks++ == MORE_LOOKS) throw e
+            }
         }
-        pull(null)
-        if (project != null) pull(project)
-        return block(true)
     }
 
     // People and devices.
@@ -317,7 +382,9 @@ internal class TeamSync(
         // Let in between the two answers.
         val device = TeamSuite.deviceId(DeviceKeys(asked.sign, asked.kem))
         if (TeamSuite.hexEncode(device) in state.devices) return@mapNotNull null
-        if (person != me && !canApproveOthers) return@mapNotNull null
+        // Whoever has a device in the team lets the next one in with it.
+        val hasDevice = state.devices.values.any { !it.revoked && it.isPersonal() && it.account == person }
+        if (person != me && (hasDevice || !canApproveOthers)) return@mapNotNull null
         WaitingDevice(
             request = row.requestId,
             account = TeamIds.textOfHex(person),
@@ -411,7 +478,6 @@ internal class TeamSync(
             store.saveKeys(account, team, keys)
             session.keys = keys
         }
-        rejected += wrong.size
         val isCurrentWrong = state.epoch in wrong && state.epoch !in found
         if (isCurrentWrong) noteAlarm(ProtocolReason.INVALID_ENVELOPE.code, project, ledger)
         if (wanted.any { it != state.epoch && it !in found }) isFilling = true
@@ -429,17 +495,22 @@ internal class TeamSync(
 
     // Projects.
 
-    /** Clears the projects this account is no longer in. */
-    private fun leaveProjects(listed: Set<String>) {
+    /** Clears the projects this account is no longer in, once the list and the project itself agree on that. */
+    private suspend fun leaveProjects(listed: Set<String>) {
         val teamState = session.ledger!!.state!!
-        for ((project, ledger) in (former ?: session).projects.toMap()) {
-            if (project in listed || project in untouched) continue
-            val state = ledger.state ?: continue
+        for ((project, known) in (former ?: session).projects.toMap()) {
+            if (project in listed) continue
+            if (isRestoring || !isOutOf(project)) {
+                untouched.add(project)
+                continue
+            }
+            val state = (session.projects[project] ?: known).state ?: continue
             // Its only lead cannot have been taken out, and nobody else could bring the keys back.
             val others = state.members.keys.any { it != me && TeamChain.lead(state, teamState, it) }
             if (TeamChain.lead(state, teamState, me) && !others) {
-                stopped.add(TeamStopException(PROJECT_MISSING, project, isAlarm = false, head = ledger.head))
-                untouched.add(project)
+                if (untouched.add(project)) {
+                    stopped.add(TeamStopException(PROJECT_MISSING, project, isAlarm = false, head = state.head))
+                }
                 continue
             }
             val keys = session.keys.without(project)
@@ -455,14 +526,33 @@ internal class TeamSync(
         }
     }
 
-    private suspend fun readProject(project: String, listed: List<String>) {
+    /** Whether the server refuses the records of a project, or these say that this account was taken out. */
+    private suspend fun isOutOf(project: String): Boolean = try {
+        withNewest(project) { pull(project) }
+        val state = session.projects[project]?.state
+        state != null && !TeamChain.active(state, session.ledger!!.state!!, me)
+    } catch (e: TeamCallException.Refused) {
+        if (!e.isNotThere) throw e
+        true
+    } catch (e: TeamStopException) {
+        if (e.project == null) throw e
+        // One that is stopped already is not stopped anew.
+        if (project !in untouched) stopped.add(e)
+        false
+    }
+
+    /**
+     * Null when the project stays as it is: the server does not have all of its records again, or
+     * they do not have this account, which the list is ahead of or behind.
+     */
+    private suspend fun readProject(project: String): TeamProjectView? {
         val effective = withNewest(project) {
-            pull(project)
-            effective(project)
-        }
+            if (pull(project)) effective(project) else null
+        } ?: return null
         val ledger = session.projects.getValue(project)
         val state = ledger.state!!
         val teamState = session.ledger!!.state!!
+        if (!TeamChain.active(state, teamState, me)) return null
         val access = takeKeys(project)
         for ((key, latest) in effective.latest) {
             for (version in TeamLocal.requiredVersions(effective.versions[key].orEmpty(), latest)) openControl(project, key, version)
@@ -481,16 +571,22 @@ internal class TeamSync(
             )
         }
         withdrawn[project] = openWithdrawals(project, effective.versions[withdrawalsOf(project)].orEmpty())
+        var lacksTexts = false
         val active = content(ACTIVATIONS)?.let { found ->
             TeamCbor.list(found.field(0)).mapNotNull { item ->
                 val row = TeamCbor.list(item, 4, 4)
                 val ref = refOf(row)
                 if (isWithdrawn(ref, project)) return@mapNotNull null
                 val home = if (ref.isTeams) null else project
-                val resource = orMissing(project) { openResource(ref, home) } ?: return@mapNotNull null
+                val resource = orNone { openResource(ref, home) }
+                if (resource == null) {
+                    lacksTexts = true
+                    return@mapNotNull null
+                }
                 // The project switches on one exact text, and no other may take its place.
                 if (resource.digest != TeamSuite.hexEncode(TeamCbor.bytes(row[3], 32))) {
-                    throw TeamStopException(ProtocolReason.INVALID_OBJECT.code, project, head = ledger.head)
+                    rejected++
+                    return@mapNotNull null
                 }
                 resource.asView(ref, home)
             }
@@ -499,20 +595,17 @@ internal class TeamSync(
         val members = state.members.keys.filter { TeamChain.active(state, teamState, it) }.map { id ->
             TeamProjectMember(TeamIds.textOfHex(id), nameOf(id), isLead = TeamChain.lead(state, teamState, id), isMe = id == me)
         }
-        val now = TeamProjectView(
+        return TeamProjectView(
             id = project,
             // What was readable with an earlier key stays, until the newer one is here.
             name = name ?: known?.name,
             access = access,
             members = members.sortedByDescending { it.isLead },
             repository = repository ?: known?.repository?.takeIf { isPublished(REPOSITORY) },
-            resources = active ?: known?.resources.orEmpty().filter { resource ->
-                isPublished(ACTIVATIONS) && !isWithdrawn(ResourceRef(resource.id, resource.project == null, resource.version), project)
-            },
-        )
-        val order = listed.withIndex().associate { (index, id) -> id to index }
-        view = view.copy(
-            projects = (view.projects.filter { it.id != project } + now).sortedBy { order[it.id] ?: Int.MAX_VALUE },
+            resources = active ?: known?.resources.orEmpty().filter { isPublished(ACTIVATIONS) && !isWithdrawn(it.ref, project) },
+            isRepositoryRead = repository != null || !isPublished(REPOSITORY),
+            areResourcesRead = active != null || !isPublished(ACTIVATIONS),
+            lacksTexts = if (active == null) known?.lacksTexts == true else lacksTexts,
         )
     }
 
@@ -538,6 +631,14 @@ internal class TeamSync(
         saved = saved.copy(objects = saved.objects + (name to SavedObject(digest, TeamBytes.encode(content))))
     }
 
+    /** Runs [block], or gives null when the server says that what it asks for is not there. */
+    private suspend fun <T> orNone(block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: TeamCallException.Refused) {
+        if (!e.isNotThere) throw e
+        null
+    }
+
     /** Runs [block] for something the signed records of [project] name, which has to be there. */
     private suspend fun <T> orMissing(project: String?, block: suspend () -> T): T = try {
         block()
@@ -560,7 +661,7 @@ internal class TeamSync(
         version: Long,
         answer: ObjectAnswer,
         publication: ChainPublication?,
-    ): Pair<ByteArray, VerifiedObjectHeader>? = withNewest(project) { isNewest ->
+    ): Pair<ByteArray, VerifiedObjectHeader>? = withNewest(project) { isLast ->
         val ledger = session.ledgerOf(project)!!
         checking(project) {
             val (scopeState, teamState) = statesFor(project, answer.record)
@@ -568,7 +669,7 @@ internal class TeamSync(
             if (TeamChain.objectKey(header.ctx.type, header.ctx.id) != key || header.ctx.version != version) {
                 throw TeamCryptoException(ProtocolReason.INVALID_OBJECT)
             }
-            val dek = contentKey(project, header, answer.wraps, isNewest)
+            val dek = contentKey(project, header, answer.wraps, isLast)
             if (dek == null) {
                 val isOlder = header.ctx.epoch < ledger.state!!.epoch
                 session.unopened[name] = Unopened(session.keys.of(project).size, nowMs(), isOlder)
@@ -598,7 +699,7 @@ internal class TeamSync(
         project: String?,
         header: VerifiedObjectHeader,
         wraps: List<SignedRecord>,
-        isNewest: Boolean,
+        isLast: Boolean,
     ): ByteArray? {
         val keys = session.keys.of(project)
         keys[header.ctx.epoch]?.let {
@@ -609,9 +710,8 @@ internal class TeamSync(
                 val (scopeState, teamState) = statesFor(project, wrap)
                 TeamObject.verifyRewrap(scopeState, teamState, wrap, header.ctx)
             } catch (e: TeamCryptoException) {
-                if (e.reason == ProtocolReason.SYNC_REQUIRED && !isNewest) throw e
+                if (e.reason == ProtocolReason.SYNC_REQUIRED && !isLast) throw e
                 // One wrap that does not pass takes nothing from the others.
-                rejected++
                 continue
             }
             val key = keys[again.ctx.epoch] ?: continue
@@ -638,7 +738,14 @@ internal class TeamSync(
     private suspend fun openWithdrawals(project: String?, versions: List<Long>): Set<ResourceRef> {
         val key = withdrawalsOf(project)
         for (version in versions) openControl(project, key, version)
-        val rows = versions.mapNotNull { version ->
+        val open = if (versions.all { objectName(project, key, it) in saved.objects }) {
+            versions
+        } else {
+            // What the last lists took back stays so while a newer one cannot be opened.
+            val place = objectPlace(project, key)
+            saved.objects.keys.filter { it.startsWith(place) }.onEach(used::add).map { it.removePrefix(place).toLong() }
+        }
+        val rows = open.mapNotNull { version ->
             contentOf(project, key, version)?.let { version to TeamCbor.list(it.field(0)) }
         }.toMap()
         return TeamLocal.mergeWithdrawals(rows.keys.toList(), rows).map { refOf(it) }.toSet()
@@ -662,24 +769,37 @@ internal class TeamSync(
         version = TeamCbor.uint(row[2], 1),
     )
 
-    private suspend fun readResources(project: String?, before: List<TeamResourceView>): List<TeamResourceView> =
-        listed(project).mapNotNull { row ->
+    private val TeamResourceView.ref get() = ResourceRef(id, project == null, version)
+
+    /**
+     * The newest version of each resource. In the place of one that was taken back stands the version
+     * that a project still uses, and in the place of one that is not here what was here [before].
+     */
+    private suspend fun readResources(project: String?, before: List<TeamResourceView>): List<TeamResourceView> {
+        val inUse = view.projects.flatMap { it.resources }.filter { it.project == project }
+        return listed(project).mapNotNull { row ->
             val ref = ResourceRef(row.id, project == null, row.version)
-            val resource = try {
-                openResource(ref, project)
-            } catch (e: TeamCallException.Refused) {
-                // One that is gone since the list was made, or everything is for who has just been taken out.
-                if (!e.isNotThere) throw e
-                null
+            fun newestOf(versions: List<TeamResourceView>) =
+                versions.filter { it.id == row.id && !isWithdrawn(it.ref, project) }.maxByOrNull { it.version }
+            if (isWithdrawn(ref, project)) {
+                // It is still checked once, as no older version is to be taken for the newest later.
+                if (row.version > newestSeen(project, row.id)) orNone { openResource(ref, project) }
+                return@mapNotNull newestOf(inUse)
             }
-            resource?.asView(ref, project) ?: before.firstOrNull { it.id == row.id }
+            // One can be gone since the list was made, and everything is for who has just been taken out.
+            val resource = orNone { openResource(ref, project) }
+            if (resource == null) lacksResources = true
+            resource?.asView(ref, project) ?: newestOf(before + inUse)
         }
+    }
+
+    private fun newestSeen(project: String?, id: String): Long = saved.seen[seenName(project, id)]?.version ?: 0
 
     /** The newest version of each resource. One older than was seen before is asked for again once. */
     private suspend fun listed(project: String?): List<ResourceRow> {
         repeat(2) {
             val rows = api.resources(TeamPlace(team, project)).distinctBy { it.id }
-            val isOlder = rows.any { row -> row.version < (saved.seen[seenName(project, row.id)]?.version ?: 0) }
+            val isOlder = rows.any { it.version < newestSeen(project, it.id) }
             if (!isOlder) return rows
         }
         throw TeamStopException(VERSION_ROLLBACK, project, isAlarm = false, head = session.ledgerOf(project)?.head)
@@ -708,7 +828,7 @@ internal class TeamSync(
     }
 
     private fun SavedResource.asView(ref: ResourceRef, project: String?) =
-        TeamResourceView(ref.id, ref.version, kind, name, summary, project, isWithdrawn(ref, project))
+        TeamResourceView(ref.id, ref.version, kind, name, summary, project)
 
     /** A newer version goes by records at least as new as those of the older ones. */
     private fun see(project: String?, ref: ResourceRef, header: VerifiedObjectHeader) {
@@ -758,16 +878,24 @@ internal class TeamSync(
         private const val ACTIVATIONS = 4
         private const val WITHDRAWALS = 5
         private const val COMPANY_RECOVERY = 5
+
+        /** The reasons to take somebody out for now only: the team's own, and the server's. */
+        private val SUSPENSIONS = 2..3
         private val REPLACING_METHODS = 3..5
         private const val REQUEST_LIFETIME_MS = 48L * 60 * 60 * 1000
         private const val RETRY_MS = 5L * 60 * 1000
+
+        /** How often more is asked for something that has to be there. */
+        private const val MORE_LOOKS = 3
         private const val TEAM = "team"
         const val RESOURCE_FILES = "text-"
 
         /** Where the text of a resource is kept. */
         fun resourceFile(project: String?, id: String, version: Long): String = "$RESOURCE_FILES${project ?: TEAM}-$id-$version"
 
-        private fun objectName(project: String?, key: String, version: Long) = "${project ?: TEAM}/$key/$version"
+        private fun objectPlace(project: String?, key: String) = "${project ?: TEAM}/$key/"
+
+        private fun objectName(project: String?, key: String, version: Long) = objectPlace(project, key) + version
 
         private fun seenName(project: String?, id: String) = "${project ?: TEAM}/$id"
 

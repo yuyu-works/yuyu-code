@@ -2,7 +2,7 @@ import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
 import { isDefaultAgent } from '@shared/agents'
 import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
-import type { BotWorkVisibility } from '@shared/bots'
+import { isLeftBotChat, type BotWorkVisibility } from '@shared/bots'
 import { canCreateChildSession } from '@shared/delegation'
 import {
   archiveWavesForAlone,
@@ -175,6 +175,7 @@ export function sessionMenuGroups(
     scratch?: boolean
     workPending?: boolean
     stillRunning?: SessionSummary['stillRunning']
+    bot?: SessionSummary['bot']
   },
   {
     canFork,
@@ -268,7 +269,7 @@ export function sessionMenuGroups(
         : []
     const groups: SessionMenuItem[][] = [
       recovery,
-      ['unread'],
+      isLeftBotChat(summary) ? [] : ['unread'],
       ['copySessionId', 'exportConversation'],
       running ? ['stop'] : [],
     ]

@@ -77,7 +77,8 @@ interface HostRegistration {
   id: string
   key: RelayKey
   accept(transport: Transport, grant: RdRelayGrant): void
-  lost(): void
+  /** `code` is the node's when it closed the registration. */
+  lost(reason: RdRelayReason, code?: number): void
 }
 
 interface Registration {
@@ -92,7 +93,7 @@ interface Connection {
   id: string
   grant: RdRelayGrant
   signal: AbortSignal
-  lost(reason: RdRelayReason): void
+  lost(reason: RdRelayReason, code?: number): void
 }
 
 const HANDSHAKE_MS = 15_000
@@ -143,11 +144,11 @@ export class RdRelay {
           host,
           grant,
           signal: abort.signal,
-          lost: () => {
+          lost: (reason, code) => {
             if (this.registrations.get(grant.id)?.abort !== abort) return
             this.registrations.delete(grant.id)
             abort.abort()
-            host.lost()
+            host.lost(reason, code)
           },
         }).then(() => {})
         registration = { grant, abort, users: new Set(), ready }
@@ -232,7 +233,7 @@ export class RdRelay {
       let ping: ReturnType<typeof setInterval> | undefined
       const accepted = new Set<WebSocket>()
       const timeout = setTimeout(() => stop(), HANDSHAKE_MS)
-      const stop = (reason: RdRelayReason = 'failed'): void => {
+      const stop = (reason: RdRelayReason = 'failed', code?: number): void => {
         if (stopped) return
         stopped = true
         clearTimeout(timeout)
@@ -243,7 +244,7 @@ export class RdRelay {
         socket.close()
         for (const device of accepted) device.close()
         if (!settled) reject(new RdRelayFailure(reason))
-        else if (!signal.aborted) lost(reason)
+        else if (!signal.aborted) lost(reason, code)
       }
       const cancel = (): void => stop()
       const check = (): void => {
@@ -296,7 +297,7 @@ export class RdRelay {
           () => device.close(),
         )
       }
-      socket.addEventListener('close', (event) => stop(refusal(event.code)))
+      socket.addEventListener('close', (event) => stop(refusal(event.code), event.code))
       socket.addEventListener('open', () => {
         if (host || stopped) return
         if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))

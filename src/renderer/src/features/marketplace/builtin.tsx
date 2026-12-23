@@ -565,7 +565,7 @@ function WhoCanUseRail({
 }
 
 function ContextRail({ summary }: { summary: ReturnType<typeof summarizeBuiltinContext> }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'yuyu'])
   const tokenUnit = useTokenUnit()
   const upfrontShort = tokens(summary.upfrontTokens, tokenUnit)
   const whenUsedShort = tokens(summary.whenUsedTokens, tokenUnit)
@@ -597,6 +597,8 @@ function ContextRail({ summary }: { summary: ReturnType<typeof summarizeBuiltinC
           </span>
         </div>
         <p className="mx-ctx__note">{t('builtinPage.contextHelp')}</p>
+        {/* yuyu */}
+        <p className="mx-ctx__note">{t('yuyu:contextTools.pageNote')}</p>
       </div>
     </section>
   )

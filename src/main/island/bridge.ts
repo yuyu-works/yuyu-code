@@ -127,6 +127,8 @@ export interface IslandBridgeDeps {
   callRemote(hostId: string, method: IslandHostMethod, params: unknown): Promise<unknown>
   /** The other hosts whose session is open now. */
   openRemotes(): string[]
+  /** The computer a paired device is, from a confirmed two-way pairing; none known when omitted. */
+  hostOfDevice?: (deviceId: string) => string | null
   /** Brings the window forward at a session or a task, at New session, or as it is for null. */
   open(target: IslandTarget | null): void
   /** Kettu's update now, for its notice. */
@@ -1166,6 +1168,7 @@ export class IslandBridge {
       requests: feed.requests,
       tasks: feed.tasks,
       botNames: feed.botNames,
+      botRequests: feed.botRequests,
     }))
   }
 
@@ -1181,7 +1184,13 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(now = this.now()): BuiltView | null {
     try {
-      return buildView(this.hostStates(), now, this.deps.updateStatus(), this.limitView)
+      return buildView(
+        this.hostStates(),
+        now,
+        this.deps.updateStatus(),
+        this.limitView,
+        this.deps.hostOfDevice,
+      )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

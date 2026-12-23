@@ -1,11 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.main
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -18,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +46,7 @@ import com.anzhiyu.yuyucode.android.ui.teams.teamLine
 import com.anzhiyu.yuyucode.android.ui.teams.teamsOn
 import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.TeamEnding
 import com.anzhiyu.yuyucode.kit.teams.TeamReach
 import com.anzhiyu.yuyucode.kit.teams.TeamRowState
 import com.anzhiyu.yuyucode.kit.teams.TeamView
@@ -247,7 +251,7 @@ private fun TeamRow(entry: PickerServer, team: TeamView, isOpen: Boolean, onClic
 private fun TeamRowState.text(team: TeamView): String = when (this) {
     TeamRowState.UNREACHABLE -> YuyuInstanceStrings.t("Can’t connect")
     TeamRowState.SIGN_IN -> YuyuInstanceStrings.t("Sign in again")
-    TeamRowState.ENDED -> YuyuTeamStrings.t("Removed")
+    TeamRowState.ENDED -> YuyuTeamStrings.t(if (team.ending == TeamEnding.SUSPENDED) "Suspended" else "Removed")
     TeamRowState.STOPPED -> YuyuTeamStrings.t("Paused for safety")
     TeamRowState.NOT_APPROVED -> YuyuTeamStrings.t("Phone not approved yet")
     TeamRowState.WAITING_FOR_ME -> YuyuTeamStrings.tf("%@ waiting", team.waiting.size)
@@ -282,14 +286,22 @@ private fun RowTexts(title: String, detail: String, detailColor: Color = Palette
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.5.dp)) {
-        if (dot != null) TeamDot(dot)
+    Row(horizontalArrangement = Arrangement.spacedBy(5.5.dp)) {
+        if (dot != null) {
+            // Beside the first line, also where the text goes on in another one.
+            Box(
+                modifier = Modifier.height(with(LocalDensity.current) { DETAIL_LINE.toDp() }),
+                contentAlignment = Alignment.Center,
+            ) { TeamDot(dot) }
+        }
         Text(
             text = detail,
-            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = DETAIL_LINE),
             color = detailColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
+
+private val DETAIL_LINE = 17.sp

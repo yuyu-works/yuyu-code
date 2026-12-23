@@ -1792,6 +1792,7 @@
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
     "archivedComposer": "这个会话已归档，不能再发消息。",
+    "leftBotChatComposer": "「{{bot}}」已搬到 {{host}}，这个对话只能看，不能接着发。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
     "restore": "恢复",
     "restoreProject": "恢复项目",

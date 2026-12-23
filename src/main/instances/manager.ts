@@ -22,6 +22,7 @@ import {
   type CertificateTrustRecord,
   type EffectiveInstancePolicy,
   type EgressGuardState,
+  type FailedSignIn,
   type InstanceAccountSession,
   type InstanceDiscoveryDocument,
   type InstanceSignInFailure,
@@ -136,13 +137,13 @@ interface ServerInfo {
 }
 
 /** What the sign-in page sends back instead of a code. */
-const CALLBACK_FAILURES: Partial<Record<string, InstanceSignInFailure>> = {
-  account_disabled: 'disabled',
-  client_upgrade_required: 'upgrade-required',
-  group_not_allowed: 'not-provisioned',
-  provider_failed: 'provider-failed',
-  upgrade_required: 'upgrade-required',
-}
+const CALLBACK_FAILURES = new Map<string, InstanceSignInFailure>([
+  ['account_disabled', 'disabled'],
+  ['client_upgrade_required', 'upgrade-required'],
+  ['group_not_allowed', 'not-provisioned'],
+  ['provider_failed', 'provider-failed'],
+  ['upgrade_required', 'upgrade-required'],
+])
 
 export interface InstanceManagerOptions {
   userDataPath: string
@@ -165,6 +166,8 @@ export interface InstanceManagerOptions {
   /** How this computer is called in the list of a company account's devices. */
   deviceInfo?: () => Promise<{ name: string; os: string; arch: string; version: string | null }>
   changed: (snapshot: InstancesSnapshot) => void
+  /** A new sign-in failed in the browser, and the one from before still holds. */
+  signInFailed?: (failed: FailedSignIn) => void
   /** Called whenever active instance or effective policy changes so main can refresh guards. */
   onPolicyOrInstanceChanged?: () => void
   log: Logger
@@ -1586,9 +1589,15 @@ export class InstanceManager {
   ): Promise<void> {
     // What the server has issued, for as long as this sign-in has not taken it on.
     let issued: string | null = null
+    const end = (failed: SignInFailed): void => {
+      const failure = this.failSignIn(pending, failed)
+      if (!failure || !this.holdsSignIn(instance.id)) return
+      const { minimumClientVersion } = failed
+      this.options.signInFailed?.({ instanceId: instance.id, failure, minimumClientVersion })
+    }
     const fail = (status: number, failed: SignInFailed): void => {
       loopback.answer({ status, text: this.options.failureText() })
-      this.failSignIn(pending, failed)
+      end(failed)
     }
     const failRequest = (error: unknown): void =>
       fail(
@@ -1601,11 +1610,11 @@ export class InstanceManager {
       const callback = await loopback.result
       if (!this.isWanted(pending)) return
       if (callback.kind === 'closed') {
-        this.failSignIn(pending, { failure: 'cancelled' })
+        end({ failure: 'cancelled' })
         return
       }
       if (callback.kind === 'timeout') {
-        this.failSignIn(pending, { failure: 'timeout' })
+        end({ failure: 'timeout' })
         return
       }
       if (callback.kind === 'wrong-server') {
@@ -1621,7 +1630,7 @@ export class InstanceManager {
         return
       }
       if (callback.kind === 'error') {
-        const failure = CALLBACK_FAILURES[callback.error] ?? 'service'
+        const failure = CALLBACK_FAILURES.get(callback.error) ?? 'service'
         fail(400, {
           failure,
           state: failure === 'disabled' ? 'disabled' : 'signed-out',

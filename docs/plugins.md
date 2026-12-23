@@ -134,8 +134,10 @@ minimum to the first release that provides every required capability.
 - Keep required script permissions in `sh.kettu`. List required platform `permissions` here.
   Put permissions the plugin can do without in `optionalPermissions`. The sets must be disjoint.
   Unknown optional entries stay unavailable. The first supported call that needs optional
-  access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
-  until the plugin is disabled, reloaded or updated.
+  access asks the user. Refusal leaves the permission out of `granted`, and a call that needs
+  it fails with `permission_denied` without asking again until the user next presses something
+  of the plugin or an agent calls one of its tools. An approval lasts until the plugin is
+  disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
   `yuyu.library`, `yuyu.media.export` and `yuyu.sessions.attach` describe access in the
   preview. Each required permission must also name its capability in `requires`, as listed in
@@ -250,9 +252,9 @@ kettu.on('yuyu.page.result', (result) => {
 ```
 
 - **Asking**: `yuyu.files.pick` (`{ accept?, multiple?, maxItems?, source? }`) opens the system's
-  file picker over the page, once for each `yuyu.page.action` and only while that action runs. In a
-  timer, another event or a tool it fails with `permission_denied` before the user is asked for the
-  permission. It fails with the same code once the page has closed, even if its action still runs.
+  file picker over the page, once for each `yuyu.page.action` and only while that action runs and the
+  page is open. In a timer, another event or a tool, or once the page has closed, it fails with
+  `permission_denied` before the user is asked for the permission.
   `accept` lists the types to offer: `image/png`, `image/jpeg` and `image/webp`, all three if left
   out. The user chooses one image, or with `multiple` up to `maxItems`. `source` can only be `system`
   for now.

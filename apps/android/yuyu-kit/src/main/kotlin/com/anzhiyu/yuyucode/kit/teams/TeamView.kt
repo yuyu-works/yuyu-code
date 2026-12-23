@@ -21,8 +21,14 @@ enum class TeamEnding {
     /** The account is no longer in the team. */
     REMOVED,
 
+    /** The account may not use the team until somebody who manages it says so. */
+    SUSPENDED,
+
     /** This phone was taken out, while the account stayed. */
-    REVOKED,
+    REVOKED;
+
+    /** Whether nobody but somebody who manages the team can bring this account back in. */
+    val isOfAccount: Boolean get() = this != REVOKED
 }
 
 @Serializable
@@ -34,6 +40,9 @@ enum class TeamResourceKind { SKILL, PROMPT }
 /** Whether this phone can read what a team or a project has now. */
 @Serializable
 enum class TeamAccess {
+    /** Nobody asked for the current key so far. */
+    UNREAD,
+
     READY,
 
     /** The current key has not been handed over yet. */
@@ -44,8 +53,8 @@ enum class TeamAccess {
 }
 
 /**
- * Something about a team did not match what this phone knows, so nothing new is taken from it until
- * all of it has been checked again.
+ * Something about a team or a project did not match what this phone knows, so nothing new is taken
+ * from it until all of it has been checked again.
  */
 @Serializable
 data class TeamStop(
@@ -54,7 +63,7 @@ data class TeamStop(
     /** The project it is about, or null for the whole team. */
     val project: String? = null,
     val atMs: Long,
-    /** The server's record is another one than this phone checked before. */
+    /** The server's record is another one than this phone checked before, or not there any more. */
     val isAnotherRecord: Boolean = false,
     /** It was checked again since, and still did not match. */
     val isConfirmed: Boolean = false,
@@ -113,8 +122,6 @@ data class TeamResourceView(
     val summary: String? = null,
     /** The project it belongs to, or null when the whole team has it. */
     val project: String? = null,
-    /** This version was taken back since. */
-    val isWithdrawn: Boolean = false,
 )
 
 @Serializable
@@ -134,8 +141,16 @@ data class TeamProjectView(
     val access: TeamAccess = TeamAccess.WAITING,
     val members: List<TeamProjectMember> = emptyList(),
     val repository: TeamRepositoryView? = null,
-    /** What is switched on for the project now. */
+    /** What is switched on for the project now, as far as it is on this phone. */
     val resources: List<TeamResourceView> = emptyList(),
+    /** Whether no [repository] means that there is none. Otherwise nobody could tell so far. */
+    val isRepositoryRead: Boolean = false,
+    /** The same for [resources]. */
+    val areResourcesRead: Boolean = false,
+    /** Something is switched on whose text has not come to this phone. */
+    val lacksTexts: Boolean = false,
+    /** Why nothing new is taken from this project, while the rest of the team goes on. */
+    val stop: TeamStop? = null,
 ) {
     val leads: List<TeamProjectMember> get() = members.filter { it.isLead }
     val isLedByMe: Boolean get() = leads.any { it.isMe }
@@ -168,21 +183,25 @@ data class TeamView(
     val name: String,
     val role: TeamRole = TeamRole.MEMBER,
     val standing: TeamStanding = TeamStanding.UNKNOWN,
-    val access: TeamAccess = TeamAccess.WAITING,
+    val access: TeamAccess = TeamAccess.UNREAD,
     val projectCount: Int = 0,
     val projects: List<TeamProjectView> = emptyList(),
     val members: List<TeamMemberView> = emptyList(),
+    /** The skills and prompts of the team and its projects, none of which was taken back. */
     val resources: List<TeamResourceView> = emptyList(),
+    /** Whether no [resources] mean that there are none. Otherwise nobody could tell so far. */
+    val areResourcesRead: Boolean = false,
     val devices: List<TeamDeviceView> = emptyList(),
     val waiting: List<WaitingDevice> = emptyList(),
     val notices: List<TeamNotice> = emptyList(),
+    /** Why nothing new is taken from the whole team. A project that is stopped says so itself. */
     val stop: TeamStop? = null,
     val ending: TeamEnding? = null,
     /** The company is putting its server back from a backup. */
     val isRestoring: Boolean = false,
     /** Keys to older content are still to come. */
     val isFilling: Boolean = false,
-    /** How many single things did not pass and were left out. */
+    /** How many requests of devices and texts did not pass and were left out. */
     val rejected: Int = 0,
     /** When the server last said that this is how things are. Null while nothing has been read. */
     val savedAtMs: Long? = null,
@@ -215,7 +234,7 @@ enum class TeamRowState { UNREACHABLE, SIGN_IN, ENDED, STOPPED, NOT_APPROVED, WA
 fun TeamView.rowState(reach: TeamReach): TeamRowState = when {
     reach == TeamReach.UNREACHABLE -> TeamRowState.UNREACHABLE
     reach == TeamReach.SIGN_IN -> TeamRowState.SIGN_IN
-    ending == TeamEnding.REMOVED -> TeamRowState.ENDED
+    ending?.isOfAccount == true -> TeamRowState.ENDED
     stop != null -> TeamRowState.STOPPED
     // A phone that was taken out can ask to be let in again.
     ending == TeamEnding.REVOKED || standing == TeamStanding.NOT_APPROVED -> TeamRowState.NOT_APPROVED
