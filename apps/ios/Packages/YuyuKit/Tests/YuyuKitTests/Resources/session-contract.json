@@ -1,0 +1,240 @@
+{
+  "sessions.list": {
+    "params": {"since": 4, "projectPath": "/work/app"},
+    "result": {
+      "revision": 9, "full": true,
+      "changed": [
+        {
+          "id": "session-1", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false,
+          "title": "Run the login tests", "status": "ready", "attention": "none", "permissionCount": 0,
+          "createdAt": 1000, "updatedAt": 2000, "parentId": null, "origin": "user", "routine": null,
+          "task": null, "bot": null, "description": null, "missing": false, "branch": null, "pr": null,
+          "prs": [], "cache": {"lastRequestAt": 5500, "ttl": null}, "model": "balanced", "effort": "medium",
+          "provider": null, "pinnedAt": null, "archivedAt": null, "settledAt": null, "acpSessionId": "acp-1",
+          "plan": null, "turnStartedAt": null, "activity": null, "phase": null, "modelWait": null,
+          "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "stillRunning": null
+        }
+      ],
+      "removed": []
+    },
+    "olderResult": [
+      {
+        "id": "session-1", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false,
+        "title": "Run the login tests", "status": "ready", "attention": "none", "permissionCount": 0,
+        "createdAt": 1000, "updatedAt": 2000, "parentId": null, "origin": "user", "routine": null,
+        "description": null, "missing": false, "branch": null, "pr": null, "model": "balanced",
+        "pinnedAt": null, "archivedAt": null, "acpSessionId": "acp-1"
+      }
+    ]
+  },
+  "sessions.create": {
+    "params": {
+      "agentId": "fake-agent", "projectPath": "/work/app", "options": {"model": "balanced", "fast": true},
+      "prompt": [{"type": "text", "text": "Fix the login test"}], "preparedId": "prepared-1",
+      "parentId": "session-1", "worktree": {"base": "main", "branch": "fix/login"}, "role": "reviewer",
+      "provider": {"providerId": "provider-1", "model": "model-1", "protocol": "responses"}
+    },
+    "result": {
+      "id": "session-2", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false, "title": null,
+      "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": 1000, "updatedAt": 2000,
+      "parentId": null, "origin": "user", "routine": null, "task": null, "bot": null, "description": null,
+      "missing": false, "branch": null, "pr": null, "prs": [], "cache": null, "model": "balanced",
+      "effort": "medium", "provider": null, "pinnedAt": null, "archivedAt": null, "settledAt": null,
+      "acpSessionId": "acp-2", "plan": null, "turnStartedAt": null, "activity": null, "phase": null,
+      "modelWait": null, "lastTurn": null, "stillRunning": null
+    },
+    "olderResult": {
+      "id": "session-2", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false, "title": null,
+      "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": 1000, "updatedAt": 2000,
+      "parentId": null, "origin": "user", "routine": null, "description": null, "missing": false,
+      "branch": null, "pr": null, "model": "balanced", "pinnedAt": null, "archivedAt": null,
+      "acpSessionId": "acp-2"
+    }
+  },
+  "sessions.queue": {
+    "params": {
+      "sessionId": "session-1", "content": [{"type": "text", "text": "Fix the login test"}],
+      "comments": {"count": 2, "text": "Rename this"}
+    },
+    "result": {"itemId": "queued-1"},
+    "olderResult": {"itemId": "queued-1"}
+  },
+  "sessions.cancel": {
+    "params": {"sessionId": "session-1"},
+    "result": null,
+    "olderResult": null
+  },
+  "sessions.open": {
+    "params": {"sessionId": "session-1"},
+    "result": {
+      "session": {
+        "id": "session-1", "agentId": "fake-agent", "projectPath": "/work/app", "acpSessionId": "acp-1",
+        "status": "awaiting_permission", "title": "Run the login tests", "role": null, "provider": null,
+        "config": [
+          {
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "ask",
+            "choices": [
+              {"value": "ask", "name": "Ask", "description": "Asks before every edit"},
+              {"value": "code", "name": "Code", "description": "Edits files without asking"},
+              {"value": "plan", "name": "Plan", "description": "Plans without touching files"}
+            ]
+          }
+        ],
+        "commands": [
+          {
+            "name": "basic-turn",
+            "description": "A short answer with markdown, then reads, an edit, a new file and a test run"
+          }
+        ],
+        "usage": null, "error": null, "turnStartedAt": 3000, "turnStartUsed": null, "createdAt": 1000,
+        "updatedAt": 2000, "parentId": null, "origin": "user", "routine": null, "bot": null, "subagent": null,
+        "queue": [
+          {
+            "id": "queued-1", "content": [{"type": "text", "text": "/permission"}], "at": 5000,
+            "device": {"id": "phone-1", "name": "Phone"}
+          }
+        ],
+        "queuePaused": false, "sideChat": {"route": "hidden", "answerAgent": null, "entries": []},
+        "suggestion": null, "cacheDrop": null, "modelWait": null
+      },
+      "entries": [
+        {
+          "kind": "user", "id": "e:1", "content": [{"type": "text", "text": "/permission"}], "at": 5000,
+          "device": {"id": "phone-1", "name": "Phone"}
+        },
+        {
+          "kind": "agent", "id": "e:2", "markdown": "I need to run the test suite to check the fix.\n\n",
+          "attachments": [], "streaming": true, "at": 5000
+        },
+        {
+          "kind": "tool", "id": "tool-1", "title": "Run pnpm test --filter login", "toolKind": "execute",
+          "status": "pending", "content": [], "locations": [],
+          "permission": {
+            "requestId": "request-1",
+            "options": [
+              {"id": "allow-once", "name": "Allow once", "kind": "allow_once"},
+              {"id": "allow-always", "name": "Always allow", "kind": "allow_always"},
+              {"id": "reject-once", "name": "Reject", "kind": "reject_once"},
+              {"id": "reject-always", "name": "Always reject", "kind": "reject_always"}
+            ],
+            "risky": false
+          },
+          "permissionResult": null, "rawInput": "pnpm test --filter login",
+          "description": "Runs the login tests"
+        }
+      ],
+      "seq": 8, "older": null, "plan": null
+    },
+    "olderResult": {
+      "session": {
+        "id": "session-1", "agentId": "fake-agent", "projectPath": "/work/app", "acpSessionId": "acp-1",
+        "status": "awaiting_permission", "title": "Run the login tests", "config": [], "commands": [],
+        "usage": null, "error": null, "turnStartedAt": 3000, "turnStartUsed": null, "createdAt": 1000,
+        "updatedAt": 2000, "parentId": null, "origin": "user", "routine": null, "subagent": null, "queue": [],
+        "queuePaused": false
+      },
+      "entries": [], "seq": 8, "older": null, "plan": null
+    }
+  },
+  "sessions.page": {
+    "params": {"sessionId": "session-1", "before": 3, "from": 1},
+    "result": {
+      "entries": [
+        {
+          "kind": "user", "id": "e:1", "content": [{"type": "text", "text": "/permission"}], "at": 5000,
+          "device": {"id": "phone-1", "name": "Phone"}
+        },
+        {
+          "kind": "agent", "id": "e:2", "markdown": "I need to run the test suite to check the fix.\n\n",
+          "attachments": [], "streaming": false, "at": 5000
+        },
+        {
+          "kind": "tool", "id": "tool-1", "title": "Run pnpm test --filter login", "toolKind": "execute",
+          "status": "completed",
+          "content": [
+            {
+              "type": "markdown",
+              "markdown": "```\n$ pnpm test --filter login\nchecking 42 files\ndone in 2.2s\n```"
+            }
+          ],
+          "locations": [], "permission": null,
+          "permissionResult": {
+            "optionId": "allow-once", "kind": "allow_once", "device": {"id": "phone-1", "name": "Phone"}
+          },
+          "rawInput": "pnpm test --filter login", "description": "Runs the login tests"
+        }
+      ],
+      "older": null
+    },
+    "olderResult": {
+      "entries": [
+        {"kind": "user", "id": "e:1", "content": [{"type": "text", "text": "/permission"}], "at": 5000},
+        {
+          "kind": "tool", "id": "tool-1", "title": "Run pnpm test --filter login", "toolKind": "execute",
+          "status": "completed",
+          "content": [
+            {
+              "type": "markdown",
+              "markdown": "```\n$ pnpm test --filter login\nchecking 42 files\ndone in 2.2s\n```"
+            }
+          ],
+          "locations": [], "permission": null,
+          "permissionResult": {"optionId": "allow-once", "kind": "allow_once"},
+          "rawInput": "pnpm test --filter login", "description": "Runs the login tests"
+        }
+      ],
+      "older": null
+    }
+  },
+  "sessions.requests": {
+    "params": {"sessionId": "session-1"},
+    "result": {
+      "entries": [
+        {
+          "kind": "tool", "id": "tool-1", "title": "Run pnpm test --filter login", "toolKind": "execute",
+          "status": "pending", "content": [], "locations": [],
+          "permission": {
+            "requestId": "request-1",
+            "options": [
+              {"id": "allow-once", "name": "Allow once", "kind": "allow_once"},
+              {"id": "allow-always", "name": "Always allow", "kind": "allow_always"},
+              {"id": "reject-once", "name": "Reject", "kind": "reject_once"},
+              {"id": "reject-always", "name": "Always reject", "kind": "reject_always"}
+            ],
+            "risky": false
+          },
+          "permissionResult": null, "rawInput": "pnpm test --filter login",
+          "description": "Runs the login tests"
+        }
+      ],
+      "askedAt": {"tool-1": 4000}, "suggestions": []
+    },
+    "olderResult": {
+      "entries": [
+        {
+          "kind": "tool", "id": "tool-1", "title": "Run pnpm test --filter login", "toolKind": "execute",
+          "status": "pending", "content": [], "locations": [],
+          "permission": {
+            "requestId": "request-1",
+            "options": [
+              {"id": "allow-once", "name": "Allow once", "kind": "allow_once"},
+              {"id": "allow-always", "name": "Always allow", "kind": "allow_always"},
+              {"id": "reject-once", "name": "Reject", "kind": "reject_once"},
+              {"id": "reject-always", "name": "Always reject", "kind": "reject_always"}
+            ]
+          },
+          "permissionResult": null, "rawInput": "pnpm test --filter login",
+          "description": "Runs the login tests"
+        }
+      ]
+    }
+  },
+  "permissions.respond": {
+    "params": {
+      "sessionId": "session-1", "requestId": "request-1", "optionId": "allow-once",
+      "note": "Only the login tests"
+    },
+    "result": null,
+    "olderResult": null
+  }
+}
