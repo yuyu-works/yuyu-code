@@ -43,6 +43,18 @@ with `-e pauseAtWelcome true`. Force-stop the test app when it pauses and relaun
 Only the unrelated fixture should remain in `files/known_hosts.json`. Discard the
 emulator after the interrupted test.
 
+### Company sign-ins
+
+A sign-in to a company server is renewed without the browser where the server offers it (`session` in
+`GET /api/v1/instance`, read again before each sign-in). `CompanySession` in `yuyu-kit` does the
+renewals: the app has one for each server's encrypted store, however many parts of it use that server.
+`SessionKey` signs the requests with a key made for that one sign-in.
+
+`CompanySessionTest` runs the kit against `FakeCompanyServer`, which keeps the real server's rules and
+answers. `SessionKeyTest` compares the signatures with `session-proof.json`, the vectors the server and
+the other apps check theirs against. Company servers are off in released builds
+(`YuyuBrand.TEAM_INSTANCES`).
+
 ## Regenerating Shared Assets
 
 Install desktop dependencies at the repository root before generating shared assets.
