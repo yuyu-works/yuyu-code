@@ -67,13 +67,23 @@ import { stateText, taskTitle, viewOnlyText, whenText } from './say'
 import { command, putRun, useRuns, useSending, useTaskStore } from './store'
 import { failureText, useTaskText, type TaskTranslate } from './text'
 
-const READ: readonly TeamTaskRunProblem[] = [
-  'repository_count',
-  'repository_unbound',
-  'repository_mismatch',
-  'base_commit_missing',
-]
-const LOAD: readonly TeamTaskRunProblem[] = ['resources_unverified', 'resource_withdrawn']
+/** The row that says what is in the way. Null where something other than a row does. */
+const ROW_OF = {
+  not_startable: null,
+  needs_reconfirm: null,
+  manual_only: null,
+  computer_busy: null,
+  repository_count: 'read',
+  repository_unbound: 'read',
+  repository_mismatch: 'read',
+  base_commit_missing: 'read',
+  repository_submodules: 'read',
+  resources_unverified: 'load',
+  resource_withdrawn: 'load',
+  model_missing: 'cost',
+  model_not_allowed: 'cost',
+  permission_denied: 'allow',
+} as const satisfies Record<TeamTaskRunProblem, 'cost' | 'read' | 'load' | 'allow' | null>
 
 const ALLOW_TEXT = {
   read: 'accept.allowRead',
@@ -554,6 +564,9 @@ function readRow(
       fix: 'check',
     }
   }
+  if (problems.includes('repository_submodules')) {
+    return { title: t('accept.submodules'), note: t('accept.submodulesBody'), fix: null }
+  }
   return { title: t('accept.readTitle'), note: t('accept.readBody', from), fix: null }
 }
 
@@ -610,7 +623,7 @@ function HowItRuns({
   const loadsId = useId()
   const [showsLoads, setShowsLoads] = useState(false)
   const { problems, repository, resources, models, manifest, permission } = preview
-  const has = (list: readonly TeamTaskRunProblem[]) => problems.some((p) => list.includes(p))
+  const isIn = (row: 'read' | 'load') => problems.some((problem) => ROW_OF[problem] === row)
 
   // What was found for another choice says nothing about this one.
   const isModelChecked = modelKey(of.model) === modelKey(choice.model)
@@ -697,7 +710,7 @@ function HowItRuns({
 
         <FactRow
           icon={GitBranchIcon}
-          bad={has(READ)}
+          bad={isIn('read')}
           title={read.title}
           note={
             <>
@@ -717,18 +730,18 @@ function HowItRuns({
           ) : read.fix === 'check' ? (
             again
           ) : (
-            !has(READ) && <Pill tone="success">{t('accept.readMatches')}</Pill>
+            !isIn('read') && <Pill tone="success">{t('accept.readMatches')}</Pill>
           )}
         </FactRow>
 
         <FactRow
           icon={StackStarIcon}
-          bad={has(LOAD)}
+          bad={isIn('load')}
           title={load.title}
           note={load.note}
           under={
             showsLoads &&
-            !has(LOAD) && (
+            !isIn('load') && (
               <ul id={loadsId} className="yy-task-loads">
                 {resources.map((r) => (
                   <li key={r.resourceId}>
@@ -753,7 +766,7 @@ function HowItRuns({
             )
           }
         >
-          {has(LOAD)
+          {isIn('load')
             ? again
             : resources.length + files.length > 0 && (
                 <Button

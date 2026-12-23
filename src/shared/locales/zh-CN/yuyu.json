@@ -1830,6 +1830,8 @@
       "repoMismatch": "绑定的文件夹不是这个仓库",
       "commitMissing": "本机还没有这个提交：{{branch}} @ {{sha}}",
       "commitMissingBody": "在那个文件夹里运行 git fetch，再核对一次。",
+      "submodules": "这个仓库带子模块，不能在这里运行",
+      "submodulesBody": "运行时拿不到子模块里的内容。可以接下来自己动手做。",
       "repoCount": "这一单没写用哪个仓库",
       "repoCountBody": "可以接下来自己动手做，或者请{{name}}补上。",
       "resourcesUnverified": "团队内容暂时没核对上",

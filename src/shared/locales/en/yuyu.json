@@ -1846,6 +1846,8 @@
       "repoMismatch": "The linked folder is a different repository",
       "commitMissing": "This commit isn’t on this computer yet: {{branch}} @ {{sha}}",
       "commitMissingBody": "Run git fetch in that folder, then check again.",
+      "submodules": "This repository has submodules, so it can’t run here",
+      "submodulesBody": "A run wouldn’t get what’s in them. You can take it and work by hand.",
       "repoCount": "The task names no repository to run in",
       "repoCountBody": "You can take it and work by hand, or ask {{name}} to add one.",
       "resourcesUnverified": "Couldn’t check the team resources just now",
