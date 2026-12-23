@@ -211,6 +211,18 @@ test('a phone that was revoked reads so, and stays in the list', async () => {
   assert.deepEqual(labels(page), []);
 });
 
+test('what the computers ask for covers no button of a page about the team', async () => {
+  const { app, world, chen, pages } = await chensHome();
+  await world.remove(chen);
+  await app.desk.refresh();
+  const page = pages.open('TeamHomePage', { bottomSpace: 36 });
+  has(textOn(page), '你已被移出「支付组」');
+  const free = () => Math.max(...all(page, 'Column').map(({ padding }) => padding?.[0].bottom ?? 0));
+  const before = free();
+  pages.store.requestBarHeight = 64;
+  assert.equal(free(), before + 64);
+});
+
 test('while the company restores its server the team can only be read', async () => {
   const { app, world, pages, page } = await chensHome();
   world.isRestoring = true;

@@ -185,13 +185,14 @@ test('a long press on the capsule leads back to the computers, none of which is 
 test('in a team the bar has the inbox and neither search nor a new session', async () => {
   const { pages, useOfficial } = await twoTeams();
   const bar = (isInTeam) => pages.open('TabTopBar', { currentTab: 0, isInTeam });
-  /** Whether a part of the bar gives way when there is no room for all of it. */
-  const givesWay = (page) => all(page, 'Row').some(({ flexShrink }) => flexShrink?.[0] === 1);
   assert.equal(said(textOn(bar(true))), 'user users 支付组 山雀内网 chevron-down overview');
-  assert.equal(givesWay(bar(true)), true);
+  const page = bar(true);
+  all(page, 'Row').find(({ onAreaChange }) => onAreaChange).onAreaChange[0]({}, { width: 320 });
+  const [name] = all(page, 'Text').filter(({ constraintSize }) => constraintSize);
+  // The face, the button and the space around them take 126, and what is around the name in the capsule takes 58.
+  assert.equal(name.constraintSize[0].maxWidth, 320 - 126 - 58);
   useOfficial('');
   assert.equal(said(textOn(bar(false))), 'user layers 全部 chevron-down overview search');
-  assert.equal(givesWay(bar(false)), false);
 });
 
 test('the list of servers says how many teams each has, and none only once a server said so', async () => {

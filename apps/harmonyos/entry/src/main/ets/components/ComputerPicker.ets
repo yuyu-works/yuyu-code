@@ -134,6 +134,8 @@ export struct ComputerScopeCapsule {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  /** How wide it may be while a team is open, or 0 before that is known. */
+  @Prop room: number = 0;
   onOpenSheet: () => void = () => {};
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
@@ -244,7 +246,8 @@ export struct ComputerScopeCapsule {
         }
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .flexShrink(1);
+        // A row without a width of its own shrinks nothing in it, so the space beside the icons is worked out.
+        .constraintSize({ maxWidth: this.room > 0 ? Math.max(0, this.room - 58) : 220 });
       } else if (this.isOnCompanyServer()) {
         YuyuIcon({
           icon: this.instanceState.certAlert !== null ? 'alert' : 'shield-check',
