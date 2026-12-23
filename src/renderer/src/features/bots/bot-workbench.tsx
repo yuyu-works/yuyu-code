@@ -1493,10 +1493,11 @@ function TopBarHistoryMenu({
 /**
  * 极简多对话条：仅当存在 ≥2 个开放对话时显示，单对话时彻底隐藏以消除多余噪音；
  * 且移除重复的第二个「+」按钮，新建统一收口于顶栏。
- * `shown` 为空表示新对话正在创建，此时按即将有 ≥2 个对话提前显示，避免新对话到达时页面下移。
  */
 function ChatStrip(props: { bot: BotView; chats: readonly BotChat[]; shown: BotChat | null }) {
-  if (props.chats.length < 2 && props.shown) {
+  // A new chat on its way counts already, so the page does not move down once it comes.
+  const count = props.chats.length + (props.shown ? 0 : 1)
+  if (count < 2) {
     return null
   }
   return <ChatStripRow bot={props.bot} chats={props.chats} shown={props.shown} />
