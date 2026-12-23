@@ -7,7 +7,9 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCbor
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -288,6 +290,13 @@ class TeamDirectoryTest {
         assertNull(view.ending)
         assertEquals(TeamDirectory.STATE_DAMAGED, view.stop?.reason)
 
+        // Taken back into the team, nothing of before comes back.
+        team.people[tang.account] = tang
+        phone.app.resync(team.id)
+        assertTrue(view.projects.isEmpty())
+        assertNotNull(view.stop)
+        team.people.remove(tang.account)
+
         phone.restart()
         phone.app.load()
         assertNull(view.ending)
@@ -437,6 +446,30 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a record that the server names and does not give holds the team`() = runTest {
+        settle()
+        phone.app.refresh()
+        val read = view
+        team.admit(Gear(Person("Zhou Yuan")))
+        val head = team.records.state.head!!
+        val short = TeamWorld.answer {
+            putJsonObject("head") {
+                put("seq", head.seq)
+                put("hash", TeamBytes.encode(head.hash))
+            }
+            putJsonArray("commits") {}
+            put("hasMore", false)
+        }
+        val wasAsked = once("/teams/${team.id}/chain/", short)
+        phone.app.refresh()
+        assertTrue(wasAsked())
+        assertEquals(TeamStop("sync_required", null, world.now), view.stop)
+        assertEquals(read, view.copy(stop = null))
+        // It proves nothing that somebody would have to hear about.
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
     fun `a server's new receipt key is asked for`() = runTest {
         settle()
         phone.app.refresh()
@@ -576,6 +609,25 @@ class TeamDirectoryTest {
         assertEquals(2, view.resources.single { it.id == rules }.version)
         assertEquals("Round to even.", phone.text(team, view.resources.single { it.id == rules }))
         assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a newer version goes by records as new as those of the older one`() = runTest {
+        val project = settle()
+        val id = UUID.randomUUID().toString()
+        val content = TeamCbor.fields(CborUint(1), CborText("Naming"), CborText("Long names."))
+        val early = project.records.seal(desk, 3, TeamIds.bytes(id), 2, content)
+        project.rename("Settlement")
+        project.records.resource(desk, id, "Naming", "Short names.")
+        phone.app.refresh()
+        val read = view
+        assertEquals(1, read.resources.single { it.id == id }.version)
+
+        project.records.items["resources/$id/versions/2"] = early
+        project.records.resources[id] = 2
+        phone.app.refresh()
+        assertEquals(TeamStop("chain_conflict", project.id, world.now), view.stop)
+        assertEquals(read, view.copy(stop = null))
     }
 
     @Test
@@ -751,13 +803,15 @@ class TeamDirectoryTest {
         settle()
         phone.app.refresh()
         val read = view
-        for (name in listOf(TeamSession.STATE, TeamSession.TEAM_RECORDS)) {
-            val damage = "damaged".toByteArray()
-            phone.file(team, name).writeBytes(damage)
+        val damage = "damaged".toByteArray()
+        for ((name, left) in listOf(TeamSession.STATE to damage, TeamSession.TEAM_RECORDS to damage, TeamSession.TEAM_RECORDS to null)) {
+            val file = phone.file(team, name)
+            if (left == null) file.delete() else file.writeBytes(left)
             phone.restart()
             phone.app.refresh()
             assertEquals(TeamDirectory.STATE_DAMAGED, view.stop?.reason, name)
-            assertTrue(damage.contentEquals(phone.file(team, name).readBytes()), name)
+            // Nothing is written over it.
+            assertEquals(left?.toList(), file.takeIf { it.exists() }?.readBytes()?.toList(), name)
             assertNotNull(phone.keys(team), name)
 
             phone.app.resync(team.id)
@@ -807,6 +861,10 @@ class TeamDirectoryTest {
         val odd = team.ask(Gear(tang))
         team.requests.getValue(odd).record.signature[0]++
         team.ask(phone.gear)
+        // One that was made for another team.
+        val other = world.team("Support", desk)
+        val stray = other.ask(Gear(tang))
+        team.requests[stray] = other.requests.getValue(stray)
 
         phone.app.refresh()
         val waiting = view.waiting.single()
@@ -815,7 +873,7 @@ class TeamDirectoryTest {
         assertEquals(world.now, waiting.askedAtMs)
         assertEquals(world.now + 48 * 3_600_000L, waiting.expiresAtMs)
         assertTrue(waiting.isMine)
-        assertEquals(1, view.rejected)
+        assertEquals(2, view.rejected)
         assertEquals(TeamRowState.WAITING_FOR_ME, view.rowState(state.reach))
 
         val owner = WorldPhone(world, lin, File(folder, "owner"))

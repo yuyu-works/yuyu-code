@@ -113,12 +113,7 @@ class ServerTeams(
     private inner class SignIn(private val account: String) : TeamSignIn {
         override val isSignedIn: Boolean get() = line?.account?.status?.value?.accountId == account
 
-        override suspend fun token(refused: String?): String? {
-            val signedIn = line?.account ?: return null
-            val session = signedIn.sessionGeneration
-            if (signedIn.status.value.accountId != account) return null
-            return signedIn.accessToken(refused, session)
-        }
+        override suspend fun token(refused: String?): String? = line?.account?.accessToken(refused, owner = account)
     }
 
     private val AccountStatus.accountId: String? get() = (this as? AccountStatus.SignedIn)?.account?.profile?.id

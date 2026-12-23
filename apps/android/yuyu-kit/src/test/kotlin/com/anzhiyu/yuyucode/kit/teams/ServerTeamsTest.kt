@@ -189,12 +189,10 @@ class ServerTeamsTest {
         val following = follow(line)
         line.account.signInAs(tang)
         val before = teams.directory.value!!
-        val session = line.account.sessionGeneration
         line.account.signOut()
         line.account.signInAs(zhou)
         assertEquals(emptyList<String>(), teams.names())
         assertNotNull(line.account.accessToken())
-        assertNull(line.account.accessToken(session = session))
 
         // A page that still shows the teams of before asks for news of them, and this person has none.
         before.refresh()

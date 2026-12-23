@@ -1087,12 +1087,13 @@ class YuyuAccount(
     /**
      * 获取当前有效的访问令牌；若已过期或与 [refused] 相同则串行刷新。
      * 未登录或网络失败返回 null；若服务端吊销了登录态则自动登出。
-     * With [session], only that sign-in's, as [sessionGeneration] tells them apart.
+     * With [owner], only while that account is the one signed in.
      */
-    suspend fun accessToken(refused: String? = null, session: Long? = null): String? {
+    suspend fun accessToken(refused: String? = null, owner: String? = null): String? {
         val startGen = mutex.withLock {
-            if (stored == null || _status.value !is AccountStatus.SignedIn) return null
-            if (session != null && session != generation) return null
+            val signedIn = stored
+            if (signedIn == null || _status.value !is AccountStatus.SignedIn) return null
+            if (owner != null && signedIn.account.profile.id != owner) return null
             generation
         }
         return try {
