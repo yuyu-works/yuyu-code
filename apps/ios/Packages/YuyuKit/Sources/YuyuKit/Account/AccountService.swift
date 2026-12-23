@@ -180,11 +180,16 @@ public struct AccountService: Sendable {
   func renew(_ refreshToken: String, clientVersion: String, key: SessionKey, clock: ServerClock) async throws
     -> SessionTokens
   {
-    try await sessionTokens(
-      [
-        "grant_type": "refresh_token", "client_id": Self.clientId, "refresh_token": refreshToken,
-        "client_version": SemanticVersion.fromBundleVersion(clientVersion)?.description ?? clientVersion,
-      ], key: key, clock: clock)
+    do {
+      return try await sessionTokens(
+        [
+          "grant_type": "refresh_token", "client_id": Self.clientId, "refresh_token": refreshToken,
+          "client_version": SemanticVersion.fromBundleVersion(clientVersion)?.description ?? clientVersion,
+        ], key: key, clock: clock)
+    } catch var error as AccountServiceError {
+      error.isOfRenewal = true
+      throw error
+    }
   }
 
   /// Sends a token request with its proof. One the server refuses uses up neither a code nor a refresh token, so a
@@ -677,6 +682,8 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
   /// Nothing in the answer was the service's own, as from a proxy on the way, so what became of the request is
   /// unknown.
   var isUnread = false
+  /// It refused the renewal of a company sign-in. What that means for the sign-in, `CompanySession` alone says.
+  var isOfRenewal = false
 
   init(unread message: String, status: Int) {
     self.init(code: "server_error", message: message, status: status)

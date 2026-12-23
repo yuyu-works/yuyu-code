@@ -496,21 +496,21 @@ final class CompanySession: Sendable {
     if refusal.isUnread { return failed(.lost, .serverError, .zero) }
     let asked = refusal.retryAfter.map { Duration.seconds(min(max($0, 1), 300)) }
     switch (refusal.status, refusal.code) {
-    case (426, _): return failed(.other, .updateRequired(minimum: refusal.minimumClientVersion), .seconds(300))
+    case (426, "client_upgrade_required"):
+      return failed(.other, .updateRequired(minimum: refusal.minimumClientVersion), .seconds(300))
     case (429, _): return failed(.limited, nil, asked ?? .seconds(60))
     case (500..., "idp_unavailable"): return failed(.other, .unconfirmed, asked ?? .zero)
     case (500..., _): return failed(.broken, .serverError, asked ?? .zero)
-    case (_, "refresh_in_progress"): return failed(.busy, nil, min(asked ?? .seconds(2), .seconds(5)))
-    case (_, "unsupported_grant_type"): return .off
-    case (_, "group_not_allowed"): return .over(.noAccess)
-    case (_, "account_disabled"): return .over(.disabled)
-    // Mostly from a proxy of the company's that is not set up as it has to be, and then for every request.
-    case (403, "forbidden"): return failed(.other, .serverError, asked ?? .zero)
-    case (_, "invalid_grant"): return .over(SignedOutReason(serviceReason: refusal.reason))
-    // Made again already. Only a signature that does not hold says that the key is not this sign-in's.
-    case (_, "invalid_session_proof") where ["clock_skew", "replayed"].contains(refusal.reason):
-      return failed(.other, .serverError, .zero)
-    case (400..<500, _): return .over(.expired)
+    case (409, "refresh_in_progress"): return failed(.busy, nil, min(asked ?? .seconds(2), .seconds(5)))
+    case (400, "unsupported_grant_type"): return .off
+    case (403, "group_not_allowed"): return .over(.noAccess)
+    case (403, "account_disabled"): return .over(.disabled)
+    case (200, "invalid_grant"), (400, "invalid_grant"): return .over(SignedOutReason(serviceReason: refusal.reason))
+    // The key is not this sign-in's. A proof refused for anything else was made again already.
+    case (400, "invalid_session_proof") where refusal.reason == "signature": return .over(.expired)
+    // The server has the words above for a sign-in that is over. Any others can be from a proxy of the company's, and
+    // one that is not set up as it has to be gives them to every request.
+    case (400..<500, _): return failed(.other, .serverError, asked ?? .zero)
     default: return failed(.broken, .serverError, .zero)
     }
   }

@@ -176,13 +176,13 @@ extension CompanyTrouble {
     case .replaced: [.remove, .personal]
     case .updateRequired, .missingFeature: [.checkForUpdates, .personal]
     case .settingsOutdated: [.checkAgain, .personal]
-    case .offline, .unreachable, .serverError: [.retry, .personal]
+    case .offline, .unreachable: [.retry, .personal]
     case .signIn(.certificateChanged), .signIn(.certificateUntrusted): [.certificate, .personal]
     case .signIn: [.tryToSignIn, .personal]
     case .disabled: [.personal, .signOut]
     case .noAccess: [.personal, .signInAgain]
-    // The browser helps where the company changed its sign-in service.
-    case .unconfirmed: [.retry, .signInAgain, .personal]
+    // The browser helps where the company changed its sign-in service, or something in between refuses the renewal.
+    case .unconfirmed, .serverError: [.retry, .signInAgain, .personal]
     case .expired, .signedOutForSafety, .signedOutElsewhere, .signedOutByAdmin, .signedOut: [.signIn, .personal]
     }
   }

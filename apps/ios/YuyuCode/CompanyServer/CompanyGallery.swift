@@ -8,7 +8,7 @@
   // `-KettuGallery you` opens the one `-KettuGalleryPage` names. `add-` pages add the server, `company-` pages use
   // it, and one ending in a trouble's name shows that trouble: `company-down` is Home, `servers-down` the servers
   // page, `state-down` the server's own page, and `add-down` a try to add it. `company-soon` is Home in the last hour
-  // of a sign-in.
+  // of a sign-in, and `company-refused` once it could not be renewed.
   extension YouGallery {
     private static let origin = "https://yuyu.shanque.example"
     private static let host = "yuyu.shanque.example"
@@ -60,6 +60,7 @@
     private static var troubles: [String: CompanyTrouble] {
       [
         "down": .unreachable, "retry": .unreachable, "offline": .offline, "error": .serverError,
+        "refused": .serverError,
         "signedout": .signedOut, "expired": .expired, "off": .disabled, "safety": .signedOutForSafety,
         "elsewhere": .signedOutElsewhere, "admin": .signedOutByAdmin, "noaccess": .noAccess,
         "unconfirmed": .unconfirmed,
@@ -98,7 +99,9 @@
         let trouble = troubles[state]
         app.account.showGallery(
           name == "you" ? account(on: server) : nil, clients: [],
-          renewal: SignInRenewal(endsSoon: state == "soon" ? .now.addingTimeInterval(40 * 60) : nil))
+          renewal: SignInRenewal(
+            trouble: state == "refused" ? .serverError : nil,
+            endsSoon: state == "soon" ? .now.addingTimeInterval(40 * 60) : nil))
         app.companyWatch.stage(
           trouble, answered: state != "loading" && state != "slow", slow: state == "slow", asked: state == "retry")
       }

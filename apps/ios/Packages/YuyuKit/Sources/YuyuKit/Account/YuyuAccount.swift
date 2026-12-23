@@ -993,9 +993,8 @@ public actor YuyuAccount {
   /// A refused refresh or token signs out, with the service's reason; anything else, as no
   /// network, keeps the sign-in.
   private func failed(_ error: any Error) {
-    guard let error = error as? AccountServiceError else { return }
-    // What a renewal of a company sign-in ends, `follow` finds out. This may be why the last one failed, so only a
-    // request's own refusal counts here.
+    // What a renewal of a company sign-in ends, `follow` finds out. Only a request's own refusal counts here.
+    guard let error = error as? AccountServiceError, !error.isOfRenewal else { return }
     let isRenewed = renewing != nil
     switch error.code {
     case "invalid_grant" where !isRenewed:
