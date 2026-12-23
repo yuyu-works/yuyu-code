@@ -449,7 +449,8 @@ On signature failure, stale disk data or a missing sponsor list, keep ordinary r
 and disable this path. Discard the view
 and ETag on account change. A peer, node or historical address cannot confer permission.
 Both peers must support `rd-relay-v1` on their paired control connection. Only try this
-path if settings allow it and direct and P2P attempts failed.
+path if settings allow it and direct and P2P attempts failed. A viewer whose connection
+dropped may go back to its node first, while that entry and its generation are unchanged.
 
 The optional signed `rd.load` is integer egress utilization in percent (0..100,
 default 0). It affects ranking only. The viewer ranks eligible nodes with measured
@@ -491,7 +492,9 @@ accounts use the same rules. The request parameter alone grants nothing.
   viewer or preparation timeout. Keep ordinary traffic separate.
 - Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
   **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
-  automatically retry a capacity refusal. Divide the desktop budget equally among
+  automatically retry a capacity refusal, except 4431 for a viewer whose connection
+  just dropped: the node may still count that pair, so the viewer may try again every
+  few seconds for up to a minute. Divide the desktop budget equally among
   accounts with pending or joined pairs. All rooms and both directions for one
   account share its allocation. Pace each account before the aggregate limiter
   under the whole-node budget, allowing 5% overhead. At 95% of its share over
