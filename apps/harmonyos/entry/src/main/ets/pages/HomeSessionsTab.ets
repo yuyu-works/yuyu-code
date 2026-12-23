@@ -111,12 +111,21 @@ export function formatRelativeClock(epochMs: number, strings: YuyuStrings): stri
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function greetingForNow(strings: YuyuStrings): string {
+function greetingForNow(strings: YuyuStrings): string {
   const hour = new Date().getHours();
   if (hour >= 5 && hour <= 11) return strings.greetMorning;
   if (hour >= 12 && hour <= 17) return strings.greetAfternoon;
   if (hour >= 18 && hour <= 22) return strings.greetEvening;
   return strings.greetLate;
+}
+
+/** The greeting on top of a home, with the first name when there is one. */
+export function homeGreeting(name: string, strings: YuyuStrings): string {
+  const base = greetingForNow(strings);
+  const trimmed = name.trim();
+  if (trimmed.length === 0) return base;
+  const first = trimmed.split(/\s+/)[0];
+  return strings.language === 'zh-CN' ? `${base}，${first}` : `${base}, ${first}`;
 }
 
 interface EditProjectTarget {
@@ -594,13 +603,7 @@ export struct HomeSessionsTab {
     if (scoped !== undefined) {
       return projectStrings(this.lang()).onHost.replace('{host}', scoped.name);
     }
-    const base = greetingForNow(this.strings);
-    const name = (accountSession.state.reading?.account.name ?? '').trim();
-    if (name.length > 0) {
-      const first = name.split(/\s+/)[0];
-      return this.lang() === 'zh-CN' ? `${base}，${first}` : `${base}, ${first}`;
-    }
-    return base;
+    return homeGreeting(accountSession.state.reading?.account.name ?? '', this.strings);
   }
 
   private greetingStatusLine(): string {

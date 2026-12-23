@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import {
   areTeamKeysFresh, isTeamStopped, teamActiveRows, teamCards, teamCount, teamDay, teamDeviceRows, teamLines,
   teamNamesLater, teamOverviewRows, teamPauseCard, teamPauseDetails, teamPersonRows, teamProjectLines,
-  teamProjectPersonRows, teamProjectRows, teamProjectSubtitle, teamRepositoryName, teamResourceRows, teamRowDot,
-  teamRowLine, teamSavedLine, teamSentence, teamWaitingRows, yuyuTeamCopy,
+  teamProjectPersonRows, teamProjectRows, teamProjectSubtitle, teamRepositoryName, teamResourceLines, teamResourceRows,
+  teamRowDot, teamRowLine, teamSentence, teamServerLook, teamSpokenDigits, teamWaitingRows, yuyuTeamCopy,
 } from '../main/ets/yuyu/YuyuTeamViewText.ts';
 
 const ZH = 'zh-CN';
@@ -94,9 +94,9 @@ test('a phone that was revoked or lost its keys is not approved, and nobody was 
 
 test('nothing is said of a team that cannot be read right now', () => {
   const locked = team({ approval: 'unknown', content: null });
-  assert.deepEqual([teamRowLine(locked, SHANQUE, ZH), teamRowDot(locked, SHANQUE), teamSentence(locked, ZH)],
+  assert.deepEqual([teamRowLine(locked, SHANQUE, ZH), teamRowDot(locked, SHANQUE), teamSentence(locked, SHANQUE, NOW, ZH)],
     ['山雀内网', 'none', '']);
-  assert.deepEqual([teamCards(locked, false, ZH), teamNamesLater(locked, ZH)], [[], '']);
+  assert.deepEqual([teamCards(locked, ZH), teamNamesLater(locked, ZH)], [[], '']);
 });
 
 test('a server that is not in use has to be signed in to again, unless it is the official one', () => {
@@ -105,7 +105,7 @@ test('a server that is not in use has to be signed in to again, unless it is the
 });
 
 test('the line under the greeting says whether something waits', () => {
-  const say = (changes, inside) => both((language) => teamSentence(team(changes, inside), language));
+  const say = (changes, inside) => both((language) => teamSentence(team(changes, inside), SHANQUE, NOW, language));
   assert.deepEqual(say(), ['这里没有需要你处理的', 'Nothing needs you here']);
   assert.deepEqual(say({}, { waiting: [waiting(TANG)] }), ['有 1 台设备等你核准', '1 device is waiting for your approval']);
   assert.deepEqual(say({}, { waiting: [waiting(TANG), waiting(CHEN)] }),
@@ -116,20 +116,21 @@ test('the line under the greeting says whether something waits', () => {
   }
   // One project that is paused leaves the team as it is.
   assert.equal(say({ pauses: paused('invalid_object', 'project-收银台') })[0], '这里没有需要你处理的');
+  // A card asks to sign in again, which makes "nothing" wrong.
+  for (const more of [{}, { isRestoring: true }]) assert.deepEqual(say({ connection: 'signed-out', ...more }), ['', '']);
 });
 
 test('what was saved says when, as long as the server cannot be reached', () => {
   const say = (savedAt, changes = { connection: 'offline' }, server = SHANQUE) =>
-    both((language) => teamSavedLine(team(changes, { savedAt }), server, NOW, language));
+    both((language) => teamSentence(team({ pauses: paused(), ...changes }, { savedAt }), server, NOW, language));
   assert.deepEqual(say(at(2026, 11, 23, 9, 12)),
     ['连不上山雀内网，下面是 9:12 存下来的内容。', 'Can’t reach 山雀内网. This is what was saved at 9:12.']);
   assert.equal(say(at(2026, 11, 23, 0, 5))[0], '连不上山雀内网，下面是 0:05 存下来的内容。');
   assert.deepEqual(say(at(2026, 11, 22, 18, 30)),
     ['连不上山雀内网，下面是 12 月 22 日 18:30 存下来的内容。', 'Can’t reach 山雀内网. This is what was saved at Dec 22, 18:30.']);
   assert.match(say(at(2025, 11, 31, 8, 0))[0], /下面是 2025 年 12 月 31 日 8:00 存/);
-  for (const connection of ['online', 'waiting', 'signed-out']) assert.deepEqual(say(NOW, { connection }), ['', '']);
-  assert.deepEqual(say(NOW, { connection: 'offline' }, { ...SHANQUE, isInUse: false }), ['', '']);
-  assert.equal(teamSavedLine(team({ connection: 'offline', content: null }), SHANQUE, NOW, ZH), '');
+  for (const connection of ['online', 'waiting']) assert.equal(say(NOW, { connection })[0], '现在只能看，不能改');
+  assert.equal(teamSentence(team({ connection: 'offline', content: null }), SHANQUE, NOW, ZH), '');
 });
 
 test('the devices that wait are named after whose they are', () => {
@@ -211,24 +212,26 @@ const titles = (cards) => cards.map(({ title }) => title);
 
 test('the cards on top come in the order of what matters', () => {
   const notice = { id: 'devices-replaced-4', kind: 'devices-replaced', accountId: HE, fromId: '', isNew: true };
-  const one = team({ pauses: paused(), isRestoring: true, approval: 'none' }, { notices: [notice] });
-  assert.deepEqual(titles(teamCards(one, false, ZH)),
-    ['团队操作已暂停以保护安全', '公司正在恢复服务器', '何佳的全部设备已更换', '核准这台手机，就能看到项目']);
-  assert.deepEqual(titles(teamCards(one, false, EN)), [
-    'Team actions are paused for safety', 'Your company is restoring the server', 'All devices were replaced for 何佳',
-    'Approve this phone to see your projects',
+  const one = team({ isRestoring: true, approval: 'none' }, { notices: [notice] });
+  assert.deepEqual(titles(teamCards(one, ZH)), ['公司正在恢复服务器', '何佳的全部设备已更换', '核准这台手机，就能看到项目']);
+  assert.deepEqual(titles(teamCards(one, EN)), [
+    'Your company is restoring the server', 'All devices were replaced for 何佳', 'Approve this phone to see your projects',
   ]);
-  assert.deepEqual(teamCards(team(), false, ZH), []);
-  // One project that is paused says so on its own page.
-  assert.deepEqual(teamCards(team({ pauses: paused('invalid_object', 'project-收银台') }), false, ZH), []);
-  const [again] = teamCards(one, true, ZH);
-  assert.deepEqual([again.kind, again.title, again.body], ['still-wrong', '还是对不上', '先别在这台手机上核准设备。把详情发给公司 IT。']);
-  assert.deepEqual(both((language) => teamPauseCard(true, language).title), ['还是对不上', 'It still doesn’t match']);
+  assert.deepEqual(teamCards(team(), ZH), []);
+});
+
+test('a pause says something else once everything was checked again', () => {
+  const card = (isStillWrong) => both((language) => teamPauseCard({ reason: 'invalid_commit', at: NOW, isStillWrong }, language));
+  assert.deepEqual(card(false).map(({ title }) => title), ['团队操作已暂停以保护安全', 'Team actions are paused for safety']);
+  const [zh, en] = card(true);
+  assert.deepEqual([zh, en.title], [
+    { title: '还是对不上', body: '先别在这台手机上核准设备。把详情发给公司 IT。' }, 'It still doesn’t match',
+  ]);
 });
 
 test('a notice stays until it was read, and says who it is about', () => {
   const handedOver = { id: 'owner-recovered-9', kind: 'owner-recovered', accountId: HE, fromId: LIN, isNew: true };
-  const cards = (notice, names = NAMES) => both((language) => teamCards(team({}, { notices: [notice], names }), false, language)
+  const cards = (notice, names = NAMES) => both((language) => teamCards(team({}, { notices: [notice], names }), language)
     .map(({ kind, noticeId, title, body }) => [kind, noticeId, title, body]));
   assert.deepEqual(cards(handedOver), [[[
     'notice', 'owner-recovered-9', '团队所有者已通过公司恢复完成交接', '所有者从林晓换成了何佳。你不知道这件事的话，问问公司 IT。',
@@ -243,7 +246,7 @@ test('a notice stays until it was read, and says who it is about', () => {
 
 test('how to approve this phone depends on what is approved already', () => {
   const card = (devices, changes = {}) => both((language) =>
-    teamCards(team({ approval: 'none', deviceId: '', ...changes }, { devices }), false, language).map(({ title, body }) => [title, body]));
+    teamCards(team({ approval: 'none', deviceId: '', ...changes }, { devices }), language).map(({ title, body }) => [title, body]));
   const [computer, phone] = ['computer', 'phone'].map((kind) => ({ id: kind, kind }));
   assert.deepEqual(card([computer, phone]), [
     [['核准这台手机，就能看到项目', '用你已经核准的手机扫一下就行。']],
@@ -255,6 +258,8 @@ test('how to approve this phone depends on what is approved already', () => {
   assert.deepEqual(card([phone], { approval: 'lost' })[0], [
     ['换了手机，要重新核准一次', '团队密钥不会跟着备份搬过来。用旧手机扫一下，或者在电脑上核对 3 组数字。'],
   ]);
+  // Before anything of the team was read there is no telling how.
+  assert.deepEqual(teamCards(team({ approval: 'none', content: null }), ZH), []);
   // A phone that was revoked has a page for that.
   assert.deepEqual(card([phone], { farewell: { reason: 'revoked', name: '支付组', at: NOW } }), [[], []]);
 });
@@ -417,6 +422,33 @@ test('the overview has the devices that wait on the server in use', () => {
   const nameless = { ...state.servers[0], teams: [team({}, { waiting: [{ ...theirs, name: '' }] })] };
   assert.equal(teamOverviewRows({ openTeam: '', servers: [nameless] }, EN)[0].title, 'Approve the new member’s phone');
   assert.deepEqual(teamOverviewRows(null, ZH), []);
+});
+
+test('a server goes by the name it was added with, and the official one by what it is', () => {
+  const records = [{ id: 'official', name: 'Yuyu', mode: 'hosted' }, { id: 'one', name: '山雀内网', mode: 'self-hosted' }];
+  const look = (serverId, language, isInUse = true) => teamServerLook({ serverId, isInUse }, records, language);
+  assert.deepEqual(look('one', EN), SHANQUE);
+  assert.deepEqual(look('official', ZH), OFFICIAL);
+  assert.deepEqual(look('official', EN, false), { name: 'Official service', isInUse: false, isHosted: true });
+  // It may just have been removed.
+  assert.deepEqual(look('gone', ZH), { name: '', isInUse: true, isHosted: false });
+});
+
+test('while the key of a team is missing, nothing says that it has no resources', () => {
+  const lines = (keyState, devices = []) => teamResourceLines(team({}, { keyState, devices }), ZH);
+  assert.deepEqual(lines('open'), []);
+  const computer = { id: 'device-2', kind: 'computer' };
+  assert.deepEqual(lines('waiting', [computer]),
+    [{ icon: 'key', title: '正在等密钥', body: '打开你已经核准的电脑，它会自动交过来。' }]);
+  assert.deepEqual(lines('waiting', [{ ...computer, id: 'device-1' }]),
+    [{ icon: 'key', title: '正在等密钥', body: '你的电脑或同事的设备在线时，会接着补。' }]);
+  assert.deepEqual(lines('broken').map(({ title }) => title), ['收到的密钥打不开']);
+  assert.deepEqual(teamResourceLines(team({ content: null }), ZH), []);
+});
+
+test('a fingerprint is read out digit by digit, with a rest after each group', () => {
+  assert.deepEqual(both((language) => teamSpokenDigits('30718 55246', language)),
+    ['3 0 7 1 8，5 5 2 4 6', '3 0 7 1 8, 5 5 2 4 6']);
 });
 
 test('a repository without a name goes by the end of its address', () => {

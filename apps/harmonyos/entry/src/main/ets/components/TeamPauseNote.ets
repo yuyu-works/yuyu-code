@@ -1,0 +1,88 @@
+// The card about a team or project that is paused, with the way to have it checked again.
+
+import { openTeamOf, TeamDeskState, TeamPause, TeamSnapshot } from '@yuyu/kit';
+import { TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
+import type { ThemePalette } from '../theme/Palette';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { TeamPauseCard, teamPauseCard, teamPauseDetails, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
+import { copyPlainText } from './BotV2Parts';
+import { TeamNote } from './TeamParts';
+
+/** Copies what IT can look into. */
+export function copyTeamPause(team: TeamSnapshot, scope: string, language: string): void {
+  const pause = team.pauses.get(scope);
+  if (pause !== undefined) {
+    copyPlainText(teamPauseDetails(team.teamId, pause), yuyuInstanceCopy(language).actionCopied);
+  }
+}
+
+@Component
+export struct TeamPauseNote {
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
+  /** The project, or '' for the team itself. */
+  @Prop scope: string = '';
+  @Prop palette: ThemePalette;
+  @Prop language: string = '';
+  @Prop textSizeIndex: number = 2;
+
+  private team(): TeamSnapshot | null {
+    return openTeamOf(this.teamState)?.team ?? null;
+  }
+
+  private pause(): TeamPause | undefined {
+    return this.team()?.pauses.get(this.scope);
+  }
+
+  private card(): TeamPauseCard {
+    const none: TeamPause = { reason: '', at: 0, isStillWrong: false };
+    return teamPauseCard(this.pause() ?? none, this.language);
+  }
+
+  private isStillWrong(): boolean {
+    return this.pause()?.isStillWrong === true;
+  }
+
+  private isChecking(): boolean {
+    return this.team()?.isChecking === true;
+  }
+
+  private checkText(): string {
+    const words = yuyuTeamCopy(this.language);
+    return this.isChecking() ? words.checking :
+      this.isStillWrong() ? yuyuInstanceCopy(this.language).actionTryAgain : words.resync;
+  }
+
+  private check(): void {
+    void teamDesk()?.resync(this.team()?.teamId ?? '');
+  }
+
+  private copy(): void {
+    const team = this.team();
+    if (team !== null) {
+      copyTeamPause(team, this.scope, this.language);
+    }
+  }
+
+  build() {
+    TeamNote({
+      tone: 'danger',
+      icon: 'alert',
+      title: this.card().title,
+      message: this.card().body,
+      action: this.isStillWrong() ? yuyuInstanceCopy(this.language).actionCopyDetails : this.checkText(),
+      actionIcon: this.isStillWrong() ? 'copy' : 'refresh',
+      second: this.isStillWrong() ? this.checkText() : '',
+      isBusy: this.isChecking(),
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onAction: (): void => {
+        if (this.isStillWrong()) {
+          this.copy();
+        } else {
+          this.check();
+        }
+      },
+      onSecond: (): void => this.check(),
+    });
+  }
+}

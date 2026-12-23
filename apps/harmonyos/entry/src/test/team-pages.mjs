@@ -6,11 +6,16 @@ import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
+/** Every color goes by its name. */
+const palette = new Proxy({}, { get: (_, name) => name });
+
 export class Pages {
   did = [];
   language = 'zh-CN';
   network = 'wifi';
   account = { status: 'signedIn', busy: false, error: '', reading: { account: { id: '', name: '陈默' } } };
+  timers = new Set();
+  passed = 0;
 
   constructor(app = null) {
     this.app = app;
@@ -18,10 +23,19 @@ export class Pages {
       this.did.push([name, ...args].join(' '));
       return result;
     };
+    const after = (run, ms, every = 0) => {
+      const timer = { at: this.passed + ms, run, every };
+      this.timers.add(timer);
+      return timer;
+    };
+    const stop = (timer) => this.timers.delete(timer);
     this.parts = {
       ...kit, ...instanceText, ...teamText, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
+      setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
+      Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,
-      greetingForNow: () => '早上好', backToMyComputers: note('back to my computers'),
+      homeGreeting: (name) => ['早上好', name].filter(Boolean).join('，'),
+      backToMyComputers: note('back to my computers'), copyPlainText: note('copy'),
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
       accountSession: { cancel: note('cancel the sign-in') },
       instanceStore: {
@@ -35,6 +49,8 @@ export class Pages {
     this.load('components/AccountParts.ets', 'SignInEndsSoonLine');
     this.load('components/TeamParts.ets');
     this.load('components/CompanyServerHome.ets');
+    this.load('components/TeamPauseNote.ets');
+    this.load('pages/TeamHomePage.ets');
     const official = this.parts.emptyInstanceSnapshot();
     const record = {
       ...official.activeInstance, id: 'shanque', mode: 'self-hosted', name: '山雀内网',
@@ -50,18 +66,35 @@ export class Pages {
 
   /** Takes what a file declares, or only the names given, for the files that come after it. */
   load(path, ...names) {
-    const declared = load(path, this.parts);
+    const declared = load(path, this.parts, this.stored);
     for (const name of names.length > 0 ? names : Object.keys(declared)) this.parts[name] = declared[name];
   }
 
-  /** What every page is given, as things are now. */
+  /** What is in the app's storage, as things are now. */
+  stored = Object.defineProperties({}, Object.fromEntries(Object.entries({
+    instanceState: () => this.instance, account: () => this.account, hostNetwork: () => this.network,
+    teamState: () => this.app?.desk.state() ?? null,
+  }).map(([name, get]) => [name, { get, enumerable: true }])));
+
+  /** What every page is given. */
   get around() {
     return {
-      store: { textSizeIndex: 2, reduceMotion: false, chosenDeviceName: '' }, palette: {}, isDark: false,
-      strings: { language: this.language }, language: this.language, instanceState: this.instance,
-      account: this.account, hostNetwork: this.network, teamState: this.app?.desk.state() ?? null,
-      getUIContext: () => ({ getHostContext: () => ({}) }),
+      ...this.stored, store: { textSizeIndex: 2, reduceMotion: false, chosenDeviceName: '', requestBarHeight: 0 }, palette,
+      isDark: false, strings: { language: this.language }, language: this.language,
+      getUIContext: () => ({ getHostContext: () => ({}) }), onOpenPage: this.openPage,
     };
+  }
+
+  openPage = (page, id) => this.did.push(`open ${page} ${id}`);
+
+  /** Lets time go by on the pages that are open. */
+  pass(ms) {
+    this.passed += ms;
+    for (const timer of [...this.timers].filter(({ at }) => at <= this.passed)) {
+      if (timer.every === 0) this.timers.delete(timer);
+      timer.at += timer.every;
+      timer.run();
+    }
   }
 
   open(name, props = {}) {

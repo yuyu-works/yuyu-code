@@ -78,9 +78,13 @@ const builtIn = (name) => new Proxy(function () {}, {
   get: (_, key) => `${name}.${String(key)}`,
 });
 
-const component = (name, struct, watches) => Object.assign((props) => {
+/** `stored` has what a component inside a page takes from the app's storage, by the name of its field. */
+const component = (stored) => (name, struct, watches, links) => Object.assign((props) => {
   const place = `${name}:${holder.children.length}`;
-  return add(name, [props]).$(() => within(place, () => Object.assign(new struct(), props).build()));
+  const taken = Object.fromEntries(links.filter((link) => link in stored).map((link) => [link, stored[link]]));
+  const { getUIContext } = shown;
+  return add(name, [props]).$(() => within(place, () =>
+    Object.assign(new struct(), { getUIContext }, taken, props).build()));
 }, { struct: Object.assign(struct, { watches }) });
 
 /** ArkTS as TypeScript: `Row(args) { ... }` becomes `Row(args).$(() => { ... })`, and a struct a class. */
@@ -98,8 +102,10 @@ function plain(source) {
     const end = closing(code, open) + 1;
     const watches = [...source.slice(open, end).matchAll(/@Watch\('(\w+)'\)\s+(?:private\s+)?(\w+)/g)]
       .map(([, method, name]) => [name, method]);
+    const links = [...source.slice(open, end)
+      .matchAll(/@Storage(?:Link|Prop)\(\w+\)\s+(?:@Watch\('\w+'\)\s+)?(?:private\s+)?(\w+)/g)].map(([, name]) => name);
     edits.push([found.index, open, `const ${found[1]} = component('${found[1]}', class `]);
-    edits.push([end, end, `, ${JSON.stringify(watches)});`]);
+    edits.push([end, end, `, ${JSON.stringify(watches)}, ${JSON.stringify(links)});`]);
   }
   // Only ArkTS reads the attributes in there.
   for (const found of code.matchAll(/\.stateStyles\(/g)) {
@@ -122,13 +128,16 @@ function plain(source) {
     .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }
 
-/** What an `.ets` file declares, by name. What it imports from the app is given in `parts`. */
-export function load(path, parts = {}) {
+/**
+ * What an `.ets` file declares, by name. What it imports from the app is given in `parts`, and in `stored` what is in
+ * the app's storage for the components on a page.
+ */
+export function load(path, parts = {}, stored = {}) {
   const code = stripTypeScriptTypes(plain(readFileSync(new URL(path, ets), 'utf8')));
   const declared = [...code.matchAll(/^(?:const|let|function|class) (\w+)/gm)].map(([, name]) => name);
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
-  const scope = { ...parts, component, builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
 }

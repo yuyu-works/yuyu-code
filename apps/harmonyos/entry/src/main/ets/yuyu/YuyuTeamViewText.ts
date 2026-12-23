@@ -1,8 +1,8 @@
 // What pages say about teams: the words, and which of them go with the state a team is in.
 
 import type {
-  TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamPause, TeamPerson, TeamProject,
-  TeamProjectPerson, TeamResource, TeamSnapshot, TeamWaitingDevice,
+  SavedInstanceRecord, TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamPause, TeamPerson,
+  TeamProject, TeamProjectPerson, TeamResource, TeamServerTeams, TeamSnapshot, TeamWaitingDevice,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { formatInstanceTemplate, formatRelativeConnectedAgo, yuyuInstanceCopy } from './YuyuInstanceText';
 
@@ -47,6 +47,8 @@ export interface YuyuTeamCopy {
   approveWithComputer: string;
   newPhoneTitle: string;
   newPhoneBody: string;
+  noKeyStoreTitle: string;
+  noKeyStoreBody: string;
 
   pausedTitle: string;
   pausedBody: string;
@@ -181,6 +183,8 @@ const ZH: YuyuTeamCopy = {
   approveWithComputer: '在你已经核准的电脑上核对 3 组数字就行。',
   newPhoneTitle: '换了手机，要重新核准一次',
   newPhoneBody: '团队密钥不会跟着备份搬过来。用旧手机扫一下，或者在电脑上核对 3 组数字。',
+  noKeyStoreTitle: '这台手机暂时存不了团队密钥',
+  noKeyStoreBody: '重启手机再试一次。还不行就先在电脑上用。',
 
   pausedTitle: '团队操作已暂停以保护安全',
   pausedBody: '团队记录没有通过这台手机的安全校验。存下的内容还能看。',
@@ -315,6 +319,8 @@ const EN: YuyuTeamCopy = {
   approveWithComputer: 'Check 3 groups of digits on a computer you’ve already approved.',
   newPhoneTitle: 'New phone? Approve it once more',
   newPhoneBody: 'Team keys don’t move with a backup. Scan it with your old phone, or check 3 groups of digits on a computer.',
+  noKeyStoreTitle: 'This phone can’t store team keys right now',
+  noKeyStoreBody: 'Restart it and try again. If that doesn’t help, use a computer for now.',
 
   pausedTitle: 'Team actions are paused for safety',
   pausedBody: 'The team record didn’t pass this phone’s safety check. You can still read what’s saved.',
@@ -460,6 +466,13 @@ export interface TeamServerLook {
   isHosted: boolean;
 }
 
+export function teamServerLook(server: TeamServerTeams, records: SavedInstanceRecord[], language: string): TeamServerLook {
+  const record = records.find(({ id }: SavedInstanceRecord): boolean => id === server.serverId);
+  const isHosted = record?.mode === 'hosted';
+  const name = isHosted ? yuyuInstanceCopy(language).serverOfficialShort : record?.name ?? '';
+  return { name, isInUse: server.isInUse, isHosted };
+}
+
 /** What there is to know about a team, the most important thing first. */
 export type TeamStanding =
   'offline' | 'signed-out' | 'removed' | 'paused' | 'not-approved' | 'waiting' | 'quiet' | 'unknown';
@@ -522,27 +535,23 @@ export function teamRowDot(team: TeamSnapshot, server: TeamServerLook): 'none' |
   return standing === 'waiting' || standing === 'not-approved' ? 'warning' : 'none';
 }
 
-/** The line under the greeting. */
-export function teamSentence(team: TeamSnapshot, language: string): string {
+/** The line under the greeting, or '' when a card says what there is to say. */
+export function teamSentence(team: TeamSnapshot, server: TeamServerLook, now: number, language: string): string {
   const words = yuyuTeamCopy(language);
-  const concern = teamConcern(team);
-  if (concern === 'paused' || team.isRestoring) {
+  const { content } = team;
+  const standing = teamStanding(team, server);
+  if (standing === 'offline') {
+    const line = formatInstanceTemplate(words.savedAt, 'server', server.name);
+    return content === null ? '' : formatInstanceTemplate(line, 'time', teamTime(content.savedAt, now, language));
+  }
+  if (standing === 'paused' || (team.isRestoring && standing !== 'signed-out')) {
     return words.readOnly;
   }
-  if (concern === 'waiting') {
-    const count = team.content?.waiting.length ?? 0;
+  if (standing === 'waiting') {
+    const count = content?.waiting.length ?? 0;
     return count === 1 ? words.oneDeviceWaits : formatInstanceTemplate(words.devicesWait, 'count', String(count));
   }
-  return concern === 'not-approved' ? words.notApproved : concern === 'quiet' ? words.nothing : '';
-}
-
-/** Says that what is shown was saved earlier, or '' when it is not. */
-export function teamSavedLine(team: TeamSnapshot, server: TeamServerLook, now: number, language: string): string {
-  if (team.content === null || teamStanding(team, server) !== 'offline') {
-    return '';
-  }
-  const line = formatInstanceTemplate(yuyuTeamCopy(language).savedAt, 'server', server.name);
-  return formatInstanceTemplate(line, 'time', teamTime(team.content.savedAt, now, language));
+  return standing === 'not-approved' ? words.notApproved : standing === 'quiet' ? words.nothing : '';
 }
 
 /** The name of somebody in a list of people. An ID is never shown. */
@@ -717,6 +726,27 @@ export function teamLines(team: TeamSnapshot, me: string, now: number, language:
   return lines;
 }
 
+/** Whether the account has an approved computer besides the device in hand. */
+function hasComputer(team: TeamSnapshot): boolean {
+  return (team.content?.devices ?? []).some(({ id, kind }: TeamDeviceEntry): boolean =>
+    kind === 'computer' && id !== team.deviceId);
+}
+
+/** Why there may be more resources than can be read right now. */
+export function teamResourceLines(team: TeamSnapshot, language: string): TeamLine[] {
+  const words = yuyuTeamCopy(language);
+  switch (team.content?.keyState) {
+    case 'waiting':
+      return [{
+        icon: 'key', title: words.waitingForKey, body: hasComputer(team) ? words.keyFromYourComputer : words.fillingBody,
+      }];
+    case 'broken':
+      return [{ icon: 'key', title: words.keyBrokenTitle, body: words.keyBrokenBody }];
+    default:
+      return [];
+  }
+}
+
 /** Why a project cannot be read or changed as usual right now. */
 export function teamProjectLines(
   team: TeamSnapshot, project: TeamProject, me: string, now: number, language: string,
@@ -728,10 +758,8 @@ export function teamProjectLines(
   if (keyState === 'broken') {
     lines.push({ icon: 'key', title: words.keyBrokenTitle, body: words.keyBrokenBody });
   } else if (keyState === 'waiting') {
-    const hasComputer = content.devices.some(({ id, kind }: TeamDeviceEntry): boolean =>
-      kind === 'computer' && id !== team.deviceId);
     lines.push({
-      icon: 'key', title: words.keyMissingTitle, body: hasComputer ? words.keyFromYourComputer : words.keyFromOthers,
+      icon: 'key', title: words.keyMissingTitle, body: hasComputer(team) ? words.keyFromYourComputer : words.keyFromOthers,
     });
   }
   const isOwner = content.people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
@@ -745,13 +773,18 @@ export function teamProjectLines(
   return lines;
 }
 
-/** What has to be seen first on the page of a team. */
+/** Something that has to be seen first on the page of a team. */
 export interface TeamCard {
-  kind: 'paused' | 'still-wrong' | 'restoring' | 'notice' | 'approve';
+  kind: 'restoring' | 'notice' | 'approve';
   title: string;
   body: string;
   /** Of a notice. */
   noticeId: string;
+}
+
+export interface TeamPauseCard {
+  title: string;
+  body: string;
 }
 
 /** Why everything stopped, in a page of its own that comes before the team's: its record is not the one from before. */
@@ -760,11 +793,11 @@ export function isTeamStopped(team: TeamSnapshot): boolean {
   return team.farewell === null && (reason === 'chain_conflict' || reason === 'team_missing');
 }
 
-export function teamPauseCard(hasTriedAgain: boolean, language: string): TeamCard {
+/** Says that a team or project is paused. */
+export function teamPauseCard({ isStillWrong }: TeamPause, language: string): TeamPauseCard {
   const words = yuyuTeamCopy(language);
-  return hasTriedAgain
-    ? { kind: 'still-wrong', title: words.stillWrongTitle, body: words.stillWrongBody, noticeId: '' }
-    : { kind: 'paused', title: words.pausedTitle, body: words.pausedBody, noticeId: '' };
+  return isStillWrong ? { title: words.stillWrongTitle, body: words.stillWrongBody } :
+    { title: words.pausedTitle, body: words.pausedBody };
 }
 
 export function teamNoticeCard(notice: TeamContentNotice, content: TeamContent, language: string): TeamCard {
@@ -782,14 +815,11 @@ export function teamNoticeCard(notice: TeamContentNotice, content: TeamContent, 
   };
 }
 
-/** The cards on top of a team's page, the most important one first. */
-export function teamCards(team: TeamSnapshot, hasTriedAgain: boolean, language: string): TeamCard[] {
+/** The other cards on top of a team's page, the most important one first. */
+export function teamCards(team: TeamSnapshot, language: string): TeamCard[] {
   const words = yuyuTeamCopy(language);
   const { content, approval } = team;
   const cards: TeamCard[] = [];
-  if (team.pauses.has('')) {
-    cards.push(teamPauseCard(hasTriedAgain, language));
-  }
   if (team.isRestoring) {
     cards.push({ kind: 'restoring', title: words.restoringTitle, body: words.restoringBody, noticeId: '' });
   }
@@ -801,8 +831,8 @@ export function teamCards(team: TeamSnapshot, hasTriedAgain: boolean, language: 
   }
   if (approval === 'lost') {
     cards.push({ kind: 'approve', title: words.newPhoneTitle, body: words.newPhoneBody, noticeId: '' });
-  } else if (approval === 'none' && team.farewell === null) {
-    const devices = content?.devices ?? [];
+  } else if (approval === 'none' && team.farewell === null && content !== null) {
+    const { devices } = content;
     const body = devices.some(({ kind }: TeamDeviceEntry): boolean => kind === 'phone') ? words.approveWithPhone :
       devices.length > 0 ? words.approveWithComputer : '';
     cards.push({ kind: 'approve', title: words.approveTitle, body, noticeId: '' });
@@ -918,6 +948,11 @@ export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, lang
         device.approvedBy === me ? words.you.toLowerCase() : teamActorName(content, device.approvedBy, language)),
     };
   });
+}
+
+/** Groups of digits the way a screen reader is to say them. */
+export function teamSpokenDigits(digits: string, language: string): string {
+  return digits.split(' ').map((group: string): string => group.split('').join(' ')).join(isChinese(language) ? '，' : ', ');
 }
 
 /** Whether this phone has every key there is now. */

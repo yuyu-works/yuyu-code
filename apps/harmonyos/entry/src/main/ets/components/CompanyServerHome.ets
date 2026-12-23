@@ -157,6 +157,8 @@ export struct CompanyServerHome {
   @Prop asCard: boolean = false;
   /** With a card, whether there is something saved to read while the server is out of reach. */
   @Prop hasSaved: boolean = false;
+  /** Whether the server did not answer about the team that is open. */
+  @Prop isUnanswered: boolean = false;
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
   @State private isRechecking: boolean = false;
@@ -168,7 +170,7 @@ export struct CompanyServerHome {
   private home(): CompanyHomeState {
     return companyHomeState({
       instance: this.instanceState, account: this.account, network: this.hostNetwork,
-      teams: this.teamState?.answer ?? 'told', language: this.strings.language,
+      teams: this.isUnanswered ? 'failed' : this.teamState?.answer ?? 'told', language: this.strings.language,
     });
   }
 

@@ -1,0 +1,273 @@
+// The home of a team, over a pretend server: what it says first, what stays readable, and what each button does.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AccountError } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { appOf, OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { askToJoin, COMPUTER, PROMPT } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { Pages } from './team-pages.mjs';
+
+const MINUTE = 60_000;
+const labels = (page) => controls(page).map(({ label }) => label);
+const press = (page, label) => {
+  const control = controls(page).find((one) => one.label.includes(label));
+  assert.ok(control, `${label} is not among ${labels(page).join(' | ')}`);
+  return control.press();
+};
+
+/** The home of 支付组 the way 陈默 sees it, or 林晓, who owns the team. */
+async function chensHome(server = SHANQUE, name = 'chen') {
+  const team = await appOf(name, server);
+  const { app, world, who } = team;
+  await app.desk.choose(server.id, world.teamId);
+  const pages = new Pages(app);
+  pages.instance = server.isHosted ? pages.official : pages.company;
+  pages.account.reading.account = { id: who.id, name: who.name };
+  return { ...team, pages, page: pages.open('TeamHomePage') };
+}
+
+const look = (pages, page) => {
+  pages.update(page);
+  return textOn(page);
+};
+
+function has(text, ...parts) {
+  for (const part of parts) assert.ok(text.includes(part), `${part} is not in: ${text}`);
+}
+
+function hasNot(text, ...parts) {
+  for (const part of parts) assert.ok(!text.includes(part), `${part} is in: ${text}`);
+}
+
+test('the home says that nothing waits, and leads to the projects and the pages of the team', async () => {
+  const { app, world, pages, page, settlement } = await chensHome();
+  await world.write(world.team, { kind: PROMPT, name: '开场白', body: '你好' });
+  await app.desk.refresh();
+  const text = look(pages, page);
+  has(text, '早上好，陈默', '这里没有需要你处理的', '项目 2', '结算服务', '你是负责人 · 2 人', '收银台', '林晓负责 · 2 人',
+    '成员与核准 2 人', '团队资源 1 项', '设备与安全 这台手机已核准');
+  hasNot(text, '等你核准', '核准这台手机');
+  for (const label of ['结算服务', '成员与核准', '团队资源', '设备与安全']) press(page, label);
+  assert.deepEqual(pages.did, [
+    `open project ${settlement.project}`, 'open members ', 'open resources ', 'open devices ',
+  ]);
+});
+
+test('devices that wait come first, for whoever may approve them', async () => {
+  for (const [name, sentence, count, theirs] of [
+    ['lin', '有 2 台设备等你核准', '等你核准 2', true], ['chen', '有 1 台设备等你核准', '等你核准 1', false],
+  ]) {
+    const { app, world, who, tang, pages, page } = await chensHome(SHANQUE, name);
+    await askToJoin(world, tang, { inviteId: '22222222-2222-4222-8222-222222222222' });
+    await askToJoin(world, who, { kind: COMPUTER });
+    await app.desk.refresh();
+    const text = look(pages, page);
+    has(text, sentence, count, '你的新电脑', '2 分钟前申请');
+    assert.equal(text.includes('唐棠的手机 用网页链接加入 · 2 分钟前'), theirs, text);
+    assert.ok(text.indexOf(count) < text.indexOf('项目 2'));
+  }
+});
+
+test('a phone that is not approved sees how many projects there are and nothing of the team', async () => {
+  const { app, chen, pages } = await chensHome();
+  app.files.all.clear();
+  app.safe.keys.clear();
+  app.start();
+  await app.desk.setInFront(true);
+  await app.use(SHANQUE, chen);
+  const page = pages.open('TeamHomePage');
+  const text = textOn(page);
+  has(text, '这台手机还没核准', '核准这台手机，就能看到项目', '用你已经核准的手机扫一下就行。', '2 个项目，核准后显示名字');
+  hasNot(text, '结算服务', '成员与核准', '还没有项目');
+  assert.deepEqual(labels(page), []);
+});
+
+test('without the server everything that was saved stays, with its time and under its names', async () => {
+  const { app, chen, pages } = await chensHome();
+  app.start();
+  app.broken = () => new AccountError('network');
+  await app.desk.setInFront(true);
+  await app.use(SHANQUE, chen);
+  const page = pages.open('TeamHomePage');
+  has(textOn(page), '连不上山雀内网，下面是', '存下来的内容。', '结算服务', '你是负责人 · 2 人', '收银台', '林晓负责', '成员与核准 2 人');
+  hasNot(textOn(page), '还没有项目', '这里没有需要你处理的', '再试一次');
+  app.broken = null;
+  page.refreshing = true;
+  await page.refresh();
+  has(look(pages, page), '这里没有需要你处理的');
+  assert.equal(page.refreshing, false);
+});
+
+test('a team that nothing is known of yet shows neither projects nor that there are none', async () => {
+  const { app, chen, pages } = await chensHome();
+  app.files.all.clear();
+  app.safe.keys.clear();
+  app.start();
+  const held = [];
+  app.delay = ({ path }) => path === '/api/v1/teams' ? null : new Promise((_, reject) => held.push(reject));
+  await app.desk.setInFront(true);
+  void app.use(SHANQUE, chen);
+  await until(() => held.length > 0);
+  const page = pages.open('TeamHomePage');
+  hasNot(textOn(page), '还没有项目', '还在连', '项目 0', '成员与核准');
+  pages.pass(9_000);
+  hasNot(textOn(page), '还在连');
+  pages.pass(1_000);
+  has(textOn(page), '还在连山雀内网…');
+  // Once it is out of reach there is something to do about it.
+  app.broken = () => new AccountError('network');
+  for (const lose of held) lose(new AccountError('network'));
+  await until(() => app.team().connection === 'offline');
+  assert.equal(app.team().content, null);
+  has(look(pages, page), '连不上山雀内网');
+  hasNot(textOn(page), '还在连', '还没有项目');
+  assert.deepEqual(labels(page), ['再试一次']);
+});
+
+test('a member of no project is told how to get into one', async () => {
+  const { app, world, chen, settlement, checkout, pages, page } = await chensHome();
+  for (const project of [settlement, checkout]) await world.takeOut(project, chen);
+  await app.desk.refresh();
+  has(look(pages, page), '还没有项目', '负责人把你加进项目以后，会出现在这里。', '成员与核准 2 人');
+});
+
+/** Takes the last commit of the team back, as after a restore. */
+function goBack(world) {
+  const last = [world.team.rows.pop(), world.team.state];
+  world.team.state = world.team.states[world.team.rows.length - 1];
+  return () => {
+    world.team.rows.push(last[0]);
+    world.team.state = last[1];
+  };
+}
+
+test('a record that is another one stops everything first, and what is saved can be read after that', async () => {
+  const { app, world, pages, page } = await chensHome();
+  const bringBack = goBack(world);
+  await app.desk.refresh();
+  const text = look(pages, page);
+  has(text, '团队记录对不上，已经停下', '联系公司 IT。');
+  hasNot(text, '结算服务', '早上好');
+  assert.deepEqual(labels(page), ['复制详情', '先看存下的内容']);
+  press(page, '复制详情');
+  const at = new Date(app.team().pauses.get('').at).toISOString();
+  assert.deepEqual(pages.did, [`copy ${at}\n${world.teamId}\nchain_conflict 已复制`]);
+  press(page, '先看存下的内容');
+  has(textOn(page), '现在只能看，不能改', '团队操作已暂停以保护安全', '存下的内容还能看。', '结算服务');
+
+  // Checked again, it is still wrong.
+  let answer;
+  app.delay = () => new Promise((resolve) => { answer = resolve; });
+  press(page, '重新同步');
+  await until(() => answer !== undefined);
+  has(look(pages, page), '正在重新核对…');
+  assert.ok(!labels(page).some((label) => label.includes('重新')), labels(page).join());
+  app.delay = null;
+  answer();
+  await until(() => !app.team().isChecking);
+  has(look(pages, page), '还是对不上', '先别在这台手机上核准设备。把详情发给公司 IT。', '结算服务');
+  assert.deepEqual(labels(page).slice(0, 2), ['copy 复制详情', '再试一次']);
+  pages.did = [];
+  press(page, '复制详情');
+  assert.equal(pages.did.length, 1);
+
+  bringBack();
+  press(page, '再试一次');
+  await until(() => app.team().pauses.size === 0);
+  await until(() => !app.team().isChecking);
+  hasNot(look(pages, page), '对不上', '已暂停');
+  has(textOn(page), '这里没有需要你处理的');
+
+  // The next stop is another one.
+  goBack(world);
+  app.now += MINUTE;
+  await app.desk.refresh();
+  has(look(pages, page), '团队记录对不上，已经停下');
+});
+
+test('somebody who was removed reads that everything is gone, and can take the team off the list', async () => {
+  const { app, world, chen, pages, page } = await chensHome();
+  await world.remove(chen);
+  await app.desk.refresh();
+  has(look(pages, page), '你已被移出「支付组」', '这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。');
+  hasNot(textOn(page), '结算服务', '早上好');
+  assert.deepEqual(labels(page), ['回到我的电脑', '从列表中移除']);
+  press(page, '回到我的电脑');
+  assert.deepEqual(pages.did, ['back to my computers']);
+  press(page, '从列表中移除');
+  await until(() => app.desk.state().servers.length === 0);
+  assert.equal(look(pages, page), '');
+});
+
+test('a phone that was revoked reads so, and stays in the list', async () => {
+  const { app, world, device, pages, page } = await chensHome();
+  await world.revoke(device);
+  await app.desk.refresh();
+  has(look(pages, page), '这台手机被注销了', '团队密钥已经清掉。还要用，就重新核准一次。');
+  assert.deepEqual(labels(page), ['回到我的电脑']);
+  // Where IT allows no computers of one's own there is no way back to them.
+  pages.instance = { ...pages.instance, personalAllowed: false };
+  pages.update(page);
+  assert.deepEqual(labels(page), []);
+});
+
+test('while the company restores its server the team can only be read', async () => {
+  const { app, world, pages, page } = await chensHome();
+  world.isRestoring = true;
+  await app.desk.refresh();
+  has(look(pages, page), '现在只能看，不能改', '公司正在恢复服务器', '恢复好了会自动继续。', '结算服务');
+});
+
+test('a sign-in that ended is asked for again above what was saved, on a company server and on the official one', async () => {
+  for (const server of [SHANQUE, OFFICIAL]) {
+    const { app, pages, page } = await chensHome(server);
+    pages.account = { status: 'signedOut', busy: false, reading: null, error: 'expired' };
+    await app.use(server, null);
+    const text = look(pages, page);
+    has(text, '早上好', '重新登录', '结算服务');
+    hasNot(text, '这里没有需要你处理的', '陈默');
+    press(page, '登录');
+    assert.deepEqual(pages.did, ['sign in']);
+    if (server.isHosted) {
+      pages.account = { ...pages.account, status: 'signingIn' };
+      pages.update(page);
+      press(page, '取消');
+      assert.equal(pages.did.at(-1), 'cancel the sign-in');
+    }
+  }
+});
+
+test('the official service that cannot be reached and gave nothing yet can be asked again', async () => {
+  const { app, chen, pages } = await chensHome(OFFICIAL);
+  app.files.all.clear();
+  app.safe.keys.clear();
+  app.start();
+  await app.desk.setInFront(true);
+  // The list came, and then the network went.
+  let isListed = false;
+  app.broken = () => isListed ? new AccountError('network') : void (isListed = true);
+  await app.use(OFFICIAL, chen);
+  await app.desk.choose(OFFICIAL.id, app.team(OFFICIAL).teamId);
+  const page = pages.open('TeamHomePage');
+  has(textOn(page), '连不上官方服务');
+  app.broken = null;
+  await press(page, '再试一次');
+  await until(() => app.team(OFFICIAL).content !== null);
+  hasNot(look(pages, page), '连不上');
+});
+
+test('a phone whose key store does not work says so and can be tried again', async () => {
+  const { app, chen, pages } = await chensHome();
+  app.start();
+  app.safe.isLocked = true;
+  await app.desk.setInFront(true);
+  await app.use(SHANQUE, chen);
+  const page = pages.open('TeamHomePage');
+  has(textOn(page), '这台手机暂时存不了团队密钥', '重启手机再试一次。还不行就先在电脑上用。');
+  hasNot(textOn(page), '还没核准', '核准这台手机', '还没有项目');
+  app.safe.isLocked = false;
+  press(page, '再试一次');
+  await until(() => app.team().approval === 'approved');
+  has(look(pages, page), '结算服务');
+});
