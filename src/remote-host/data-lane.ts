@@ -44,6 +44,7 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { Via } from './dial'
+import { RelayPace } from './relay-pace'
 import type { AcceptVia } from './server'
 
 /** Relay policy for dialing or reusing a Data Lane connection. */
@@ -262,6 +263,15 @@ function pluginRouteKey(pluginId: string, channel: string): string {
   return `${pluginId}\0${channel}`
 }
 
+/**
+ * Whether what goes this way gives way to others. The main relay has no queue to keep short, and an
+ * `official-relay` lets those who send take turns. The official nodes of the community group are
+ * `community-relay` like any other there, and give way as well.
+ */
+function givesWay(route: AcceptVia | DataLaneRouteKind): boolean {
+  return route === 'community-relay' || route === 'own-relay'
+}
+
 export interface HostDataLaneOptions {
   computerLive?: boolean
   device: PairedDevice
@@ -302,6 +312,8 @@ export class HostDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
+  /** Gives way to others where `givesWay` says so, null elsewhere. */
+  private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -334,6 +346,10 @@ export class HostDataLane {
     this.log = options.log
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onEnded = options.onEnded
+    this.pace =
+      givesWay(this.acceptVia) && options.version >= KEEPALIVE_VERSION
+        ? new RelayPace({ ping: () => this.ping() })
+        : null
 
     this.mux = new StreamMux({
       role: 'responder',
@@ -345,6 +361,7 @@ export class HostDataLane {
         buffered: () => this.transport.buffered(),
         drained: () => this.transport.drained(),
       },
+      rateLimiter: this.pace,
       onIncoming: (request: MuxIncomingRequest) => this.handleIncoming(request),
       onActiveCountChange: (count) => this.handleActiveCount(count),
       onInvalidMessage: (_value, info) => {
@@ -357,7 +374,7 @@ export class HostDataLane {
     if (options.version >= KEEPALIVE_VERSION) {
       this.keepalive = new Keepalive({
         ...(options.keepalive ?? HOST_KEEPALIVE),
-        ping: () => this.sendKeepalive({ type: 'ping' } satisfies Ping),
+        ping: () => this.ping(),
         patienceMs: () => lanePatience(this.mux),
         silent: () => {
           this.log('info', `Data lane for device ${this.device.id} stopped answering`)
@@ -365,7 +382,7 @@ export class HostDataLane {
           this.end()
         },
       })
-      this.stopBeat = beatTransfers(this.mux, () => this.sendKeepalive({ type: 'ping' }))
+      this.stopBeat = beatTransfers(this.mux, () => this.ping())
     }
 
     // 初始零活跃流时立即开始空闲计时，避免客户端建连后闲置占用中继槽位。
@@ -387,6 +404,7 @@ export class HostDataLane {
     if (message.kind === 'json') {
       const pingPong = keepaliveMessage(message.value)
       if (pingPong === 'ping') this.sendKeepalive({ type: 'pong' } satisfies Pong)
+      if (pingPong === 'pong') this.pace?.answered()
       if (pingPong) return
     }
     this.mux.handleMessage(message)
@@ -482,6 +500,11 @@ export class HostDataLane {
     this.idleTimer = null
   }
 
+  private ping(): void {
+    this.pace?.pinged()
+    this.sendKeepalive({ type: 'ping' } satisfies Ping)
+  }
+
   private sendKeepalive(value: Ping | Pong): void {
     this.channel.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
   }
@@ -523,6 +546,8 @@ export class ClientDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
+  /** Gives way to others where `givesWay` says so, null elsewhere. */
+  private readonly pace: RelayPace | null
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -557,6 +582,11 @@ export class ClientDataLane {
     this.log = options.log
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onEnded = options.onEnded
+    const answersPings = options.welcome.protocol >= KEEPALIVE_VERSION
+    this.pace =
+      givesWay(this.routeKind) && answersPings
+        ? new RelayPace({ ping: () => this.ping(), limiter: options.rateLimiter })
+        : null
 
     this.mux = new StreamMux({
       role: 'initiator',
@@ -566,7 +596,7 @@ export class ClientDataLane {
         buffered: () => this.channel.buffered(),
         drained: () => this.channel.drained(),
       },
-      rateLimiter: options.rateLimiter,
+      rateLimiter: this.pace ?? options.rateLimiter,
       onActiveCountChange: (count) => this.handleActiveCount(count),
       onInvalidMessage: (_value, info) => {
         const detail = formatInvalidDataLaneMessage(info)
@@ -575,20 +605,17 @@ export class ClientDataLane {
       },
     })
 
-    if (options.welcome.protocol >= KEEPALIVE_VERSION) {
-      const ping = (): void => {
-        this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
-      }
+    if (answersPings) {
       this.keepalive = new Keepalive({
         ...(options.keepalive ?? DEVICE_KEEPALIVE),
-        ping,
+        ping: () => this.ping(),
         patienceMs: () => lanePatience(this.mux),
         silent: () => {
           this.log('warn', `Data lane to host ${this.hostId} stopped answering`)
           this.close()
         },
       })
-      this.stopBeat = beatTransfers(this.mux, ping)
+      this.stopBeat = beatTransfers(this.mux, () => this.ping())
     }
 
     this.channel.onMessage((value) => this.receiveJson(value))
@@ -648,6 +675,11 @@ export class ClientDataLane {
     this.end()
   }
 
+  private ping(): void {
+    this.pace?.pinged()
+    this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
+  }
+
   private receiveJson(value: unknown): void {
     if (this._closed) return
     this.keepalive?.heard()
@@ -656,6 +688,7 @@ export class ClientDataLane {
       this.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
       return
     }
+    if (pingPong === 'pong') this.pace?.answered()
     if (pingPong) return
     const closing = parseClosing(value)
     if (closing) {

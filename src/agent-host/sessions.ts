@@ -1079,6 +1079,7 @@ import {
   LOCAL_DRAFTS,
   type IdleArchiveHold,
 } from './sessions/idle-archive'
+import { hasMoreToCome, someoneWrote } from './sessions/run-retention'
 import { listStatus, sessionSentRefs } from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
@@ -1760,6 +1761,8 @@ export interface SessionManagerDeps {
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
   sessionInUse?(sessionId: string): boolean
+  /** The same, but of its cards in the inbox only those that leave the user something to do. */
+  sessionHasOpenWork?(sessionId: string): boolean
   /** Whether a terminal of the session is open that ending it would take from the user. */
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */
@@ -15566,7 +15569,7 @@ export class SessionManager {
   private async readKind(
     record: SessionRecord,
     kind: ThreadEntry['kind'],
-  ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
+  ): Promise<{ head: ThreadHead; entries: PositionedEntry[]; damaged?: true } | null> {
     const store = this.deps.threads
     if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.byKind !== 'function') {
@@ -54778,6 +54781,87 @@ export class SessionManager {
       'warn',
       `session/delete failed for ${item.id}: ${(error as Error).message}`,
     )
+  }
+
+  /**
+   * Whether a routine must leave the session of an older run alone, which it would delete with all
+   * below it: the user pinned it or has it open, someone wrote in it since, it works or waits for
+   * the user, or its worktree holds changes. True as well when that cannot be told.
+   */
+  async mustStay(sessionId: string): Promise<boolean> {
+    const family = () => [this.recordOf(sessionId), ...this.descendants(sessionId)]
+    const inUse = () => family().some((record) => this.stillInUse(record))
+    try {
+      if (inUse()) return true
+      const inspected = new Set<string>()
+      for (const record of family()) {
+        if (await this.worktreeHoldsChanges(record, inspected)) return true
+      }
+      // After git, which takes longest, so that a message sent meanwhile is seen.
+      for (const record of family()) {
+        if (record.origin === 'subagent') continue
+        if (await this.deps.terminalsOpen?.(record.id)) return true
+        if (await this.writtenInSince(record)) return true
+      }
+      return inUse()
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Keeping session ${sessionId}, which could not be checked: ${(error as Error).message}`,
+      )
+      return true
+    }
+  }
+
+  /** Whether a session is pinned, open, at work, or has something left to do or to hear. */
+  private stillInUse(record: SessionRecord): boolean {
+    const live = this.live.get(record.id)
+    if (record.origin === 'subagent')
+      return live !== undefined && this.subagentActivity(live) !== null
+    return (
+      record.pinnedAt !== undefined ||
+      this.inFront(record.id) ||
+      this.isTeardownPending(record.id) ||
+      this.isWorkSessionActive(record.id) ||
+      this.waitingRequestsOf(record, live) > 0 ||
+      this.deps.sessionHasOpenWork?.(record.id) === true ||
+      this.deps.botWorkHasActiveRequest?.(record.id) === true ||
+      hasMoreToCome(record) ||
+      (live !== undefined &&
+        (this.activeSessionHoldReason(live) !== null ||
+          live.thread.session.queue.length > 0 ||
+          live.pendingInterSession.length > 0))
+    )
+  }
+
+  private async worktreeHoldsChanges(
+    { id, agentWorktree, worktree }: SessionRecord,
+    inspected: Set<string>,
+  ): Promise<boolean> {
+    // Of one the agent made for a subagent, only the folder is known; without changes it is gone.
+    if (agentWorktree && !(await isGone(agentWorktree.path))) return true
+    if (!worktree || worktree.removed === 'branch') return false
+    if (worktree.path === '') return true // one the record could not be read for
+    const key = pathKey(worktree.path, this.deps.platform)
+    if (inspected.has(key)) return false
+    inspected.add(key)
+    return worktreeUnsettled(await this.inspectWorktree(id)) !== null
+  }
+
+  private async writtenInSince(record: SessionRecord): Promise<boolean> {
+    const held = this.live.get(record.id)
+    if (held && held.thread.order.length > 0 && this.holdsWholeThread(held)) {
+      return someoneWrote(record, threadEntries(held.thread))
+    }
+    const stored = await this.readKind(record, 'user')
+    if (!stored || stored.damaged) return true
+    const messages = new Map(
+      stored.entries.sort((a, b) => a.pos - b.pos).map(({ entry }) => [entry.id, entry]),
+    )
+    // What memory holds of the thread may not be stored yet.
+    const live = this.live.get(record.id)
+    for (const entry of live ? threadEntries(live.thread) : []) messages.set(entry.id, entry)
+    return someoneWrote(record, [...messages.values()])
   }
 
   /**

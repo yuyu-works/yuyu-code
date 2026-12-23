@@ -112,6 +112,14 @@ export interface Routine {
   reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /**
+   * True keeps the sessions of all runs; the number is then the highest one, by which a version
+   * without this field goes. False comes with that same number when the user chose it after all
+   * runs, to tell it from an item such a version sent back.
+   */
+  keepAllRunSessions?: boolean
+  /** A smaller number chosen on another computer, until the user of this one takes it or not. */
+  syncedKeptRunSessions?: KeptRunSessions
   /** Set once, when cloud sync makes the copy. Copies made by earlier versions have none. */
   syncedFrom?: RoutineSource
   enabled: boolean
@@ -133,6 +141,49 @@ export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 /** How many of a routine's latest runs keep their sessions, as the user may choose. */
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
 export type KeptRunSessions = (typeof KEPT_RUN_SESSIONS)[number]
+
+/** The choice as the user makes it: a number, or the sessions of all runs. */
+export const KEPT_RUNS = [...KEPT_RUN_SESSIONS, 'all'] as const
+export type KeptRuns = (typeof KEPT_RUNS)[number]
+
+/** The fields a choice is stored, sent and synced in. */
+export type KeptRunFields = Pick<Routine, 'keptRunSessions' | 'keepAllRunSessions'>
+
+const MOST_KEPT_RUN_SESSIONS = 200 satisfies KeptRunSessions
+
+export function keptRunsOf(routine: KeptRunFields): KeptRuns {
+  return routine.keepAllRunSessions === true ? 'all' : routine.keptRunSessions
+}
+
+/** The fields of a choice made where the routine had those of `before`. */
+export function keptRunFields(
+  kept: KeptRuns,
+  before?: Pick<Routine, 'keepAllRunSessions'>,
+): KeptRunFields {
+  if (kept === 'all') return { keptRunSessions: MOST_KEPT_RUN_SESSIONS, keepAllRunSessions: true }
+  const afterAll = kept === MOST_KEPT_RUN_SESSIONS && before?.keepAllRunSessions !== undefined
+  return { keptRunSessions: kept, ...(afterAll ? { keepAllRunSessions: false } : {}) }
+}
+
+/**
+ * The choice that a client or another computer sent for a routine. Null when it made none: a
+ * version without "Keep all" sends the highest number back with any other change.
+ */
+export function keptRunsAsked(
+  routine: KeptRunFields,
+  sent: Partial<KeptRunFields>,
+): KeptRuns | null {
+  if (sent.keepAllRunSessions === true) return 'all'
+  const kept = sent.keptRunSessions
+  if (kept === undefined) return null
+  const sentBack = kept === MOST_KEPT_RUN_SESSIONS && sent.keepAllRunSessions === undefined
+  return sentBack && routine.keepAllRunSessions === true ? null : kept
+}
+
+/** Whether `kept` is less than another choice, or than a number of sessions there are. */
+export function keepsFewerRuns(kept: KeptRuns, than: KeptRuns | number): boolean {
+  return kept !== 'all' && (than === 'all' || kept < than)
+}
 
 /** The use of a plan limit, in percent, that pauses an agent's routines: what the user may set. */
 export const ROUTINE_PAUSE_PERCENT_MIN = 50
@@ -163,7 +214,13 @@ export function routineSourceOf(value: unknown): RoutineSource | undefined {
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'syncedFrom' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
+  | 'id'
+  | 'syncedKeptRunSessions'
+  | 'syncedFrom'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'checkedThrough'
+  | 'enabled'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

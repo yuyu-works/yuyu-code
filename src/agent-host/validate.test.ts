@@ -2270,6 +2270,30 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
   })
 
+  it('keeps the sessions of all runs only when asked to, and of fewer only by a number', () => {
+    const create = posix['routines.create']
+    expect(create({ ...draft, keepAllRunSessions: true })).toHaveProperty(
+      'keepAllRunSessions',
+      true,
+    )
+    expect(create({ ...draft, keepAllRunSessions: false })).not.toHaveProperty('keepAllRunSessions')
+    rejects(() => create({ ...draft, keepAllRunSessions: 'yes' }))
+
+    const update = (changes: object) =>
+      posix['routines.update']({ routineId: 'r-0123456789ab', changes })
+    for (const changes of [
+      { keepAllRunSessions: true },
+      { keptRunSessions: 200, keepAllRunSessions: true },
+      { keptRunSessions: 200, keepAllRunSessions: false },
+    ]) {
+      expect(update(changes)).toMatchObject({ changes })
+    }
+    rejects(() => update({ keepAllRunSessions: false }))
+    rejects(() => update({ keptRunSessions: 10, keepAllRunSessions: null }))
+    // What another computer asked for is never a client's to say.
+    rejects(() => update({ syncedKeptRunSessions: 10 }))
+  })
+
   it('validates the explicit Bot Full access choice on create and update', () => {
     const routineId = 'r-0123456789ab'
     expect(
