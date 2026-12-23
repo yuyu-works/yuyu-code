@@ -8,7 +8,8 @@ import {
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
-  type KeptRunSessions,
+  keptRunsOf,
+  type KeptRuns,
   type PermissionScope,
   type RoutineDraft,
   type RoutineOption,
@@ -47,7 +48,7 @@ export interface NewRoutineFormState {
   userPickedAgent: boolean
   values: NewRoutineOptionValues
   timeLimit: TimeLimitMinutes
-  kept: KeptRunSessions
+  kept: KeptRuns
   scope: PermissionScope
   botFullAccess?: boolean
   readRoots: string[]
@@ -583,7 +584,7 @@ export function resolveInitialNewRoutineForm(
       userPickedAgent,
       values,
       timeLimit: copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
-      kept: copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
+      kept: copy ? keptRunsOf(copy.draft) : DEFAULT_KEPT_RUN_SESSIONS,
       scope: copy ? { ...copy.draft.scope } : { ...(seed?.scope ?? DEFAULT_SCOPE) },
       botFullAccess: false,
       readRoots,

@@ -2203,20 +2203,29 @@ export class ThreadDb {
     }, null)
   }
 
-  /** A session's entries of one kind, newest first, read through the kind index alone. */
+  /**
+   * A session's entries of one kind, newest first, read through the kind index alone; `damaged` when
+   * others of it are stored that do not read.
+   */
   byKind(
     sessionId: string,
     kind: ThreadEntry['kind'],
-  ): { head: ThreadHead; entries: PositionedEntry[] } | null {
+  ): { head: ThreadHead; entries: PositionedEntry[]; damaged?: true } | null {
     return this.guard((sql) => {
       const stored = this.headOf(sql, sessionId)
       if (!stored) return null
       const entries: PositionedEntry[] = []
+      let damaged = false
       for (const row of sql.ofKind.iterate(sessionId, kind)) {
         const entry = this.entryOf(sql, sessionId, row, 'refs')
         if (entry) entries.push({ pos: Number(row.pos), entry })
+        else damaged = true
       }
-      return { head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId }, entries }
+      return {
+        head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
+        entries,
+        ...(damaged ? { damaged: true as const } : {}),
+      }
     }, null)
   }
 
