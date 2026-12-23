@@ -189,10 +189,11 @@ export class DamagedRecords {
     })
   }
 
+  /** Whether the copy is still there, as it is taken to be when that cannot be told. */
   private isKept(entry: DamagedEntry): Promise<boolean> {
     return access(path.join(this.state, entry.backup)).then(
       () => true,
-      () => false,
+      (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
     )
   }
 

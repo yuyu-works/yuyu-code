@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, expect, it } from 'vitest'
 import { DamagedRecords } from './damaged-records'
@@ -37,6 +37,17 @@ it('knows the records that did not read for as long as the copy is there', async
     expect(damaged.mayBe('sessions', 's3')).toBe(false)
     expect(damaged.mayBe('bot-requests', 's1')).toBe(false)
   }
+  await rm(backup)
+  expect((await loaded()).mayBe('sessions', 's1')).toBe(false)
+})
+
+it('takes only a copy that is not there for removed, not one it cannot look at', async () => {
+  const backup = await copyOf('sessions.json')
+  await (await loaded()).note('sessions', { backup, records: [{ id: 's1' }] })
+  await rm(backup)
+  // A link to itself does not open, which says nothing of what it stands for.
+  await symlink(backup, backup)
+  expect((await loaded()).mayBe('sessions', 's1')).toBe(true)
   await rm(backup)
   expect((await loaded()).mayBe('sessions', 's1')).toBe(false)
 })
