@@ -66,9 +66,10 @@ test('a phone that is not approved sees who is in the team and nothing from insi
   const { team, content } = phone;
   assert.deepEqual([team.approval, team.deviceId, team.connection, content.keyState], ['none', '', 'online', 'waiting']);
   assert.deepEqual(content.people.map(({ name }) => name), ['林晓', '陈默']);
-  assert.deepEqual(content.projects.map(({ name, people, keyState }) => [name, people.length, keyState]),
-    [['', 2, 'waiting'], ['', 2, 'waiting']]);
-  assert.deepEqual([content.resources, world.count('/envelopes/'), world.count('/resources')], [[], 0, 0]);
+  assert.deepEqual(content.projects.map(({ name, people, keyState, isPartial }) => [name, people.length, keyState, isPartial]),
+    [['', 2, 'waiting', true], ['', 2, 'waiting', true]]);
+  assert.deepEqual([content.resources, content.isPartial, world.count('/envelopes/'), world.count('/resources')],
+    [[], true, 0, 0]);
 });
 
 /** What a page would show, without the time it was read. */
@@ -631,8 +632,8 @@ test('older keys that are still to come are said to be, and those from before on
   const [first, ...others] = settlement.envelopes.filter(({ deviceId }) => deviceId === device.id);
   settlement.envelopes = others;
   await phone.sync.refresh();
-  assert.deepEqual([phone.content.projects[0].keyState, phone.content.projects[0].name, phone.content.isFilling],
-    ['open', '', true]);
+  const [{ keyState, name, isPartial }] = phone.content.projects;
+  assert.deepEqual([keyState, name, isPartial, phone.content.isFilling], ['open', '', true, true]);
   settlement.envelopes = [{ ...first, envelope: flipped(first.envelope) }, ...others];
   await phone.sync.refresh();
   assert.deepEqual([phone.content.isFilling, phone.content.rejected], [true, 1]);
@@ -641,6 +642,34 @@ test('older keys that are still to come are said to be, and those from before on
   // 陈默 came into the project with its second key, and is not told to wait for the first.
   assert.deepEqual([phone.project('结算服务').keyState, phone.content.isFilling, phone.content.rejected, first.epoch],
     ['open', false, 0, 2]);
+});
+
+test('what has not come yet is told apart from what is not there', async () => {
+  const cases = [
+    ['repository', (path) => path.includes('/repositories/'), false, [true, false, 2]],
+    ['list in use', (path) => path.includes('/activations'), false, [true, true, 0]],
+    ['skill in use', (path) => /resources\/.+\/versions\/1$/.test(path), true, [true, true, 0]],
+    ['list of the team', (path) => path.endsWith('/resources'), true, [true, true, 2]],
+  ];
+  for (const [name, isLost, isTeamPartial, inProject] of cases) {
+    const { phone, world } = await chensPhone();
+    const shows = () => phone.content.projects.map(({ isPartial, repository, active }) =>
+      [isPartial, repository !== null, active.length]);
+    world.answer = async ({ path }) => {
+      if (isLost(path)) throw new Error('no network');
+      return null;
+    };
+    await phone.sync.refresh();
+    assert.deepEqual([phone.content.isPartial, shows()[0]], [isTeamPartial, inProject], name);
+    world.answer = null;
+    await phone.sync.refresh();
+    // 收银台 has no repository and uses nothing, and that is known.
+    assert.deepEqual([phone.content.isPartial, shows()], [false, [[false, true, 2], [false, false, 0]]], name);
+    // Once it was here it stays, also without the server.
+    cut(world);
+    await phone.sync.refresh();
+    assert.deepEqual([phone.content.isPartial, shows()], [false, [[false, true, 2], [false, false, 0]]], name);
+  }
 });
 
 test('a pause ends only when all of the scope passes', async () => {

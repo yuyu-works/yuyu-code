@@ -178,6 +178,8 @@ export class TeamPass {
   private readonly troubles: TeamRequestError[] = [];
   /** Where something that should be there did not come. */
   private readonly unread = new Set<string>();
+  /** Where something that was published could not be shown, for want of an answer or of a key. */
+  private readonly partial = new Set<string>();
   /** What this pass found wrong, by scope. */
   private readonly found = new Map<string, string>();
   private readonly rejected = new Set<string>();
@@ -234,6 +236,7 @@ export class TeamPass {
     };
     let keyState: TeamKeyState = 'waiting';
     let resources = this.knownResources('');
+    let isPartial = this.before?.isPartial ?? true;
     if (own !== undefined) {
       keyState = await this.readKeys('', team);
       const [withdrawn, texts] = await Promise.all([
@@ -241,6 +244,7 @@ export class TeamPass {
       ]);
       this.lists.withdrawn[''] = withdrawn === null ? this.lists.withdrawn[''] ?? [] : entriesOf(withdrawn);
       resources = texts;
+      isPartial = this.partial.has('');
     }
     const projects = await Promise.all(this.lists.projects.map((row: TeamProjectRow): Promise<ProjectReading> =>
       this.readProject(row, reading, own !== undefined)));
@@ -271,6 +275,7 @@ export class TeamPass {
         waiting: teamWaitingDevices(team, this.place.accountId, this.lists.requests, this.names),
         notices: teamNoticesOf(team, this.place.accountId, this.work.content?.dismissed ?? []),
         keyState,
+        isPartial,
         updatingSince: this.updatingSince(''),
         isFilling: this.isFilling,
         rejected: this.rejected.size,
@@ -645,6 +650,14 @@ export class TeamPass {
    * all of them could be read. The newest one is read in any case, because the server has to have it.
    */
   private async readPublished(reading: Reading, type: number, id: string): Promise<TeamOpenedObject[] | null> {
+    const objects = await this.readVersions(reading, type, id);
+    if (objects === null) {
+      this.partial.add(reading.id);
+    }
+    return objects;
+  }
+
+  private async readVersions(reading: Reading, type: number, id: string): Promise<TeamOpenedObject[] | null> {
     const key = teamObjectKey(type, teamIdBytes(id));
     const versions = reading.scope.record.published.get(key);
     if (versions === undefined) {
@@ -717,7 +730,8 @@ export class TeamPass {
   /** Whoever has just lost a project is told that nothing is there, and then that goes for its record too. */
   private async isStillIn(reading: Reading): Promise<boolean> {
     const { length } = reading.scope.record.rows;
-    return !(await this.attempt(() => this.api.chain(this.work.teamId, reading.id, length)) instanceof TeamRequestError);
+    const answer = await this.attempt(() => this.api.chain(this.work.teamId, reading.id, length));
+    return !(answer instanceof TeamRequestError);
   }
 
   /** What was read of a scope's skills and prompts before. */
@@ -743,10 +757,14 @@ export class TeamPass {
       }
     }
     if (rows === null || this.isPaused(scope)) {
+      this.partial.add(scope);
       return known;
     }
     const texts = await Promise.all(rows.map(async ({ id, version }: TeamResourceRow): Promise<TeamResource | null> => {
       const text = await this.readResource(reading, id, version);
+      if (text === null) {
+        this.partial.add(scope);
+      }
       const last = known.filter((other: TeamResource): boolean => other.id === id)
         .sort((a: TeamResource, b: TeamResource): number => b.version - a.version);
       return text ?? last[0] ?? null;
@@ -830,7 +848,7 @@ export class TeamPass {
   private async readProject(row: TeamProjectRow, team: Reading, isOpen: boolean): Promise<ProjectReading> {
     const known: TeamProject = {
       ...(this.before?.projects.find(({ id }: TeamProject): boolean => id === row.id) ?? {
-        id: row.id, name: '', about: '', people: [], repository: null, active: [], keyState: 'waiting',
+        id: row.id, name: '', about: '', people: [], repository: null, active: [], keyState: 'waiting', isPartial: true,
       }),
       code: row.code, updatingSince: this.updatingSince(row.id),
     };
@@ -878,6 +896,7 @@ export class TeamPass {
         about: info === null ? known.about : cleanTeamText(about?.about ?? ''),
         repository: repository === undefined ? known.repository : repository,
         active: inUse.map(({ key }: TeamResource): string => key),
+        isPartial: this.partial.has(row.id),
       },
       resources: resources.concat(inUse),
     };
@@ -928,11 +947,14 @@ export class TeamPass {
     const entries = (active[project.id] ?? []).filter((entry: TeamListEntry): boolean => !gone.has(entryKey(entry)));
     const texts = await Promise.all(entries.map(async (entry: TeamListEntry): Promise<TeamResource | null> => {
       const text = await this.readResource(entry.isOfTeam ? team : project, entry.resourceId, entry.version);
-      if (text !== null && text.digest !== entry.digest) {
-        this.rejected.add(text.key);
-        return null;
+      if (text !== null && text.digest === entry.digest) {
+        return text;
       }
-      return text;
+      if (text !== null) {
+        this.rejected.add(text.key);
+      }
+      this.partial.add(project.id);
+      return null;
     }));
     return texts.filter((text: TeamResource | null): text is TeamResource => text !== null);
   }

@@ -42,6 +42,8 @@ export interface TeamProject {
   /** The skills and prompts in use, by the `key` of a resource. */
   active: string[];
   keyState: TeamKeyState;
+  /** Something in the project has not come yet or cannot be read, so what is missing here may be there. */
+  isPartial: boolean;
   /** Since when the project waits for new keys, or 0. */
   updatingSince: number;
 }
@@ -118,6 +120,8 @@ export interface TeamContent {
   waiting: TeamWaitingDevice[];
   notices: TeamContentNotice[];
   keyState: TeamKeyState;
+  /** The same for what was published for the whole team. */
+  isPartial: boolean;
   updatingSince: number;
   /** Older keys are still to come, and with them older content. */
   isFilling: boolean;
