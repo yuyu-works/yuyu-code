@@ -23,6 +23,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { PortRequestError } from '@shared/port-rpc'
+import { STREAM_READ_BYTES } from '@shared/remote/channel'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import {
@@ -55,7 +56,7 @@ import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from 
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
 const FILE_MODE = 0o600
 const HASH_READ_CHUNK_BYTES = 64 * 1024
-const SEND_CHUNK_BYTES = 64 * 1024
+const SEND_CHUNK_BYTES = STREAM_READ_BYTES
 const MAX_COLLISION_ATTEMPTS = 10_000
 const DEFAULT_MAX_CONCURRENT_PER_DEVICE = 8
 const MAX_SIDECAR_BYTES = 16 * 1024

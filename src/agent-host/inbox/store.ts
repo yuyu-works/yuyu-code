@@ -301,8 +301,9 @@ export class AgentInboxStore {
   }
 
   /** Whether something the session posted, or yuyu: something of the task, waits for the user. */
-  hasOpenFor(id: string): boolean {
+  hasOpenFor(id: string, kind?: AgentInboxKind): boolean {
     for (const item of this.items.values()) {
+      if (kind !== undefined && item.kind !== kind) continue
       if ((item.sessionId === id || item.taskId === id) && item.status === 'open') return true
     }
     return false

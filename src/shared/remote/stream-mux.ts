@@ -45,8 +45,11 @@ export interface StreamMuxTransport {
 
 /** 可选发送端温和限速器接口（主要用于回落到非 `bulk` 官方中继节点时保护赞助节点）。 */
 export interface StreamRateLimiter {
-  /** 请求发送 `bytes` 字节配额；若令牌不足则异步等待，`signal` 中止或限速器关闭时提前退出。 */
-  acquire(bytes: number, signal?: AbortSignal): Promise<void>
+  /**
+   * 请求发送 `bytes` 字节配额；若令牌不足则异步等待，`signal` 中止或限速器关闭时提前退出。
+   * It may answer with fewer bytes that may go now; the rest asks again. `target` is their stream's.
+   */
+  acquire(bytes: number, signal?: AbortSignal, target?: LaneTarget): Promise<number | void>
   /** 关闭限速器并释放挂起中的等待者与定时器。 */
   close?(): void
 }
@@ -402,9 +405,10 @@ class MuxStreamImpl implements MuxStream {
           continue
         }
 
-        const chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
+        let chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
         if (this.mux.rateLimiter) {
-          await this.mux.rateLimiter.acquire(chunkLen, signal)
+          const allowed = await this.mux.rateLimiter.acquire(chunkLen, signal, this.target)
+          if (allowed) chunkLen = Math.min(chunkLen, allowed)
           if (this._closed) {
             throw new PortRequestError(
               this.closeError ?? { code: 'unavailable', message: `Stream ${this.id} is closed` },

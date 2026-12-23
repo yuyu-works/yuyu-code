@@ -63,11 +63,15 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -78,6 +82,8 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.YuyuStepSlider
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
@@ -100,6 +106,7 @@ internal data class RemoteDesktopPanelState(
     val canControl: Boolean,
     val viewOnly: Boolean,
     val touchMode: RemoteDesktopTouchMode,
+    val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val zoomed: Boolean,
 )
@@ -114,6 +121,7 @@ internal class RemoteDesktopPanelActions(
     val onFitScreen: () -> Unit,
     val onSelectDisplay: (Int) -> Unit,
     val onTouchMode: (RemoteDesktopTouchMode) -> Unit,
+    val onPointerSpeed: (Float) -> Unit,
     val onMouseKeysShown: (Boolean) -> Unit,
     val onShortcut: (RemoteDesktopShortcut) -> Unit,
     val onQuality: (RemoteDesktopQuality) -> Unit,
@@ -362,6 +370,11 @@ private fun PanelContent(
             selected = state.touchMode,
             onSelect = actions.onTouchMode,
         )
+        PointerSpeedRow(
+            speed = state.pointerSpeed,
+            enabled = state.touchMode == RemoteDesktopTouchMode.TRACKPAD,
+            onChange = actions.onPointerSpeed,
+        )
         ToggleRow(
             label = YuyuStrings.t("Show mouse buttons"),
             on = state.mouseKeysShown,
@@ -468,6 +481,42 @@ private fun ToggleRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
                 uncheckedTrackColor = Color(0x33FFFFFF),
                 uncheckedBorderColor = Color.Transparent,
             ),
+        )
+    }
+}
+
+@Composable
+private fun PointerSpeedRow(speed: Float, enabled: Boolean, onChange: (Float) -> Unit) {
+    val label = YuyuStrings.t("Pointer speed")
+    val value = "${if (speed % 1f == 0f) speed.toInt() else speed}×"
+    // The slider dims itself.
+    val text = Modifier.alpha(if (enabled) 1f else 0.4f).clearAndSetSemantics {}
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = RemoteDesktopMetrics.PANEL_ROW.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text = label, style = YuyuType.button, color = HudInk, modifier = text)
+        YuyuStepSlider(
+            value = PointerSpeeds.indexOf(speed),
+            steps = PointerSpeeds.size,
+            onValueChange = { onChange(PointerSpeeds[it]) },
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = label
+                stateDescription = value
+                if (!enabled) disabled()
+            },
+            enabled = enabled,
+        )
+        Text(
+            text = value,
+            style = YuyuType.facts.tabular,
+            color = HudInkMuted,
+            textAlign = TextAlign.End,
+            modifier = text.widthIn(min = 38.dp),
         )
     }
 }

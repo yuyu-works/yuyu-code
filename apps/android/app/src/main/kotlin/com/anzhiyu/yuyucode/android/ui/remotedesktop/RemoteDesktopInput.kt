@@ -1,9 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_MAX_CLICKS
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,17 +17,43 @@ import kotlinx.coroutines.launch
  * A finger on the picture and an on-screen mouse key can hold the same button, while the computer
  * only knows up and down, so it hears of the first press and the last release.
  *
- * The left key keeps what it means to itself until that is clear. A quick press is a click once no
- * second one follows. Two are a double click, which macOS does not make out of two presses. One that
- * lasts, or that any other input comes along with, holds the button down.
+ * A computer that [takesClicks] hears of the left key as soon as it goes down or up, and which press
+ * in a row that is, as a real mouse would tell it.
+ *
+ * For any other computer the left key keeps what it means to itself until that is clear. A quick
+ * press is a click once no second one follows. Two are a double click, which macOS does not make out
+ * of two presses. One that lasts, or that any other input comes along with, holds the button down.
  */
 internal class RemoteDesktopInput(
     private val scope: CoroutineScope,
+    /** Whether the computer takes which click in a row one is, which may change with every connection. */
+    val takesClicks: () -> Boolean,
     private val sink: (RemoteDesktopInputEvent) -> Unit,
 ) {
     enum class Source { PICTURE, KEY }
 
+    /** Presses of the left key in a row, which all go with the modifiers of the first one. */
+    private class Presses(val count: Int, val modifiers: List<RemoteDesktopModifier>, val startedAt: Long) {
+        var endedAt = startedAt
+        private var dx = 0.0
+        private var dy = 0.0
+
+        /** Whether another one can still follow after [event]. */
+        fun outlast(event: RemoteDesktopInputEvent): Boolean {
+            if (event !is RemoteDesktopInputEvent.MouseMoveRel) return false
+            dx += event.dx
+            dy += event.dy
+            return hypot(dx, dy) <= DOUBLE_PRESS_DISTANCE
+        }
+    }
+
     private val held = HashMap<RemoteDesktopMouseButton, MutableSet<Source>>()
+
+    /** Which click in a row the left button is down for. */
+    private var leftClicks = 1
+
+    /** The last ones that a computer which takes clicks was told of, while another one can follow. */
+    private var presses: Presses? = null
 
     /** The modifiers of a left key press that has not been sent. */
     private var pressing: List<RemoteDesktopModifier>? = null
@@ -40,20 +68,29 @@ internal class RemoteDesktopInput(
 
     fun send(event: RemoteDesktopInputEvent) {
         settle()
+        presses = presses?.takeIf { it.outlast(event) }
         sink(event)
     }
 
+    /** [clicks] is which click in a row this is, for a computer that takes that of the left button. */
     fun press(
         button: RemoteDesktopMouseButton,
         source: Source,
         modifiers: List<RemoteDesktopModifier> = emptyList(),
         x: Double? = null,
         y: Double? = null,
+        clicks: Int = 1,
     ) {
         settle()
+        presses = null
         val sources = held.getOrPut(button) { HashSet() }
         if (sources.isEmpty()) {
-            sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.DOWN, x, y, modifiers))
+            if (button == RemoteDesktopMouseButton.LEFT) leftClicks = clicks
+            sink(
+                RemoteDesktopInputEvent.MouseButton(
+                    button, RemoteDesktopMouseAction.DOWN, x, y, modifiers, clicksOf(button),
+                ),
+            )
         }
         sources.add(source)
     }
@@ -62,29 +99,44 @@ internal class RemoteDesktopInput(
         val sources = held[button] ?: return
         if (!sources.remove(source) || sources.isNotEmpty()) return
         settle()
-        sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP, x, y))
+        sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP, x, y, clicks = clicksOf(button)))
     }
 
-    fun keyDown(button: RemoteDesktopMouseButton, modifiers: List<RemoteDesktopModifier>) {
+    private fun clicksOf(button: RemoteDesktopMouseButton): Int? =
+        leftClicks.takeIf { button == RemoteDesktopMouseButton.LEFT && takesClicks() }
+
+    /** [time] is when the finger came down, in milliseconds. */
+    fun keyDown(button: RemoteDesktopMouseButton, modifiers: List<RemoteDesktopModifier>, time: Long) {
         if (button != RemoteDesktopMouseButton.LEFT || !held[button].isNullOrEmpty()) {
             press(button, Source.KEY, modifiers)
+            return
+        }
+        if (takesClicks()) {
+            val before = presses?.takeIf { time - it.endedAt < RemoteDesktopTaps.COUNT_MS }
+            val count = ((before?.count ?: 0) + 1).coerceAtMost(REMOTE_DESKTOP_MAX_CLICKS)
+            // The first one has used up what was armed for a single click.
+            val shared = before?.modifiers ?: modifiers
+            press(button, Source.KEY, shared, clicks = count)
+            presses = Presses(count, shared, startedAt = time)
             return
         }
         pressing = modifiers
         settleAfter(HOLD_MS)
     }
 
-    /** [lifted] is false when the system took the finger away, which makes no click. */
-    fun keyUp(button: RemoteDesktopMouseButton, lifted: Boolean = true) {
+    /** [liftedAt] is null when the system took the finger away. A press not sent yet makes no click then. */
+    fun keyUp(button: RemoteDesktopMouseButton, liftedAt: Long?) {
         val modifiers = pressing
         if (button != RemoteDesktopMouseButton.LEFT || modifiers == null) {
             release(button, Source.KEY)
+            val last = presses ?: return
+            if (liftedAt == null || liftedAt - last.startedAt > LONGEST_CLICK_MS) presses = null else last.endedAt = liftedAt
             return
         }
         pressing = null
         val first = clicked
         when {
-            !lifted -> settle()
+            liftedAt == null -> settle()
             first == null -> {
                 clicked = modifiers
                 settleAfter(DOUBLE_PRESS_MS)
@@ -125,7 +177,16 @@ internal class RemoteDesktopInput(
         /** A left key press that lasts longer holds the button. */
         const val HOLD_MS: Long = 180L
 
-        /** How soon the second press of a double click has to follow the first. */
+        /** How soon the second press of a double click has to follow a first one that waits for it. */
         const val DOUBLE_PRESS_MS: Long = 250L
+
+        /** A press that lasts longer was no click, so that the next one is the first again. */
+        const val LONGEST_CLICK_MS: Long = 420L
+
+        /**
+         * How far the pointer may go between the two, in the computer's points. Another finger that
+         * rests on the picture meanwhile trembles.
+         */
+        const val DOUBLE_PRESS_DISTANCE: Double = 16.0
     }
 }

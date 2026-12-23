@@ -1,5 +1,5 @@
 import { REMOTE_DESKTOP_MODIFIERS } from './RemoteDesktopInput';
-import type { RemoteDesktopModifier } from './RemoteDesktopInput';
+import type { RemoteDesktopInputEvent, RemoteDesktopModifier } from './RemoteDesktopInput';
 
 export interface TrackpadPoint {
   x: number;
@@ -30,6 +30,9 @@ export interface TrackpadViewportOptions {
 }
 
 const PICTURE_ITSELF: TrackpadFrame = { left: 0, top: 0, right: 1, bottom: 1 };
+// How long a screen usually takes to tell of the next step of a finger.
+const STEP_MS = 1000 / 60;
+const MODIFIER_CODE = /^(Shift|Meta|Control|Alt)(Left|Right)$/;
 
 function finite(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -77,19 +80,21 @@ export class TrackpadViewport {
     this.panY = limit(finite(options.panY ?? 0.5, 0.5), this.zoom, this.frame.top, this.frame.bottom);
   }
 
-  static accelerateDelta(dx: number, dy: number, sensitivity: number = 1): TrackpadPoint {
+  // The faster the finger goes, the further it takes the cursor. `ms` is how long the step took.
+  static accelerateDelta(dx: number, dy: number, sensitivity: number = 1, ms: number = STEP_MS): TrackpadPoint {
     const magnitude = Math.hypot(dx, dy);
     if (!Number.isFinite(magnitude) || magnitude <= 1e-6) return { x: 0, y: 0 };
     const scale = Number.isFinite(sensitivity) && sensitivity > 0 ? sensitivity : 1;
-    const gain = Math.min(2.85, 0.72 + 0.24 * Math.pow(magnitude, 0.55)) * scale;
+    const step = Number.isFinite(ms) && ms > 0 ? magnitude / ms * STEP_MS : magnitude;
+    const gain = Math.min(2.85, 0.72 + 0.24 * Math.pow(step, 0.55)) * scale;
     return { x: finite(dx * gain, 0), y: finite(dy * gain, 0) };
   }
 
   applyTrackpadDelta(
     rawDxPx: number, rawDyPx: number, surfaceWidthPx: number, surfaceHeightPx: number,
-    desktopWidth: number, desktopHeight: number, sensitivity: number = 1,
+    desktopWidth: number, desktopHeight: number, sensitivity: number = 1, ms: number = STEP_MS,
   ): TrackpadMoveResult {
-    const delta = TrackpadViewport.accelerateDelta(rawDxPx, rawDyPx, sensitivity);
+    const delta = TrackpadViewport.accelerateDelta(rawDxPx, rawDyPx, sensitivity, ms);
     if (delta.x === 0 && delta.y === 0) return { state: this, remoteDx: 0, remoteDy: 0 };
     const width = Number.isFinite(surfaceWidthPx) && surfaceWidthPx > 1 ? surfaceWidthPx : 1080;
     const height = Number.isFinite(surfaceHeightPx) && surfaceHeightPx > 1 ? surfaceHeightPx : 1920;
@@ -205,6 +210,20 @@ export class RemoteDesktopStickyModifiers {
     for (const modifier of REMOTE_DESKTOP_MODIFIERS) {
       if (this.modeOf(modifier) === 'one-shot') this.taps.delete(modifier);
     }
+  }
+
+  // Adds what is held to a press or a key. Returns whether that used up what was tapped once.
+  attach(event: RemoteDesktopInputEvent): boolean {
+    if ((event.kind !== 'mouseButton' && event.kind !== 'key') || event.action === 'up') return false;
+    const modifiers = this.activeModifiers();
+    if (modifiers.length === 0) return false;
+    for (const modifier of event.modifiers ?? []) {
+      if (!modifiers.includes(modifier)) modifiers.push(modifier);
+    }
+    event.modifiers = modifiers;
+    if (event.kind === 'key' && MODIFIER_CODE.test(event.code)) return false;
+    this.consumeOneShot();
+    return true;
   }
 
   clearAll(): void {

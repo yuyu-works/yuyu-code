@@ -24,6 +24,7 @@ import {
   botRoutineWorkspaceValue,
 } from '@shared/bot-routine-workspace'
 import type { BotView } from '@shared/bots'
+import { ROUTINE_KEEP_ALL_RUNS_FEATURE } from '@shared/remote/protocol'
 import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
   BOT_ROUTINE_LEVELS,
@@ -31,11 +32,13 @@ import {
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
-  KEPT_RUN_SESSIONS,
+  keptRunFields,
+  keptRunsOf,
   ROUTINE_NAME_CHARS,
   routineLevelChange,
   selectedRoutineLevel,
   TIME_LIMITS,
+  type KeptRuns,
   type KeptRunSessions,
   type PermissionScope,
   type RoutineChanges,
@@ -64,6 +67,8 @@ import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/featu
 import {
   cloneSchedule,
   isFailedWithoutSession,
+  keptRunsChosen,
+  keptRunsOptions,
   minutesLabel,
   pauseNotice,
   pausePercent,
@@ -104,6 +109,7 @@ import { errorMessage, routineHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
+import { useHostWelcomes } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   acquireRoutineDraftSaver,
@@ -152,6 +158,33 @@ function RoutineScopeRow({
         </div>
       )}
     </>
+  )
+}
+
+/** How many runs of a routine keep their sessions; `withAll` offers to keep those of all runs. */
+function KeptRunsRow({
+  kept,
+  withAll,
+  onChange,
+}: {
+  kept: KeptRuns
+  withAll: boolean
+  onChange: (kept: KeptRuns) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <PlainRow
+      name={t('manage.routineKeptRuns')}
+      line={t(kept === 'all' ? 'manage.routineKeptRunsAllHint' : 'manage.routineKeptRunsHint')}
+    >
+      <SettingSelect
+        label={t('manage.routineKeptRuns')}
+        value={`${kept}`}
+        className="kbm-select"
+        options={keptRunsOptions(withAll)}
+        onChange={(next) => onChange(keptRunsChosen(next))}
+      />
+    </PlainRow>
   )
 }
 
@@ -415,7 +448,9 @@ export function NewBotRoutinePage({
   const [botFullAccess, setBotFullAccess] = useState(false)
   const [allowSubsessions, setAllowSubsessions] = useState(false)
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(defaultTimeLimit)
-  const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
+  const [chosenKept, setKept] = useState<KeptRuns>(DEFAULT_KEPT_RUN_SESSIONS)
+  const keepsAll = useHostWelcomes(home, ROUTINE_KEEP_ALL_RUNS_FEATURE)
+  const kept = keepsAll ? chosenKept : keptRunFields(chosenKept).keptRunSessions
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -454,7 +489,7 @@ export function NewBotRoutinePage({
           ...(botFullAccess ? { botFullAccess: true } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           timeLimitMinutes: timeLimit,
-          keptRunSessions: kept,
+          ...keptRunFields(kept),
         },
         home,
       )
@@ -623,18 +658,7 @@ export function NewBotRoutinePage({
               onChange={(next) => setTimeLimit(Number(next) as TimeLimitMinutes)}
             />
           </PlainRow>
-          <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
-            <SettingSelect
-              label={t('manage.routineKeptRuns')}
-              value={String(kept) as `${KeptRunSessions}`}
-              className="kbm-select"
-              options={KEPT_RUN_SESSIONS.map((count) => ({
-                value: String(count) as `${KeptRunSessions}`,
-                label: tr('routine.keptRunsOption', { count }),
-              }))}
-              onChange={(next) => setKept(Number(next) as KeptRunSessions)}
-            />
-          </PlainRow>
+          <KeptRunsRow kept={kept} withAll={keepsAll} onChange={setKept} />
         </Section>
 
         <div className="kbr-form-actions">
@@ -835,9 +859,12 @@ function BotRoutineBody({
       })
   }
 
-  const saveKept = (keptRunSessions: KeptRunSessions) => {
-    if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else save({ keptRunSessions })
+  const kept = keptRunsOf(routine)
+  const keepsAll = useHostWelcomes(home, ROUTINE_KEEP_ALL_RUNS_FEATURE)
+  const asked = routine.syncedKeptRunSessions
+  const saveKept = (next: KeptRuns) => {
+    if (next !== 'all' && next < routine.sessions) setTrimming(next)
+    else save(keptRunFields(next, routine))
   }
 
   const entries = useMemo(() => runEntries(runsState?.items ?? []), [runsState?.items])
@@ -946,6 +973,25 @@ function BotRoutineBody({
             })}
           >
             {pauseNotice(state.pause, pausePercent(routine), now, routineHost(routine.id))}
+          </Notice>
+        )}
+        {asked !== undefined && (
+          <Notice
+            tone="amber"
+            mark={<Icon icon={Alert02Icon} size={16} />}
+            title={tr('routine.keptAskedTitle', { count: asked })}
+            action={
+              <>
+                <SetButton onClick={() => save(keptRunFields(kept, routine))}>
+                  {tr('routine.keptAskedDecline')}
+                </SetButton>
+                <SetButton onClick={() => saveKept(asked)}>
+                  {tr('routine.keptAskedAccept', { count: asked })}
+                </SetButton>
+              </>
+            }
+          >
+            {tr('routine.keptAskedDescription')}
           </Notice>
         )}
         {error && (
@@ -1086,18 +1132,7 @@ function BotRoutineBody({
               onChange={(next) => save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
             />
           </PlainRow>
-          <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
-            <SettingSelect
-              label={t('manage.routineKeptRuns')}
-              value={String(routine.keptRunSessions) as `${KeptRunSessions}`}
-              className="kbm-select"
-              options={KEPT_RUN_SESSIONS.map((count) => ({
-                value: String(count) as `${KeptRunSessions}`,
-                label: tr('routine.keptRunsOption', { count }),
-              }))}
-              onChange={(next) => saveKept(Number(next) as KeptRunSessions)}
-            />
-          </PlainRow>
+          <KeptRunsRow kept={kept} withAll={keepsAll || kept === 'all'} onChange={saveKept} />
         </Section>
 
         <Section label={t('manage.routineRuns')} count={routine.runs || undefined}>
@@ -1192,7 +1227,7 @@ function BotRoutineBody({
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
-                  save({ keptRunSessions: trimming })
+                  save(keptRunFields(trimming, routine))
                   setTrimming(null)
                 }}
               >
