@@ -16,7 +16,13 @@ import { PluginCallError } from '@shared/plugin-host'
 import { MEDIA_LIMITS, MEDIA_TYPES, type MediaRef } from '@shared/plugin-media'
 import { isRecord } from '../plugins/platform-fields'
 import type { PluginCallContext, PluginInvocationContext } from './call'
-import { sameOrigin, UnsupportedImage, type MediaOrigin, type PluginMedia } from './media'
+import {
+  covers,
+  UnsupportedImage,
+  type MediaOrigin,
+  type MediaScope,
+  type PluginMedia,
+} from './media'
 
 /** How long main may take to say whether the picker opened. */
 const OPEN_MS = 15_000
@@ -169,17 +175,17 @@ export class PluginFilePicks {
   }
 
   /**
-   * A page closed, as it also does when its plugin stops: no script is left to tell. A window that
+   * A page closed, or all of a plugin's do as it stops: no script is left to tell. A window that
    * still shows the page reads it again, and keeps no places for images that never come.
    */
-  close(origin: MediaOrigin): void {
+  close(scope: MediaScope): void {
     for (const [id, pick] of this.pending) {
-      if (!sameOrigin(pick.origin, origin)) continue
+      if (!covers(scope, pick.origin)) continue
       if (pick.opening) {
         this.fail(id, 'unavailable')
       } else {
         this.forget(id)
-        this.deps.show(origin, pick.action, { state: 'done' })
+        this.deps.show(pick.origin, pick.action, { state: 'done' })
       }
     }
   }

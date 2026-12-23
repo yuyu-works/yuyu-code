@@ -8792,6 +8792,8 @@ export class AgentHost {
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
+        // First, or the end of its images looks like an import that failed, which the user is told.
+        this.pluginFilePicks.close({ pluginId: prevId })
         this.pluginMedia.clear(prevId)
         void this.pluginJobs.pluginChanged(prevId, null)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })

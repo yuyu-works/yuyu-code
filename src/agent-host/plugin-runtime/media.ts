@@ -61,11 +61,11 @@ function denied(): never {
   throw new PluginCallError('permission_denied', 'Image access is not authorized')
 }
 
-export function sameOrigin(a: MediaOrigin, b: MediaOrigin): boolean {
+function sameOrigin(a: MediaOrigin, b: MediaOrigin): boolean {
   return a.pluginId === b.pluginId && a.portId === b.portId && a.instance === b.instance
 }
 
-function covers(scope: MediaScope, owner: Owner): boolean {
+export function covers(scope: MediaScope, owner: MediaOrigin): boolean {
   return 'instance' in scope ? sameOrigin(scope, owner) : scope.pluginId === owner.pluginId
 }
 

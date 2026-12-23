@@ -208,6 +208,8 @@ async function start(isDesktopApp = true) {
     host,
     window,
     images,
+    /** From here on main's decoder answers nothing, so an import does not get to its end. */
+    hold: () => clearInterval(decoder),
     connect,
     sent,
     install,
@@ -411,6 +413,22 @@ it('lets go of all images when a plugin is loaded again', async () => {
   const again = await choose(2)
   await again.page.run('yuyu.media.describe', { refs })
   expect(await next<Items>(plugin, 'yuyu.media.describe', 1)).toEqual({ items: [] })
+})
+
+it('tells a window of no failure when it turns a plugin off with images on their way', async () => {
+  const { window, images, hold, sent, install, open, decide, picker } = await start()
+  const plugin = await install(await probe('one'))
+  const page = await open(plugin)
+  const states = () =>
+    window.events.flatMap((event) => (event.type === 'plugins.pagePick' ? [event.state] : []))
+  hold()
+  void page.run('yuyu.files.pick')
+  await decide(true)
+  ;(await picker()).choose(images[0]!)
+  await vi.waitFor(() => expect(sent('host:plugin-media-parse')).toHaveLength(1), 5_000)
+  await window.request('plugins.setEnabled', { pluginId: plugin, enabled: false })
+  await window.until(() => states().includes('done'))
+  expect(states()).toEqual(['importing', 'done'])
 })
 
 it('names no capability and asks nothing on a host without the desktop app', async () => {
