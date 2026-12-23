@@ -12447,7 +12447,7 @@ export class AgentHost {
         return sessions.switchBranch(sessionId, branchId)
       },
       'worktrees.inspect': ({ sessionId }) =>
-        this.gitCall(() => sessions.inspectWorktree(sessionId)),
+        this.gitCall(() => sessions.inspectWorktreeToRemove(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
         sessions.assertUserWritable(sessionId)
         sessions.assertNotExternalWorktree(sessionId)
