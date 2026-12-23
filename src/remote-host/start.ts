@@ -1992,6 +1992,7 @@ export function startRemoteHost(
         planCommunity: (plan) => live?.communitySwitch.current?.setPlan(plan),
         hostChanged: () => live?.server.regionsChanged(),
         timesChanged: (prefer) => client?.regionsChanged(prefer),
+        onlineDevices: () => live?.server.online() ?? [],
         selectedRegions: relayRegions,
         relayPreference,
         hostId: () => hostRelayId ?? live?.relayId ?? null,
