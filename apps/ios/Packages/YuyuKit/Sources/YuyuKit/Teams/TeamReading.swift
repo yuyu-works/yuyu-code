@@ -527,30 +527,36 @@ extension TeamSync {
 
   // MARK: - For whoever was let in here
 
-  /// Hands the keys that are here over to devices of this account's that this phone let in. It is tried again until
-  /// each of them has all it may have.
+  /// Hands the keys that are here over to devices that this phone let in. It is tried again until each of them has all
+  /// that its account may have.
   private func handOver(_ held: Held, _ look: Look, _ areas: [Area]) async {
     guard let own = held.device, let team = held.record else { return }
     for (id, owed) in held.saved.owed {
-      let known = team.state.devices[TeamIDs.bytes(id) ?? Data()]
-      guard let device = known, !device.revoked, device.account == account.bytes else {
+      let bytes = TeamIDs.bytes(id) ?? Data()
+      let known = team.state.devices[bytes]
+      guard let device = known, !device.revoked,
+        device.account == account.bytes || team.addition(of: bytes)?.commit.commit.signer == own.id
+      else {
         // It may be in the record a little later. One that was taken out again gets nothing.
         if known != nil || owed.until <= time.date() { held.saved.owed[id] = nil }
         continue
       }
-      for area in areas where !owed.done.contains(area.project ?? "") {
+      for area in areas where !isOver && !area.isStopped && !owed.done.contains(area.project ?? "") {
         let state = area.record.state
-        // It can start with the newest key only, so that one goes first.
-        guard !isOver, !area.isStopped, area.reader.keys[state.epoch] != nil, let me = state.members[account.bytes],
-          let keys = try? area.record.seal(area.reader.keys, to: device.keys, from: me.epoch)
-        else { continue }
-        do throws(TeamServerError) {
-          for batch in keys.batches(of: TeamServer.mostKeys) {
-            try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
+        // Whoever is not in a project gets a key of their own once they are.
+        if let first = state.firstKey(for: device, team: team.state) {
+          // It can start with the newest key only, so that one goes first.
+          guard area.reader.keys[state.epoch] != nil,
+            let keys = try? area.record.seal(area.reader.keys, to: device.keys, from: first)
+          else { continue }
+          do throws(TeamServerError) {
+            for batch in keys.batches(of: TeamServer.mostKeys) {
+              try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
+            }
+          } catch {
+            Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
+            continue
           }
-        } catch {
-          Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
-          continue
         }
         held.saved.owed[id]?.done.insert(area.project ?? "")
       }

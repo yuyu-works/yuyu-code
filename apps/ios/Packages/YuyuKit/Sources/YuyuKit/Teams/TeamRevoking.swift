@@ -72,10 +72,12 @@ extension TeamSync {
   /// hands them over.
   private func debt(_ held: Held, _ record: TeamRecord, besides out: [Data]) -> TeamObstacle? {
     for (id, owed) in held.saved.owed {
-      guard let id = TeamIDs.bytes(id), !out.contains(id), record.state.devices[id]?.revoked == false else { continue }
+      guard let id = TeamIDs.bytes(id), !out.contains(id), let device = record.state.devices[id], !device.revoked
+      else { continue }
       for project in [nil] + held.saved.detail.projects.map({ Optional($0.id) })
       where !owed.done.contains(project ?? "") {
         let state = project.map { held.projects[$0]?.state } ?? record.state
+        if let state, state.firstKey(for: device, team: record.state) == nil { continue }
         guard let newest = held.keys[project].keys.max(), newest >= state?.epoch ?? 0 else { continue }
         return held.isPaused(project) ? .paused : .unreached
       }

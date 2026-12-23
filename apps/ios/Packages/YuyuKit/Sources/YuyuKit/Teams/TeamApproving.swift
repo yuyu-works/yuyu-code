@@ -414,11 +414,14 @@ extension TeamSync {
     _ admission: Admission, of enrollment: TeamEnrollment, until end: Date, _ invite: TeamWire.Invite?, _ held: Held,
     _ record: TeamRecord
   ) {
-    if enrollment.applicant.account == account.bytes {
+    let person = enrollment.applicant.account
+    // Somebody new has all there is for them with that.
+    if record.state.members[person] != nil {
       let isAll = admission.older.first?.epoch == record.state.epoch && admission.older.count < TeamServer.mostKeys
       let device = TeamIDs.text(TeamSuite.deviceID(enrollment.applicant.keys))
       held.saved.owed[device] = SavedTeam.Owed(until: end, done: isAll ? [""] : [])
-    } else {
+    }
+    if person != account.bytes {
       held.saved[nil].mustReseal = true
       if admission.project != nil { held.saved[invite?.projectId].mustReseal = true }
     }

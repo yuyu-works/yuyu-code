@@ -323,7 +323,7 @@ struct TeamApprovingTests {
   }
 
   /// It was never let in from here, and is somebody else's in the record.
-  @Test func keysAreHandedOverToOwnDevicesOnly() async throws {
+  @Test func aDeviceThatOthersLetInGetsNoKeys() async throws {
     let setting = try Setting()
     let world = setting.world
     let he = world.join("何佳")
@@ -974,6 +974,64 @@ struct TeamApprovingTests {
     #expect(world.chain().states.last!.members[tang.account] == since)
     let commit = try TeamCommit.parse(try #require(TeamWire.bytes(world.chain().commits.last!.body)))
     #expect(commit.ops.map(\.code) == [6, 8])
+  }
+
+  /// They are still in the projects that they were in, and nobody else hands them the keys of these.
+  @Test func somebodyWhoComesBackGetsTheirKeys() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let tang = world.join("唐棠")
+    let theirs = world.project("对账", with: [tang])
+    // The new keys that their old device does not get are there before they ask to be let in.
+    world.disown(tang.device)
+    world.renew()
+    let newcomer = try await setting.newcomer(tang)
+    let sync = await setting.opened()
+    // A project that they are not in cannot be reached any more, which is nothing to them.
+    let end = "\(setting.project)/chain/from/\(world.chain(setting.project).commits.count)"
+    world.change { $0.instead[end] = .page(503) }
+    try await compare(newcomer, try #require(await sync.team?.waiting.first), sync, setting.phone)
+    await sync.refresh(open: world.id)
+    let state = try #require(world.chain().states.last)
+    let since = try #require(state.members[tang.account]?.epoch)
+    func epochs(_ project: String? = nil) -> [UInt64]? {
+      world.chain(project).envelopes[TeamIDs.bytes(newcomer.device)!]?.keys.sorted()
+    }
+    // None from before they came, and none of a project that they are not in.
+    #expect(since > 1 && epochs() == Array(since...state.epoch))
+    #expect(epochs(theirs) == [2, 3] && epochs(setting.project) == nil)
+    try await newcomer.sync.answer(true, to: newcomer.request, in: world.id)
+    try await newcomer.sync.confirm(true, request: newcomer.request, in: world.id)
+    #expect(try await newcomer.phone.look(newcomer.sync).projects.map(\.name) == ["对账"])
+    // That is done once, and then nothing keeps this phone here.
+    let sent = setting.asked("/envelopes")
+    await sync.refresh(open: world.id)
+    #expect(sent == 2 && setting.asked("/envelopes") == sent)
+    try await sync.revoke([setting.phone.id], in: world.id)
+  }
+
+  /// The record of a project still has somebody who was out of the team in the meantime. That gives them nothing of it.
+  @Test func aProjectFromBeforeTheyLeftStaysClosed() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let tang = world.join("唐棠")
+    let old = world.project("对账", with: [tang])
+    world.remove(tang)
+    let device = TeamSuite.generateDevice()
+    world.commit([
+      .memberJoin(account: tang.account),
+      .addDevice(
+        account: tang.account, keys: device.keys, kind: 1, method: 4, request: TeamIDs.bytes(TeamWorld.id(8001))),
+    ])
+    world.change { $0.standing[tang.id] = "active" }
+    world.revoke(device)
+    let newcomer = try await setting.newcomer(tang)
+    let sync = await setting.opened()
+    try await compare(newcomer, try #require(await sync.team?.waiting.first), sync, setting.phone)
+    await sync.refresh(open: world.id)
+    #expect(world.chain(old).states.last!.members[tang.account] != nil)
+    #expect(world.chain(old).envelopes[TeamIDs.bytes(newcomer.device)!] == nil)
+    #expect(setting.asked("/envelopes") == 1)
   }
 
   @Test func whoeverMayNotLetsNobodyIn() async throws {

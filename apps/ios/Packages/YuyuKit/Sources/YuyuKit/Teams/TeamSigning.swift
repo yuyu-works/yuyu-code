@@ -83,6 +83,12 @@ extension TeamRecord {
 }
 
 extension TeamChainState {
+  /// The first key that a device's account may have here, nil when it is not in here any more or not yet.
+  func firstKey(for device: TeamDevice, team: TeamChainState) -> UInt64? {
+    guard let person = device.account, TeamChain.active(self, team: team, account: person) else { return nil }
+    return members[person]?.epoch
+  }
+
   /// Who is in it afterwards and with what, which tells who gets the next key. `TeamChain.apply` has the last word on
   /// whether any of this may be done.
   fileprivate func after(_ ops: [TeamOperation], since: UInt64) -> TeamChainState {
