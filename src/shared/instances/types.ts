@@ -183,8 +183,10 @@ export interface EffectiveInstancePolicy {
   allowSiteIcons: boolean
   allowNativePluginDownloads: boolean
   minimumClientVersion: string
-  allowedModelEndpoints: string[]
-  allowedGitHosts: string[]
+  /** Null while neither the computer nor the server has a list. An empty list allows nothing. */
+  allowedModelEndpoints: string[] | null
+  /** The same for code servers. */
+  allowedGitHosts: string[] | null
   retentionDays: { tasks: number; audit: number } | null
   managedLocked: boolean
   lockedInstanceOrigin: string | null
@@ -369,6 +371,14 @@ export interface StartSignInResult {
    * not say while a sign-in from before still holds.
    */
   notStarted: InstanceSignInFailure | null
+}
+
+/** A sign-in that came to nothing, and why. */
+export interface FailedSignIn {
+  instanceId: string
+  failure: InstanceSignInFailure
+  /** The version the server asks for, where the app is too old for it. */
+  minimumClientVersion?: string | null
 }
 
 export interface TeamInvitePreview {

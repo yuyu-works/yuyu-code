@@ -7,7 +7,7 @@ import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
 import type { RelayGroup } from './ProtocolTypes';
-import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups } from './Relay';
+import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups, relayTokenNode } from './Relay';
 import type { RenewalView, SessionRenewal, SessionVault } from './SessionRenewal';
 import {
   YUYU_ACCOUNT_CLIENT_ID,
@@ -219,6 +219,13 @@ export interface AccountRelayToken {
   expiresAt: number;
   /** Relay groups authorized by the relay token (or response payload). */
   relayGroups?: RelayGroup[];
+  /** The tokens made for one node each, by the node's region id. */
+  nodeTokens?: Map<string, RdCredential>;
+}
+
+interface NodeTokenResponse {
+  token: string;
+  expiresAt: number;
 }
 
 export interface RdCredential {
@@ -233,7 +240,7 @@ export interface RdCredentialSet extends RdCredential {
 interface RdTokenResponse {
   token: string;
   expiresAt: number;
-  nodeTokens?: Record<string, AccountRelayToken>;
+  nodeTokens?: Record<string, NodeTokenResponse>;
 }
 
 interface RelayTokenResponse {
@@ -241,6 +248,24 @@ interface RelayTokenResponse {
   expiresAt: number;
   relayGroups?: unknown;
   relay_groups?: unknown;
+  nodeTokens?: Record<string, NodeTokenResponse>;
+}
+
+const MAX_NODE_TOKENS = 48;
+
+function readNodeTokens(raw: Record<string, NodeTokenResponse> | undefined, now: number): Map<string, RdCredential> {
+  const nodes = new Map<string, RdCredential>();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const id of Object.keys(raw)) {
+      if (nodes.size >= MAX_NODE_TOKENS) break;
+      const item = raw[id];
+      if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
+        item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
+        nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
+      }
+    }
+  }
+  return nodes;
 }
 
 export interface AccountResponse {
@@ -829,18 +854,7 @@ export class AccountService {
     const now = this.now();
     if (!raw || !nonempty(raw.token) || !raw.token.startsWith('kr1.') || raw.token.length > 4096 ||
       !count(raw.expiresAt) || raw.expiresAt <= now) throw new AccountError('service');
-    const nodes = new Map<string, RdCredential>();
-    if (raw.nodeTokens && typeof raw.nodeTokens === 'object' && !Array.isArray(raw.nodeTokens)) {
-      for (const id of Object.keys(raw.nodeTokens)) {
-        if (nodes.size >= 48) break;
-        const item = raw.nodeTokens[id];
-        if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
-          item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
-          nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
-        }
-      }
-    }
-    return { token: raw.token, expiresAtMs: raw.expiresAt, nodeTokens: nodes };
+    return { token: raw.token, expiresAtMs: raw.expiresAt, nodeTokens: readNodeTokens(raw.nodeTokens, now) };
   }
 
   async relayToken(accessToken: string): Promise<AccountRelayToken> {
@@ -859,6 +873,14 @@ export class AccountService {
       result.relayGroups = bodyGroups;
     } else if (raw.token.startsWith('kr1.')) {
       result.relayGroups = effectiveRelayGroups(relayTokenGroups(raw.token));
+    }
+    const nodes = readNodeTokens(raw.nodeTokens, this.now());
+    // Only one that names the node it was listed under may go there.
+    for (const id of Array.from(nodes.keys())) {
+      if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
+    }
+    if (nodes.size > 0) {
+      result.nodeTokens = nodes;
     }
     return result;
   }
@@ -1765,6 +1787,25 @@ export class AccountSession {
     return this.relay !== null && this.relay.expiresAt > this.now();
   }
 
+  /** The token made for the node `id` alone, or null; no other token may stand in for it. */
+  nodeToken(id: string): string | null {
+    if (this.saved.reading === null) {
+      return null;
+    }
+    const held = this.relay?.nodeTokens?.get(id);
+    return held !== undefined && held.expiresAtMs > this.now() ? held.token : null;
+  }
+
+  /** Forgets the token of a node that did not take it. */
+  dropNodeToken(id: string): void {
+    this.relay?.nodeTokens?.delete(id);
+  }
+
+  /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */
+  async renewRelayToken(): Promise<void> {
+    await this.relayToken('', true);
+  }
+
   /** Effective relay pool groups for the signed-in account (defaults to `['community']`). */
   get relayGroups(): RelayGroup[] {
     if (this.saved.reading === null) {
@@ -1824,9 +1865,9 @@ export class AccountSession {
   /**
    * The relay token the account's relays take in place of the access token, renewed once less
    * than ten minutes of it are left. `refused` forces a fresh token when a relay rejected the
-   * one it names, for one retry after a 4403 close.
+   * one it names, for one retry after a 4403 close. `renew` asks for one whatever is left.
    */
-  async relayToken(refused: string = ''): Promise<AccountRelayToken | null> {
+  async relayToken(refused: string = '', renew: boolean = false): Promise<AccountRelayToken | null> {
     if (!this.initialize() || this.saved.reading === null) {
       return null;
     }
@@ -1835,7 +1876,7 @@ export class AccountSession {
       this.relay = null;
     }
     try {
-      if (this.relay !== null && this.relay.token !== refused &&
+      if (!renew && this.relay !== null && this.relay.token !== refused &&
         this.relay.expiresAt - RELAY_TOKEN_RENEW_MS > this.now()) {
         return this.relay;
       }

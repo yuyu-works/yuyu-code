@@ -11,6 +11,7 @@ import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { NotificationButtons } from '../main/ets/state/NotificationActions.ts';
+import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
@@ -342,7 +343,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
-  botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false,
+  botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
 
 /** The settings of a Bot, the dialogs they open and where they lead. */

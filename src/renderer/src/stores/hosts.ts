@@ -615,6 +615,18 @@ export function useHostKeepsUnreadMarks(hostId: string | null): boolean {
   return hostId === null ? web : paired
 }
 
+const welcomes = (connection: HostConnection | undefined, feature: string): boolean =>
+  connection?.state === 'online' && connection.features?.includes(feature) === true
+
+/** Whether a host names `feature` in its welcome; this computer in the desktop app has each. */
+export function useHostWelcomes(hostId: string | null, feature: string): boolean {
+  const web = useWebHostStore((s) => welcomes(s.host?.connection, feature))
+  const other = useHostsStore((s) =>
+    welcomes(s.status?.hosts?.find((host) => host.id === hostId)?.connection, feature),
+  )
+  return hostId === null ? !isWeb || web : other
+}
+
 function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {
   if (!prev) return incoming
   const self = mergeStructural(prev.self, incoming.self)

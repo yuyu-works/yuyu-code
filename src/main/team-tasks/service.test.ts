@@ -373,6 +373,27 @@ describe('a server that changes its story', () => {
     expect(world.alarms[1]).toEqual({ reasonCode: 'invalid_receipt', ...alarm })
   })
 
+  it('has it recorded once for all tasks of a project, and again for another reason', async () => {
+    const { lead, ann, ref, stored } = await watched()
+    const { task } = await created(lead)
+    const second = { ...ref, taskId: task.taskId }
+    done(await ann.tasks.claim(ask(done(await ann.tasks.get(second)))))
+    const other = world.tasks.get(task.taskId)!
+    stored.steps.length = 1
+    const claim = other.steps.pop()!
+    expect((await locked(ann, ref)).task.lock).toMatchObject({ reason: 'rollback' })
+    expect((await locked(ann, second)).task.lock).toMatchObject({ reason: 'rollback' })
+    other.steps.push({ ...claim, receipt: toBase64(new Uint8Array(64).fill(1)) })
+    const third = await created(lead)
+    const last = { ...ref, taskId: third.task.taskId }
+    const bad = world.tasks.get(last.taskId)!.steps[0]!
+    bad.receipt = toBase64(new Uint8Array(64).fill(1))
+    expect(failed(await ann.tasks.get(last)).lock).toMatchObject({ reason: 'invalid' })
+    const reasons = () => world.alarms.map(({ reasonCode }) => reasonCode)
+    await vi.waitFor(() => expect(reasons()).toContain('invalid_receipt'))
+    expect(reasons()).toEqual(['chain_conflict', 'invalid_receipt'])
+  })
+
   it.each([
     ['refuses to record it', () => refusal(403, 'forbidden')],
     ['cannot be reached for it', () => 'lost' as const],
@@ -586,6 +607,55 @@ describe('a command and the network', () => {
       current: { status: 'assigned', revision: 2 },
     })
     expect(writes()).toEqual([])
+  })
+
+  it('signs with the chains that the second read brought', async () => {
+    const lead = computer('lead')
+    const ann = computer('ann')
+    const task = await created(lead)
+    world.renewReceiptKey()
+    const again = computer('lead')
+    const changed = done(
+      await again.tasks.updateContent({ ...ask(task), content: { ...content, title: 'Again' } }),
+    )
+    let joined = false
+    world.before = async (request) => {
+      if (joined || request !== `GET /tasks/${task.task.taskId}`) return
+      joined = true
+      await world.joinTeam('cy')
+    }
+    world.requests.length = 0
+    expect(done(await ann.tasks.claim(ask(changed))).task.status).toBe('assigned')
+    expect(joined).toBe(true)
+    expect(world.requests.filter((request) => request.endsWith('/claim'))).toHaveLength(1)
+  })
+
+  it.each([
+    ['between two signings', '/claim', 1],
+    ['while the task is read', '', 0],
+  ])('stops when another account is signed in %s', async (_, step, claims) => {
+    const lead = computer('lead')
+    const ann = computer('ann')
+    const task = await created(lead)
+    const seen = done(await ann.tasks.get(ask(task)))
+    if (!step) {
+      // A new receipt key makes the read look wrong, so everything is opened again.
+      world.renewReceiptKey()
+      done(await computer('lead').tasks.updateContent({ ...ask(seen), content }))
+    }
+    const bo = computer('bo')
+    let switched = false
+    world.before = async (request) => {
+      if (switched || !request.endsWith(`/tasks/${task.task.taskId}${step}`)) return
+      switched = true
+      if (step) await world.joinTeam('cy')
+      ann.state.changes = world.scope('bo', bo.dir)
+    }
+    world.requests.length = 0
+    expect(failed(await ann.tasks.claim(ask(seen)))).toMatchObject({ code: 'account_changed' })
+    expect(switched).toBe(true)
+    expect(world.requests.filter((request) => request.endsWith('/claim'))).toHaveLength(claims)
+    expect(world.tasks.get(task.task.taskId)).toMatchObject({ status: 'unclaimed' })
   })
 
   it('answers from this computer without the server, and lets nothing be changed', async () => {

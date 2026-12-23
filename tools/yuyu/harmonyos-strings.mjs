@@ -283,6 +283,13 @@ for (const [key, zh] of [
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:${key}`, zh)
 }
+for (const [key, zh] of [
+  ['hostManageAgents', '智能体与服务商'],
+  ['agentsTitle', '智能体与服务商'],
+  ['agentProvidersSection', '服务商'],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/HostAdminStrings.ets:zh:${key}`, zh)
+}
 OWN_BY_KEY.set(
   'entry/src/main/ets/theme/TerminalDevicesStrings.ets:zh:computerOwnerFootnote',
   '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',

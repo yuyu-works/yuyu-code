@@ -179,8 +179,9 @@ export class DirectWindowEvents {
 
   /**
    * Routes a message arriving from a remote peer host:
-   * - Direct RPC responses (`id >= DIRECT_REQUEST_ID_BASE`) go straight to the asking window,
-   *   sending only a lightweight `direct-session-learned` notice to main for open/snapshot.
+   * - Direct RPC responses (`id >= DIRECT_REQUEST_ID_BASE`), and that one keeps coming, go
+   *   straight to the asking window, sending only a lightweight `direct-session-learned` notice to
+   *   main for open/snapshot.
    * - When direct event mode is disabled, all other messages pass through to `toMain`.
    * - When enabled, high-frequency events go directly to window ports without crossing main.
    */
@@ -193,7 +194,7 @@ export class DirectWindowEvents {
     const type = message.type
     // Never let a remote peer inject the internal session-learning control message.
     if (type === DIRECT_SESSION_LEARNED_TYPE) return
-    if (type === 'response' || type === 'error') {
+    if (type === 'response' || type === 'error' || type === 'progress') {
       if (isDirectRequestId(message.id)) {
         this.handleDirectResponse(hostId, message.id, message, toMain)
         return
@@ -288,7 +289,7 @@ export class DirectWindowEvents {
   ): void {
     const pending = this.inFlight.get(directId)
     if (!pending || pending.hostId !== hostId) return
-    this.inFlight.delete(directId)
+    if (message.type !== 'progress') this.inFlight.delete(directId)
     if (
       message.type === 'response' &&
       (pending.method === 'sessions.open' || pending.method === 'sessions.snapshot')

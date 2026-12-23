@@ -680,7 +680,13 @@ export default function CompanyHomePage() {
       <TeamPageLayout
         glyph={Building03Icon}
         title={instance.name}
-        state={<span>{t('teamInstances.switcher.noteSignedOut')}</span>}
+        state={
+          <span>
+            {kept
+              ? t('teamInstances.switcher.noteUnreachable')
+              : t('teamInstances.switcher.noteSignedOut')}
+          </span>
+        }
         tone="warn"
         fadeKey={`${instance.id}-err-${switchEpoch}`}
       >

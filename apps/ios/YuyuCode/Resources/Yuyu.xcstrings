@@ -1003,6 +1003,39 @@
         }
       }
     },
+    "Its memory, files, and configuration will move to %@. Make sure no active tasks are running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记忆、文件和配置会移到 %@。请先确认没有正在运行的任务。"
+          }
+        }
+      }
+    },
+    "Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话不会搬过去，会留在 %@ 的「已归档」里，只能在那台电脑上看，不能接着发。"
+          }
+        }
+      }
+    },
+    "Its chats don’t move: they will be permanently deleted from %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话不会搬过去，会从 %@ 上永久删除。"
+          }
+        }
+      }
+    },
     "base branch": {
       "extractionState": "manual",
       "localizations": {

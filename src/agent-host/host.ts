@@ -4300,6 +4300,14 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
+      onLeftBotChatRemoved: (botId) => {
+        void this.bots?.onLeftChatRemoved(botId).catch((error: unknown) => {
+          this.diagnostics.log(
+            'warn',
+            `Could not remove the folder Bot ${botId} left here: ${(error as Error).message}`,
+          )
+        })
+      },
       botMainContext: (botId, sessionId, options) =>
         this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
@@ -4811,13 +4819,15 @@ export class AgentHost {
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
-        rebindBotSessionsHome: async (botId, hostId) => {
-          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+        rebindBotSessionsHome: async (botId, hostId, hostName) => {
+          // The chats that stay in the archive still show their pictures.
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId, hostName)
           for (const sessionId of deleted) {
             this.options.send({ type: 'host:media-revoke', sessionId })
           }
           return deleted
         },
+        botCameHome: (botId) => this.sessions.botCameHome(botId),
         releaseBotSessions: async (botId, spaceDir) => {
           const deleted = await this.sessions.releaseBotSessions(botId, spaceDir)
           for (const sessionId of deleted) {

@@ -300,13 +300,15 @@ export function useBranchNavigatorState(
 interface CachedPlanLookup {
   plan: PlanEntry | null
   ownTurn: boolean
+  gapBefore: string | undefined
 }
 
 const planLookupCache = new WeakMap<ThreadState, CachedPlanLookup>()
 
-function lookupSessionPlan(state: ThreadState): CachedPlanLookup {
+/** Finds the plan from the thread's end back to `gapBefore`, past which a later one may be missing. */
+function lookupSessionPlan(state: ThreadState, gapBefore?: string): CachedPlanLookup {
   const cached = planLookupCache.get(state)
-  if (cached) return cached
+  if (cached && cached.gapBefore === gapBefore) return cached
   let plan: PlanEntry | null = null
   let ownTurn = false
   let sawUserBeforePlan = false
@@ -318,9 +320,10 @@ function lookupSessionPlan(state: ThreadState): CachedPlanLookup {
       ownTurn = !sawUserBeforePlan
       break
     }
+    if (entry.id === gapBefore) break
     if (entry.kind === 'user' && !entry.steered) sawUserBeforePlan = true
   }
-  const result = { plan, ownTurn }
+  const result = { plan, ownTurn, gapBefore }
   planLookupCache.set(state, result)
   return result
 }
@@ -347,13 +350,14 @@ export function useSessionPlanState(
     const replica = s.replicas[sessionId]
     const state = replica?.state
     if (!state) return null
-    return lookupSessionPlan(state).plan ?? replica.plan
+    return lookupSessionPlan(state, replica.gap?.beforeEntryId).plan ?? replica.plan
   })
   // A prompt after the plan started a turn the plan is no part of.
   const ownTurn = useThreadsStore((s) => {
     if (!enabled) return false
-    const state = s.replicas[sessionId]?.state
-    return state ? lookupSessionPlan(state).ownTurn : false
+    const replica = s.replicas[sessionId]
+    if (!replica?.state) return false
+    return lookupSessionPlan(replica.state, replica.gap?.beforeEntryId).ownTurn
   })
   const waitingBackground = useThreadsStore(
     (s) => enabled && s.replicas[sessionId]?.state?.session.waitingBackground === true,

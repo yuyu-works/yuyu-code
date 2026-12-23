@@ -609,8 +609,16 @@ function brandTable(source) {
     ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
     ['%@ is ready', '%@ 可以用了'],
     [
-      'All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.',
-      '所有对话、记忆、文件和配置都会移到 %@。请先确认没有正在运行的任务。',
+      'Its memory, files, and configuration will move to %@. Make sure no active tasks are running.',
+      '记忆、文件和配置会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    [
+      'Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.',
+      '对话不会搬过去，会留在 %@ 的「已归档」里，只能在那台电脑上看，不能接着发。',
+    ],
+    [
+      'Its chats don’t move: they will be permanently deleted from %@.',
+      '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Allow loopback port forwarding', '允许转发本机端口'],
     [
@@ -985,6 +993,31 @@ function brandTable(source) {
       'This removes the provider and its stored key from this computer.',
       '将从此电脑移除该服务商及其保存的密钥。',
     ],
+    ['Add a provider', '添加服务商'],
+    ['Add provider', '添加服务商'],
+    ['Couldn’t read providers.', '无法读取服务商。'],
+    [
+      'Hold a provider for Use and Log out. An API key goes to %@, where OpenCode stores it. Signing in with a plan opens a browser, so it is done on the computer.',
+      '长按一个服务商可以使用或退出登录。API key 会交给 %@，由 OpenCode 保存。用套餐登录要打开浏览器，所以在电脑上进行。',
+    ],
+    [
+      "It can tap, type and take screenshots, and the screenshots go to the agent's model provider.",
+      '它可以点按、输入和截屏，截图会交给智能体的模型服务商。',
+    ],
+    ['No provider is connected yet.', '还没有连接服务商。'],
+    ['No provider matches.', '没有匹配的服务商。'],
+    ['OpenCode reported no providers.', 'OpenCode 未提供服务商信息。'],
+    [
+      'OpenCode stores the key on %@. Kettu uses it only to read usage from this provider, and this %@ keeps no copy.',
+      'key 由 OpenCode 保存在 %1$@ 上。鱼鱼 Code 仅用它向这个服务商查询用量，这台 %2$@ 不留副本。',
+    ],
+    ['Providers', '服务商'],
+    ['Search providers', '搜索服务商'],
+    [
+      'Search the providers OpenCode knows, then add an API key. OpenCode stores it on %@; Kettu uses it only to read usage from that provider.',
+      '搜索 OpenCode 支持的服务商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应服务商查询用量。',
+    ],
+    ['Your own key and provider, in place of a sign-in.', '用你自己的 key 和服务商，代替登录。'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

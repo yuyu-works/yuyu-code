@@ -634,6 +634,7 @@ async function start(): Promise<void> {
       broadcast('instances:changed', snapshot)
       teams?.accountsChanged()
     },
+    signInFailed: (failed) => broadcast('instances:sign-in-failed', failed),
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
   })

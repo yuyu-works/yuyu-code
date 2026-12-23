@@ -5,7 +5,14 @@ import { create } from 'zustand'
 import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { isAnswerLost } from '@renderer/lib/host'
-import { hasSent, sendPoint, showSending, suppressSuggestion, useThreadsStore } from './threads'
+import {
+  hasSent,
+  loadGap,
+  sendPoint,
+  showSending,
+  suppressSuggestion,
+  useThreadsStore,
+} from './threads'
 
 interface SentMessagesStore {
   /**
@@ -56,6 +63,7 @@ export function followMessage(
   const unshow = shown ? showSending(sessionId, content) : null
   const release = shown ? null : suppressSuggestion(sessionId)
   let state: 'sent' | 'returned' | 'done' = 'sent'
+  let lookedInGap = false
   const arrive = (): void => {
     if (state === 'done') return
     const returned = state === 'returned'
@@ -73,7 +81,13 @@ export function followMessage(
     const now = replicas[sessionId]?.state
     const last = before[sessionId]?.state
     if (now?.order === last?.order && now?.session.queue === last?.session.queue) return
-    if (hasSent(sessionId, point, content)) arrive()
+    if (hasSent(sessionId, point, content)) return arrive()
+    // The thread went on for more than a page since: the message is where the gap starts.
+    if (lookedInGap || !replicas[sessionId]?.gap) return
+    lookedInGap = true
+    queueMicrotask(() => {
+      void Promise.resolve(loadGap(sessionId, 'after', true)).then((ok) => (lookedInGap = !!ok))
+    })
   })
   return {
     answered: (queued) => {
