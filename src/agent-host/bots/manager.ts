@@ -16093,6 +16093,43 @@ export class BotManager {
   }
 
   /**
+   * The level a Routine's live run with Full access writes to work the same Routine sent out: what
+   * that work was given, within the grant now. Null for any other caller or session, whose own
+   * level holds.
+   */
+  routineWorkLevel(
+    botId: string,
+    callerSessionId: string,
+    target: { hostId: string | null; sessionId: string },
+  ): BotGrantLevel | null {
+    const bot = this.bots.get(botId)
+    const caller = this.folderRequestOf(callerSessionId, botId)
+    const request = this.findLatestRequestForSession(target.hostId, target.sessionId)
+    if (
+      !bot ||
+      request?.botId !== botId ||
+      caller?.source.kind !== 'routine' ||
+      request.source.kind !== 'routine' ||
+      !caller.source.routineId ||
+      request.source.routineId !== caller.source.routineId ||
+      !this.deps.allowsFullRoutineDispatch?.(callerSessionId, botId)
+    ) {
+      return null
+    }
+    const granted = grantLevelForTarget(
+      bot.grants,
+      this.getTemporaryGrants(botId, callerSessionId),
+      {
+        hostId: target.hostId,
+        path: request.projectPath,
+        source: request.extraFolder ? 'extra_folder' : 'project',
+      },
+      request.targetPlatform,
+    )
+    return granted === null ? null : minGrantLevel(granted, effectiveBotRequestLevel(request))
+  }
+
+  /**
    * Where a dispatch began: the user in person, in a chat or by a hand-off, whom the plan-limit
    * guard never stops; one of the user's Routines; or outside.
    */

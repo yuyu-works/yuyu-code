@@ -3420,6 +3420,10 @@ export class AgentHost {
             target,
           )
         },
+        botRoutineWorkLevel: (callerId, target) => {
+          const botId = this.sessions.botIdOfSession(callerId)
+          return botId ? this.bots.routineWorkLevel(botId, callerId, target) : null
+        },
         isChannelTurn: (sessionId) => this.sessions.isChannelTurn(sessionId),
         requestBotGrant: async (callerId, target, level, reason) => {
           const answer = await this.botTools.requestForDispatch(

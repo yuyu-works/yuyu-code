@@ -352,6 +352,50 @@ describe("send_message to a Bot's job", () => {
     expect(order).toEqual(['rearm:devbox:remote-own', 'rollback'])
   })
 
+  it.each([
+    ['project', 'full', 'full'],
+    ['project', null, 'commands'],
+    ['bot_private', 'full', 'full'],
+    ['bot_private', null, 'commands'],
+  ] as const)(
+    'writes to %s work a Routine sent out at its level %s, else the grant (#1090)',
+    async (botVisibility, routineLevel, level) => {
+      const send = vi.fn(async () => ({ delivered: 'sent' as const }))
+      const sendFromBot = vi.fn(async () => ({ delivered: 'sent' as const }))
+      const botRoutineWorkLevel = vi.fn(() => routineLevel)
+      const sessions: ToolSession[] = [
+        { ...session('run-1', null), origin: 'routine', botId: 'bot-a' },
+        {
+          ...session('job-1', null),
+          origin: 'bot_work',
+          botId: 'bot-a',
+          botVisibility,
+          projectPath: '/granted',
+        },
+      ]
+      const t = new SessionTools({
+        info: (sid: string) => sessions.find((item) => item.id === sid) ?? null,
+        name: (sid: string) => sid,
+        send,
+        sendFromBot,
+        starterRank: () => null,
+        botIdOfSession: () => 'bot-a',
+        botUserSessionLevel: () => 'commands',
+        botRoutineWorkLevel,
+      } as unknown as SessionToolsDeps)
+      await t.call({ sessionId: 'run-1', project: '/repo' }, 'send_message', {
+        id: 'job-1',
+        text: 'Go on',
+      })
+      expect(botRoutineWorkLevel).toHaveBeenCalledWith('run-1', {
+        hostId: null,
+        sessionId: 'job-1',
+      })
+      const sent = (botVisibility === 'project' ? sendFromBot : send).mock.calls as unknown[][]
+      expect(sent[0]?.[2]).toMatchObject({ bot: { id: 'bot-a', level } })
+    },
+  )
+
   it('suppresses generic inter-session reports on send_message when BotManager already reports work completion (#5479)', async () => {
     const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
     const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({

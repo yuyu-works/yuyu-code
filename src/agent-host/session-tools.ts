@@ -415,6 +415,14 @@ export interface SessionToolsDeps {
     callerId: string,
     target: { hostId: string | null; projectPath: string; platform?: Platform },
   ): BotGrantLevel | null
+  /**
+   * The level a Routine's run with Full access writes to work the same Routine sent out; null for
+   * every other caller and session.
+   */
+  botRoutineWorkLevel?(
+    callerId: string,
+    target: { hostId: string | null; sessionId: string },
+  ): BotGrantLevel | null
   /** Whether a session's turn came through a chat channel, a webhook or work either handed on. */
   isChannelTurn?(sessionId: string): boolean
   /**
@@ -3349,6 +3357,20 @@ export class SessionTools {
         projectPath: session.projectOwner ?? session.projectPath,
         ...(remoteHost ? { platform: remoteHost.platform } : {}),
       }) ?? null
+    )
+  }
+
+  /** The level a message to the Bot's own work runs at: a Routine keeps what it sent out itself. */
+  private ownWorkLevel(
+    caller: Caller,
+    session: ToolSession,
+    remoteHost: HostBridgeTarget | null,
+  ): BotGrantLevel | null {
+    return (
+      this.deps.botRoutineWorkLevel?.(caller.sessionId, {
+        hostId: remoteHost?.hostId ?? null,
+        sessionId: session.id,
+      }) ?? this.botLevelFor(caller, session, remoteHost)
     )
   }
 
@@ -6602,7 +6624,7 @@ export class SessionTools {
           ownWorkBot = this.fromBot(
             caller,
             botId,
-            this.botLevelFor(caller, session, remoteHost) ?? 'commands',
+            this.ownWorkLevel(caller, session, remoteHost) ?? 'commands',
           )
         }
       }
@@ -6738,7 +6760,7 @@ export class SessionTools {
         session.botId === botId &&
         session.botVisibility === 'project'
       if (isCollaborativeOwnWork) {
-        level = this.botLevelFor(caller, session, null)
+        level = this.ownWorkLevel(caller, session, null)
       }
       if (level !== null) {
         if (!this.deps.sendFromBot) {
@@ -6818,7 +6840,7 @@ export class SessionTools {
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
-        ? this.fromBot(caller, botId, this.botLevelFor(caller, session, null) ?? 'commands')
+        ? this.fromBot(caller, botId, this.ownWorkLevel(caller, session, null) ?? 'commands')
         : undefined
     let delivery: ToolDelivery
     try {

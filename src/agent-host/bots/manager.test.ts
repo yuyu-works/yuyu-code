@@ -4218,6 +4218,29 @@ describe('What a Bot may do with the work it sent out itself', () => {
     expect(answers).toEqual(allowed ? ['allow-once'] : [])
     if (allowed) expect(cards).toEqual([])
   })
+
+  it('keeps the level of work the same Routine sent out, and no other (#1090)', async () => {
+    const { manager, bot, other, record, work } = await setUp()
+    const sent = await work({ parentSessionId: RUN })
+    const mine = await work()
+    await record(bot.id, ROUTINE.id, 'sess-next-run')
+    await record(bot.id, 'r-000000002222', 'sess-other-routine')
+    await record(other.id, 'r-000000003333', 'sess-other-bot')
+    const levelFor = (caller: string, sessionId: string | null, botId = bot.id) =>
+      manager.routineWorkLevel(botId, caller, { hostId: null, sessionId: sessionId! })
+    expect(levelFor(RUN, sent.sessionId)).toBe('full')
+    expect(levelFor('sess-next-run', sent.sessionId)).toBe('full')
+    expect(levelFor(RUN, mine.sessionId)).toBeNull()
+    expect(levelFor(RUN, 'user-session')).toBeNull()
+    expect(levelFor('sess-other-routine', sent.sessionId)).toBeNull()
+    expect(levelFor('sess-other-bot', sent.sessionId, other.id)).toBeNull()
+
+    await manager.update(bot.id, { grants: grantsAt('read') })
+    expect(levelFor(RUN, sent.sessionId)).toBe('read')
+    await manager.update(bot.id, { grants: grantsAt('full') })
+    routineFull = false
+    expect(levelFor(RUN, sent.sessionId)).toBeNull()
+  })
 })
 
 describe('BotManager remote work permission answer race (#8140)', () => {
