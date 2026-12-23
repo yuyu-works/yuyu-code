@@ -33,7 +33,7 @@ function dialed(routeKind: DataLaneRouteKind, line = { alive: true }): DialedDat
   let hear: ((value: unknown) => void) | undefined
   let end!: () => void
   const closed = new Promise<void>((resolve) => (end = resolve))
-  const channel: DeviceChannel = {
+  const channel: Partial<DeviceChannel> = {
     handshakeHash: new Uint8Array(32),
     handshakeMs: 0,
     onMessage: (listener) => (hear = listener),
@@ -49,7 +49,7 @@ function dialed(routeKind: DataLaneRouteKind, line = { alive: true }): DialedDat
     close: () => end(),
   }
   return {
-    channel,
+    channel: channel as DeviceChannel,
     via:
       routeKind === 'p2p'
         ? { peer: true }
