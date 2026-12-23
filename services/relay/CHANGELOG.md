@@ -21,6 +21,8 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   behind file transfers.
 - A connection whose answer to a ping is late because the relay has yet to read the messages before
   it is no longer dropped.
+- A node whose heartbeat got no answer sends it again after about 10 seconds, three times at most,
+  instead of a minute later, and gives up on one after 10 seconds instead of 30.
 
 ## [0.1.8] - 2026-12-13
 

@@ -93,10 +93,10 @@ export struct HostAgentsPage {
         Column({ space: 14 }) {
           Row({ space: 10 }) {
             Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).agentCheckUpdates)
-              .height(38).borderRadius(12).layoutWeight(1)
+              .height(38).layoutWeight(1)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink).backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
+              .border({ width: 0.5, color: this.palette.line }).borderRadius(12)
               .enabled(!this.checking)
               .onClick((): void => { void this.runCheckUpdates(); });
 
@@ -197,6 +197,7 @@ export struct HostAgentsPage {
     .bindSheet($$this.showAddSheet, this.AddAgentModal, {
       height: SheetSize.FIT_CONTENT,
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.desk,
     });
   }

@@ -18,6 +18,8 @@ import type {
 } from './ArtifactModels';
 import type { ArtifactSummary } from './DomainModels';
 import type { MarkdownBlock, MarkdownSpan } from './Markdown';
+import type { HostSignal } from '../protocol/HostLink';
+import { reconnectsAfter } from '../protocol/RelayDial';
 
 /** Protocol prefix kept unchanged across desktop, iOS, Android, and HarmonyOS. */
 export const ARTIFACT_LINK_PREFIX: string = 'kettu://artifact/';
@@ -75,26 +77,63 @@ export interface ArtifactLinkHostProbeResult {
   inTrash?: boolean;
 }
 
+/**
+ * How a computer stands for a link that needs it. It is `offline` only when a relay said that it is away or when it
+ * turned this device away. One that the last try did not reach may well be on: it is `unreached`.
+ */
+export type ArtifactLinkHostStatus = 'connected' | 'connecting' | 'unreached' | 'offline';
+
+/** What is known of the connection to a computer. */
+export interface ArtifactLinkHostState {
+  signal: HostSignal;
+  /** Why it is not connected, in the word of the computer or of a relay. */
+  reason?: string;
+  /** The ms until it is dialed, see `HostLink.timeToDial`. */
+  timeToDial: number | null;
+  /** Whether it is away for an update and due back. */
+  isRestarting: boolean;
+}
+
 export interface ArtifactLinkHostHandle {
   id: string;
   name: string;
-  isOnline: boolean;
+  status: ArtifactLinkHostStatus;
   findArtifact: (artifactId: string) => Promise<ArtifactLinkHostProbeResult>;
+}
+
+/** The time a link waits by, which tests replace. */
+export interface ArtifactLinkClock {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+export interface ArtifactLinkSearch {
+  /** The paired computers as they stand now, in the order they are shown, or null while they are still being read. */
+  hosts: () => ArtifactLinkHostHandle[] | null;
+  /** The only computer to ask, for a link tapped on one of its pages. */
+  onlyHostId?: string;
+  /** The computer to ask first, for a link from elsewhere. */
+  firstHostId?: string;
+  /** Called once, when it starts to take time. */
+  onWait?: () => void;
+  isCancelled?: () => boolean;
+  clock?: ArtifactLinkClock;
 }
 
 export type ArtifactLinkNoticeCode =
   | 'invalid'
   | 'no_host'
   | 'no_computers'
+  | 'host_unanswered'
+  | 'some_unanswered'
   | 'host_offline'
   | 'all_offline'
   | 'not_found_some_offline'
   | 'not_found_on_host'
-  | 'not_found'
-  | 'could_not_open';
+  | 'not_found';
 
 export interface ArtifactLinkResolution {
-  kind: 'open' | 'notice';
+  kind: 'open' | 'notice' | 'cancelled';
   artifact?: ArtifactSummary;
   inTrash?: boolean;
   place?: ArtifactPlace | null;
@@ -537,115 +576,140 @@ export function resolvePageInitialFile(files: ArtifactPathEntry[], place: Artifa
   return 'index.html';
 }
 
+/** How long a link waits for computers that connect or have yet to answer, about one try to connect. */
+const LINK_WAIT_MS: number = 10000;
+/** How long it waits for a computer to start to connect, as when the app has only just come back. */
+const LINK_FIRST_HOST_WAIT_MS: number = 2500;
+/** How long the first computer has to answer before the others are asked too, and before the wait is told. */
+const LINK_ANSWER_MS: number = 1000;
+const LINK_POLL_MS: number = 100;
+
+export function artifactLinkHostStatus(host: ArtifactLinkHostState): ArtifactLinkHostStatus {
+  if (host.signal === 'connected') return 'connected';
+  if (host.signal === 'connecting' || host.signal === 'reconnecting' || host.timeToDial === 0 || host.isRestarting) {
+    return 'connecting';
+  }
+  const isTurnedAway = host.reason !== undefined && !reconnectsAfter(host.reason);
+  if (host.signal === 'offline' || isTurnedAway) return 'offline';
+  // One that is dialed again while a link waits may still connect in time.
+  return host.timeToDial !== null && host.timeToDial <= LINK_WAIT_MS ? 'connecting' : 'unreached';
+}
+
+const SYSTEM_LINK_CLOCK: ArtifactLinkClock = {
+  now: (): number => Date.now(),
+  sleep: (ms: number): Promise<void> => new Promise<void>((resolve: () => void): void => {
+    setTimeout((): void => resolve(), ms);
+  }),
+};
+
+/** One question to a computer, with its answer once there is one. */
+interface ArtifactLinkAsk {
+  askedAt: number;
+  answer: ArtifactLinkHostProbeResult | null;
+}
+
 /**
- * Resolves a `kettu://artifact/...` URI against paired computers.
+ * Looks for the artifact of a `kettu://artifact/...` link on the paired computers.
  *
- * - Links tapped inside a host-scoped view (messages, Bot chats, reports) stay on `preferredHostId`
- *   and never silently open a same-id artifact on another computer.
- * - External deep links try `hostFilter` first, then other online computers.
- * - A failed probe reports `could_not_open` rather than claiming the artifact was deleted.
+ * - A link tapped on a page of a computer stays there: only `onlyHostId` is asked. One from elsewhere asks
+ *   `firstHostId` first, then the others.
+ * - Connected computers are asked at once. Those still connecting are waited for and asked as they connect.
+ * - A computer that did not answer is neither offline nor without the artifact, and the notice says so.
  */
 export async function resolveArtifactLinkOnHosts(
   rawUrl: string,
-  hosts: ArtifactLinkHostHandle[],
-  preferredHostId: string | null = null,
-  hostFilter: string | null = null,
+  search: ArtifactLinkSearch,
 ): Promise<ArtifactLinkResolution> {
-  const parsed = parseArtifactLink(rawUrl);
-  if (parsed === null) {
-    return { kind: 'notice', noticeCode: 'invalid' };
-  }
+  const link = parseArtifactLink(rawUrl);
+  if (link === null) return { kind: 'notice', noticeCode: 'invalid' };
 
-  const scopedId = preferredHostId !== null && preferredHostId.length > 0 ? preferredHostId : null;
-  const candidates = scopedId !== null
-    ? hosts.filter((h: ArtifactLinkHostHandle): boolean => h.id === scopedId)
-    : hosts;
+  const clock = search.clock ?? SYSTEM_LINK_CLOCK;
+  const startedAt = clock.now();
+  const firstHostId = search.onlyHostId ?? search.firstHostId;
+  const asks = new Map<string, ArtifactLinkAsk>();
+  let onAnswer: () => void = (): void => {};
+  let hasToldWait = false;
 
-  if (candidates.length === 0) {
-    return {
-      kind: 'notice',
-      noticeCode: scopedId !== null ? 'no_host' : 'no_computers',
-    };
-  }
+  while (true) {
+    if (search.isCancelled?.() === true) return { kind: 'cancelled' };
+    const now = clock.now();
+    const hosts = linkHosts(search);
+    const connected = (hosts ?? []).filter((host: ArtifactLinkHostHandle): boolean => host.status === 'connected');
+    for (const id of Array.from(asks.keys())) {
+      // One that dropped before it answered is asked again once it is back.
+      const isConnected = connected.some((host: ArtifactLinkHostHandle): boolean => host.id === id);
+      if (!isConnected && asks.get(id)?.answer?.status !== 'missing') asks.delete(id);
+    }
 
-  const contextHostId = scopedId ?? (hostFilter !== null && hostFilter.length > 0 ? hostFilter : null);
-  const preferredHost = contextHostId !== null
-    ? candidates.find((h: ArtifactLinkHostHandle): boolean => h.id === contextHostId)
-    : undefined;
-
-  const placePath = formatArtifactPlace(parsed.place);
-  let sawError = false;
-
-  if (preferredHost !== undefined && preferredHost.isOnline) {
-    const probe = await probeHostSafely(preferredHost, parsed.artifactId);
-    if (probe.status === 'found' && probe.artifact !== undefined) {
+    for (const host of connected) {
+      const answer = asks.get(host.id)?.answer;
+      if (answer?.status !== 'found' || answer.artifact === undefined) continue;
       return {
         kind: 'open',
-        artifact: probe.artifact,
-        inTrash: probe.inTrash === true,
-        place: parsed.place,
-        placePath,
-        hostId: preferredHost.id,
-        hostName: preferredHost.name,
-        switchedHost: false,
+        artifact: answer.artifact,
+        inTrash: answer.inTrash === true,
+        place: link.place,
+        placePath: formatArtifactPlace(link.place),
+        hostId: host.id,
+        hostName: host.name,
+        switchedHost: firstHostId !== undefined && host.id !== firstHostId,
       };
     }
-    if (probe.status === 'error') sawError = true;
-  }
 
-  const otherOnline = candidates.filter((h: ArtifactLinkHostHandle): boolean =>
-    h.isOnline && h.id !== preferredHost?.id);
-  for (let i = 0; i < otherOnline.length; i++) {
-    const candidate = otherOnline[i];
-    const probe = await probeHostSafely(candidate, parsed.artifactId);
-    if (probe.status === 'found' && probe.artifact !== undefined) {
-      return {
-        kind: 'open',
-        artifact: probe.artifact,
-        inTrash: probe.inTrash === true,
-        place: parsed.place,
-        placePath,
-        hostId: candidate.id,
-        hostName: candidate.name,
-        switchedHost: contextHostId !== null && candidate.id !== contextHostId,
-      };
+    for (const host of hostsToAsk(connected, asks, firstHostId, now)) {
+      const ask: ArtifactLinkAsk = { askedAt: now, answer: null };
+      asks.set(host.id, ask);
+      void askForArtifact(host, link.artifactId).then((answer: ArtifactLinkHostProbeResult): void => {
+        ask.answer = answer;
+        onAnswer();
+      });
     }
-    if (probe.status === 'error') sawError = true;
-  }
 
-  if (preferredHost !== undefined && !preferredHost.isOnline) {
-    return {
-      kind: 'notice',
-      noticeCode: 'host_offline',
-      hostName: preferredHost.name,
-    };
+    const isAsking = connected.some((host: ArtifactLinkHostHandle): boolean => asks.get(host.id)?.answer === null);
+    let worthMs = 0;
+    if (hosts === null || isAsking || hosts.some((host: ArtifactLinkHostHandle): boolean => host.status === 'connecting')) {
+      worthMs = LINK_WAIT_MS;
+    } else if (hosts.length > 0 && connected.length === 0 && search.onlyHostId === undefined) {
+      worthMs = LINK_FIRST_HOST_WAIT_MS;
+    }
+    const waitedMs = now - startedAt;
+    if (waitedMs >= worthMs) return missingArtifactNotice(hosts, asks, search);
+
+    if (!hasToldWait && (!isAsking || waitedMs >= LINK_ANSWER_MS)) {
+      hasToldWait = true;
+      search.onWait?.();
+    }
+    await Promise.race([
+      clock.sleep(Math.min(LINK_POLL_MS, worthMs - waitedMs)),
+      new Promise<void>((resolve: () => void): void => { onAnswer = resolve; }),
+    ]);
   }
-  const anyOnline = candidates.some((h: ArtifactLinkHostHandle): boolean => h.isOnline);
-  if (!anyOnline) {
-    return { kind: 'notice', noticeCode: 'all_offline' };
-  }
-  if (sawError) {
-    return {
-      kind: 'notice',
-      noticeCode: 'could_not_open',
-      hostName: preferredHost?.name ?? candidates[0]?.name ?? '',
-    };
-  }
-  const anyOffline = candidates.some((h: ArtifactLinkHostHandle): boolean => !h.isOnline);
-  if (anyOffline) {
-    return { kind: 'notice', noticeCode: 'not_found_some_offline' };
-  }
-  if (candidates.length === 1) {
-    return {
-      kind: 'notice',
-      noticeCode: 'not_found_on_host',
-      hostName: candidates[0].name,
-    };
-  }
-  return { kind: 'notice', noticeCode: 'not_found' };
 }
 
-async function probeHostSafely(
+/** The computers that `search` may ask, or null while they are still being read. */
+function linkHosts(search: ArtifactLinkSearch): ArtifactLinkHostHandle[] | null {
+  const hosts = search.hosts();
+  if (hosts === null || search.onlyHostId === undefined) return hosts;
+  return hosts.filter((host: ArtifactLinkHostHandle): boolean => host.id === search.onlyHostId);
+}
+
+/** The connected computers to ask now. The others wait a moment for the answer of the first. */
+function hostsToAsk(
+  connected: ArtifactLinkHostHandle[],
+  asks: Map<string, ArtifactLinkAsk>,
+  firstHostId: string | undefined,
+  now: number,
+): ArtifactLinkHostHandle[] {
+  const first = connected.find((host: ArtifactLinkHostHandle): boolean => host.id === firstHostId);
+  if (first !== undefined) {
+    const ask = asks.get(first.id);
+    if (ask === undefined) return [first];
+    if (ask.answer === null && now - ask.askedAt < LINK_ANSWER_MS) return [];
+  }
+  return connected.filter((host: ArtifactLinkHostHandle): boolean => !asks.has(host.id));
+}
+
+async function askForArtifact(
   host: ArtifactLinkHostHandle,
   artifactId: string,
 ): Promise<ArtifactLinkHostProbeResult> {
@@ -654,4 +718,31 @@ async function probeHostSafely(
   } catch {
     return { status: 'error' };
   }
+}
+
+/** Says why no computer opened the artifact, by what is known of each. */
+function missingArtifactNotice(
+  hosts: ArtifactLinkHostHandle[] | null,
+  asks: Map<string, ArtifactLinkAsk>,
+  search: ArtifactLinkSearch,
+): ArtifactLinkResolution {
+  if (hosts === null) return { kind: 'notice', noticeCode: 'some_unanswered' };
+  if (hosts.length === 0) {
+    return { kind: 'notice', noticeCode: search.onlyHostId !== undefined ? 'no_host' : 'no_computers' };
+  }
+  const silent = hosts.filter((host: ArtifactLinkHostHandle): boolean => asks.get(host.id)?.answer?.status !== 'missing');
+  const offline = silent.filter((host: ArtifactLinkHostHandle): boolean => host.status === 'offline');
+  const unanswered = silent.filter((host: ArtifactLinkHostHandle): boolean => host.status !== 'offline');
+  if (unanswered.length === 1) {
+    return { kind: 'notice', noticeCode: 'host_unanswered', hostName: unanswered[0].name };
+  }
+  if (unanswered.length > 1) return { kind: 'notice', noticeCode: 'some_unanswered' };
+
+  const firstHostId = search.onlyHostId ?? search.firstHostId;
+  const first = offline.find((host: ArtifactLinkHostHandle): boolean => host.id === firstHostId);
+  if (first !== undefined) return { kind: 'notice', noticeCode: 'host_offline', hostName: first.name };
+  if (offline.length === hosts.length) return { kind: 'notice', noticeCode: 'all_offline' };
+  if (offline.length > 0) return { kind: 'notice', noticeCode: 'not_found_some_offline' };
+  if (hosts.length === 1) return { kind: 'notice', noticeCode: 'not_found_on_host', hostName: hosts[0].name };
+  return { kind: 'notice', noticeCode: 'not_found' };
 }

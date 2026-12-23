@@ -163,8 +163,8 @@ export struct IdleBotsCleanupSheet {
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.card)
-                  .borderRadius(9)
                   .border({ width: 0.5, color: this.palette.line })
+                  .borderRadius(9)
                   .enabled(this.busyId.length === 0)
                   .onClick((): void => { void this.dismissOne(bot); });
 
@@ -175,8 +175,8 @@ export struct IdleBotsCleanupSheet {
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.card)
-                    .borderRadius(9)
                     .border({ width: 0.5, color: this.palette.line })
+                    .borderRadius(9)
                     .enabled(this.busyId.length === 0)
                     .onClick((): void => { void this.pauseOne(bot); });
                 }

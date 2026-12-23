@@ -288,14 +288,10 @@ describe('Projects repository index, whitelist and rescan', () => {
     ])
 
     // Watch notification triggers debounced rescan and notifies listeners.
-    let notified = 0
-    projects.onChange(() => {
-      notified++
-    })
+    const notified = new Promise<void>((resolve) => projects.onChange(() => resolve()))
     await makeRepo(path.join(projectDir, 'packages', 'cli'))
     watchers.get(path.join(projectDir, 'packages'))?.()
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    expect(notified).toBeGreaterThan(0)
+    await notified
     const listed = await projects.listScanned()
     expect(listed[0]?.repositories?.map((r) => r.name)).toContain('cli')
 

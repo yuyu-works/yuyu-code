@@ -857,6 +857,8 @@ export interface RichAgentStatus {
   signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
   credentialExpired?: boolean;
   officialDisabled?: boolean;
+  /** At least one bound model provider can be used. Absent when none can, and on older hosts. */
+  hasUsableProvider?: boolean;
   authMethods?: AgentAuthMethod[];
   providers: AgentProviderInfo[];
   installMethods: AgentInstallMethod[];

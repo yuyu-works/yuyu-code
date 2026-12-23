@@ -407,6 +407,8 @@ struct MarketItemHero<Action: View>: View {
   /// Shown only for non-official community listings when installs > 0.
   var installsText: String?
   var description: String?
+  /// Whether `description` is English shown for want of a translation.
+  var englishOriginal = false
   let host: HostModel
   var installed = false
   @ViewBuilder var action: Action
@@ -456,11 +458,16 @@ struct MarketItemHero<Action: View>: View {
       }
 
       if let description, !description.isEmpty {
-        Text(verbatim: description)
-          .font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink2)
-          .lineSpacing(3)
-          .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+          if englishOriginal {
+            BotMiniTag(verbatim: String(localized: "EN", table: "Yuyu"), fill: Palette.selected)
+          }
+          Text(verbatim: description)
+            .font(Typography.scaled(15, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink2)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
     .padding(.horizontal, 16)

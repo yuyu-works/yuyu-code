@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  artifactLinkHostStatus,
   classifyMarkdownLink,
   containsArtifactLink,
   formatArtifactPlace,
@@ -122,6 +123,26 @@ test('parseExternalDeepLink recognizes valid kettu://artifact links and rejects 
   assert.equal(parseExternalDeepLink(`kettu://artifact/${ART_ID}/file/../secret.html`), null);
 });
 
+test('an artifact link from outside opens under the schemes of the app, and a malformed one is passed on', () => {
+  for (const scheme of ['yuyu', 'YUYU', 'com.anzhiyu.yuyucode.harmonyos']) {
+    assert.deepEqual(parseExternalDeepLink(`${scheme}://artifact/${ART_ID}/frame/rewards`), {
+      kind: 'artifact',
+      rawUri: `kettu://artifact/${ART_ID}/frame/rewards`,
+      artifactId: ART_ID,
+      artifactPlace: 'frame/rewards',
+    });
+  }
+  for (const path of ['', '/', `/${ART_ID}/file/../secret.html`, `/${ART_ID}?x=1`]) {
+    const link = parseExternalDeepLink(`yuyu://artifact${path}`);
+    assert.equal(link.kind, 'artifact');
+    assert.equal(parseArtifactLink(link.rawUri), null);
+  }
+  const notified = 'com.anzhiyu.yuyucode.harmonyos://artifact?hostId=desk&artifactId=report';
+  assert.deepEqual(parseExternalDeepLink(notified), {
+    kind: 'artifact', artifactId: 'report', hostId: 'desk', rawUri: notified,
+  });
+});
+
 test('resolveCanvasInitialTarget finds linked frames across sheets and distinguishes blank vs live frames', () => {
   const doc = parseCanvasDocument(JSON.stringify({
     v: 1,
@@ -213,117 +234,299 @@ test('resolveSheetInitialTarget and resolvePageInitialFile resolve targets safel
   assert.equal(resolvePageInitialFile(files, parseArtifactPlace('file/pages/missing.html')), 'index.html');
 });
 
-test('resolveArtifactLinkOnHosts scopes to message host and reports offline, missing, or probe error cleanly', async () => {
-  const makeArt = (hostId, hostName) => ({
-    id: ART_ID,
-    title: 'Points',
-    hostId,
-    hostName,
-    kind: 'canvas',
-    version: 3,
-    project: '/app',
-    sessionId: 's1',
-    writing: false,
-    updatedAt: 1000,
-  });
+const LINK = `kettu://artifact/${ART_ID}/frame/rewards`;
 
-  const hostAOffline = {
-    id: 'h-a',
-    name: 'Studio Mac',
-    isOnline: false,
-    findArtifact: async () => ({ status: 'missing' }),
+/** Time that passes only once everything else has settled, so that waiting ten seconds takes none. */
+function virtualClock() {
+  let now = 0;
+  const timers = [];
+  const clock = {
+    now: () => now,
+    at: (time, run) => { timers.push({ time, run }); },
+    sleep: ms => new Promise(resolve => clock.at(now + ms, resolve)),
+    async settle(promise) {
+      let settled = false;
+      const done = promise.finally(() => { settled = true; });
+      for (;;) {
+        await new Promise(setImmediate);
+        if (settled) return done;
+        timers.sort((a, b) => a.time - b.time);
+        const next = timers.shift();
+        assert.ok(next, 'nothing left to wait for');
+        now = Math.max(now, next.time);
+        next.run();
+      }
+    },
   };
-  const hostBOnlineWithArt = {
-    id: 'h-b',
-    name: 'Linux Box',
-    isOnline: true,
-    findArtifact: async () => ({ status: 'found', artifact: makeArt('h-b', 'Linux Box'), inTrash: false }),
-  };
+  return clock;
+}
 
-  // Message on offline host A must NOT open same-ID artifact from online host B.
-  const offlineRes = await resolveArtifactLinkOnHosts(
-    `kettu://artifact/${ART_ID}/frame/rewards`,
-    [hostAOffline, hostBOnlineWithArt],
-    'h-a',
-    null,
-  );
-  assert.deepEqual(offlineRes, {
-    kind: 'notice',
-    noticeCode: 'host_offline',
-    hostName: 'Studio Mac',
+/** A paired computer that counts how often it is asked. It answers after `answersIn` ms, or never when null. */
+function computer(name, status, { has = false, inTrash = false, answersIn = 0, fails = false } = {}) {
+  return {
+    id: name.toLowerCase(), name, status, has, answersIn, fails, asked: 0,
+    handle(clock) {
+      return {
+        id: this.id,
+        name,
+        status: this.status,
+        findArtifact: async id => {
+          assert.equal(id, ART_ID);
+          this.asked += 1;
+          if (this.answersIn === null) return new Promise(() => {});
+          if (this.answersIn > 0) await clock.sleep(this.answersIn);
+          if (this.fails) throw new Error('offline');
+          return this.has
+            ? { status: 'found', artifact: { id: ART_ID, title: 'Points', hostId: this.id, hostName: name }, inTrash }
+            : { status: 'missing' };
+        },
+      };
+    },
+  };
+}
+
+/** Follows a link among `computers`, and says what came of it, when, and how often it said that it is waiting. */
+async function follow(clock, computers, search = {}, url = LINK) {
+  const seen = { waits: [] };
+  seen.result = await clock.settle(resolveArtifactLinkOnHosts(url, {
+    hosts: () => computers.map(each => each.handle(clock)),
+    onWait: () => seen.waits.push(clock.now()),
+    clock,
+    ...search,
+  }));
+  seen.at = clock.now();
+  return seen;
+}
+
+test('an artifact on a connected computer opens at once, whatever the others do', async () => {
+  const clock = virtualClock();
+  const computers = [
+    computer('Desk', 'connecting'), computer('Studio', 'connected', { has: true }), computer('Attic', 'offline'),
+  ];
+  const seen = await follow(clock, computers);
+  assert.deepEqual([seen.result.kind, seen.result.hostId, seen.at, seen.waits], ['open', 'studio', 0, []]);
+  assert.equal(seen.result.placePath, 'frame/rewards');
+  assert.equal(seen.result.switchedHost, false);
+  assert.deepEqual(computers.map(each => each.asked), [0, 1, 0]);
+});
+
+test('a link waits for a computer that is still connecting and opens once it is there', async () => {
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connecting', { has: true });
+  clock.at(3000, () => { desk.status = 'connected'; });
+  const seen = await follow(clock, [desk]);
+  assert.deepEqual([seen.result.kind, seen.result.hostId], ['open', 'desk']);
+  assert.ok(seen.at >= 3000 && seen.at <= 3100, `opened at ${seen.at} ms`);
+  assert.deepEqual(seen.waits, [0]);
+  assert.equal(desk.asked, 1);
+});
+
+test('a link waits on when the first try fails and the next one is about to start', async () => {
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connecting', { has: true });
+  const missed = timeToDial => artifactLinkHostStatus({ signal: 'unreachable', timeToDial, isRestarting: false });
+  clock.at(1000, () => { desk.status = missed(1000); });
+  clock.at(2000, () => { desk.status = missed(0); });
+  clock.at(4000, () => { desk.status = 'connected'; });
+  const seen = await follow(clock, [desk], { onlyHostId: 'desk' });
+  assert.equal(seen.result.hostId, 'desk');
+  assert.ok(seen.at >= 4000 && seen.at <= 4100, `opened at ${seen.at} ms`);
+});
+
+test('each computer is asked as it connects, and one that has answered is not asked again', async () => {
+  const clock = virtualClock();
+  const [desk, studio, attic] = [
+    computer('Desk', 'connected'), computer('Studio', 'connecting'), computer('Attic', 'connecting', { has: true }),
+  ];
+  clock.at(2000, () => { studio.status = 'connected'; });
+  clock.at(4000, () => { attic.status = 'connected'; });
+  const seen = await follow(clock, [desk, studio, attic]);
+  assert.equal(seen.result.hostId, 'attic');
+  assert.ok(seen.at >= 4000 && seen.at <= 4100, `opened at ${seen.at} ms`);
+  assert.deepEqual([desk, studio, attic].map(each => each.asked), [1, 1, 1]);
+});
+
+test("a link tapped on a computer's page waits for that computer alone", async () => {
+  const clock = virtualClock();
+  const [desk, studio] = [computer('Desk', 'connected', { has: true }), computer('Studio', 'connecting', { has: true })];
+  clock.at(2000, () => { studio.status = 'connected'; });
+  const seen = await follow(clock, [desk, studio], { onlyHostId: 'studio' });
+  assert.equal(seen.result.hostId, 'studio');
+  assert.equal(seen.result.switchedHost, false);
+  assert.equal(desk.asked, 0);
+
+  // Neither does it fall back on another one that has the artifact.
+  const away = await follow(virtualClock(), [desk, computer('Studio', 'offline')], { onlyHostId: 'studio' });
+  assert.deepEqual([away.result.noticeCode, away.result.hostName, away.at], ['host_offline', 'Studio', 0]);
+  assert.equal(desk.asked, 0);
+  const gone = await follow(virtualClock(), [desk], { onlyHostId: 'studio' });
+  assert.equal(gone.result.noticeCode, 'no_host');
+});
+
+test('a computer still connecting after 10 seconds has not answered, which is neither offline nor deleted', async () => {
+  const one = await follow(virtualClock(), [computer('Desk', 'connecting', { has: true }), computer('Studio', 'connected')]);
+  assert.deepEqual([one.result.kind, one.result.noticeCode, one.result.hostName], ['notice', 'host_unanswered', 'Desk']);
+  assert.deepEqual([one.at, one.waits], [10000, [0]]);
+
+  const scoped = await follow(virtualClock(), [computer('Desk', 'connecting')], { onlyHostId: 'desk' });
+  assert.deepEqual([scoped.result.noticeCode, scoped.at], ['host_unanswered', 10000]);
+
+  const two = await follow(virtualClock(), [computer('Desk', 'connecting'), computer('Studio', 'connecting')]);
+  assert.deepEqual([two.result.noticeCode, two.at], ['some_unanswered', 10000]);
+});
+
+test('a connected computer that does not answer holds up no other one, and is not said to lack the artifact', async () => {
+  const clock = virtualClock();
+  const [desk, studio] = [
+    computer('Desk', 'connected', { answersIn: null }), computer('Studio', 'connected', { has: true, answersIn: 200 }),
+  ];
+  const found = await follow(clock, [desk, studio], { firstHostId: 'desk' });
+  assert.equal(found.result.hostId, 'studio');
+  assert.equal(found.result.switchedHost, true);
+  assert.ok(found.at <= 1500, `opened at ${found.at} ms`);
+
+  const silent = await follow(virtualClock(), [computer('Desk', 'connected', { answersIn: null })], { onlyHostId: 'desk' });
+  assert.deepEqual([silent.result.noticeCode, silent.result.hostName, silent.at], ['host_unanswered', 'Desk', 10000]);
+
+  const failed = await follow(virtualClock(), [computer('Desk', 'connected', { fails: true })], { onlyHostId: 'desk' });
+  assert.deepEqual([failed.result.noticeCode, failed.at, failed.waits], ['host_unanswered', 0, []]);
+});
+
+test('a computer that dropped while it was asked is asked again once it is back', async () => {
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connected', { has: true, answersIn: null });
+  clock.at(1000, () => { desk.status = 'connecting'; });
+  clock.at(5000, () => { desk.status = 'connected'; desk.answersIn = 0; });
+  const seen = await follow(clock, [desk]);
+  assert.equal(seen.result.hostId, 'desk');
+  assert.ok(seen.at >= 5000 && seen.at <= 5100, `opened at ${seen.at} ms`);
+  assert.equal(desk.asked, 2);
+});
+
+test('a waiting link can be cancelled, and then opens nothing', async () => {
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connecting', { has: true });
+  let isCancelled = false;
+  clock.at(2000, () => { isCancelled = true; });
+  clock.at(2050, () => { desk.status = 'connected'; });
+  const seen = await follow(clock, [desk], { isCancelled: () => isCancelled });
+  assert.deepEqual(seen.result, { kind: 'cancelled' });
+  assert.ok(seen.at <= 2100, `ended at ${seen.at} ms`);
+  assert.equal(desk.asked, 0);
+
+  // Also while a computer that has the artifact is about to say so.
+  const late = virtualClock();
+  let isLateCancelled = false;
+  late.at(300, () => { isLateCancelled = true; });
+  const answering = await follow(late, [computer('Desk', 'connected', { has: true, answersIn: 350 })], {
+    isCancelled: () => isLateCancelled,
   });
+  assert.deepEqual(answering.result, { kind: 'cancelled' });
+});
+
+test('only a computer known to be away is called offline, as soon as that is known', async () => {
+  const now = await follow(virtualClock(), [computer('Desk', 'offline')], { onlyHostId: 'desk' });
+  assert.deepEqual([now.result.noticeCode, now.result.hostName, now.at, now.waits], ['host_offline', 'Desk', 0, []]);
+
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connecting');
+  clock.at(4000, () => { desk.status = 'offline'; });
+  const later = await follow(clock, [desk], { onlyHostId: 'desk' });
+  assert.equal(later.result.noticeCode, 'host_offline');
+  assert.ok(later.at >= 4000 && later.at <= 4100, `said at ${later.at} ms`);
+
+  // The last try did not reach it, which does not say that it is away.
+  const missed = await follow(virtualClock(), [computer('Desk', 'unreached')], { onlyHostId: 'desk' });
+  assert.deepEqual([missed.result.noticeCode, missed.at], ['host_unanswered', 0]);
+
+  // A link that brings the app to the front may come before the computers are dialed again.
+  const all = await follow(virtualClock(), [computer('Desk', 'offline'), computer('Studio', 'offline')]);
+  assert.deepEqual([all.result.noticeCode, all.at], ['all_offline', 2500]);
+  const back = virtualClock();
+  const studio = computer('Studio', 'offline', { has: true });
+  back.at(500, () => { studio.status = 'connecting'; });
+  back.at(6000, () => { studio.status = 'connected'; });
+  assert.equal((await follow(back, [studio])).result.hostId, 'studio');
+});
+
+test('an artifact is called missing only when each computer that can have it said so', async () => {
+  const missing = async (computers, search) => (await follow(virtualClock(), computers, search)).result;
+  const one = await missing([computer('Desk', 'connected')], { onlyHostId: 'desk' });
+  assert.deepEqual([one.noticeCode, one.hostName], ['not_found_on_host', 'Desk']);
+  assert.equal((await missing([computer('Desk', 'connected'), computer('Studio', 'connected')])).noticeCode, 'not_found');
   assert.equal(
-    artifactLinkNoticeText(offlineRes.noticeCode, offlineRes.hostName, 'en'),
-    'Studio Mac is offline. Connect to open this artifact.',
-  );
+    (await missing([computer('Desk', 'connected'), computer('Studio', 'offline')])).noticeCode, 'not_found_some_offline');
   assert.equal(
-    artifactLinkNoticeText(offlineRes.noticeCode, offlineRes.hostName, 'zh-CN'),
-    'Studio Mac 已离线，连接后才能打开此产物。',
-  );
+    (await missing([computer('Desk', 'connected'), computer('Studio', 'unreached')])).noticeCode, 'host_unanswered');
+});
 
-  // Probe failure on online host reports could_not_open rather than false not_found_on_host.
-  const hostBError = {
-    id: 'h-b',
-    name: 'Linux Box',
-    isOnline: true,
-    findArtifact: async () => ({ status: 'error' }),
-  };
-  const errorRes = await resolveArtifactLinkOnHosts(
-    `kettu://artifact/${ART_ID}/frame/rewards`,
-    [hostBError],
-    'h-b',
-    null,
-  );
-  assert.deepEqual(errorRes, {
-    kind: 'notice',
-    noticeCode: 'could_not_open',
-    hostName: 'Linux Box',
-  });
+test('the first computer to ask is asked alone, and another one that has the artifact is named', async () => {
+  const [desk, studio] = [computer('Desk', 'connected', { has: true }), computer('Studio', 'connected', { has: true, inTrash: true })];
+  const first = await follow(virtualClock(), [desk, studio], { firstHostId: 'studio' });
+  assert.deepEqual([first.result.hostId, first.result.switchedHost, first.result.inTrash], ['studio', false, true]);
+  assert.equal(desk.asked, 0);
 
-  // Missing on online source host reports not_found_on_host.
-  const hostBMissing = {
-    id: 'h-b',
-    name: 'Linux Box',
-    isOnline: true,
-    findArtifact: async () => ({ status: 'missing' }),
-  };
-  const missingRes = await resolveArtifactLinkOnHosts(
-    `kettu://artifact/${ART_ID}`,
-    [hostBMissing],
-    'h-b',
-    null,
-  );
-  assert.deepEqual(missingRes, {
-    kind: 'notice',
-    noticeCode: 'not_found_on_host',
-    hostName: 'Linux Box',
-  });
-
-  // Unscoped link falls back to another online computer and flags switchedHost.
-  const hostAOnlineMissing = {
-    id: 'h-a',
-    name: 'Studio Mac',
-    isOnline: true,
-    findArtifact: async () => ({ status: 'missing' }),
-  };
-  const hostBOnlineTrash = {
-    id: 'h-b',
-    name: 'Linux Box',
-    isOnline: true,
-    findArtifact: async () => ({ status: 'found', artifact: makeArt('h-b', 'Linux Box'), inTrash: true }),
-  };
-  const fallbackRes = await resolveArtifactLinkOnHosts(
-    `kettu://artifact/${ART_ID}/frame/rewards`,
-    [hostAOnlineMissing, hostBOnlineTrash],
-    null,
-    'h-a',
-  );
-  assert.equal(fallbackRes.kind, 'open');
-  assert.equal(fallbackRes.artifact.hostId, 'h-b');
-  assert.equal(fallbackRes.placePath, 'frame/rewards');
-  assert.equal(fallbackRes.inTrash, true);
-  assert.equal(fallbackRes.switchedHost, true);
+  studio.has = false;
+  const other = await follow(virtualClock(), [desk, studio], { firstHostId: 'studio' });
+  assert.deepEqual([other.result.hostId, other.result.hostName, other.result.switchedHost], ['desk', 'Desk', true]);
   assert.equal(artifactLinkSwitchedHostText('Linux Box', 'en'), 'Opened artifact from Linux Box');
   assert.equal(artifactLinkSwitchedHostText('Linux Box', 'zh-CN'), '已从 Linux Box 打开产物');
+});
+
+test('a link that starts the app waits for the paired computers to be read', async () => {
+  const clock = virtualClock();
+  const desk = computer('Desk', 'connecting', { has: true });
+  let computers = null;
+  clock.at(300, () => { computers = [desk]; });
+  clock.at(1500, () => { desk.status = 'connected'; });
+  const seen = await clock.settle(resolveArtifactLinkOnHosts(LINK, {
+    hosts: () => computers === null ? null : computers.map(each => each.handle(clock)), clock,
+  }));
+  assert.equal(seen.hostId, 'desk');
+  // Only a list that was read can be empty.
+  assert.equal((await follow(virtualClock(), [])).result.noticeCode, 'no_computers');
+});
+
+test('a computer is offline for a link only when a relay said so or when it turned this device away', () => {
+  const status = (signal, more = {}) => artifactLinkHostStatus({
+    signal, timeToDial: null, isRestarting: false, ...more,
+  });
+  assert.equal(status('connected'), 'connected');
+  assert.equal(status('connecting'), 'connecting');
+  assert.equal(status('reconnecting'), 'connecting');
+  assert.equal(status('offline'), 'offline');
+  assert.equal(status('unreachable'), 'unreached');
+  for (const reason of ['removed', 'other_account', 'update_host']) {
+    assert.equal(status('unreachable', { reason }), 'offline');
+  }
+  // It may be back by itself, and a relay that takes no more connections says nothing of the computer.
+  for (const reason of ['stopping', 'remote_off', 'unavailable', 'too_many', 'unauthorized', 'timeout']) {
+    assert.equal(status('unreachable', { reason }), 'unreached');
+  }
+  // The app came back or changed its network: the signal still tells how the last try ended.
+  assert.equal(status('offline', { timeToDial: 0 }), 'connecting');
+  assert.equal(status('unreachable', { timeToDial: 0 }), 'connecting');
+  // It is tried again while a link still waits.
+  assert.equal(status('unreachable', { timeToDial: 8000 }), 'connecting');
+  assert.equal(status('unreachable', { timeToDial: 16000 }), 'unreached');
+  assert.equal(status('offline', { timeToDial: 1000 }), 'offline');
+  assert.equal(status('unreachable', { timeToDial: 1000, reason: 'removed' }), 'offline');
+  assert.equal(status('unreachable', { isRestarting: true }), 'connecting');
+});
+
+test('a malformed link is said to be one at once, without a look at the computers', async () => {
+  for (const url of [`kettu://artifact/${ART_ID}/file/../secret.html`, 'kettu://artifact/', 'yuyu://artifact/%20']) {
+    const seen = await follow(virtualClock(), [], { hosts: () => assert.fail('looked at the computers') }, url);
+    assert.deepEqual([seen.result, seen.at, seen.waits], [{ kind: 'notice', noticeCode: 'invalid' }, 0, []]);
+  }
+});
+
+test('notices name the computer in both languages', () => {
+  assert.equal(artifactLinkNoticeText('host_unanswered', 'Studio Mac', 'en'),
+    "Can't open this artifact yet. Studio Mac hasn't answered.");
+  assert.equal(artifactLinkNoticeText('host_unanswered', 'Studio Mac', 'zh-CN'), '暂时打不开这个产物，Studio Mac 还没有回应。');
+  assert.equal(artifactLinkNoticeText('host_offline', 'Studio Mac', 'en'),
+    'Studio Mac is offline. Connect to open this artifact.');
+  assert.equal(artifactLinkNoticeText('host_offline', 'Studio Mac', 'zh-CN'), 'Studio Mac 已离线，连接后才能打开此产物。');
   assert.equal(artifactFrameLoadFailedText('en').toLowerCase().includes('kettu'), false);
 });

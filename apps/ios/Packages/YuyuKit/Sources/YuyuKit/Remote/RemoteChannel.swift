@@ -385,6 +385,8 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// When the next round starts, while the loop waits for it after one that failed.
+  private var nextRound: ContinuousClock.Instant?
   /// The round under way was given up for the next one, which starts at once.
   private var interrupted = false
   /// True when `reconnect()` cancelled an in-flight dial attempt so the loop redials immediately
@@ -672,6 +674,15 @@ public actor RemoteChannel: HostChannel {
       }
     } onCancel: {
       Task { await self.cancel(id) }
+    }
+  }
+
+  /// How long until it dials the host: zero while it does or is connected, nil when it does not plan
+  /// to. The state does not tell: after the first try it keeps saying how the last one ended.
+  public var timeToDial: Duration? {
+    switch state {
+    case .connecting, .reconnecting, .connected: .zero
+    case .unreachable, .hostOffline: attempting ? .zero : nextRound.map { max(.zero, $0 - .now) }
     }
   }
 
@@ -1299,7 +1310,9 @@ public actor RemoteChannel: HostChannel {
       if state != .reconnecting { setState(missedState) }
       let wait = backoff()
       continuation.yield(.waiting(attempt: failures + 1, until: Date.now + wait / .seconds(1)))
+      nextRound = .now + wait
       await sleep(wait)
+      nextRound = nil
     }
   }
 
@@ -4247,6 +4260,8 @@ public actor RemoteChannel: HostChannel {
   private func wake() {
     sleepTimer?.cancel()
     sleepTimer = nil
+    // The loop goes on only once this call has returned.
+    if nextRound != nil { nextRound = .now }
     sleeping?.resume()
     sleeping = nil
   }

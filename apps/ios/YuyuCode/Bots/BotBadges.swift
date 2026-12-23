@@ -145,13 +145,15 @@ struct BotChannelMicroTag: View {
 /// 轻巧中性小标签（如 `Default`、`Home`、`Edit & run`、`2 active`）。
 struct BotMiniTag: View {
   let text: Text
+  var fill = Palette.subtle
 
   init(_ key: LocalizedStringKey) {
     self.text = Text(key)
   }
 
-  init(verbatim string: String) {
+  init(verbatim string: String, fill: Color = Palette.subtle) {
     self.text = Text(verbatim: string)
+    self.fill = fill
   }
 
   var body: some View {
@@ -163,7 +165,7 @@ struct BotMiniTag: View {
         .truncationMode(.tail)
         .padding(.horizontal, 5.5)
         .frame(height: 18)
-        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .background(fill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
     }
   }

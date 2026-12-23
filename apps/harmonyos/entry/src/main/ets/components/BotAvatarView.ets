@@ -25,11 +25,13 @@ import {
   blobFaceForPreset,
   botAvatarDrawnOutfit,
   botAvatarDrawnSet,
+  botAvatarShowsCornerMark,
+  botAvatarSwatchColor,
+  botAvatarSwatchTint,
   botAvatarTileBg,
   botAvatarTileFg,
   botPackPicture,
   botStatusToFigureState,
-  botTurnDotChaseOpacity,
   buildAvatarMovePlan,
   buildAvatarParticles,
   buildAvatarPetPulsePlan,
@@ -77,6 +79,8 @@ import { FeltImageCache, FeltImageErrorStage, FeltImagePair, shouldPaintFigureLa
 export const BOT_AVATAR_ACTIVE_TAB_KEY = 'yuyu_bot_avatar_active_tab';
 
 const MAX_ACTIVE_PARTICLES: number = 48;
+/** The tile's corner radius over its side. */
+const TILE_RADIUS_RATIO: number = 0.265;
 
 export interface BotAvatarGradientColors {
   top: string;
@@ -359,26 +363,32 @@ function paintBlobDizzyEyes(ctx: CanvasRenderingContext2D, face: BlobFaceSpec): 
   }
 }
 
-function drawRoundedRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const cr = Math.min(r, w / 2, h / 2);
+/**
+ * A light on the edge of a busy Bot's tile, in the Bot's own color with its tail behind it: the one
+ * that runs round it on the desktop (.kbf-busy in monster.css). The tile clips its outer corners.
+ */
+function paintWorkLight(ctx: CanvasRenderingContext2D, side: number, width: number, palette: BotAvatarPalette): void {
+  const near = width;
+  const far = side - width;
+  const r = Math.max(1, side * TILE_RADIUS_RATIO - width);
+  const dim = botAvatarSwatchTint(palette, 0.2);
+  const light = ctx.createConicGradient(-Math.PI / 2, side / 2, side / 2);
+  light.addColorStop(0, dim);
+  light.addColorStop(0.3, dim);
+  light.addColorStop(0.97, botAvatarSwatchColor(palette));
+  light.addColorStop(1, dim);
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(x + cr, y);
-  ctx.lineTo(x + w - cr, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + cr);
-  ctx.lineTo(x + w, y + h - cr);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - cr, y + h);
-  ctx.lineTo(x + cr, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - cr);
-  ctx.lineTo(x, y + cr);
-  ctx.quadraticCurveTo(x, y, x + cr, y);
+  ctx.rect(0, 0, side, side);
+  ctx.moveTo(near + r, near);
+  ctx.arcTo(far, near, far, far, r);
+  ctx.arcTo(far, far, near, far, r);
+  ctx.arcTo(near, far, near, near, r);
+  ctx.arcTo(near, near, far, near, r);
   ctx.closePath();
+  ctx.fillStyle = light;
+  ctx.fill('evenodd');
+  ctx.restore();
 }
 
 function drawVectorZ(
@@ -518,7 +528,6 @@ export struct BotFigureCanvas {
   @Prop @Watch('onVisualChange') ground: string = '#FFFFFF';
   @Prop @Watch('onVisualChange') attDotColor: string = '#FA5615';
   @Prop @Watch('onVisualChange') successColor: string = '#2E7550';
-  @Prop @Watch('onVisualChange') foxColor: string = '#FA5615';
   @Prop @Watch('onVisualChange') mutedInkColor: string = '#98989B';
   @Prop @Watch('onModeChange') showMarks: boolean = true;
   @Prop @Watch('onModeChange') quiet: boolean = false;
@@ -1160,13 +1169,23 @@ export struct BotFigureCanvas {
     }
   }
 
-  /** From 32 vp the figure's props say what it is doing, so only 28 and 30 vp avatars need the mark. */
+  /** Geometric monsters show the mark from 28 vp up; plush blobs only at 28..30 vp before their props take over. */
   private marksSize(): boolean {
-    return this.showMarks && !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30;
+    return this.showMarks && botAvatarShowsCornerMark(this.figureSet, this.sizeVp(), this.quiet);
   }
 
   private marksShown(): boolean {
     return this.marksSize() && this.currentState !== 'idle';
+  }
+
+  /** Whether the tile's edge says the Bot is at work, in either set, in place of a mark or the props. */
+  private lightShown(): boolean {
+    return this.status === 'running' && !this.quiet && this.sizeVp() >= 28;
+  }
+
+  /** A mark and the light hold still, while what floats beside a plush blob moves with it. */
+  private besideStill(): boolean {
+    return this.marksSize() || this.lightShown();
   }
 
   private paintMark(ctx: CanvasRenderingContext2D, sizePx: number): void {
@@ -1177,30 +1196,7 @@ export struct BotFigureCanvas {
     const my = top + w / 2;
 
     ctx.save();
-    if (this.currentState === 'working') {
-      drawRoundedRectPath(ctx, left, top, w, w, w * 0.32);
-      ctx.fillStyle = YUYU_MONSTER_INK;
-      ctx.fill();
-      ctx.strokeStyle = this.ground;
-      ctx.lineWidth = Math.max(1, sizePx * 0.02);
-      ctx.stroke();
-
-      const pad = sizePx * 0.025;
-      const inner = Math.max(2, w - pad * 2);
-      const cell = inner / 3;
-      const dotR = Math.max(0.8, cell * 0.31);
-      ctx.fillStyle = this.foxColor;
-      for (let idx = 0; idx < 9; idx++) {
-        const col = idx % 3;
-        const row = Math.floor(idx / 3);
-        ctx.save();
-        ctx.globalAlpha = botTurnDotChaseOpacity(idx, 0, true);
-        ctx.beginPath();
-        ctx.arc(left + pad + (col + 0.5) * cell, top + pad + (row + 0.5) * cell, dotR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    } else if (this.currentState === 'needs') {
+    if (this.currentState === 'needs') {
       ctx.beginPath();
       ctx.arc(mx, my, w * 0.45, 0, Math.PI * 2);
       ctx.strokeStyle = this.ground;
@@ -1357,7 +1353,7 @@ export struct BotFigureCanvas {
     if (paint !== null && figure !== null) {
       // While a reaction face (surprised/dizzy/happy) overrides the figure, hide the substitute
       // state's beside props (e.g. '!' from needs or stars from unread).
-      const layers = body ? figure.body : (this.activeMood === null ? figure.beside : []);
+      const layers = body ? figure.body : (this.activeMood === null && !this.lightShown() ? figure.beside : []);
       if (layers.length > 0) {
         const k = side / figure.side;
         ctx.save();
@@ -1376,7 +1372,11 @@ export struct BotFigureCanvas {
         ctx.restore();
       }
     }
-    if (!body && this.marksShown()) this.paintMark(ctx, side);
+    if (!body && this.lightShown()) {
+      paintWorkLight(ctx, side, side * Math.max(0.036, 1.5 / this.sizeVp()), this.paletteKey);
+    } else if (!body && this.marksShown()) {
+      this.paintMark(ctx, side);
+    }
     ctx.restore();
   }
 
@@ -1445,11 +1445,11 @@ export struct BotFigureCanvas {
       Canvas(this.besideCtx)
         .width('100%')
         .height('100%')
-        .translate({ y: this.marksSize() ? 0 : this.rxY * this.sizeVp() })
-        .rotate({ z: 1, angle: this.marksSize() ? 0 : this.rxRotate, centerX: '50%', centerY: '52%' })
+        .translate({ y: this.besideStill() ? 0 : this.rxY * this.sizeVp() })
+        .rotate({ z: 1, angle: this.besideStill() ? 0 : this.rxRotate, centerX: '50%', centerY: '52%' })
         .scale({
-          x: this.marksSize() ? 1 : this.rxScaleX,
-          y: this.marksSize() ? 1 : this.rxScaleY,
+          x: this.besideStill() ? 1 : this.rxScaleX,
+          y: this.besideStill() ? 1 : this.rxScaleY,
           centerX: '50%',
           centerY: '92%',
         })
@@ -1559,7 +1559,7 @@ export struct BotAvatarView {
   }
 
   private radius(): number {
-    return Math.max(4, this.avatarSize * 0.265);
+    return Math.max(4, this.avatarSize * TILE_RADIUS_RATIO);
   }
 
   private paletteKey(): BotAvatarPalette {
@@ -1681,9 +1681,8 @@ export struct BotAvatarView {
             ground: this.ground,
             attDotColor: this.palette.attDot,
             successColor: this.palette.success,
-            foxColor: this.palette.fox,
             mutedInkColor: this.palette.ink3,
-            showMarks: !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30,
+            showMarks: botAvatarShowsCornerMark(botAvatarDrawnSet(this.avatar), this.avatarSize, this.quiet),
             quiet: this.quiet,
             listItem: this.listItem,
             interactive: this.interactive,

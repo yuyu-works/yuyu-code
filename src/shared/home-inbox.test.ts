@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { AgentProviderOverlay, AgentSignInPromptInput } from './agent-availability'
 import type { SessionSummary } from './agent-host'
 import { shouldNotifySessionOnInboxAnswer, type AgentInboxItem } from './agent-inbox'
 import { botDeliveryWaits, type BotDelivery } from './bot-delivery'
@@ -1448,28 +1449,28 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(resolveOverviewRefreshHosts('host-b', remotes)).toEqual(['host-b'])
     expect(resolveOverviewRefreshHosts('host-c', remotes)).toEqual([])
 
-    const hosts = [
+    const hosts: { hostId: string | null; online: boolean; agents: AgentSignInPromptInput[] }[] = [
       {
         hostId: null,
         online: true,
         agents: [
-          { id: 'claude-code', name: 'Claude Code', signIn: 'required' },
-          { id: 'codex', name: 'Codex', signIn: 'required' },
-          { id: 'disabled-agent', name: 'Disabled', disabled: true, signIn: 'required' },
+          { id: 'claude-code', signIn: 'required' },
+          { id: 'codex', signIn: 'required' },
+          { id: 'opencode', disabled: true, signIn: 'required' },
         ],
       },
       {
         hostId: 'host-b',
         online: true,
         agents: [
-          { id: 'claude-code', name: 'Claude Code', signIn: 'required' },
-          { id: 'gemini', name: 'Gemini', signIn: 'signed-in' },
+          { id: 'claude-code', signIn: 'required' },
+          { id: 'gemini', signIn: 'signed-in' },
         ],
       },
       {
         hostId: 'host-c',
         online: false,
-        agents: [{ id: 'codex', name: 'Codex', signIn: 'required' }],
+        agents: [{ id: 'codex', signIn: 'required' }],
       },
     ]
 
@@ -1502,6 +1503,57 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       [null, 'codex'],
       ['host-b', 'claude-code'],
     ])
+  })
+
+  describe('selectOverviewSignInAgents with other model sources', () => {
+    const bound: AgentProviderOverlay['configs'] = {
+      'claude-code': { bindings: [{ providerId: 'relay', mainModel: '' }] },
+    }
+    const relay = { id: 'relay', endpoints: { anthropic: 'https://relay.example.com/v1' } }
+    const asked = (
+      hostId: string | null,
+      reported: Partial<AgentSignInPromptInput> = {},
+      localProviders?: AgentProviderOverlay,
+    ) =>
+      selectOverviewSignInAgents({
+        hostFilter: null,
+        hosts: [{ hostId, agents: [{ id: 'claude-code', signIn: 'required', ...reported }] }],
+        localProviders,
+      }).length > 0
+
+    it('leaves out an agent with a usable model provider', () => {
+      expect(asked(null, {}, { loaded: true, providers: [relay], configs: bound })).toBe(false)
+      expect(asked(null, { hasUsableProvider: true })).toBe(false)
+    })
+
+    it('leaves out an agent whose official source is off', () => {
+      const configs = { 'claude-code': { bindings: [], officialDisabled: true } }
+      expect(asked(null, {}, { loaded: true, providers: [], configs })).toBe(false)
+      expect(asked(null, { officialDisabled: true })).toBe(false)
+    })
+
+    it('keeps a signed-out agent that has only its official account', () => {
+      const configs = { 'claude-code': { bindings: [] } }
+      expect(asked(null, {}, { loaded: true, providers: [relay], configs })).toBe(true)
+    })
+
+    it('keeps a signed-out agent none of whose bound providers can be used', () => {
+      const unusable = { id: 'relay', endpoints: {} }
+      expect(asked(null, {}, { loaded: true, providers: [unusable], configs: bound })).toBe(true)
+      expect(asked(null, {}, { loaded: true, providers: [], configs: bound })).toBe(true)
+    })
+
+    it('judges an agent on another computer by what that computer reports', () => {
+      expect(asked('host-b', { hasUsableProvider: true })).toBe(false)
+      expect(asked('host-b', { officialDisabled: true })).toBe(false)
+      // This computer's own providers say nothing about the other one's.
+      const local = { loaded: true, providers: [relay], configs: bound }
+      expect(asked('host-b', { hasUsableProvider: false }, local)).toBe(true)
+    })
+
+    it('keeps a signed-out agent on an older computer that reports neither field', () => {
+      expect(asked('host-b')).toBe(true)
+    })
   })
 
   it('aggregates Overview manual refresh outcomes across ok, partial, and full failure (#6894)', async () => {

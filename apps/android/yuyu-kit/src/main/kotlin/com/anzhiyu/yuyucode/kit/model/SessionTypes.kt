@@ -1319,6 +1319,10 @@ data class AgentStatus(
     val automatic: Automatic? = null,
     val credentialExpired: Boolean? = null,
     val authMethods: List<AuthMethod> = emptyList(),
+    /** The official source is turned off; null on hosts that do not report it. */
+    val officialDisabled: Boolean? = null,
+    /** At least one bound model provider can be used; null when none can or on older hosts. */
+    val hasUsableProvider: Boolean? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 

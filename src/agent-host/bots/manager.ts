@@ -2280,6 +2280,8 @@ export class BotManager {
     if (this.disposed) return
     await this.endInterruptedRuns()
     if (this.disposed) return
+    await this.settleSupersededInLine()
+    if (this.disposed) return
     this.markCutAtStart()
     for (const request of this.requests.values()) {
       this.syncClock(request)
@@ -15087,6 +15089,16 @@ export class BotManager {
     next.taskId = taskId
     next.attempt = Math.max(...group.map((r) => r.attempt ?? 1)) + 1
     const now = this.now()
+    const replaced = new Set(group.map((r) => r.id))
+    for (const waiter of this.requests.values()) {
+      if (waiter.id === next.id || waiter.waitsForWriter) continue
+      if (!waiter.waitsFor || !replaced.has(waiter.waitsFor)) continue
+      waiter.waitsFor = next.id
+      waiter.updatedAt = now
+      const owner = this.bots.get(waiter.botId)
+      if (owner) this.syncMainDispatchCard(owner, waiter)
+      this.emitRequest(waiter)
+    }
     for (const earlier of group) {
       if (earlier.supersededBy) continue
       earlier.supersededBy = next.id
@@ -15096,8 +15108,11 @@ export class BotManager {
       this.wakeBoundaries.delete(earlier.id)
       this.releaseStartupAutoResumeSlot(earlier.id)
       this.dropPendingReport(earlier.botId, earlier.id)
+      const leftLine = this.leaveLine(earlier, next, now)
+      const owner = this.bots.get(earlier.botId)
+      if (leftLine && owner) this.syncMainDispatchCard(owner, earlier)
       this.emitRequest(earlier)
-      this.refreshReleaseForRequest(this.bots.get(earlier.botId), earlier)
+      this.refreshReleaseForRequest(owner, earlier)
       // Cancel any scheduled plan-limit auto-continuation on the replaced work session so an
       // older attempt cannot wake up and push again after a retry took over.
       if (earlier.sessionId) {
@@ -15114,6 +15129,53 @@ export class BotManager {
         }
       }
     }
+  }
+
+  /**
+   * Takes a superseded attempt that never started out of the line, so only `next` starts, and
+   * hands what waits for its answer over to `next`. Work that has a session to carry on in stays.
+   */
+  private leaveLine(earlier: BotRequest, next: BotRequest | null, now: number): boolean {
+    if (earlier.status !== 'queued' || isQueuedResume(earlier) || isReleased(earlier)) return false
+    earlier.status = 'cancelled'
+    earlier.endedAt = now
+    earlier.updatedAt = now
+    this.clearWait(earlier)
+    delete earlier.queuedSince
+    delete earlier.queueAt
+    if (!next) return true
+    for (const handoff of this.handoffs.values()) {
+      if (!handoff.requestIds.includes(earlier.id)) continue
+      handoff.requestIds = [
+        ...new Set(handoff.requestIds.map((id) => (id === earlier.id ? next.id : id))),
+      ]
+      if (handoff.requestId === earlier.id) handoff.requestId = next.id
+      handoff.updatedAt = now
+      void this.syncLinkedHandoff(handoff).catch((error: unknown) => {
+        this.deps.log('warn', `Could not update hand-off ${handoff.id}: ${String(error)}`)
+      })
+    }
+    return true
+  }
+
+  /** Settles superseded attempts that earlier versions stored as still in line. */
+  private async settleSupersededInLine(): Promise<void> {
+    const now = this.now()
+    let changed = false
+    for (const request of this.requests.values()) {
+      if (request.waitsFor && !request.waitsForWriter) {
+        const named = this.requests.get(request.waitsFor)
+        const latest = named ? this.latestAttempt(named) : null
+        if (latest && latest.id !== request.waitsFor && latest.id !== request.id) {
+          request.waitsFor = latest.id
+          changed = true
+        }
+      }
+      if (!request.supersededBy) continue
+      const latest = this.latestAttempt(request)
+      if (this.leaveLine(request, latest === request ? null : latest, now)) changed = true
+    }
+    if (changed) await this.persistRequests()
   }
 
   /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
@@ -24140,6 +24202,8 @@ export class BotManager {
         allTargets,
         temporary,
       )
+      // A retry may have taken it out of the line meanwhile.
+      if (next.status !== 'queued') continue
       if (!verdict.ok) {
         const transientRemoteUnavailable =
           next.targetHostId !== null &&
@@ -24189,6 +24253,7 @@ export class BotManager {
             continue
           }
           if (this.disposed) return
+          if (next.status !== 'queued') continue
         } else {
           next.projectPath = verdict.project.path
         }

@@ -434,13 +434,15 @@ struct UserMessage: View {
             let text = index == firstTextIndex ? BotContextPreamble.strip(from: raw) : raw
             if !text.isEmpty {
               MarkdownText(
-                markdown: text, font: .system(size: size), projectPath: model.folder, selectsText: false, chips: true
+                markdown: text, font: .system(size: size), tallAt: size, projectPath: model.folder, selectsText: false,
+                chips: true
               )
               .fixedSize(horizontal: false, vertical: true)
             }
           case .command(let text, _):
             MarkdownText(
-              markdown: text, font: .system(size: size), projectPath: model.folder, selectsText: false, chips: true
+              markdown: text, font: .system(size: size), tallAt: size, projectPath: model.folder, selectsText: false,
+              chips: true
             )
             .fixedSize(horizontal: false, vertical: true)
           case .ref(.attachment):
@@ -482,7 +484,7 @@ struct UserMessage: View {
           RunNoticeChip(terminalId: notice.terminalId, command: notice.command, host: model.host)
         } else {
           MarkdownText(
-            markdown: body, font: .system(size: size),
+            markdown: body, font: .system(size: size), tallAt: size,
             projectPath: model.folder, selectsText: false, chips: true
           )
           // Only the agent's replies get the command bar.

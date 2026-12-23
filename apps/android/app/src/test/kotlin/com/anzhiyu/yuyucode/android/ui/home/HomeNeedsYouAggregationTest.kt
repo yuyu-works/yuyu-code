@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -375,5 +376,34 @@ class HomeNeedsYouAggregationTest {
         )
 
         assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `work a restart interrupted is not said to need an answer`() {
+        fun request(id: String, waitingTitle: String? = null) = BotRequest(
+            id = id,
+            botId = "bot-ops",
+            title = "Weekly report",
+            status = BotRequestStatus.WaitingUser,
+            source = BotRequestSource(kind = BotRequestSourceKind.Main),
+            waitingTitle = waitingTitle,
+        )
+        fun summary(waiting: Int, vararg requests: BotRequest) = HomeNeedsYouAggregator.aggregate(
+            listOf(
+                HomeNeedsYouHostData(
+                    hostId = "host-1",
+                    hostName = "Studio",
+                    bots = listOf(botView(id = "bot-ops", name = "Ops", needsYouCount = waiting)),
+                    botRequests = requests.toList(),
+                ),
+            ),
+        ).single().summary
+
+        val interrupted = YuyuStrings.t("Interrupted")
+        assertEquals("$interrupted · Weekly report", summary(1, request("r1")))
+        assertEquals(interrupted, summary(2, request("r1"), request("r2")))
+        // One that asks something still says so, alone or beside interrupted work.
+        assertEquals(YuyuStrings.t("Needs your answer"), summary(1, request("r1", waitingTitle = "Run pnpm test")))
+        assertEquals(YuyuStrings.tf("%lld waiting", 2), summary(2, request("r1"), request("r2", waitingTitle = "Run pnpm test")))
     }
 }

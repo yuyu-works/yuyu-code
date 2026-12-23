@@ -671,13 +671,14 @@ describe('a device moving its session between paths', () => {
     'moves to a faster region once a second handshake shows the first was held up',
     { timeout: 60_000 },
     async () => {
+      runClock()
       const t = await setup({ regions: true, hkTakes: (n) => (n === 1 ? 600 : 0) })
       t.client.start()
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: MAIN })
+      await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
 
       // The host's address it hears of does not answer, which one try settles.
       t.server.setAddresses([LAN])
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
       expect(t.opened.slice(0, 3)).toEqual(['lan', 'hk', 'hk'])
       expect(t.states).toEqual(['online'])
     },
@@ -708,6 +709,7 @@ describe('a device moving its session between paths', () => {
       t.server.setAddresses([LAN])
       t.client.start()
       await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+      await expect.poll(() => t.over, { timeout: 15_000 }).toEqual(['hk'])
       await settled()
       expect(t.connection()).toMatchObject({ relay: MAIN })
       expect(t.over).toEqual(['hk'])
@@ -721,6 +723,7 @@ describe('a device moving its session between paths', () => {
     const link = { version: 2, secret: new Uint8Array(32), addresses: [], relay: relay! }
     t.client.pair(1, { ...link, hostKey: t.keys.hostKey }, 'MacBook Air')
     await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+    await expect.poll(() => t.over, { timeout: 15_000 }).toEqual(['hk'])
     await settled()
     expect(t.connection()).toMatchObject({ relay: MAIN })
     expect(t.over).toEqual(['hk'])
@@ -730,12 +733,12 @@ describe('a device moving its session between paths', () => {
     'leaves the region it came by when the ping after the handshake is as slow',
     { timeout: 60_000 },
     async () => {
-      const line = jitteryLine()
-      line.slow = () => true
+      runClock()
+      const line = unevenLine({ ms: 200 })
       const t = await setup({ regions: true, main: line.through, hkTakes: () => 60 })
       t.server.setAddresses([LAN])
       t.client.start()
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
       expect(t.states).toEqual(['online'])
     },
   )
@@ -1355,12 +1358,13 @@ describe("the web client's link moving between relay regions", () => {
     'moves to a faster route once a second handshake shows the first was held up',
     { timeout: 60_000 },
     async () => {
+      runClock()
       const { link, opened } = browserLink(await setup(), (n) => (n === 1 ? 600 : 0))
       link.start()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay here')
+      await until(() => expect(link.currentRoute?.key).toBe('relay here'))
 
       link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
+      await until(() => expect(link.currentRoute?.key).toBe('relay there'))
       expect(opened).toEqual(['down', 'there', 'there'])
     },
   )
@@ -1374,6 +1378,7 @@ describe("the web client's link moving between relay regions", () => {
       link.start()
       link.recheckRoutes()
       await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+      await expect.poll(() => over, { timeout: 15_000 }).toEqual(['there'])
       await settled()
       expect(link.currentRoute?.key).toBe('relay here')
       expect(over).toEqual(['there'])
@@ -1392,6 +1397,7 @@ describe("the web client's link moving between relay regions", () => {
     link.start()
     link.recheckRoutes()
     await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+    await expect.poll(() => over, { timeout: 15_000 }).toEqual(['there'])
     await settled()
     expect(link.currentRoute?.key).toBe('relay here')
     expect(over).toEqual(['there'])
@@ -1401,12 +1407,12 @@ describe("the web client's link moving between relay regions", () => {
     'leaves the route it came by when the ping after the handshake is as slow',
     { timeout: 60_000 },
     async () => {
-      const line = jitteryLine()
-      line.slow = () => true
+      runClock()
+      const line = unevenLine({ ms: 200 })
       const { link } = browserLink(await setup(), () => 60, line.through)
       link.start()
       link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
+      await until(() => expect(link.currentRoute?.key).toBe('relay there'))
     },
   )
 

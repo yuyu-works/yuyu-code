@@ -302,6 +302,51 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await readFile(path.join(wsReal, 'docs', 'guide.md'), 'utf8')).toBe('shared guide\n')
   })
 
+  it('starts single repositories where the request says, and never elsewhere', async () => {
+    const ws = path.join(dir, 'starts-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+    const start = git(repoB, 'rev-parse', 'main').trim()
+    git(repoB, 'commit', '-q', '--allow-empty', '-m', 'later')
+    const rootDir = path.join(dir, 'starts-root')
+    const manager = new WorktreeManager({
+      git: worktrees,
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      }),
+      root: () => rootDir,
+      projectRepositories: async () => ({ projectRoot: wsReal, repositories: [repoA, repoB] }),
+      env: async () => ({ PATH: process.env.PATH }),
+      log: () => {},
+    })
+    const create = (base: string, baseOid: string) =>
+      manager.create(wsReal, {
+        base: 'main',
+        branch: 'lane',
+        repositories: [repoA, repoB],
+        repositoryBases: [{ repo: repoB, base, baseOid }],
+        text: 'lane',
+      })
+
+    // The other repository having `main` must not hide that this start is gone.
+    await expect(create('gone', 'gone')).rejects.toMatchObject({
+      message: expect.stringContaining(repoB),
+    })
+    expect(git(repoA, 'branch', '--list', 'lane').trim()).toBe('')
+
+    const record = await create('fix/elsewhere', start)
+    expect(record.repositories).toMatchObject([
+      { repo: repoA, base: 'main', baseOid: git(repoA, 'rev-parse', 'main').trim() },
+      { repo: repoB, base: 'fix/elsewhere', baseOid: start },
+    ])
+    expect(git(record.repositories![1]!.path, 'rev-parse', 'HEAD').trim()).toBe(start)
+  })
+
   it('rolls back all created worktrees and the container when any repository fails', async () => {
     const ws = path.join(dir, 'rollback-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')

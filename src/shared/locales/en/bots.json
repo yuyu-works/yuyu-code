@@ -1460,6 +1460,8 @@
     "approvalWaitingHint": "Approve or decline the request card in the conversation, or stop and clean up this task.",
     "expiredHint": "This task expired before running. You can try again or clean it up.",
     "cancelledHint": "This task was stopped. You can try again or clean it up.",
+    "redone": "Handed out again",
+    "redoneHint": "A newer attempt replaced this one before it started.",
     "timelineHeading": "Progress",
     "stepNotRun": "Not run",
     "stepInterrupted": "Paused at {{time}}",
@@ -1593,6 +1595,7 @@
       "failed": "Not done",
       "stopped": "Stopped",
       "cancelled": "Cancelled",
+      "redone": "Handed out again",
       "expired": "Expired"
     },
     "afterPrevious": "starts after the previous job"

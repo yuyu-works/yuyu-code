@@ -37,10 +37,10 @@ import {
   botAvatarCharacterLabel,
   botAvatarPaletteLabel,
   botAvatarSwatchColor,
+  botAvatarSwatchTint,
   botAvatarTileBg,
   botAvatarTileFg,
   botStatusToFigureState,
-  botTurnDotChaseOpacity,
   yuyuMonsterLabel,
 } from '../main/ets/yuyu/YuyuMonsters.ts';
 import { orderHomeBots } from '../main/ets/model/ProjectSessionOrder.ts';
@@ -376,6 +376,7 @@ test('every set names all twelve presets, legacy ids included, and palettes have
   }
   for (const pal of BOT_AVATAR_PALETTES) {
     assert.match(botAvatarSwatchColor(pal), /^#[0-9A-F]{6}$/i);
+    assert.match(botAvatarSwatchTint(pal, 0.2), /^rgba\(\d+, \d+, \d+, 0\.2\)$/);
     for (const dark of [true, false]) {
       assert.match(botAvatarTileBg(pal, dark), /^#[0-9A-F]{6}$/i);
       assert.match(botAvatarTileFg(pal, dark), /^#[0-9A-F]{6}$/i);
@@ -384,14 +385,9 @@ test('every set names all twelve presets, legacy ids included, and palettes have
   }
 });
 
-test('monster status and working indicator respect motion and still mode', () => {
+test('a figure shows the status its Bot has', () => {
   assert.equal(botStatusToFigureState('running'), 'working');
   assert.equal(botStatusToFigureState('needs_you'), 'needs');
   assert.equal(botStatusToFigureState('paused'), 'paused');
   assert.equal(botStatusToFigureState('idle'), 'idle');
-  assert.equal(botTurnDotChaseOpacity(4, 300, true), 0.92);
-  assert.equal(botTurnDotChaseOpacity(0, 0, true), 0.48);
-  assert.equal(botTurnDotChaseOpacity(0, 0, false), 0.95);
-  assert.equal(botTurnDotChaseOpacity(1, 100, false), 0.95);
-  assert.equal(botTurnDotChaseOpacity(0, 900, false), 0.95);
 });

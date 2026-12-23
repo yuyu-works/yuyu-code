@@ -889,9 +889,9 @@ final class Recorder: Sendable {
     }
   }
 
-  /// Waits until `condition` holds, for up to two seconds.
-  func until(_ condition: @Sendable (Recorder) -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
+  /// Waits until `condition` holds, for up to `limit`.
+  func until(within limit: Duration = .seconds(2), _ condition: @Sendable (Recorder) -> Bool) async throws {
+    let deadline = ContinuousClock.now + limit
     while !condition(self) {
       guard ContinuousClock.now < deadline else {
         Issue.record("Timed out; states \(states), closings \(closings)")
@@ -902,8 +902,8 @@ final class Recorder: Sendable {
   }
 }
 
-func waitFor(_ condition: @Sendable () async -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(2)
+func waitFor(within limit: Duration = .seconds(2), _ condition: @Sendable () async -> Bool) async throws {
+  let deadline = ContinuousClock.now + limit
   while !(await condition()) {
     guard ContinuousClock.now < deadline else {
       Issue.record("Timed out")
@@ -1367,6 +1367,39 @@ private var shortSessionTiming: RemoteChannel.Timing {
     try await recorder.until { $0.states.last == .connected }
     let reconnected = await setup.host.connections
     #expect(reconnected == 2)
+    await channel.stop()
+  }
+
+  @Test func tellsWhenItDialsWhileTheStateStillSaysHowTheLastTryEnded() async throws {
+    let setup = await Setup()
+    let host = setup.host
+    let tries = Mutex(0)
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    var timing = fastTiming
+    timing.backoff = .seconds(30)
+    timing.maxBackoff = .seconds(30)
+    let channel = setup.channel(timing: timing) { _ in
+      let isFirst = tries.withLock { tries in
+        tries += 1
+        return tries == 1
+      }
+      if isFirst { throw TransportError.closed }
+      for await _ in gate {}
+      return await host.connect()
+    }
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .unreachable }
+    let pause = try #require(await channel.timeToDial)
+    #expect(pause > .seconds(20) && pause <= .seconds(30))
+
+    await channel.setForeground(false)
+    await channel.setForeground(true)
+    try await waitFor { tries.withLock { $0 } == 2 }
+    #expect(await channel.timeToDial == .zero)
+    #expect(recorder.states == [.connecting, .unreachable])
+    open.finish()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(await channel.timeToDial == .zero)
     await channel.stop()
   }
 

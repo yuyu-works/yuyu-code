@@ -883,9 +883,10 @@ function brandTable(source) {
       '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
     ],
     [
-      '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
-      '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
+      '%@ characters too long. Before version 0.2.7, Yuyu Code on %@ takes at most %@ at once: update it, or save this to the draft and shorten it there.',
+      '超出 %@ 字。%@ 上的鱼鱼 Code 在 0.2.7 之前一次最多收 %@ 字：先更新它，或放进草稿改短后再发。',
     ],
+    ['Daily limit', '每日上限'],
     ['Goes into the draft once %@ is connected', '等 %@ 连上后放进草稿'],
     ["Couldn't add this to the draft", '没能放进草稿'],
     [
