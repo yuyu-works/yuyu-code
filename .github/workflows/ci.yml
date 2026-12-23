@@ -30,12 +30,9 @@ jobs:
       go: ${{ steps.changes.outputs.go }}
       relay: ${{ steps.changes.outputs.relay }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
-<<<<<<< HEAD
       build: ${{ steps.changes.outputs.build }}
-=======
       # Everything a step of Typecheck waits for. The job and CI below both read this one.
       typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' || steps.changes.outputs.build == 'true' }}
->>>>>>> ci/split-checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
