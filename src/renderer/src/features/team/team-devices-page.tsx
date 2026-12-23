@@ -184,7 +184,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
-  // Nothing of the team is left here to check again, and asking once more ends this pause.
+  // Nothing of the team is left here to check again, and asking once more ends these pauses.
+  const isOtherCode = isLocked && detail.summary.lockState.reasonCode === 'code_mismatch'
   const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
@@ -238,6 +239,12 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     })
     return code
   }
+
+  const answerCode = (requestId: string, matches: boolean) =>
+    void runAction('sas-answer', async () => {
+      const res = await window.kettu?.teams?.answerSafetyCode(teamId, requestId, matches)
+      if (res && !res.ok) setError(formatTeamError(t, res.code))
+    })
 
   const askToRevoke = (dev: TeamDeviceRecord, saidLast = false) => {
     const isOwn = dev.accountId === detail.summary.myAccountId
@@ -426,9 +433,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
                 <b>
-                  {isUnconfirmed
-                    ? t('teamWorkspace.devices.unconfirmedTitle')
-                    : t('teamWorkspace.devices.lockedTitle')}
+                  {isOtherCode
+                    ? t('teamWorkspace.devices.otherCodeTitle')
+                    : isUnconfirmed
+                      ? t('teamWorkspace.devices.unconfirmedTitle')
+                      : t('teamWorkspace.devices.lockedTitle')}
                 </b>
                 <span>
                   {badKey
@@ -437,16 +446,18 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       : t('teamWorkspace.devices.lockedKeyBody')
                     : isMissing
                       ? t('teamWorkspace.devices.lockedMissingBody')
-                      : isUnconfirmed
-                        ? t('teamWorkspace.devices.unconfirmedBody')
-                        : isAlarm
-                          ? t('teamWorkspace.devices.lockedAlarmBody')
-                          : t('teamWorkspace.devices.lockedBody')}
+                      : isOtherCode
+                        ? t('teamWorkspace.devices.otherCodeBody')
+                        : isUnconfirmed
+                          ? t('teamWorkspace.devices.unconfirmedBody')
+                          : isAlarm
+                            ? t('teamWorkspace.devices.lockedAlarmBody')
+                            : t('teamWorkspace.devices.lockedBody')}
                 </span>
                 {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
               </div>
               <div className="yy-team-buttons">
-                {!isUnconfirmed && (
+                {!isOtherCode && !isUnconfirmed && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -545,9 +556,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       {notIn && (
         <OwnDeviceCard
           detail={detail}
+          busy={busy !== null}
           blocked={blocked}
           onRequest={requestApproval}
           onReveal={revealCode}
+          onAnswer={answerCode}
         />
       )}
 
