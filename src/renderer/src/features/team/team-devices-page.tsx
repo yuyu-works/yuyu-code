@@ -17,6 +17,7 @@ import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
   TeamDeviceRecord,
+  TeamRestoreReport,
 } from '@shared/teams'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { monthDayTime } from '@renderer/lib/format'
@@ -37,6 +38,7 @@ import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
 import { formatResyncError, formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { TeamPeopleNotices, TeamWebNotice } from './team-notices'
+import { RolledBackNotice, TeamRestoreNotice } from './team-restore'
 import {
   deviceKindText,
   emptyText,
@@ -50,6 +52,8 @@ import {
   isYcrsShareInput,
   otherOwnDevices,
   recoveryAnswersMatch,
+  restoreStep,
+  rolledBackItems,
 } from './team-ui-model'
 import {
   Button,
@@ -116,6 +120,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [infoNotice, setInfoNotice] = useState<string | null>(null)
+  const [restored, setRestored] = useState<TeamRestoreReport | null>(null)
 
   const { dialog, confirm } = useConfirmDialog()
 
@@ -185,8 +190,12 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
+  const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
+  // These have a notice of their own, which says what to do about them.
+  const isExplained =
+    (wentBack.length > 0 && detail.summary.lockState.reasonCode === 'content_rolled_back') ||
+    (isMissing && restoreStep(detail.summary) === 'wait')
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
-  const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const others = otherOwnDevices(detail)
@@ -217,6 +226,28 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     await selectActiveTeam(null)
     openNewSession(null, null)
   }
+
+  const resync = () =>
+    void runAction('resync', async () => {
+      const res = await window.kettu?.teams?.resyncScope(teamId)
+      if (res && !res.ok) setError(formatResyncError(t, res.code))
+    })
+
+  const compareRecords = () =>
+    void runAction('replay', async () => {
+      setRestored(null)
+      const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
+      if (!res) return
+      if (res.ok) setRestored(res.data)
+      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res.code))
+      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res.code) }))
+    })
+
+  const goOnWithOlder = () =>
+    void runAction('go-on', async () => {
+      const res = await window.kettu?.teams?.acceptRolledBack(teamId, wentBack)
+      if (res && !res.ok) setError(formatResyncError(t, res.code))
+    })
 
   const requestApproval = () =>
     void runAction('enroll-own', async () => {
@@ -419,7 +450,23 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             </div>
           )}
           <TeamPeopleNotices detail={detail} />
-          {isLocked && (
+          <TeamRestoreNotice
+            detail={detail}
+            report={restored}
+            disabled={blocked}
+            onCompare={compareRecords}
+          />
+          {wentBack.length > 0 && (
+            <RolledBackNotice
+              detail={detail}
+              items={wentBack}
+              disabled={blocked}
+              confirm={confirm}
+              onGoOn={goOnWithOlder}
+              onResync={resync}
+            />
+          )}
+          {isLocked && !isExplained && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
@@ -435,37 +482,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         ? t('teamWorkspace.devices.lockedAlarmBody')
                         : t('teamWorkspace.devices.lockedBody')}
                 </span>
-                {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
               </div>
               <div className="yy-team-buttons">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={blocked}
-                  onClick={() =>
-                    void runAction('resync', async () => {
-                      const res = await window.kettu?.teams?.resyncScope(teamId)
-                      if (res && !res.ok) setError(formatResyncError(t, res.code))
-                    })
-                  }
-                >
+                <Button size="sm" variant="secondary" disabled={blocked} onClick={resync}>
                   {t('teamWorkspace.devices.resyncBtn')}
                 </Button>
-                {canReplay && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={blocked}
-                    onClick={() =>
-                      void runAction('replay', async () => {
-                        const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
-                        if (res && !res.ok) setError(formatTeamError(t, res.code))
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.replayBtn')}
-                  </Button>
-                )}
                 {isMissing && (
                   <Button
                     size="sm"
