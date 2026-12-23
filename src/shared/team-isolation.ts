@@ -392,6 +392,7 @@ export interface TeamWorktreeInspection {
   branch: string
   baseCommit: string
   exists: boolean
+  /** The paths in it of what is not committed. */
   dirtyFiles: string[]
   aheadCommits: number
   /** The last commit in it, `baseCommit` before any; null when the worktree is gone. */
