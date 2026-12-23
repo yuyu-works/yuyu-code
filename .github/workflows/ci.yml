@@ -30,8 +30,9 @@ jobs:
       go: ${{ steps.changes.outputs.go }}
       relay: ${{ steps.changes.outputs.relay }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
+      build: ${{ steps.changes.outputs.build }}
       # Everything a step of Typecheck waits for. The job and CI below both read this one.
-      typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' }}
+      typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' || steps.changes.outputs.build == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -54,6 +55,9 @@ jobs:
           fi
           if grep -q '^services/relay/' <<< "$changed"; then
             echo 'relay=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$GITHUB_BASE_REF" = main ] || grep -qE '^(electron\.vite\.config\.ts|vite\.[^/]*config\.mts|electron-builder[^/]*\.yml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$' <<< "$changed"; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
@@ -126,6 +130,10 @@ jobs:
       # The phone apps word what a host sends by key from the desktop's own text.
       - name: Check the phones' host messages
         run: node tools/yuyu/host-messages.mjs --check
+      # For a release and for a change to how the app is built; nothing else here bundles it.
+      - name: Build the app
+        if: needs.quick.outputs.build == 'true'
+        run: pnpm build:only
 
   lint:
     name: Lint
@@ -275,39 +283,30 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           FIRST_ATTEMPT_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/1
         run: |
-          failed_steps="$(
-            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --json jobs --jq '
-              .jobs[] as $job
-              | $job.steps[]
-              | select(.conclusion == "failure")
-              | "- `\($job.name)` / `\(.name)`"
-            ' || true
-          )"
+          jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" --jq '.jobs[]')"
+          # The last job only repeats what the others say.
+          list() { jq -r "select(.name | startswith(\"CI\") | not) | $1" <<< "$jobs"; }
+          # GitHub cancels a job that got no machine in about 15 minutes. It has no steps then.
+          no_machine="$(list 'select((.conclusion == "cancelled" or .conclusion == "failure") and (.steps | length) == 0) | "- `\(.name)`"')"
+          stopped="$(list 'select(.conclusion == "cancelled" and (.steps | length) > 0) | "- `\(.name)`"')"
+          failed_steps="$(list '.name as $job | .steps[] | select(.conclusion == "failure") | "- `\($job)` / `\(.name)`"')"
           failed_tests="$(
             gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --log-failed 2>/dev/null \
               | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g' \
-              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/\1/p' \
-              | sed 's/`/\\`/g' \
+              | tr '`' "'" \
+              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/- `\1`/p' \
               | sort -u || true
           )"
 
-          if [ -z "$failed_steps" ] && [ -z "$failed_tests" ]; then
-            exit 0
-          fi
+          if [ -z "$failed_steps$failed_tests$no_machine$stopped" ]; then exit 0; fi
 
+          section() {
+            if [ -n "$2" ]; then printf '\n### %s\n\n%s\n' "$1" "$2"; fi
+          }
           {
-            echo '## First-attempt failures'
-            echo
-            printf '[View attempt 1](%s)\n\n' "$FIRST_ATTEMPT_URL"
-            if [ -n "$failed_steps" ]; then
-              echo 'Failed steps'
-              printf '%s\n' "$failed_steps"
-            fi
-            if [ -n "$failed_tests" ]; then
-              echo
-              echo 'Failed tests'
-              while IFS= read -r test; do
-                printf -- '- `%s`\n' "$test"
-              done <<< "$failed_tests"
-            fi
+            printf '## Why the first attempt was red\n\n[Open the first attempt](%s)\n' "$FIRST_ATTEMPT_URL"
+            section 'Failed steps' "$failed_steps"
+            section 'Failed tests' "$failed_tests"
+            section 'Cancelled before a machine was free, so nothing ran' "$no_machine"
+            section 'Cancelled or timed out while running' "$stopped"
           } >> "$GITHUB_STEP_SUMMARY"

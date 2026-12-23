@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Runs Gradle again when a repository turned a download away with a 429 or a 5xx, after 30, 60 and
+# 90 seconds. What was downloaded stays, so each try gets further. Any other failure ends it at once.
+# Longer waits inside Gradle would apply to each package in turn and could use up the job's time.
+set -uo pipefail
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+for wait in 30 60 90 0; do
+  ./gradlew "$@" 2>&1 | tee "$log" && exit 0
+  status=$?
+  if [ "$wait" = 0 ] || ! grep -qE 'Received status code (429|5[0-9]{2}) from server' "$log"; then
+    exit "$status"
+  fi
+  echo "::warning::A repository turned downloads away; trying again in $wait seconds"
+  sleep "$wait"
+done
