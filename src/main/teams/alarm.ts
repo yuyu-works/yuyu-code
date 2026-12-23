@@ -19,6 +19,8 @@ const REASONS: Readonly<Record<string, WireSecurityAlarm['reasonCode'] | undefin
   // The record is not the one that the invite or its preview named.
   anchor_mismatch: 'chain_conflict',
   preview_mismatch: 'chain_conflict',
+  // The device that approved this computer is not the one that read its code.
+  approver_mismatch: 'invalid_signature',
 }
 
 export interface RaisedAlarm {

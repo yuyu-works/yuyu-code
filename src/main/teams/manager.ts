@@ -14,7 +14,6 @@ import {
   type InstanceCompanyRecoveryKey,
 } from '@shared/instances'
 import {
-  bytes as cborBytes,
   decode,
   encode,
   fields,
@@ -41,9 +40,12 @@ import {
   fingerprint,
   nonceCommit,
   parseInvite,
+  parseScanCode,
   recovery,
   recoveryCode,
   safetyCode,
+  scanAnswer,
+  scanCode,
   signEnrollment,
   verifyEnrollment,
   verifyInvite,
@@ -697,6 +699,61 @@ function sameBase64(a: string | undefined, b: string): boolean {
   } catch {
     return false
   }
+}
+
+type ApprovalFault =
+  'anchor_mismatch' | 'invalid_signature' | 'approver_mismatch' | 'preview_mismatch'
+
+/** How the chain says a device was let in, and the device that signed for it. */
+interface Approval {
+  method: number
+  approverDeviceId: string
+  signer: Keys
+  /** The device that signed has been revoked since. */
+  revoked: boolean
+}
+
+function approvalOf(deviceId: string, replay: VerifiedReplay): Approval | null {
+  for (const { commit } of replay.verified) {
+    for (const op of commit.ops) {
+      if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== deviceId) continue
+      const id = bytesToHex(commit.signer)
+      const signer = replay.statesBySeq.get(commit.seq)?.devices.get(id)
+      if (!signer) return null
+      const revoked = Boolean(replay.state.devices.get(id)?.revoked)
+      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer, revoked }
+    }
+  }
+  return null
+}
+
+/** Whether `nonce` is the answer of the device with these keys to the code of this request. */
+function answersScan(pe: StoredPendingEnrollment, approver: Keys, nonce?: string): boolean {
+  if (!pe.scanCode) return false
+  const own = parseScanCode(pe.scanCode)
+  try {
+    return sameBase64(nonce, toBase64(scanAnswer(own, own.secret, approver)))
+  } finally {
+    own.secret.fill(0)
+  }
+}
+
+/**
+ * The safety code checks that other devices started on this request. One that read the code of this
+ * computer keeps its answer in the same place. That starts no check, so nothing is revealed for it.
+ */
+function safetyChecks(
+  pe: StoredPendingEnrollment,
+  challenges: WireDeviceRequestDetail['challenges'],
+): WireDeviceRequestDetail['challenges'] {
+  return challenges.filter((c) => {
+    try {
+      const approver = { sign: fromBase64(c.signPk), kem: fromBase64(c.kemPk) }
+      return !answersScan(pe, approver, c.nonce)
+    } catch {
+      return true
+    }
+  })
 }
 
 /** A request's own signed words. The server only passes them on, so what it adds must agree. */
@@ -1880,7 +1937,9 @@ export class TeamManager {
     }
     if (meta) localState.cachedTeamName = meta.name
 
-    if (!(await this.takeApproval(ctx, teamId, local, replay))) return asSaved('online')
+    const approval = await this.takeApproval(ctx, http, teamId, local, replay)
+    if (approval === 'refused') return asSaved('online')
+    if (approval !== 'settled') return asSaved('partial', approval)
     if (local.secrets?.device) {
       const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
       if (own?.revoked) return this.leaveTeam(ctx, teamId)
@@ -1937,22 +1996,33 @@ export class TeamManager {
   }
 
   /**
-   * Takes this computer into the team once the device it asked for is on the checked chain. False
-   * when that approval cannot be trusted: its keys are gone then and the team is paused.
+   * Takes this computer into the team once the device it asked for is on the checked chain.
+   * `refused` when that approval cannot be trusted: its keys are gone then. A failure when the
+   * answer to its code could not be read, which says nothing about the approval yet.
    */
   private async takeApproval(
     ctx: TeamTransportContext,
+    http: TeamHttpClient,
     teamId: string,
     local: LocalTeam,
     replay: VerifiedReplay,
-  ): Promise<boolean> {
+  ): Promise<'settled' | 'refused' | TeamFailure> {
     const { secrets, localState } = local
     const pending = secrets?.pendingEnrollment
-    if (!secrets || !pending || secrets.device) return true
+    if (!secrets || !pending || secrets.device) return 'settled'
     const entry = replay.state.devices.get(bytesToHex(uuidToBytes(pending.deviceId)))
-    if (!entry || entry.revoked) return true
+    if (!entry || entry.revoked) return 'settled'
 
-    let fault = this.approvalFault(pending, replay)
+    const approval = approvalOf(pending.deviceId, replay)
+    let fault: ApprovalFault | null = this.approvalFault(pending, replay, approval)
+    if (!fault && approval?.method === 1) {
+      const res = await http.getDeviceRequest(teamId, pending.requestId)
+      // A request that the server no longer has is over, and this computer has to ask again.
+      if (!res.ok) return isServerRefusal(res) ? 'settled' : mapHttpError(res)
+      const { approverDeviceId, signer } = approval
+      const answer = res.data.challenges.find((c) => c.approverDeviceId === approverDeviceId)
+      if (!answersScan(pending, signer, answer?.nonce)) fault = 'approver_mismatch'
+    }
     if (!fault && pending.safetyCodeOnly) {
       const verifiedRecovery = replay.state.recovery === 2 ? 'company' : 'members-only'
       const kind5 = [...replay.state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
@@ -1974,31 +2044,35 @@ export class TeamManager {
       if (mismatch) fault = 'preview_mismatch'
     }
     if (fault) {
-      const message = 'The approval of this computer does not match what was checked before.'
-      const { head } = replay.state
-      await this.raiseScopeAlarm(ctx, teamId, localState, fault, message, undefined, head)
+      // The server hides the answer of a revoked device, so a missing one says nothing.
+      if (fault !== 'approver_mismatch' || !approval?.revoked) {
+        const message = 'The approval of this computer does not match what was checked before.'
+        const { head } = replay.state
+        await this.raiseScopeAlarm(ctx, teamId, localState, fault, message, undefined, head)
+      }
       await this.wipe(ctx, teamId, false)
       local.secrets = null
       localState.safetyCodeOnly = true
       await this.saveState(ctx, teamId, localState)
-      return false
+      return 'refused'
     }
     const { deviceId, kind, seedB64, secretB64, signB64, kemB64 } = pending
     secrets.device = { deviceId, kind, seedB64, secretB64, signB64, kemB64 }
     secrets.pendingEnrollment = null
     await this.saveSecrets(ctx, teamId, secrets)
-    return true
+    return 'settled'
   }
 
   /**
    * Why the approval on the chain cannot be trusted, or null. The entry the invite named must be on
-   * the chain, and an approval by safety code must be signed by the device that code came from.
-   * Without such an entry only a scan of this computer's own code needs no safety code.
+   * the chain, and an approval by safety code must be signed by the device that code came from. One
+   * by scan needs a code to have been shown, and the answer to that code still has to confirm it.
    */
   private approvalFault(
     pending: StoredPendingEnrollment,
     replay: VerifiedReplay,
-  ): 'anchor_mismatch' | 'invalid_signature' | 'preview_mismatch' | null {
+    approval: Approval | null,
+  ): ApprovalFault | null {
     const { inviteAnchor, lockedApproverDeviceId, lockedApproverSignB64 } = pending
     if (inviteAnchor) {
       const named = replay.verified[inviteAnchor.seq]
@@ -2006,23 +2080,16 @@ export class TeamManager {
         return 'anchor_mismatch'
       }
     }
-    for (const { commit } of replay.verified) {
-      for (const op of commit.ops) {
-        if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== pending.deviceId) continue
-        if (!lockedApproverDeviceId || !lockedApproverSignB64) {
-          const byCode = op.method === 2 || op.method === 4
-          const accepted = inviteAnchor ? !byCode : op.method === 1 && !pending.safetyCodeOnly
-          return accepted ? null : 'invalid_signature'
-        }
-        const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
-        return signer &&
-          bytesToUuid(commit.signer) === lockedApproverDeviceId &&
-          equalBytes(signer.sign, fromBase64(lockedApproverSignB64))
-          ? null
-          : 'invalid_signature'
-      }
+    if (!approval) return 'invalid_signature'
+    const { method, approverDeviceId, signer } = approval
+    if (method === 1) return pending.scanCode ? null : 'invalid_signature'
+    if (!lockedApproverDeviceId || !lockedApproverSignB64) {
+      return inviteAnchor && method === 3 ? null : 'invalid_signature'
     }
-    return 'invalid_signature'
+    return approverDeviceId === lockedApproverDeviceId &&
+      equalBytes(signer.sign, fromBase64(lockedApproverSignB64))
+      ? null
+      : 'invalid_signature'
   }
 
   /** Reads what a checked chain leads to: keys, people, requests, projects and shared content. */
@@ -2490,7 +2557,7 @@ export class TeamManager {
       requestId: pe.requestId,
       deviceId: pe.deviceId,
       fingerprint: fingerprint({ sign: fromBase64(pe.signB64), kem: fromBase64(pe.kemB64) }),
-      qrPayload: pe.safetyCodeOnly ? null : pe.qrPayload,
+      qrPayload: pe.scanCode ?? null,
       inviteId: pe.inviteId ?? null,
       hasLinkMac: pe.hasLinkMac,
       challenges: known?.challenges ?? [],
@@ -2690,7 +2757,8 @@ export class TeamManager {
       pass.missing.push(res)
       return this.pendingView(pe, pass.last?.myPendingEnrollment)
     }
-    const { status, challenges, revealedNonce } = res.data
+    const { status, revealedNonce } = res.data
+    const challenges = safetyChecks(pe, res.data.challenges)
     // Approved after this pass read the chain. If the next one does not show it either, it is over.
     if (status === 'approved') pass.behind = true
     const expired = status !== 'pending'
@@ -4209,7 +4277,7 @@ export class TeamManager {
   async startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
-  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>> {
+  ): Promise<TeamActionResult<{ requestId: string }>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const resolved = await this.resolveTeamContext(teamId, explicitInstanceId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
@@ -4219,7 +4287,7 @@ export class TeamManager {
     const { asked, device } = held
     if (device) {
       return asked?.deviceId === device.deviceId
-        ? { ok: true, data: { requestId: asked.requestId, qrPayload: asked.qrPayload } }
+        ? { ok: true, data: { requestId: asked.requestId } }
         : { ok: false, code: 'validation' }
     }
     const res = await this.createDeviceEnrollmentInternal({
@@ -4231,7 +4299,7 @@ export class TeamManager {
     })
     if (!res.ok) return res
     await this.syncTeam(ctx.instanceId, teamId)
-    return { ok: true, data: { requestId: res.data.requestId, qrPayload: res.data.qrPayload } }
+    return { ok: true, data: { requestId: res.data.requestId } }
   }
 
   /**
@@ -4266,12 +4334,15 @@ export class TeamManager {
     secretV?: Uint8Array
     method4Preview?: StoredPendingEnrollment['method4Preview']
     inviteAnchor?: StoredPendingEnrollment['inviteAnchor']
-  }): Promise<TeamActionResult<{ requestId: string; deviceId: string; qrPayload: string }>> {
+  }): Promise<TeamActionResult<{ requestId: string; deviceId: string }>> {
     const { ctx, http, teamId, inviteId, secretV, method4Preview, inviteAnchor } = params
     const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
     if (secrets?.device) return { ok: false, code: 'validation' }
+    // Keys that were dropped or do not open leave nothing to go by, now or when asked again.
+    const safetyCodeOnly = localState.safetyCodeOnly || keysUnread
     const dev = generateDevice()
     const deviceNonce = randomBytes(16)
+    const scanSecret = randomBytes(16)
     const requestId = generateUuidV4()
     const devId = bytesToUuid(deviceID(dev))
     try {
@@ -4306,7 +4377,6 @@ export class TeamManager {
         },
         dev.seed,
       )
-      const qrPayload = `yuyu-team-enroll:${toBase64Url(signed.body)}`
       const res = await http.createDeviceRequest(teamId, {
         body: toBase64(signed.body),
         signature: toBase64(signed.signature),
@@ -4316,15 +4386,12 @@ export class TeamManager {
       // Without a device of its own nothing saved here is trusted yet, a pause after a refused
       // approval included, so a new request starts from an empty record. Keys that would not open
       // may still belong to a device that is in.
-      const { safetyCodeOnly } = localState
-      if (!keysUnread) {
-        const cachedTeamName = params.teamName ?? localState.cachedTeamName
-        await this.saveState(ctx, teamId, {
-          ...emptyTeamState(),
-          ...(safetyCodeOnly ? { safetyCodeOnly } : {}),
-          ...(cachedTeamName ? { cachedTeamName } : {}),
-        })
-      }
+      const cachedTeamName = params.teamName ?? localState.cachedTeamName
+      await this.saveState(ctx, teamId, {
+        ...(keysUnread ? localState : emptyTeamState()),
+        ...(safetyCodeOnly ? { safetyCodeOnly } : {}),
+        ...(cachedTeamName ? { cachedTeamName } : {}),
+      })
       const existing = secrets ?? emptyTeamSecrets()
       existing.pendingEnrollment = {
         requestId,
@@ -4335,7 +4402,9 @@ export class TeamManager {
         signB64: toBase64(dev.sign),
         kemB64: toBase64(dev.kem),
         deviceNonceB64: toBase64(deviceNonce),
-        qrPayload,
+        ...(method4Preview || safetyCodeOnly
+          ? {}
+          : { scanCode: scanCode(signed.body, scanSecret) }),
         ...(inviteId ? { inviteId } : {}),
         hasLinkMac: Boolean(mac),
         revealed: false,
@@ -4343,18 +4412,19 @@ export class TeamManager {
         ...(method4Preview ? { method4Preview } : {}),
         ...(inviteAnchor
           ? { inviteAnchor }
-          : method4Preview || safetyCodeOnly || keysUnread
+          : method4Preview || safetyCodeOnly
             ? { safetyCodeOnly: true }
             : {}),
       }
       await this.saveSecrets(ctx, teamId, existing, keysUnread)
-      return { ok: true, data: { requestId, deviceId: devId, qrPayload } }
+      return { ok: true, data: { requestId, deviceId: devId } }
     } catch (err) {
       return mapProtocolError(err)
     } finally {
       dev.seed.fill(0)
       dev.secret.fill(0)
       deviceNonce.fill(0)
+      scanSecret.fill(0)
     }
   }
 
@@ -4452,7 +4522,9 @@ export class TeamManager {
       await this.syncTeam(ctx.instanceId, teamId)
       return { ok: false, code: 'request_expired' }
     }
-    const chosen = read.data.challenges.find((c) => c.approverDeviceId === approverDeviceId)
+    const chosen = safetyChecks(pe, read.data.challenges).find(
+      (c) => c.approverDeviceId === approverDeviceId,
+    )
     if (!chosen || !this.isLive(chosen)) return { ok: false, code: 'sas_expired' }
 
     // Persist locked approver BEFORE sending /reveal!
@@ -4499,9 +4571,42 @@ export class TeamManager {
   }
 
   /**
+   * Answers the code of a new computer, which has to be done before the approval is signed. The
+   * server keeps one entry of each device in a request and never replaces it. This answer is always
+   * the same, so one that is there already will do, even when its time is up.
+   */
+  private async answerScan(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    device: StoredTeamDeviceKey,
+    scan: ReturnType<typeof parseScanCode>,
+  ): Promise<TeamActionResult<void>> {
+    const requestId = bytesToUuid(scan.request)
+    const own = { sign: fromBase64(device.signB64), kem: fromBase64(device.kemB64) }
+    const nonce = toBase64(scanAnswer(scan, scan.secret, own))
+    scan.secret.fill(0)
+    const { deviceId } = device
+    const sent = await http.postSasChallenge(teamId, requestId, {
+      approverDeviceId: deviceId,
+      nonce,
+    })
+    if (sent.ok) return { ok: true, data: undefined }
+    if (!sent.fromServer || sent.status !== 409) return mapHttpError(sent)
+    const read = await this.readRequest(ctx, http, teamId, requestId)
+    if (!read.ok) return read
+    const kept = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
+    if (sameBase64(kept?.nonce, nonce)) return { ok: true, data: undefined }
+    return sent.errorCode === 'team_conflict'
+      ? { ok: false, code: 'check_started' }
+      : mapHttpError(sent)
+  }
+
+  /**
    * Approves a pending device enrollment request on an already-approved device.
    * - `invite-link`: verifies local `enroll-mac` against saved `v`, then deletes `v`.
-   * - `own-qr`: verifies scanned `yuyu-team-enroll:...` against `GET T/devices/requests/{id}`.
+   * - `own-qr`: verifies scanned `yuyu-team-enroll:...` against `GET T/devices/requests/{id}`, and
+   *   answers it so that the new computer can check which device approves it.
    * - `own-sas` / `admin-sas`: requires all 3 groups of the commitment-reveal safety code (no skip!).
    * - Open-invite claimants are admitted via `POST T/invites/{id}/confirm` with optional project grant.
    */
@@ -4555,38 +4660,26 @@ export class TeamManager {
 
     // Method-specific verification (zero bypass!).
     if (params.method === 'own-qr') {
-      const qr = params.scannedQrPayload?.trim() ?? ''
-      if (!qr.startsWith('yuyu-team-enroll:')) {
-        return { ok: false, code: 'invalid_code' }
-      }
-      let scannedBytes: Uint8Array
-      let scannedInstanceId: string
-      let scannedTeamId: string
-      let scannedAccountId: string
-      let scannedRequestId: string
+      let scan: ReturnType<typeof parseScanCode>
       try {
-        scannedBytes = fromBase64Url(qr.slice('yuyu-team-enroll:'.length))
-        const m = cborMap(decode(scannedBytes), [0, 1, 2, 3, 4, 5, 6, 7], [8, 9])
-        scannedInstanceId = bytesToUuid(cborBytes(m.get(0), 16))
-        scannedTeamId = bytesToUuid(cborBytes(m.get(1), 16))
-        scannedAccountId = bytesToUuid(cborBytes(m.get(2), 16))
-        scannedRequestId = bytesToUuid(cborBytes(m.get(7), 16))
+        scan = parseScanCode(params.scannedQrPayload?.trim() ?? '')
       } catch {
         return { ok: false, code: 'invalid_code' }
       }
       if (
-        scannedInstanceId !== ctx.instanceUuid ||
-        scannedTeamId !== params.teamId ||
-        scannedAccountId !== ctx.accountId
+        bytesToUuid(scan.instance) !== ctx.instanceUuid ||
+        bytesToUuid(scan.team) !== params.teamId ||
+        bytesToUuid(scan.account) !== ctx.accountId
       ) {
         return { ok: false, code: 'invalid_code' }
       }
       // Different requestId means the user pasted the approval code of another pending device;
       // reject cleanly without locking the team. Alarm only when the SAME requestId differs.
+      const scannedRequestId = bytesToUuid(scan.request)
       if (scannedRequestId !== params.requestId) {
         return { ok: false, code: 'wrong_device_code', requestId: scannedRequestId }
       }
-      if (!equalBytes(scannedBytes, rawReqBody)) {
+      if (!equalBytes(scan.body, rawReqBody)) {
         await this.raiseScopeAlarm(
           ctx,
           params.teamId,
@@ -4596,6 +4689,8 @@ export class TeamManager {
         )
         return { ok: false, code: 'invalid_code' }
       }
+      const answered = await this.answerScan(ctx, http, params.teamId, secrets.device, scan)
+      if (!answered.ok) return answered
     } else if (params.method === 'invite-link') {
       const inviteId = reqInviteId
       const localSecret = inviteId ? secrets.inviteSecrets[inviteId] : undefined

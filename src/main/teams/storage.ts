@@ -57,7 +57,11 @@ export interface StoredPendingEnrollment {
   signB64: string
   kemB64: string
   deviceNonceB64: string
-  qrPayload: string
+  /**
+   * What another device of this account scans. It holds a secret that goes nowhere but into this
+   * code. Absent when only a safety code can tell who approves this computer.
+   */
+  scanCode?: string
   inviteId?: string
   hasLinkMac: boolean
   lockedApproverDeviceId?: string
