@@ -11,14 +11,19 @@ on:
       - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - LICENSE-EXCEPTION
       - .github/workflows/android.yml
-  # Only the same PR can reuse its own cache. Seed a shared one on dev when it is missing.
+  # Only the same PR can reuse its own cache, so a push seeds a shared one when it is missing. A
+  # release PR reads only what main saved, never what dev did.
   push:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - apps/android/**
       - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - LICENSE-EXCEPTION
       - .github/workflows/android.yml
+  # Runs on main. GitHub drops the caches used longest ago when space runs out, and releases can be
+  # days apart; reading main's cache each day keeps it, and a missing one is made again.
+  schedule:
+    - cron: '41 19 * * *'
 
 permissions:
   contents: read
@@ -56,11 +61,11 @@ jobs:
       - name: Test the protocol
         id: protocol
         if: github.event_name == 'pull_request' || steps.gradle.outputs.cache-hit != 'true'
-        run: ./gradlew --no-parallel --continue :yuyu-kit:test
+        run: ./gradlew-retry --no-parallel --continue :yuyu-kit:test
       - name: Test, build and lint the app
         if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
         # The app has grown past the 4 GB Kotlin takes over from Gradle; the runner has 16.
-        run: ./gradlew --continue -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+        run: ./gradlew-retry --continue -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:

@@ -303,7 +303,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(decoded.regions.map(\.proPool) == pools)
     cloud.state.withLock {
       $0.answer = .object(response)
-      $0.pings = [ordinary: 1, premium: 80, cloud.main: 90]
+      $0.pings = [ordinary: 30, premium: 50, cloud.main: 100]
     }
     let service: RelayRegionService
     if concurrent {
@@ -329,7 +329,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     }
     let preferred = await service.preferSponsorMessage()?["regions"]
     #expect(preferred == .array((pro ? [ids[1], ids[0]] : ids).map(JSONValue.string)))
-    let expected = pro ? [premium, cloud.main, ordinary] : [ordinary, cloud.main, premium]
+    let expected = pro ? [premium, ordinary, cloud.main] : [ordinary, premium, cloud.main]
     #expect(await service.ranked(host)?.map(\.origin) == expected)
     var relay = hostRelay(cloud.main)
     let auto = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
@@ -342,40 +342,21 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     let desktop = await service.dataLaneRelayEndpoints(
       for: host, hostRelay: relay, includeOfficial: true, policy: .noCommunity)
     #expect(desktop.endpoints.isEmpty)
-    let mainHost = try #require(URL(string: cloud.main)?.host())
-    let opened = Mutex<Set<String>>([])
+    // The ordinary node is asked along with the others of its tier, not once they have failed.
     let result = try await Relay.dial(
       relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
       tierStagger: .seconds(4),
-      open: { url, _ in
-        if let host = url.host() {
-          opened.withLock { $0.insert(host) }
-        }
-        let delay: Duration =
-          url.host() == "192.0.2.2" ? .milliseconds(300)
-          : url.host() == "192.0.2.1" ? .zero
-          : .seconds(2)
-        return AnsweringSocket(after: delay, refusing: nil)
-      })
+      open: { url, _ in AnsweringSocket(after: url.host() == "192.0.2.1" ? .zero : .seconds(3), refusing: nil) })
     guard case .joined(_, let winner) = result else {
       Issue.record("No relay joined")
       return
     }
-    #expect(winner == premium)
-    #expect(opened.withLock { $0 } == Set(["192.0.2.2", mainHost]))
-    let fallback = try await Relay.dial(
-      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(2), mode: .priority, tierStagger: .seconds(4),
-      open: { url, _ in AnsweringSocket(after: .zero, refusing: url.host() == "192.0.2.1" ? nil : 4404) })
-    guard case .joined(_, let next) = fallback else {
-      Issue.record("No fallback after both preferred relays refused")
-      return
-    }
-    #expect(next == ordinary)
+    #expect(winner == ordinary)
     await service.setPreference(.official(id: ids[0]))
     #expect(await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true).first?.origin == ordinary)
     await service.setPreference(.automatic)
     await service.drained(premium)
-    #expect(await service.ranked(host)?.map(\.origin) == [cloud.main, ordinary, premium])
+    #expect(await service.ranked(host)?.map(\.origin) == [ordinary, cloud.main, premium])
     await service.setOfficialOnly(true)
     #expect(
       await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true).map(\.origin) == [cloud.main])
@@ -388,6 +369,93 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     _ = await service.token(refused: nil)
     #expect(await service.ranked(host)?.first?.origin == ordinary)
     #expect(await service.preferSponsorMessage()?["regions"] == .array(ids.map(JSONValue.string)))
+  }
+
+  @Test(arguments: [true, false])
+  func aPremiumNodeGoesFirstForProUnlessAnOrdinaryOneIsThirtyMsFaster(pro: Bool) async throws {
+    let main = file.lists.main
+    let ordinary = "https://192.0.2.1:24443"
+    let premium = "https://192.0.2.2:24443"
+    let ids = [ordinary: "s-1a2b3c4d", premium: "s-5e6f7a8b"]
+    // Without Pro both sponsor nodes are ordinary.
+    let near = pro ? [premium, ordinary, main] : [ordinary, premium, main]
+    let orders = [
+      1: [ordinary, premium, main], 30: near, 50: near, 80: [premium, main, ordinary],
+    ]
+    for (rtt, expected) in orders {
+      let cloud = FakeCloud()
+      let sponsors = try cloud.sponsors(pro: pro, otherPool: "sponsor")
+      var response = try #require(file.lists.response.objectValue)
+      response["sponsors"] = sponsors
+      cloud.state.withLock {
+        $0.answer = .object(response)
+        $0.pings = [ordinary: rtt, premium: 50, main: 100]
+      }
+      let service = try await cloud.running()
+      await service.hostRegions(host, message: message("relay.regions", file.lists.response, ["main"]))
+      await service.hostSponsors(host, message: message("relay.sponsors", sponsors, ids.values.sorted()))
+      try await waitFor { await service.snapshot.roundTrips.keys.filter(expected.contains).count == 3 }
+
+      #expect(await service.ranked(host)?.map(\.origin) == expected, "\(rtt) ms")
+      var relay = hostRelay(main)
+      let auto = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+      #expect(auto.map(\.origin) == expected, "\(rtt) ms")
+      // The main relay goes last within a tier.
+      let shared = expected.filter { $0 != main }
+      relay.policy = RelayPolicy(mode: .priority, order: ["community"])
+      let priority = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+      #expect(priority.map(\.origin) == shared + [main], "\(rtt) ms")
+      let preferred = await service.preferSponsorMessage()?["regions"]
+      #expect(preferred == .array(shared.map { .string(ids[$0]!) }), "\(rtt) ms")
+    }
+  }
+
+  /// An official node without a pool, else a sponsor's, whose pool only a Pro view tells.
+  private func node(_ id: String, _ pool: ProPool?, pro: Bool) -> ListedRegion {
+    var region = ListedRegion(id: id, name: id, origin: "https://\(id).example.com", isSponsor: pool != nil)
+    region.proPool = pro ? pool : nil
+    return region
+  }
+
+  @Test func asksAHostForTheFastestNodesWithThirtyMsMoreForOrdinaryOnes() {
+    let fastest = { (pro: Bool, premium: Int) in
+      let pools: [ProPool] = [.sponsor, .premium, .sponsor]
+      let regions = pools.enumerated().map { node("s-\($0)", $1, pro: pro) }
+      return RelayRegions.fastest(
+        RegionList(serial: 1, regions: regions), deviceRtt: { ["s-0": 1, "s-1": premium, "s-2": 5][$0.id] })
+    }
+    #expect(fastest(true, 20) == ["s-1", "s-0"])
+    #expect(fastest(false, 20) == ["s-0", "s-2"])
+    for pro in [true, false] { #expect(fastest(pro, 150) == ["s-0", "s-2"]) }
+  }
+
+  @Test func takesProToNoNodeOverThirtyMsSlowerThanFreeGetsWhateverTheSpeeds() throws {
+    var seed = 920
+    func random(_ below: Int) -> Int {
+      seed = seed * 48_271 % 2_147_483_647
+      return seed % below
+    }
+    let pools: [ProPool?] = [nil, .premium, .sponsor]
+    for round in 0..<500 {
+      let nodes = (0..<2 + random(7)).map { index in
+        (id: "n-\(index)", pool: pools[random(3)], device: random(250), host: random(250))
+      }
+      let device = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.device) })
+      let host = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.host) })
+      // How far the nodes are that the device tries, and those it asks its host for.
+      let chosen = { (pro: Bool) -> [[Int]] in
+        let regions = nodes.map { node($0.id, $0.pool, pro: pro) }
+        let legs = regions.map { HostLegRegion(region: $0, hostRtt: host[$0.id]) }
+        return [
+          RelayRegions.rank(legs, deviceRtt: { device[$0.id] }).map { device[$0.id]! + host[$0.id]! },
+          RelayRegions.fastest(RegionList(serial: 1, regions: regions), deviceRtt: { device[$0.id] })
+            .map { device[$0]! },
+        ]
+      }
+      for (pro, free) in zip(chosen(true), chosen(false)) {
+        try #require(zip(pro, free).allSatisfy { $0 - $1 <= 30 }, "Round \(round): \(pro) for Pro, \(free) for Free")
+      }
+    }
   }
 
   @Test func anOfficialNodeGoesFirstUnlessASponsorIsThirtyMsFaster() {

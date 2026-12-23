@@ -52,9 +52,11 @@ import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotNotDoneCategory
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotWebhookAuthMode
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -271,6 +273,14 @@ object BotV2Labels {
         BotSshGrantLevel.READ -> YuyuStrings.t("Inspect files and read-only diagnostics on this server.")
         BotSshGrantLevel.EXEC -> YuyuStrings.t("Run remote commands over SSH on this server.")
     }
+
+    /** What [status] reads as; [request] tells work a restart interrupted from work that asks something. */
+    fun requestStatusLabel(status: BotRequestStatus, request: BotRequest?): String =
+        if (status == BotRequestStatus.WaitingUser && request?.isInterruptedWaiting == true) {
+            YuyuStrings.t("Interrupted")
+        } else {
+            requestStatusLabel(status)
+        }
 
     fun requestStatusLabel(status: BotRequestStatus): String = when (status) {
         BotRequestStatus.Received -> YuyuStrings.t("Received")

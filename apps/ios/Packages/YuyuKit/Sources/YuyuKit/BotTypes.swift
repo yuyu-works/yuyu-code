@@ -2312,6 +2312,12 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
       && waitingUserSince == nil && askedAt == nil
   }
 
+  /// Those of `requests` a restart interrupted that still wait for the user to resume them. No session
+  /// asks for them, so what counts only questions and approvals misses them.
+  public static func waitingToResume(in requests: [BotRequest]) -> [BotRequest] {
+    requests.filter { $0.isAwaitingApproval && $0.isInterruptedWaiting }
+  }
+
   /// Work that waits for the user with nothing left to answer, since a restart took its card. The
   /// same rule as the desktop's `isCutOffRequest`, for the cards of a job in a chat.
   public var isCutOff: Bool {

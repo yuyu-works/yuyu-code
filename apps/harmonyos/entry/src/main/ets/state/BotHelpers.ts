@@ -9,6 +9,8 @@ import {
   botWorkRequestWaits,
   handoffJobState,
   isBotRequestAwaitingApproval,
+  isBotRequestCutOff,
+  isBotRequestInterrupted,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   localStartOfDayMs,
   permissionReasons,
@@ -310,6 +312,12 @@ export function botHandoffState(hostId: string, handoff: BotHandoffView, request
     requests.filter((r: BotRequest): boolean => r.hostId === hostId));
 }
 
+/** The job waits for the user, but a restart took what it asked: it is resumed, not answered. */
+export function isBotHandoffCutOff(hostId: string, handoff: BotHandoffView, requests: BotRequest[]): boolean {
+  const job = botHandoffState(hostId, handoff, requests);
+  return job.status === 'waiting_user' && isBotRequestCutOff(job.request);
+}
+
 /** The jobs a Bot handed to others, in the groups its own work is listed in. */
 export interface BotHandoffTasks {
   needsYou: BotHandoffView[];
@@ -348,9 +356,14 @@ export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: num
 /** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */
 export function botHandoffAskedIn(bot: BotView, handoff: BotHandoffView, requests: BotRequest[]): BotChat | undefined {
   const job = botHandoffState(bot.hostId, handoff, requests);
-  if (job.status !== 'waiting_user') return undefined;
+  if (job.status !== 'waiting_user' || isBotRequestCutOff(job.request)) return undefined;
   const chat = botChatForSessionId(bot, job.request?.escalatedSessionId);
   return chat?.archived === false ? chat : undefined;
+}
+
+/** The work to resume where a restart interrupted it; undefined when it asks something that can be answered. */
+export function interruptedWaitingWork(item: WaitingBotWorkItem | undefined): BotRequest | undefined {
+  return isBotRequestInterrupted(item?.request) ? item?.request : undefined;
 }
 
 /** The waiting work of `bots`; `allBots` leaves out what the chat of a Bot that is not one of them asks. */

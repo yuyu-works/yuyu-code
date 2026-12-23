@@ -745,19 +745,18 @@ export interface IdleReleaseState {
 // Agents, Harnesses & Providers (`HarnessTypes.swift`, `AgentsPages.swift`)
 // ---------------------------------------------------------------------------
 
+/** The user's own program. */
 export interface AgentCliInfo {
   found: boolean;
   path?: string;
   version?: string;
-  source?: string;
+  /** The version its update on offer brings. */
+  latest?: string;
 }
 
 export interface AgentPackageInfo {
   installed: boolean;
   version?: string;
-  latest?: string;
-  updateAvailable?: boolean;
-  skippedVersion?: string;
 }
 
 export interface AgentApiKeyInfo {
@@ -772,7 +771,6 @@ export interface AgentAccountInfo {
   email?: string;
   plan?: string;
   label?: string;
-  needsLogin?: boolean;
 }
 
 export interface AgentInstallMethod {
@@ -790,6 +788,9 @@ export interface AgentTaskInfo {
   status: string;
   message?: string;
   startedAt?: number;
+  /** The way an install or an update of the user's own program runs. Kettu's own package has none. */
+  method?: string;
+  /** The latest lines it printed. The computer drops the ones before. */
   lines: string[];
 }
 
@@ -836,7 +837,12 @@ export interface RichAgentStatus {
   harnessId?: string;
   harnessName?: string;
   kind: string;
+  /** The user added it as an agent, and what it runs on is installed. */
   available: boolean;
+  /** What it runs on is on the computer, a program too old to run included. */
+  installed: boolean;
+  /** Its program is too old to run until the update on offer, `cli.latest`, is installed. */
+  outdated: boolean;
   enabled: boolean;
   custom: boolean;
   color?: string;
@@ -855,9 +861,11 @@ export interface RichAgentStatus {
   providers: AgentProviderInfo[];
   installMethods: AgentInstallMethod[];
   task?: AgentTaskInfo;
+  /** Kettu's own install has an update on offer, which brings `latestVersion`. */
   updateAvailable: boolean;
   latestVersion?: string;
-  skippedVersion?: string;
+  /** Every update on offer was skipped. Each can still be installed. */
+  updateSkipped: boolean;
   supportsUninstall: boolean;
   supportsApiKey: boolean;
   supportsLogout: boolean;

@@ -4,6 +4,7 @@
 import { isExternalBotSource, wordedText } from '@yuyu/kit';
 import type { BotRequest } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { interruptedWaitingWork } from '../state/BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -17,6 +18,98 @@ import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+
+/** Resume and Cancel for work a restart interrupted, in place of the answers of a request. */
+@Component
+struct InterruptedWorkButtons {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop requestId: string;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private canAct(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.store.isHostConnected(this.hostId) && !this.pendingActions.isGroupPending(this.requestId);
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`${action}:${this.requestId}`);
+  }
+
+  private async act(action: 'resume' | 'cancel'): Promise<void> {
+    if (!this.canAct()) return;
+    const hostId = this.hostId;
+    const requestId = this.requestId;
+    await this.pendingActions.run(
+      `${action}:${requestId}`,
+      async (): Promise<void> => {
+        if (action === 'resume') await this.store.retryBotRequest(hostId, requestId);
+        else await this.store.cancelBotRequest(hostId, requestId);
+      },
+      {
+        groupKey: requestId,
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      Row({ space: 5 }) {
+        if (this.isSpinning('cancel')) {
+          TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
+        }
+        Text(personalAgentCopy(this.lang).cancelTaskAction)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+      }
+      .layoutWeight(1)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.palette.subtle)
+      .borderRadius(12)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick((): void => { void this.act('cancel'); });
+
+      Row({ space: 5 }) {
+        if (this.isSpinning('resume')) {
+          TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
+        } else {
+          YuyuIcon({ icon: 'play', iconSize: 14, tint: this.palette.primaryInk });
+        }
+        Text(personalAgentCopy(this.lang).resumeAction)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.primaryInk);
+      }
+      .layoutWeight(1)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.palette.primaryBg)
+      .borderRadius(12)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick((): void => { void this.act('resume'); });
+    }
+    .width('100%')
+    .opacity(this.canAct() ? 1 : 0.45);
+  }
+}
 
 @Component
 export struct BotNeedsApprovalCard {
@@ -54,14 +147,19 @@ export struct BotNeedsApprovalCard {
     return this.items[idx];
   }
 
+  private interrupted(): BotRequest | undefined {
+    return interruptedWaitingWork(this.current());
+  }
+
   private currentAsk(): PendingBotAsk | undefined {
     const item = this.current();
-    if (item === undefined || item.fullSessionId === undefined) return undefined;
+    if (item === undefined || item.fullSessionId === undefined || this.interrupted() !== undefined) return undefined;
     return this.store.botPendingAsks[item.fullSessionId];
   }
 
   private headerLine(item: WaitingBotWorkItem): string {
-    return [item.botName, item.hostName, item.projectName].filter((s: string): boolean => s.length > 0).join(' · ');
+    const state = interruptedWaitingWork(item) !== undefined ? personalAgentCopy(this.lang).statusInterrupted : '';
+    return [state, item.botName, item.hostName, item.projectName].filter((s: string): boolean => s.length > 0).join(' · ');
   }
 
   private step(delta: number): void {
@@ -187,6 +285,11 @@ export struct BotNeedsApprovalCard {
               .fontColor(this.palette.ink)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.interrupted() !== undefined) {
+              Text(personalAgentCopy(this.lang).interruptedNote)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
           }
         }
         .width('100%')
@@ -195,6 +298,16 @@ export struct BotNeedsApprovalCard {
         .backgroundColor(this.palette.codeBlock)
         .borderRadius(12)
         .border({ width: 0.5, color: this.palette.line });
+
+        if (this.interrupted() !== undefined) {
+          InterruptedWorkButtons({
+            store: this.store,
+            hostId: this.current()!.homeHostId,
+            requestId: this.interrupted()!.id,
+            palette: this.palette,
+            lang: this.lang,
+          });
+        }
 
         Row({ space: 8 }) {
           if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
@@ -228,7 +341,7 @@ export struct BotNeedsApprovalCard {
                 void this.answer(ask, true);
               }
             });
-          } else if (this.current()!.fullSessionId !== undefined) {
+          } else if (this.interrupted() === undefined && this.current()!.fullSessionId !== undefined) {
             Row({ space: 5 }) {
               YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.primaryInk });
               Text(botStrings(this.lang).reviewAndApprove)
@@ -341,14 +454,19 @@ export struct BotWorkApprovalDock {
     return this.items[idx];
   }
 
+  private interrupted(): BotRequest | undefined {
+    return interruptedWaitingWork(this.current());
+  }
+
   private currentAsk(): PendingBotAsk | undefined {
     const item = this.current();
-    if (item === undefined || item.fullSessionId === undefined) return undefined;
+    if (item === undefined || item.fullSessionId === undefined || this.interrupted() !== undefined) return undefined;
     return this.store.botPendingAsks[item.fullSessionId];
   }
 
   private headerLine(item: WaitingBotWorkItem): string {
-    const parts = [botStrings(this.lang).needsApproval];
+    const parts = [interruptedWaitingWork(item) !== undefined
+      ? personalAgentCopy(this.lang).statusInterrupted : botStrings(this.lang).needsApproval];
     if (item.hostName.length > 0) parts.push(item.hostName);
     if (item.projectName.length > 0) parts.push(item.projectName);
     return parts.join(' · ');
@@ -477,6 +595,11 @@ export struct BotWorkApprovalDock {
               .fontColor(this.palette.ink)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.interrupted() !== undefined) {
+              Text(personalAgentCopy(this.lang).interruptedNote)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
           }
         }
         .width('100%')
@@ -486,7 +609,15 @@ export struct BotWorkApprovalDock {
         .borderRadius(13)
         .border({ width: 0.5, color: this.palette.line });
 
-        if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
+        if (this.interrupted() !== undefined) {
+          InterruptedWorkButtons({
+            store: this.store,
+            hostId: this.current()!.homeHostId,
+            requestId: this.interrupted()!.id,
+            palette: this.palette,
+            lang: this.lang,
+          });
+        } else if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
           Row({ space: 6 }) {
             if (this.isSpinning('approve')) {
               TurnDots({

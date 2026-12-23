@@ -558,6 +558,7 @@ function brandTable(source) {
     ['Ask for decision', '请求你做决定'],
     ['Show keyboard', '显示键盘'],
     ['Could not prepare session', '无法准备会话'],
+    ["Can't run", '无法运行'],
     // Untranslated entries that previously mirrored English.
     ['Computer use', '电脑操控'],
     ['Harness', '引擎'],
@@ -747,6 +748,7 @@ function brandTable(source) {
     ['Handed to %@ (assistant)', '交给 %@'],
     ['Doing it itself', '自己做'],
     ['%@ does it itself', '%@ 自己做'],
+    ['What it did so far is kept', '做过的都还在，可以接着做'],
     ['Reassign', '改派'],
     ['Reassign to', '改派给'],
     ['Reassign to %@', '改派给 %@'],
@@ -881,9 +883,10 @@ function brandTable(source) {
       '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
     ],
     [
-      '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
-      '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
+      '%@ characters too long. Before version 0.2.7, Yuyu Code on %@ takes at most %@ at once: update it, or save this to the draft and shorten it there.',
+      '超出 %@ 字。%@ 上的鱼鱼 Code 在 0.2.7 之前一次最多收 %@ 字：先更新它，或放进草稿改短后再发。',
     ],
+    ['Daily limit', '每日上限'],
     ['Goes into the draft once %@ is connected', '等 %@ 连上后放进草稿'],
     ["Couldn't add this to the draft", '没能放进草稿'],
     [

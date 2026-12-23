@@ -88,13 +88,15 @@ data class SheetCell(
     val formula: String? = null,
     val styleName: String? = null,
     val inlineStyle: SheetCellStyle? = null,
+    /** The result of a [formula] that came without a [value], null when it cannot be worked out. */
+    val computed: SheetCellValue? = null,
 ) {
-    fun displayText(): String {
-        val plain = value.formatPlain()
-        return if (plain.isNotEmpty() || formula == null) plain else formula
+    fun displayText(): String = when {
+        formula == null || value != SheetCellValue.Empty -> value.formatPlain()
+        else -> computed?.formatComputed() ?: NO_FORMULA_RESULT
     }
 
-    fun isNumeric(): Boolean = value is SheetCellValue.Number
+    fun isNumeric(): Boolean = value is SheetCellValue.Number || computed is SheetCellValue.Number
 }
 
 data class SheetFormat(
@@ -435,7 +437,7 @@ data class Workbook(
             }.orEmpty()
             return WorkbookSheet(
                 name = name,
-                cells = cells,
+                cells = SheetFormulas(cells).fill(cells),
                 columns = columns,
                 rows = rows,
                 merges = merges,

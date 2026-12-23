@@ -1395,8 +1395,9 @@ export struct NewSessionPage {
             this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
             this.lang()),
           onUpdateAgent: (id: string): void => toastFailure(
-            this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.store.updateHostAgentCli(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
             this.lang()),
+          onOpenAgent: (id: string): void => this.openManageAgents(id),
           onManageAgents: (): void => this.openManageAgents(),
         });
       }

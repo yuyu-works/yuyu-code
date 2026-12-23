@@ -68,7 +68,6 @@ public struct ListedRegion: Hashable, Sendable {
   /// Whether someone else runs and shares it, as every node of the sponsors' list.
   public var isSponsor: Bool
   var proPool: ProPool?
-  var isPoolFallback: Bool { proPool == .sponsor }
 
   public init(
     id: String,
@@ -147,7 +146,6 @@ public struct RelayEndpoint: Hashable, Sendable {
   /// A node someone shares, even when it races alongside official nodes.
   public var isSponsor = false
   var proPool: ProPool?
-  var isPoolFallback: Bool { proPool == .sponsor }
   /// The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier.
   public var isPicked = false
   public var penaltyMs: Int
@@ -428,7 +426,8 @@ public enum RelayRegions {
   public static let channelFeature = "relay-regions"
   /// The channel feature of hosts that send `relay.sponsors` and devices that read it.
   public static let sponsorsFeature = "relay-sponsors"
-  /// An official region goes first unless a sponsor node's round trip is this much shorter.
+  /// An ordinary sponsor node counts as this much slower than it is, so that an official region, and
+  /// for Pro a premium node, goes before one about as fast. The pool decides nothing beyond that.
   static let sponsorHandicapMs = 30
   /// The most regions taken from one list.
   public static let maxListed = 48
@@ -636,6 +635,11 @@ public enum RelayRegions {
     }
   }
 
+  /// How much slower a region counts than its round trip: an ordinary sponsor node alone does.
+  private static func handicapMs(of region: ListedRegion) -> Int {
+    region.isSponsor && region.proPool != .premium ? sponsorHandicapMs : 0
+  }
+
   /// The host's regions in the order to try them: by composite stability score (sweet-spot
   /// compressed whole-path RTT + load penalty + failure penalty), falling back to device-leg
   /// composite score when the host leg is unknown, then penalty, then the host's order.
@@ -650,13 +654,12 @@ public enum RelayRegions {
         let rtt = device.flatMap { device in leg.hostRtt.map { device + $0 } }
         let penalty = Double(max(0, leg.region.penaltyMs))
         let failPenalty = PathTimes.failurePenalty(for: failures(leg.region))
-        let handicap = leg.region.isSponsor && leg.region.proPool != .premium ? sponsorHandicapMs : 0
+        let handicap = handicapMs(of: leg.region)
         let fullScore = rtt.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
         let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
         return (leg.region, fullScore, deviceScore, penalty + failPenalty, order)
       }
     return whole.sorted { a, b in
-      if a.region.isPoolFallback != b.region.isPoolFallback { return !a.region.isPoolFallback }
       switch (a.fullScore, b.fullScore) {
       case (let x?, let y?) where x != y: return x < y
       case (nil, _?): return false
@@ -674,8 +677,9 @@ public enum RelayRegions {
     }.map(\.region)
   }
 
-  /// This device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions
-  /// in repeated-failure cooldown unless all measured active regions are cooling down.
+  /// This device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs` with the sponsor
+  /// handicap, excluding regions in repeated-failure cooldown unless all measured active regions are
+  /// cooling down.
   public static func fastest(
     _ list: RegionList,
     deviceRtt: (ListedRegion) -> Int?,
@@ -683,19 +687,16 @@ public enum RelayRegions {
   ) -> [String] {
     let measured = list.regions.enumerated()
       .filter { $0.element.state == .active }
-      .compactMap { order, region -> (id: String, fallback: Bool, score: Double, coolingDown: Bool, order: Int)? in
+      .compactMap { order, region -> (id: String, score: Double, coolingDown: Bool, order: Int)? in
         guard let rtt = deviceRtt(region) else { return nil }
-        let score = PathTimes.effectiveRtt(Double(rtt)) + Double(max(0, region.penaltyMs))
-        return (region.id, region.isPoolFallback, score, isCoolingDown(region), order)
+        let score = PathTimes.effectiveRtt(Double(rtt + handicapMs(of: region))) + Double(max(0, region.penaltyMs))
+        return (region.id, score, isCoolingDown(region), order)
       }
     let healthy = measured.filter { !$0.coolingDown }
     let pool = healthy.isEmpty ? measured : healthy
     return
       pool
-      .sorted { lhs, rhs in
-        if lhs.fallback != rhs.fallback { return !lhs.fallback }
-        return lhs.score != rhs.score ? lhs.score < rhs.score : lhs.order < rhs.order
-      }
+      .sorted { lhs, rhs in lhs.score != rhs.score ? lhs.score < rhs.score : lhs.order < rhs.order }
       .prefix(preferred)
       .map(\.id)
   }

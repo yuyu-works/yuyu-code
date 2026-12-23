@@ -401,7 +401,7 @@ fun BotPageScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .yuyuHazeSource(hazeState),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(top = 20.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                 // Centered Desktop A·V Profile Header
@@ -414,6 +414,7 @@ fun BotPageScreen(
                         waitingCount = waitingTasksCount,
                         activeCount = runningTasksCount + taskSections.queued.size,
                         isPersonalAgent = hostState.isPersonalBot(bot.id),
+                        waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
                     )
                 }
 

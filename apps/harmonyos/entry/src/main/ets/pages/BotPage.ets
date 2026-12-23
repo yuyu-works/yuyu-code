@@ -973,7 +973,7 @@ export struct BotPage {
           }
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: Math.max(10, this.topInset + 6), bottom: 6 })
+        .padding({ left: 14, right: 14, top: Math.max(10, this.topInset + 6), bottom: 0 })
         .alignItems(VerticalAlign.Center);
 
         if (this.liveBot() === undefined) {
@@ -1344,6 +1344,7 @@ export struct BotPage {
     .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
       detents: [SheetSize.LARGE],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.app,
     });
   }

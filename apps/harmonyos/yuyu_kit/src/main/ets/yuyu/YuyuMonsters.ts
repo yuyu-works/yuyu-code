@@ -13,7 +13,7 @@ import {
 } from './YuyuMonsterData';
 
 /** What a figure shows the Bot doing, as the desktop names it. */
-export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done';
+export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done' | 'unread';
 
 export const BOT_FIGURE_DONE_MS: number = 1800;
 

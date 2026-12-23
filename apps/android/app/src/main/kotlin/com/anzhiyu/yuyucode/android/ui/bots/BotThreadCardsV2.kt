@@ -236,7 +236,7 @@ private fun BotReceiptJobRow(
         }
         job.level?.let { BotGrantLevelPill(it) }
         Text(
-            text = BotV2Labels.requestStatusLabel(status),
+            text = BotV2Labels.requestStatusLabel(status, liveRequest),
             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
             color = statusTint,
             maxLines = 1,
@@ -709,7 +709,7 @@ fun BotNoticeCard(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = BotV2Labels.requestStatusLabel(status),
+                    text = BotV2Labels.requestStatusLabel(status, liveReq),
                     style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                     color = when (status) {
                         BotRequestStatus.WaitingUser -> colors.att

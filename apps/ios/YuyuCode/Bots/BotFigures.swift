@@ -253,7 +253,6 @@ nonisolated enum BotFigureFaceRig {
   struct Mouth: Sendable {
     let x: Double
     let y: Double
-    let width: Double
   }
 
   struct GeoFace: Sendable {
@@ -273,35 +272,35 @@ nonisolated enum BotFigureFaceRig {
     switch preset.resolvedAnimal {
     case .fox:
       GeoFace(
-        eyes: [Eye(x: 295.5, y: 205, radius: 123)], mouth: Mouth(x: 208.05, y: 353.5, width: 110.1), ownMouthOpCount: 1)
+        eyes: [Eye(x: 295.5, y: 205, radius: 123)], mouth: Mouth(x: 208.05, y: 353.5), ownMouthOpCount: 1)
     case .penguin:
       GeoFace(
         eyes: [Eye(x: 197, y: 201.5, radius: 50.5), Eye(x: 302.5, y: 201.5, radius: 50.5)],
-        mouth: Mouth(x: 245.15, y: 337.25, width: 44.1), ownMouthOpCount: 1)
+        mouth: Mouth(x: 245.15, y: 337.25), ownMouthOpCount: 1)
     case .turtle:
       GeoFace(
         eyes: [Eye(x: 200.5, y: 268, radius: 52.5), Eye(x: 316.5, y: 268, radius: 53)],
-        mouth: Mouth(x: 257.15, y: 355.65, width: 29.9), ownMouthOpCount: 1)
+        mouth: Mouth(x: 257.15, y: 355.65), ownMouthOpCount: 1)
     case .bear:
       GeoFace(
         eyes: [Eye(x: 190.5, y: 217, radius: 60), Eye(x: 320.5, y: 217, radius: 60)],
-        mouth: Mouth(x: 254.75, y: 345.8, width: 178.9), ownMouthOpCount: 1)
+        mouth: Mouth(x: 254.75, y: 345.8), ownMouthOpCount: 1)
     case .bat:
       GeoFace(
         eyes: [Eye(x: 179, y: 266, radius: 68), Eye(x: 335, y: 266, radius: 68)],
-        mouth: Mouth(x: 256.5, y: 386.75, width: 147.4), ownMouthOpCount: 2)
+        mouth: Mouth(x: 256.5, y: 386.75), ownMouthOpCount: 2)
     case .lamb:
       GeoFace(
         eyes: [Eye(x: 178.5, y: 321, radius: 73), Eye(x: 336, y: 321, radius: 73)],
-        mouth: Mouth(x: 257.25, y: 392.7, width: 110), ownMouthOpCount: 0)
+        mouth: nil, ownMouthOpCount: 0)
     case .owl:
       GeoFace(
         eyes: [Eye(x: 256, y: 254, radius: 96)],
-        mouth: Mouth(x: 256, y: 402.8, width: 110), ownMouthOpCount: 0)
+        mouth: nil, ownMouthOpCount: 0)
     case .snail:
       GeoFace(
         eyes: [Eye(x: 180.5, y: 95, radius: 53.5), Eye(x: 346, y: 113.5, radius: 49.5)],
-        mouth: Mouth(x: 249.65, y: 293.65, width: 168.9), ownMouthOpCount: 1)
+        mouth: Mouth(x: 249.65, y: 293.65), ownMouthOpCount: 1)
     case .elephant:
       GeoFace(
         eyes: [
@@ -312,18 +311,18 @@ nonisolated enum BotFigureFaceRig {
     case .rabbit:
       GeoFace(
         eyes: [Eye(x: 182, y: 278, radius: 69.5), Eye(x: 335, y: 276.5, radius: 69)],
-        mouth: Mouth(x: 260, y: 376.65, width: 102.6), ownMouthOpCount: 1)
+        mouth: Mouth(x: 260, y: 376.65), ownMouthOpCount: 1)
     case .lion:
       GeoFace(
         eyes: [Eye(x: 192.5, y: 230.5, radius: 56), Eye(x: 328, y: 230.5, radius: 55)],
-        mouth: Mouth(x: 260.05, y: 326.9, width: 42.1), ownMouthOpCount: 1)
+        mouth: Mouth(x: 260.05, y: 326.9), ownMouthOpCount: 1)
     case .whale:
       GeoFace(
         eyes: [Eye(x: 185, y: 235.5, radius: 67), Eye(x: 331, y: 254, radius: 67.5)],
-        mouth: Mouth(x: 241.35, y: 370.6, width: 147.3), ownMouthOpCount: 1)
+        mouth: Mouth(x: 241.35, y: 370.6), ownMouthOpCount: 1)
     case .other:
       GeoFace(
-        eyes: [Eye(x: 295.5, y: 205, radius: 123)], mouth: Mouth(x: 208.05, y: 353.5, width: 110.1), ownMouthOpCount: 1)
+        eyes: [Eye(x: 295.5, y: 205, radius: 123)], mouth: Mouth(x: 208.05, y: 353.5), ownMouthOpCount: 1)
     }
   }
 
@@ -353,6 +352,8 @@ nonisolated struct BotFigurePainter {
   private static let lightColor = Self.rgb(0xFFFFFF)
   /// Subtle lower-edge tint matching desktop plush eye white gradient (`7%` ink toward paper).
   private static let shellColor = Self.rgb(0xEFECE5)
+  /// How much of a monster's own eyes the desktop draws, matching `EYE` in `geo.tsx`.
+  private static let geoEyeScale = 0.76
 
   let library: BotFigures.Library
   let palette: BotAvatarPalette
@@ -514,26 +515,26 @@ nonisolated struct BotFigurePainter {
     var path = Path()
     for i in 0...28 {
       let angle = Double(i) * 0.6
-      let radius = (eye.radius * 0.72 * Double(i)) / 28.0
+      let radius = (eye.radius * Self.geoEyeScale * 0.72 * Double(i)) / 28.0
       let point = CGPoint(x: eye.x + cos(angle) * radius, y: eye.y + sin(angle) * radius)
       if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
     }
-    let width = max(9.0, eye.radius * 0.13)
+    let width = max(9.0, eye.radius * 0.13) * Self.geoEyeScale
     context.stroke(path, with: .color(Self.inkColor), style: StrokeStyle(lineWidth: width, lineCap: .round))
   }
 
+  /// The same small wave on every monster with a mouth, matching `Mouth` in desktop `geo.tsx`.
   private func drawGeoDizzyMouth(_ mouth: BotFigureFaceRig.Mouth, in context: GraphicsContext) {
-    let q = mouth.width * 0.2
-    let startX = mouth.x - mouth.width * 0.4
+    let startX = mouth.x - 30
     let y = mouth.y
     var path = Path()
     path.move(to: CGPoint(x: startX, y: y))
     for i in 0..<4 {
-      let x0 = startX + Double(i) * q
+      let x0 = startX + Double(i) * 15
       let sign: Double = i.isMultiple(of: 2) ? -1 : 1
       path.addQuadCurve(
-        to: CGPoint(x: x0 + q, y: y),
-        control: CGPoint(x: x0 + q * 0.5, y: y + sign * 14))
+        to: CGPoint(x: x0 + 15, y: y),
+        control: CGPoint(x: x0 + 7.5, y: y + sign * 10))
     }
     context.stroke(path, with: .color(Self.inkColor), style: StrokeStyle(lineWidth: 12, lineCap: .round))
   }

@@ -2093,10 +2093,11 @@ struct BotWorkApprovalDock: View {
 
         VStack(alignment: .leading, spacing: 4) {
           if let ask {
-            ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 13)
-              .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(2)
+            RequestScroll {
+              ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 13)
+                .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+            }
             if !item.title.isEmpty {
               Text(verbatim: item.title)
                 .font(Typography.scaled(12, relativeTo: .caption))

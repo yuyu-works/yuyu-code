@@ -22,6 +22,26 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('a ping asked for now', () => {
+  it('goes though the last one was only just answered, but not beside an unanswered one', () => {
+    let pings = 0
+    const silent = vi.fn()
+    const keepalive = new Keepalive({ ...HOST_KEEPALIVE, ping: () => pings++, silent })
+    vi.advanceTimersByTime(HOST_KEEPALIVE.quietMs)
+    expect(pings).toBe(1)
+    keepalive.pingNow()
+    expect(pings).toBe(1)
+
+    vi.advanceTimersByTime(100)
+    keepalive.heard()
+    vi.advanceTimersByTime(100)
+    keepalive.pingNow()
+    expect(pings).toBe(2)
+    vi.advanceTimersByTime(HOST_KEEPALIVE.answerMs)
+    expect(silent).toHaveBeenCalledOnce()
+  })
+})
+
 describe('two-tier waiting-request keepalive', () => {
   it('keeps direct waiting keepalive at 2s quiet -> ping -> 3s answer (5s hard drop)', () => {
     expect(DIRECT_WAITING_QUIET_MS).toBe(2_000)

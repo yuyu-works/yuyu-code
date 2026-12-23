@@ -26,6 +26,29 @@ export function isBotRequestAwaitingApproval(request: BotRequest): boolean {
     request.escalatedEntryId.trim().length > 0;
 }
 
+function isBlank(text: string | undefined): boolean {
+  return text === undefined || text.trim().length === 0;
+}
+
+/**
+ * Work a restart of the computer interrupted: it waits for the user, but nothing asks them anything.
+ * `bots.retryPending` carries it on. The same rule as the desktop's `isInterruptedWaitingRequest`.
+ */
+export function isBotRequestInterrupted(request: BotRequest | undefined): boolean {
+  return request !== undefined && request.status === 'waiting_user' &&
+    isBlank(request.escalatedEntryId) && isBlank(request.waitingTitle) &&
+    request.waitingUserSince === undefined && request.askedAt === undefined;
+}
+
+/**
+ * Work that waits for the user with nothing left to answer, since a restart took its card. The same
+ * rule as the desktop's `isCutOffRequest`, for the cards of a job in a chat.
+ */
+export function isBotRequestCutOff(request: BotRequest | undefined): boolean {
+  return isBotRequestInterrupted(request) ||
+    (request !== undefined && request.status === 'approval_timeout' && isBlank(request.escalatedEntryId));
+}
+
 /**
  * Finds the best matching BotRequest for a `bot_work` session, preferring unarchived,
  * non-superseded requests that are currently awaiting approval or active.

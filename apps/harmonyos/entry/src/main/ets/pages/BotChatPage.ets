@@ -963,6 +963,7 @@ export struct BotChatPage {
             customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
+            listItem: true,
             reduceMotion: this.store.reduceMotion,
           });
         }
@@ -988,6 +989,7 @@ export struct BotChatPage {
             }
             YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center);
 
           Text(`${bot.name} · ${this.hostName()}`)
@@ -1127,6 +1129,7 @@ export struct BotChatPage {
               customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
+              interactive: true,
               reduceMotion: this.store.reduceMotion,
             });
           }
@@ -1812,6 +1815,7 @@ export struct BotChatPage {
     .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
       detents: [SheetSize.LARGE],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.app,
     });
   }

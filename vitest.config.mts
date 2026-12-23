@@ -1,6 +1,8 @@
-import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { relative, resolve, sep } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
+import { BaseSequencer, type TestSpecification } from 'vitest/node'
 import { pageRuntime } from './tools/build/page-runtime.ts'
 import { sandboxShim } from './tools/build/sandbox-shim.ts'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects.mjs'
@@ -30,6 +32,20 @@ function hugeiconsStub(): Plugin {
   }
 }
 
+// Picks a file's shard from its path alone. Vitest's own split cuts the sorted list in the middle, so
+// adding one test file can move another to the other shard.
+class PathSequencer extends BaseSequencer {
+  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const { root, shard } = this.ctx.config
+    if (!shard) return files
+    return files.filter((file) => {
+      const path = relative(root, file.moduleId).split(sep).join('/')
+      const hash = createHash('sha1').update(path).digest().readUInt32BE(0)
+      return (hash % shard.count) + 1 === shard.index
+    })
+  }
+}
+
 export default defineConfig({
   plugins: [
     hugeiconsStub(),
@@ -47,6 +63,7 @@ export default defineConfig({
     // Cap local concurrency to half the machine's cores so full test runs stay fast without
     // exhausting memory or starving interactive apps on developer laptops.
     maxWorkers: process.env.CI ? undefined : '50%',
+    sequence: { sequencer: PathSequencer },
     projects: [
       {
         extends: true,

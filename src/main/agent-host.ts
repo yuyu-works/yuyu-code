@@ -2266,9 +2266,10 @@ export class AgentHost {
 
   /** Pushes remote host online/offline, rename, and session state updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
-    // Always deliver host_renamed so BotManager invalidates remoteTargetsCache and emits
-    // bot.targetsChanged even when no cross-host Bot requests are currently active.
-    if (!this.botRemoteEventsNeeded && event.kind !== 'host_renamed') return
+    // What changes a computer's name or whether it is online always goes, so BotManager drops
+    // remoteTargetsCache and emits bot.targetsChanged even when no cross-host Bot request is active.
+    const session = event.kind === 'session_update' || event.kind === 'session_removed'
+    if (session && !this.botRemoteEventsNeeded) return
     this.host.post({ type: 'host:bot-remote-event', event })
   }
 

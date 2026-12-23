@@ -479,7 +479,7 @@ struct SwarmLanesView: View {
           }
 
           if let command {
-            RequestCommand(text: command, lines: nil)
+            RequestCommand(text: command, scrolls: false)
           }
 
           if let ask = task.ask, !ask.isEmpty {

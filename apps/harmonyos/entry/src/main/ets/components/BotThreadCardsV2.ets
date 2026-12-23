@@ -71,7 +71,6 @@ import {
   grantLevelShort,
   grantLevelTitle,
   relativeTimeText,
-  requestStatusBadge,
   sshLevelTitle,
 } from '../theme/BotV2Strings';
 import { requestStrings } from '../theme/RequestStrings';
@@ -99,6 +98,7 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { botAsksText, personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -169,12 +169,12 @@ export struct BotReceiptCard {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
-      Text(requestStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang).text)
+      Text(botWorkStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang, this.liveReq(job.requestId)).text)
         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(requestStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang).ink)
+        .fontColor(botWorkStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang, this.liveReq(job.requestId)).ink)
         .padding({ left: 6.5, right: 6.5, top: 2, bottom: 2 })
-        .backgroundColor(requestStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang).tint)
+        .backgroundColor(botWorkStatusBadge(this.liveReq(job.requestId)?.status ?? job.status, this.palette, this.lang, this.liveReq(job.requestId)).tint)
         .borderRadius(999);
 
       if ((this.liveReq(job.requestId)?.sessionId ?? job.sessionId) !== undefined) {
@@ -515,12 +515,12 @@ export struct BotNoticeCard {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
-        Text(requestStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang).text)
+        Text(botWorkStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang, this.liveReq()).text)
           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(requestStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang).ink)
+          .fontColor(botWorkStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang, this.liveReq()).ink)
           .padding({ left: 6.5, right: 6.5, top: 2, bottom: 2 })
-          .backgroundColor(requestStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang).tint)
+          .backgroundColor(botWorkStatusBadge(this.liveReq()?.status ?? this.entry.job.status, this.palette, this.lang, this.liveReq()).tint)
           .borderRadius(999);
       }
       .width('100%')

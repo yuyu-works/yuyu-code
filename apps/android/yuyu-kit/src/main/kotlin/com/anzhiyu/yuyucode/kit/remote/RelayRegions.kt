@@ -142,7 +142,6 @@ data class RelayEndpoint(
     val proPool: ProSponsorPool? = null,
 ) {
     internal val startsLate: Boolean get() = isSponsor && proPool != ProSponsorPool.PREMIUM
-    internal val proFallback: Boolean get() = proPool == ProSponsorPool.SPONSOR
 }
 
 /** Single self-hosted relay entry inside a multi-relay `relay.own` host push. */
@@ -377,7 +376,10 @@ object RelayRegions {
     /** The channel feature of hosts that send `relay.sponsors` and devices that read it. */
     const val SPONSORS_FEATURE: String = "relay-sponsors"
 
-    /** An official region goes first unless a sponsor node's round trip is this much shorter. */
+    /**
+     * An ordinary sponsor node counts as this much slower than it is, so that an official region, and
+     * for Pro a premium node, goes before one about as fast. The pool decides nothing beyond that.
+     */
     const val SPONSOR_HANDICAP_MS: Int = 30
 
     /** 内置区域列表验签 Ed25519 公钥（base64url）：当前密钥与轮换备用密钥。 */
@@ -650,6 +652,10 @@ object RelayRegions {
     fun isIpHost(host: String): Boolean =
         ipv4Regex.matches(host) || (host.startsWith('[') && host.endsWith(']'))
 
+    /** How much slower a region counts than its round trip: an ordinary sponsor node alone does. */
+    private fun handicapMs(region: ListedRegion): Int =
+        if (region.isSponsor && region.proPool != ProSponsorPool.PREMIUM) SPONSOR_HANDICAP_MS else 0
+
     /**
      * Orders a host's regions by composite stability score (sweet-spot compressed whole-path RTT +
      * load penalty + failure penalty), falling back to device-leg composite score when the host leg
@@ -678,9 +684,7 @@ object RelayRegions {
             val total = if (device != null && leg.hostRtt != null) device + leg.hostRtt else null
             val penalty = maxOf(0, leg.region.penaltyMs).toDouble()
             val failPenalty = PathTimes.failurePenalty(failures(leg.region))
-            val handicap = if (leg.region.isSponsor && leg.region.proPool != ProSponsorPool.PREMIUM) {
-                SPONSOR_HANDICAP_MS
-            } else 0
+            val handicap = handicapMs(leg.region)
             val fullScore = total?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             Item(
@@ -691,10 +695,7 @@ object RelayRegions {
                 order = order,
             )
         }.sortedWith { a, b ->
-            val aFallback = a.region.proPool == ProSponsorPool.SPONSOR
-            val bFallback = b.region.proPool == ProSponsorPool.SPONSOR
             when {
-                aFallback != bFallback -> aFallback.compareTo(bFallback)
                 a.fullScore != null && b.fullScore != null && a.fullScore != b.fullScore ->
                     a.fullScore.compareTo(b.fullScore)
                 a.fullScore == null && b.fullScore != null -> 1
@@ -710,13 +711,13 @@ object RelayRegions {
     }
 
     /**
-     * Picks up to [PREFERRED] active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`.
+     * Picks up to [PREFERRED] active regions by `effectiveRtt(deviceRtt) + penaltyMs` with the sponsor handicap.
      */
     fun fastest(list: RegionList, deviceRtt: (ListedRegion) -> Int?): List<String> =
         fastest(list = list, deviceRtt = deviceRtt, isCoolingDown = { false })
 
     /**
-     * Picks up to [PREFERRED] active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`,
+     * Picks up to [PREFERRED] active regions by `effectiveRtt(deviceRtt) + penaltyMs` with the sponsor handicap,
      * excluding regions in repeated-failure cooldown unless all measured active regions are cooling down.
      */
     fun fastest(
@@ -724,23 +725,23 @@ object RelayRegions {
         deviceRtt: (ListedRegion) -> Int?,
         isCoolingDown: (ListedRegion) -> Boolean,
     ): List<String> {
-        data class Timed(val id: String, val score: Double, val coolingDown: Boolean, val fallback: Boolean, val order: Int)
+        data class Timed(val id: String, val score: Double, val coolingDown: Boolean, val order: Int)
         val measured = list.regions.mapIndexedNotNull { order, region ->
             if (region.state != ListedRegion.State.ACTIVE) return@mapIndexedNotNull null
             val rtt = deviceRtt(region) ?: return@mapIndexedNotNull null
-            val score = PathTimes.effectiveRtt(rtt.toDouble()) + maxOf(0, region.penaltyMs).toDouble()
+            val score = PathTimes.effectiveRtt((rtt + handicapMs(region)).toDouble()) +
+                maxOf(0, region.penaltyMs).toDouble()
             Timed(
                 id = region.id,
                 score = score,
                 coolingDown = isCoolingDown(region),
-                fallback = region.proPool == ProSponsorPool.SPONSOR,
                 order = order,
             )
         }
         val healthy = measured.filter { !it.coolingDown }
         val pool = if (healthy.isNotEmpty()) healthy else measured
         return pool
-            .sortedWith(compareBy<Timed> { it.fallback }.thenBy { it.score }.thenBy { it.order })
+            .sortedWith(compareBy<Timed> { it.score }.thenBy { it.order })
             .take(PREFERRED)
             .map { it.id }
     }

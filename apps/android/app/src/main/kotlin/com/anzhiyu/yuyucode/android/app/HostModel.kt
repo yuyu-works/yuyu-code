@@ -356,6 +356,8 @@ data class HostUiState(
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
     val supportsPersonalAgent: Boolean = false,
+    /** Whether the computer has sent its Bots on this connection, so that no [bots] means it has none. */
+    val hasSyncedBots: Boolean = false,
     val personalBotId: String? = null,
     val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
     /**
@@ -2858,6 +2860,7 @@ class HostModel(
                 sessions = hostCache.summaries.values.toList(),
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
+                hasSyncedBots = hasSyncedBotList,
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
                 botMemoryProposals = hostCache.botMemoryProposals,
@@ -4263,8 +4266,14 @@ class HostModel(
             error.message
         }
 
-    /** Retries an offline pending or failed Bot dispatch request. */
+    private val retryingBotRequests: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Retries an offline pending or failed Bot dispatch request, or resumes one a restart interrupted.
+     * A second tap while the first is on its way does nothing: the computer would refuse it.
+     */
     fun retryPendingBotRequest(requestId: String) {
+        if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
                 val updated = client.retryPendingBotRequest(requestId)
@@ -4272,7 +4281,7 @@ class HostModel(
                 publishCache()
                 persistLists()
             }.onFailure { reportActionError(botRequestError(it)) }
-        }
+        }.invokeOnCompletion { retryingBotRequests.remove(requestId) }
     }
 
     /** Cancels an active or pending Bot dispatch request. */

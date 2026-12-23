@@ -751,7 +751,7 @@ export struct HostViewPage {
                             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                             .fontColor(this.palette.ink)
                             .maxLines(1);
-                          Text(agent.available
+                          Text(agent.installed
                             ? (agent.account?.email ?? hostAdminStrings(this.strings.language).agentInstalledBadge)
                             : hostAdminStrings(this.strings.language).agentMissingBadge)
                             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -772,7 +772,7 @@ export struct HostViewPage {
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                       .width('100%');
                     }
-                  }, (agent: RichAgentStatus): string => `${agent.id}:${agent.enabled}:${agent.available}`);
+                  }, (agent: RichAgentStatus): string => `${agent.id}:${agent.enabled}:${agent.available}:${agent.installed}`);
                 }
               }
               .borderRadius(14)
@@ -1134,12 +1134,12 @@ export struct HostViewPage {
                 Button(hostAdminStrings(this.strings.language).hostRemoveComputer)
                   .width('100%')
                   .height(44)
-                  .borderRadius(14)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.dangerStrong)
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.dangerBorder })
+                  .borderRadius(14)
                   .onClick((): void => { this.confirmRemoveHost = true; });
               }
             }
@@ -1156,11 +1156,13 @@ export struct HostViewPage {
       Column().width(0).height(0).bindSheet($$this.showRenameSheet, this.RenameSheet, {
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.showFolderBrowser, this.FolderBrowserModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet(this.iconPickerProject !== null, this.IconPickerModal, {

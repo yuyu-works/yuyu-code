@@ -103,6 +103,7 @@ import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.menuAgents
@@ -953,6 +954,7 @@ private fun BotIdentitySummaryCard(
                     status = bot.effectiveStatus,
                     isPrivate = bot.isPrivate,
                     offline = !isOnline,
+                    motionMode = BotAvatarMotionMode.HERO,
                 )
                 if (isOnline) {
                     Box(
@@ -2245,10 +2247,11 @@ private fun BotWhoCanCallSettingsBlock(
         if (recentHandoffs.isNotEmpty()) {
             BotFormSectionCard(title = YuyuStrings.t("Recent handoffs")) {
                 recentHandoffs.take(10).forEachIndexed { idx, ho ->
+                    val linkedRequest = resolveLinkedHandoffRequest(hostState.botRequests, ho.id)
                     val status = resolveEffectiveHandoffStatus(
                         entryStatus = BotHandoffEntry.Status.SENT,
                         liveHandoff = ho,
-                        linkedRequest = resolveLinkedHandoffRequest(hostState.botRequests, ho.id),
+                        linkedRequest = linkedRequest,
                         result = ho.summary ?: ho.error,
                     )
                     val (statusFg, statusBg) = when {
@@ -2279,6 +2282,7 @@ private fun BotWhoCanCallSettingsBlock(
                         BotMiniTag(
                             text = when {
                                 ho.reassignedTo != null -> YuyuStrings.t("Reassigned")
+                                status.waitsForUser && linkedRequest?.isCutOff == true -> YuyuStrings.t("Interrupted")
                                 status.waitsForUser -> YuyuStrings.t("Needs you")
                                 else -> BotV2Labels.requestStatusLabel(status)
                             },
