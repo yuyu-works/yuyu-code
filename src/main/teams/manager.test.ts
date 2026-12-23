@@ -5321,6 +5321,50 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       }
     })
 
+    it('1 goes by the newer lists again once the server has them', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'v2', projectId)
+      const withdrawn = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 1 },
+        ...{ reason: 'superseded', mode: 'block-new' },
+      })
+      expect(withdrawn.ok).toBe(true)
+      const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
+      const giveBack = lose(teamId, `team:3:${resourceId}`, ...lists)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      const goesBy = async (version: number) =>
+        expect(await owner.runContent(teamId, projectId)).toMatchObject({
+          table: version,
+          latest: { activations: version, teamWithdrawals: version },
+          resources: [{ resource: { version } }],
+        })
+      await goesBy(1)
+      for (const give of giveBack) give()
+      await goesBy(2)
+    })
+
+    it('1 signs nothing for a project while something of the team is older', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'v2')
+      server.teams.get(teamId)!.rekeyTasks.push({
+        ...{ id: generateUuidV4(), projectId, reason: 'wrap_limit' },
+        createdAt: new Date().toISOString(),
+      })
+      lose(teamId, `team:3:${resourceId}`)
+      const signed = () => sent.filter((line) => /^POST .*\/chain$/.test(line))
+      sent = []
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+      expect(signed()).toEqual([])
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      expect(signed()).toEqual([`POST /api/v1/teams/${teamId}/projects/${projectId}/chain`])
+    })
+
     it('2 brings back the team and every project that this computer is in', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId } = await teamWithContent(owner)
@@ -5368,6 +5412,26 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const nothing = { ok: true, data: { applied: 0, left: [] } }
         expect(await manager.replayRestoreHistory(teamId)).toEqual(nothing)
       }
+    })
+
+    it('2 says nothing of a project when its record ends without this account', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const lead = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await lead.syncTeam(server.instanceId, teamId)
+      expect((await lead.removeProjectMember(teamId, projectId, ownerId)).ok).toBe(true)
+      // Only who runs the server gets to read that, here before the list of their projects.
+      server.administrators.add(ownerId)
+      const opened = await owner.openProject(teamId, projectId, true)
+      expect(opened).toMatchObject({ access: 'no_access' })
+
+      server.restore(server.backUp())
+      await owner.syncAllTeams()
+      expect(contentOf(owner, teamId).projects).toEqual(['Checkout'])
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(nothing)
     })
 
     it('3 compares the records of a server that lacks nothing', async () => {
