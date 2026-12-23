@@ -1001,9 +1001,47 @@ function keepList<T>(
   return store[key]?.source === read.source
 }
 
+/**
+ * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
+ * takes its place soon, and after a restore even its number, so what was noted once stays.
+ */
+function noteDigests(
+  lists: StoredOfflineTeamCache['withdrawals'],
+  before: StoredOfflineTeamCache | undefined,
+  resources: readonly DecryptedResourceVersion[] = [],
+): void {
+  for (const [from, list] of Object.entries(lists)) {
+    const noted = before?.withdrawals[from]?.entries ?? []
+    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
+    list.entries = list.entries.map((entry) => {
+      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
+      return known ? { ...entry, digestHex: known.digestHex } : entry
+    })
+  }
+}
+
+/**
+ * What a list withdrew of these versions before the user went on without them. Their digest covers
+ * the number as well as the content, so it fits no other version, even one with the same text.
+ */
+function withdrawnBefore(
+  secrets: StoredTeamSecrets | null,
+  from: string,
+  versions: readonly ActivationTableEntry[],
+): WithdrawalEntry[] {
+  return versions.flatMap(({ scope, resourceId, version, digestHex }) => {
+    const info = secrets?.withdrawnContent?.[`${from}:${digestHex}`]
+    return info ? [{ scope, resourceId, version, ...info }] : []
+  })
+}
+
 /** Notes what a scope's list withdraws. A stop replaces an entry that only blocks new use. */
-function addWithdrawn(pass: SyncPass, from: string): void {
-  for (const entry of pass.lists.withdrawals[from]?.entries ?? []) {
+function addWithdrawn(
+  pass: SyncPass,
+  from: string,
+  entries = pass.lists.withdrawals[from]?.entries ?? [],
+): void {
+  for (const entry of entries) {
     const key = resourceKey(entry)
     if (pass.withdrawn.has(key) && entry.mode !== 'security-stop') continue
     const { reason, mode } = entry
@@ -1037,9 +1075,20 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     else delete localState.highestVersions[name]
     if (kind === 'activations') delete lists?.activations[id]
   }
-  // A withdrawn version that is gone must not count against the one that gets its number next.
-  for (const list of Object.values(lists?.withdrawals ?? {})) {
-    list.entries = list.entries.filter(isLeft(items))
+  if (!secrets || !lists) return
+  // A withdrawn version that is gone must not count against the one that gets its number next, but
+  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
+  noteDigests(lists.withdrawals, lists)
+  const staysListed = isLeft(items)
+  const gone = (secrets.withdrawnContent ??= {})
+  for (const [from, list] of Object.entries(lists.withdrawals)) {
+    list.entries = list.entries.filter((entry) => {
+      const { reason, mode, digestHex } = entry
+      if (staysListed(entry) || !digestHex) return true
+      const name = `${from}:${digestHex}`
+      if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
+      return false
+    })
   }
 }
 
@@ -2609,6 +2658,9 @@ export class TeamManager {
     }
     let resources = last?.resources ?? []
     if (pass.secrets && !isLocked(localState)) {
+      for (const from of ['team', ...projects.map((p) => p.projectId)]) {
+        addWithdrawn(pass, from, withdrawnBefore(pass.secrets, from, pass.resources))
+      }
       resources = pass.resources.map((r) => {
         const key = resourceKey(r)
         const withdrawn = pass.withdrawn.get(key) ?? null
@@ -2695,6 +2747,7 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
+        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
         secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
       }
       await this.saveSecrets(ctx, teamId, secrets)
@@ -7472,7 +7525,9 @@ export class TeamManager {
       const withdrawn = new Map<string, TeamResourceWithdrawalInfo>()
       for (const [entries, fromScope] of [
         [byTeam, 'team'],
+        [withdrawnBefore(secrets, 'team', active), 'team'],
         [byProject, 'project'],
+        [withdrawnBefore(secrets, projectId, active), 'project'],
       ] as const) {
         for (const { reason, mode, ...version } of entries) {
           const key = resourceKey(version)

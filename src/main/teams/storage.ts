@@ -16,6 +16,7 @@ import type {
   TeamDeviceResetNotice,
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
+  TeamResourceWithdrawalInfo,
   TeamScopeLockState,
   WithdrawalEntry,
 } from '@shared/teams'
@@ -126,11 +127,14 @@ export interface StoredList<T> {
   entries: T[]
 }
 
+/** What a list withdraws, by its number, and the digest of what that was once it was seen here. */
+export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string }
+
 export interface StoredOfflineTeamCache {
   /** What was last read, without invite links or safety codes. */
   detail: TeamDetailSnapshot
   /** Keyed by `team` or a project id. */
-  withdrawals: Record<string, StoredList<WithdrawalEntry>>
+  withdrawals: Record<string, StoredList<StoredWithdrawal>>
   /** Keyed by project id. */
   activations: Record<string, StoredList<ActivationTableEntry>>
 }
@@ -148,6 +152,11 @@ export interface StoredTeamSecrets {
   projectKeys: Record<string, Record<string, string>>
   /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache
+  /**
+   * What a list withdrew of versions that the user then went on without, by
+   * `<project id or "team">:<digest>`. Here it is written at once with the lists it is taken from.
+   */
+  withdrawnContent?: Record<string, Pick<TeamResourceWithdrawalInfo, 'reason' | 'mode'>>
 }
 
 export interface StoredChainCommit {

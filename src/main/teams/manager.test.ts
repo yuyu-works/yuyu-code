@@ -5120,6 +5120,39 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   describe('once the server went back to a backup', () => {
     const DAY = 24 * 60 * 60_000
 
+    /** Takes the newest version of each record off the server. Returns what puts each one back. */
+    function lose(teamId: string, ...records: string[]) {
+      const { objects } = server.teams.get(teamId)!
+      return records.map((record) => {
+        const versions = objects.get(record)!
+        const newest = versions.pop()!
+        return () => void versions.push(newest)
+      })
+    }
+
+    /** Publishes one more version of a skill of the team, and has these projects use it. */
+    async function useNewVersion(
+      owner: TeamManager,
+      { teamId, resourceId }: { teamId: string; resourceId: string },
+      body: string,
+      ...projectIds: string[]
+    ) {
+      const made = await owner.publishResourceVersion({
+        ...{ teamId, scope: 'team', kind: 'skill', name: 'Review', body, resourceId },
+      })
+      if (!made.ok) throw new Error('publish failed')
+      const { version, digestHex } = made.data
+      const entries = [{ resourceId, scope: 'team' as const, version, digestHex }]
+      for (const projectId of projectIds) {
+        const activated = await owner.activateProjectResources({ teamId, projectId, entries })
+        if (!activated.ok) throw new Error('activation failed')
+      }
+    }
+
+    /** Agrees to go on with all that is older. */
+    const goOn = (manager: TeamManager, teamId: string) =>
+      manager.acceptRolledBack(teamId, rolledBackItems(manager.snapshot().byTeamId[teamId]!))
+
     it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -5225,6 +5258,67 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await member.syncAllTeams()
       expect(reviews()).toEqual([])
       expect(summaryOf(member, teamId)).toMatchObject({ connection: 'online' })
+    })
+
+    it('1 keeps a stopped version stopped when the server brings it back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'bad', projectId)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+
+      // The server has all three only as they were before, and then two of them again.
+      const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
+      const [version, table] = lose(teamId, `team:3:${resourceId}`, ...lists)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      version!()
+      table!()
+      const loaded = async () => (await owner.runContent(teamId, projectId))!.resources
+      expect(await loaded()).toMatchObject([
+        { entry: { version: 2 }, withdrawn: { mode: 'security-stop', fromScope: 'team' } },
+      ])
+      const shown = { version: 2, active: false, withdrawn: 'security-stop' }
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
+
+      // The same text published again is a version of its own, which nobody has stopped.
+      await useNewVersion(owner, content, 'bad', projectId)
+      expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
+    })
+
+    it('1 keeps to the project what was only stopped there, and a stop over a block', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      await useNewVersion(owner, content, 'bad', projectId, other)
+      const version = { teamId, resourceId, resourceScope: 'team', version: 2 } as const
+      for (const list of [
+        { scope: 'project', projectId, reason: 'security', mode: 'security-stop' },
+        { scope: 'team', reason: 'superseded', mode: 'block-new' },
+      ] as const) {
+        expect((await owner.withdrawResourceVersion({ ...version, ...list })).ok).toBe(true)
+      }
+
+      const tables = [projectId, other].map((id) => `proj:${id}:4:${id}`)
+      const stops = [`team:5:${teamId}`, `proj:${projectId}:5:${projectId}`]
+      const giveBack = lose(teamId, `team:3:${resourceId}`, ...tables, ...stops)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      for (const give of giveBack.slice(0, 3)) give()
+      for (const [id, withdrawn] of [
+        [projectId, { mode: 'security-stop', fromScope: 'project' }],
+        [other, { mode: 'block-new', fromScope: 'team' }],
+      ] as const) {
+        const content = await owner.runContent(teamId, id)
+        expect(content!.resources).toMatchObject([{ entry: { version: 2 }, withdrawn }])
+      }
     })
 
     it('2 brings back the team and every project that this computer is in', async () => {
