@@ -21,6 +21,7 @@ import type {
 } from './teams'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
+import type { ArtifactPlace } from './artifact-links'
 import type {
   ArtifactImportKind,
   ArtifactImportResult,
@@ -344,6 +345,8 @@ export type AppCommand =
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
+  /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
+  | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }
   | { kind: 'open-team-server-add'; initialUrl?: string }
   | { kind: 'open-team-invite'; initialLink?: string }
   | { kind: 'open-marketplace' }
@@ -863,7 +866,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
     result: Awaited<ReturnType<TeamsApi['executeOwnerTransfer']>>
   }
   'teams:replay-restore': {
-    args: [teamId: string, projectId?: string | null]
+    args: [teamId: string]
     result: Awaited<ReturnType<TeamsApi['replayRestoreHistory']>>
   }
   'teams:project-create': {
@@ -909,6 +912,10 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'teams:resource-withdraw': {
     args: [input: Parameters<TeamsApi['withdrawResourceVersion']>[0]]
     result: Awaited<ReturnType<TeamsApi['withdrawResourceVersion']>>
+  }
+  'teams:accept-rolled-back': {
+    args: Parameters<TeamsApi['acceptRolledBack']>
+    result: Awaited<ReturnType<TeamsApi['acceptRolledBack']>>
   }
   'teams:resync-scope': {
     args: [teamId: string, projectId?: string | null]

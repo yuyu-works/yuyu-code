@@ -24,12 +24,15 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') imeOpen: boolean = false;
   @Prop @Watch('syncMode') buttons: boolean = false;
   @Prop @Watch('syncMode') mac: boolean = false;
+  @Prop @Watch('syncMode') countsClicks: boolean = false;
+  @Prop @Watch('syncMode') pointerSpeed: number = 1;
   // The picture keeps its size under the system keyboard, which leaves less of it visible.
   @Prop fullHeight: number = 0;
   @Prop @Watch('syncKeyboard') visibleHeight: number = 0;
   @Prop motion: number = 0;
   @Prop @Watch('syncCursor') cursorX: number = -1;
   @Prop @Watch('syncCursor') cursorY: number = -1;
+  @Prop rtt: number = 0;
   // canControl also drops while the app is inactive, which must not flash the pointer.
   @Prop controlling: boolean = false;
   @Prop cursorIncluded: boolean = false;
@@ -65,7 +68,8 @@ export struct RemoteDesktopCanvas {
 
   aboutToAppear(): void {
     this.gestures.mac = this.mac;
-    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
+    this.gestures.speed = this.pointerSpeed;
+    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons, this.countsClicks);
     this.syncCursor();
     this.onGestures(this.gestures);
   }
@@ -87,8 +91,9 @@ export struct RemoteDesktopCanvas {
 
   private syncMode(): void {
     this.gestures.mac = this.mac;
+    this.gestures.speed = this.pointerSpeed;
     this.glide((): void => {
-      this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
+      this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons, this.countsClicks);
     });
   }
 
@@ -97,7 +102,7 @@ export struct RemoteDesktopCanvas {
   }
 
   private syncCursor(): void {
-    this.gestures.remote(this.cursorX, this.cursorY);
+    this.gestures.remote(this.cursorX, this.cursorY, this.rtt);
   }
 
   private resetView(): void {

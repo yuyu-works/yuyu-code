@@ -1,4 +1,4 @@
-import { ARTIFACT_LINK_PREFIX, parseArtifactLink } from './ArtifactLink';
+import { artifactAddressAt, artifactLinkPrefixLength } from './ArtifactLink';
 import {
   basenameOfPath,
   classifyMarkdownLink,
@@ -375,36 +375,11 @@ function matchBareWebUrl(text: string, start: number): string | null {
 }
 
 function matchBareArtifactUrl(text: string, start: number): string | null {
-  if (start + ARTIFACT_LINK_PREFIX.length >= text.length) return null;
-  if (text.slice(start, start + ARTIFACT_LINK_PREFIX.length).toLowerCase() !== ARTIFACT_LINK_PREFIX) {
-    return null;
-  }
   if (start > 0) {
     const prev = text.charCodeAt(start - 1);
     if (isAsciiAlphaNum(prev) || prev === 95) return null;
   }
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    const code = text.charCodeAt(i);
-    if (isWhitespaceCode(code) || ch === '<' || ch === '>' || ch === ')' || ch === ']' || isCjkCode(code)) {
-      break;
-    }
-    if (code >= 0x3000 && isUnicodePunctuationCode(code)) break;
-    i++;
-  }
-  let url = text.slice(start, i);
-  while (url.length > ARTIFACT_LINK_PREFIX.length) {
-    const last = url[url.length - 1];
-    if (last === '.' || last === ',' || last === ';' || last === ':' ||
-      last === '!' || last === '?' || last === '\'' || last === '"' ||
-      last === '}') {
-      url = url.slice(0, url.length - 1);
-    } else {
-      break;
-    }
-  }
-  return parseArtifactLink(url) !== null ? url : null;
+  return artifactAddressAt(text, start);
 }
 
 interface InlineToken {
@@ -560,14 +535,14 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
       continue;
     }
 
-    // 3. Angle-bracket autolinks: <https://...>, <mailto:...>, or <kettu://artifact/...>
+    // 3. Angle-bracket autolinks: <https://...>, <mailto:...>, or an artifact's address
     if (allowLinks && ch === '<') {
       const close = text.indexOf('>', i + 1);
       if (close > i + 1) {
         const inner = text.slice(i + 1, close);
         if (!/[\s<>]/.test(inner) &&
           (/^https?:\/\//i.test(inner) || /^mailto:/i.test(inner) ||
-            inner.toLowerCase().startsWith(ARTIFACT_LINK_PREFIX))) {
+            artifactLinkPrefixLength(inner) > 0)) {
           const classified = classifyMarkdownLink(inner);
           if (classified.kind === 'web' || classified.kind === 'mailto' || classified.kind === 'artifact') {
             flushPlain(i);
@@ -667,7 +642,7 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
       }
     }
 
-    // 5. Bare web URLs (https://... or http://...) and bare artifact links (kettu://artifact/...).
+    // 5. Bare web URLs (https://... or http://...) and artifacts' addresses under either scheme.
     if (allowLinks && ch === 'h') {
       const bare = matchBareWebUrl(text, i);
       if (bare !== null) {
@@ -684,7 +659,7 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
         continue;
       }
     }
-    if (allowLinks && (ch === 'k' || ch === 'K')) {
+    if (allowLinks && (ch === 'k' || ch === 'K' || ch === 'y' || ch === 'Y')) {
       const bareArt = matchBareArtifactUrl(text, i);
       if (bareArt !== null) {
         flushPlain(i);

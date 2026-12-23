@@ -22,7 +22,7 @@ import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import { TeamSigner } from './TeamSigner';
-import { TeamStoreError } from './TeamStore';
+import { isTeamAwaited, TeamStoreError } from './TeamStore';
 import type { TeamFarewell, TeamStore } from './TeamStore';
 import { TeamUpkeep } from './TeamUpkeep';
 import { isTeamGuest, newTeamWork } from './TeamWork';
@@ -56,7 +56,7 @@ export interface TeamSnapshot {
   asking: TeamAsking | null;
   /** How far this one is with comparing digits, by the request of the other device. */
   checks: Map<string, TeamCheck>;
-  /** The company brings its server back from a backup. */
+  /** The server is being restored from a backup, or was a short time ago and does not know the team again yet. */
   isRestoring: boolean;
   /** Everything is being checked again from the start. */
   isChecking: boolean;
@@ -78,6 +78,8 @@ export interface TeamSyncOptions {
   now: () => number;
   /** Runs something later, unless the result is called first. */
   after: (delayMs: number, run: () => void) => () => void;
+  /** The team to ask about before all others, or ''. */
+  first: () => string;
   /** Something that `teams` tells may be different now. */
   changed: () => void;
 }
@@ -99,6 +101,8 @@ interface Entry {
   writing: Promise<void>;
   /** Its files are gone, and none are written any more. */
   isForgotten: boolean;
+  /** Which refresh asked about it last. */
+  askedIn: number;
 }
 
 const READ_ALL: TeamAim = { isChecking: false, isBrief: false, projectId: '' };
@@ -108,6 +112,8 @@ const MOST_REQUESTS = 6;
 const MOST_LOOKS = 3;
 /** How far the saved time of a content that stays the same may fall behind. */
 const SAVE_AGAIN_MS = 10 * 60 * 1000;
+/** After this long a server takes as many requests again as before. */
+const REST_MS = 60 * 1000;
 
 /** Lets only so many requests out at once: a first pass over a big team has hundreds. */
 function limited(sender: TeamSender, most: number): TeamSender {
@@ -188,6 +194,7 @@ export class TeamSync {
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly after: (delayMs: number, run: () => void) => () => void;
+  private readonly first: () => string;
   private readonly changed: () => void;
   private readonly entries = new Map<string, Entry>();
   /** Teams whose files cannot be read now, with their names if the server told. Nothing is written over them. */
@@ -199,6 +206,8 @@ export class TeamSync {
   /** A refresh that has not begun yet. */
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
+  /** How many there were so far. */
+  private refreshes = 0;
   private listed: TeamListAnswer = 'waiting';
   /** Ends each wait for an answer. */
   private readonly waiting = new Set<() => void>();
@@ -213,6 +222,7 @@ export class TeamSync {
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
     this.after = options.after;
+    this.first = options.first;
     this.changed = options.changed;
   }
 
@@ -255,7 +265,7 @@ export class TeamSync {
     return this.next;
   }
 
-  /** Checks a team again from its first commit on. A pause ends when all of it passes. */
+  /** Checks a team again from its first commit on, however long that takes. A pause ends when all of it passes. */
   resync(teamId: string): Promise<void> {
     const entry = this.entries.get(teamId);
     if (entry === undefined) {
@@ -265,7 +275,7 @@ export class TeamSync {
     this.changed();
     return this.inTurn(teamId, async (): Promise<void> => {
       try {
-        const api = new TeamApi(this.sender, true);
+        const api = new TeamApi(this.sender, true, false, (): Promise<void> => this.wait(REST_MS));
         const listings = await this.list(api);
         if (!(listings instanceof TeamRequestError)) {
           await this.bring(teamId, api, listings, { ...READ_ALL, isChecking: true });
@@ -871,15 +881,41 @@ export class TeamSync {
     const ids = new Set([
       ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
     ]);
-    await allDone([...ids].map((teamId: string): Promise<void> => this.inTurn(teamId, async (): Promise<void> => {
-      const end = await this.bring(teamId, api, listings, READ_ALL);
-      const entry = this.entries.get(teamId);
-      if (end !== null && entry !== undefined && entry.work.saved.keys.device !== null) {
-        const { accountId } = this.place;
-        await new TeamUpkeep({ api, accountId, work: entry.work, now: this.now(), end }).run();
-        await this.save(entry);
+    await this.bringAll([...ids], api, listings);
+  }
+
+  /**
+   * Brings teams up to date, one after the other: the open one, and then those that were looked at the longest ago.
+   * When the server was asked enough, the others wait for the next time.
+   */
+  private async bringAll(ids: string[], api: TeamApi, listings: TeamListing[]): Promise<void> {
+    this.refreshes++;
+    const first = this.first();
+    const turnOf = (teamId: string): number => teamId === first ? -1 : this.entries.get(teamId)?.askedIn ?? 0;
+    const order = ids.map((teamId: string): [string, number] => [teamId, turnOf(teamId)])
+      .sort((a: [string, number], b: [string, number]): number => a[1] - b[1]);
+    const failures: Error[] = [];
+    for (const [teamId] of order) {
+      try {
+        await this.inTurn(teamId, (): Promise<void> => this.tend(teamId, api, listings));
+      } catch (error) {
+        failures.push(error as Error);
       }
-    })));
+    }
+    if (failures.length > 0) {
+      throw failures[0];
+    }
+  }
+
+  /** Brings one team up to date, and does there what this device owes to those that it let in. */
+  private async tend(teamId: string, api: TeamApi, listings: TeamListing[]): Promise<void> {
+    const end = await this.bring(teamId, api, listings, READ_ALL);
+    const entry = this.entries.get(teamId);
+    if (end !== null && entry !== undefined && entry.work.saved.keys.device !== null) {
+      const { accountId } = this.place;
+      await new TeamUpkeep({ api, accountId, work: entry.work, now: this.now(), end }).run();
+      await this.save(entry);
+    }
   }
 
   /** Brings one team up to date. Null when there was nothing to ask about it. */
@@ -913,10 +949,19 @@ export class TeamSync {
       this.show();
       return null;
     }
+    if (api.hasAskedEnough) {
+      // The server is there, and answered everything it was asked.
+      entry.connection = 'online';
+      this.show();
+      return null;
+    }
+    entry.askedIn = this.refreshes;
     this.show();
+    const isServerRestoring = listings.some(({ isRestoring }: TeamListing): boolean => isRestoring);
     for (let look = 1; ; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work, {
-        ...aim, listing, isLast: look === MOST_LOOKS, now: this.now(), keep: (): Promise<boolean> => this.keep(entry),
+        ...aim, listing, isServerRestoring, isLast: look === MOST_LOOKS, now: this.now(),
+        keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();
       await this.take(entry, end);
@@ -1043,7 +1088,7 @@ export class TeamSync {
       const entry: Entry = {
         work, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
         savedText: work.content === null ? '' : timeless(work.content), savedAt: work.content?.view.savedAt ?? 0,
-        writing: Promise.resolve(), isForgotten: false,
+        writing: Promise.resolve(), isForgotten: false, askedIn: 0,
       };
       this.unreadable.delete(teamId);
       this.entries.set(teamId, entry);
@@ -1107,7 +1152,8 @@ export class TeamSync {
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
       deviceId: saved.keys.device?.id ?? '', isGuest: isTeamGuest(entry.work, entry.listing),
       asking: teamAskingOf(entry.work, this.place.accountId), checks: teamChecksOf(entry.work),
-      isRestoring: entry.listing?.isRestoring === true, isChecking: entry.isChecking, pauses,
+      isRestoring: entry.listing?.isRestoring ?? isTeamAwaited(saved.rows, this.now()),
+      isChecking: entry.isChecking, pauses,
       content: content === null ? null : upToDate(content.view, this.now()),
     };
   }

@@ -100,20 +100,21 @@ test('a project that names team commits not read yet waits for them', async () =
   assert.equal(project.state.members.size, 3);
 });
 
-test('a server that no longer has what was checked is noticed', async () => {
+test('a server that has less than what was checked is told from one that has something else', async () => {
   const { world, chen } = await paymentsTeam();
-  await world.join(person('何佳'));
+  for (const name of ['何佳', '周一']) await world.join(person(name));
   const known = await check(world, world.team);
   const api = new TeamApi(world.sender(chen));
   const pull = () => pullTeamChain(chainOf(api, world), known.rows);
   assert.deepEqual(await pull(), { found: 'whole', rows: [] });
   // Back from a backup, the server has fewer commits.
-  world.team.rows.length = 2;
-  world.team.state = world.team.states[1];
+  world.goBack(world.team, 2);
   assert.deepEqual(await pull(), { found: 'shorter', rows: [] });
-  // Then it takes another one in the place of the last.
-  await world.join(person('王敏'));
-  assert.deepEqual(await pull(), { found: 'other', rows: [] });
+  // Then it takes others in their place, whether or not they are as many.
+  for (const name of ['王敏', '赵宁']) {
+    await world.join(person(name));
+    assert.deepEqual(await pull(), { found: 'other', rows: [] });
+  }
   // And one more, which does not follow the last commit of this device.
   await world.commit(world.team, world.computer, [fields(4, idBytes(chen.id), 1)]);
   const { found, rows } = await pull();
@@ -121,7 +122,7 @@ test('a server that no longer has what was checked is noticed', async () => {
   assert.equal((await extendTeamRecord(known, rows, [world.receiptKey])).fault, 'chain_conflict');
   // A device that lost its rows and kept the head still tells the two apart.
   const again = await check(world, world.team);
-  assert.deepEqual([holdsTeamHead(again, known.states[1].head), holdsTeamHead(again, known.state.head)], [true, false]);
+  assert.deepEqual([1, 2, 3].map((seq) => holdsTeamHead(again, known.states[seq].head)), [true, false, false]);
 });
 
 test('a server that says there is more and sends nothing is not asked for ever', async () => {

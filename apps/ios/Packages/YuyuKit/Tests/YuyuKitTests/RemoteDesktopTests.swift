@@ -156,6 +156,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     try await client.ack(viewerId: "v-1", seq: 42, decodeMs: 3.5)
     try await client.input(viewerId: "v-1", event: .text("你好世界"))
     try await client.close(viewerId: "v-1")
+    try await client.releaseAll(viewerId: "v-1")
 
     #expect(
       channel.requests.map(\.method) == [
@@ -169,6 +170,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
         "remoteDesktop.ack",
         "remoteDesktop.input",
         "remoteDesktop.close",
+        "remoteDesktop.releaseAll",
       ])
     #expect(channel.requests[1].params["quality"] == "auto")
     #expect(channel.requests[1].params["mapPrimaryModifier"] == false)
@@ -177,6 +179,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[7].params == ["viewerId": "v-1", "seq": 42, "decodeMs": 3.5])
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
     #expect(channel.requests[9].params == ["viewerId": "v-1"])
+    #expect(channel.requests[10].params == ["viewerId": "v-1"])
   }
 
   @Test func anExternalKeyboardsShortcutKeyIsTheComputersOwn() {

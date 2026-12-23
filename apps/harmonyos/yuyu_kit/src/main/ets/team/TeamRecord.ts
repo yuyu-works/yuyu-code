@@ -54,8 +54,8 @@ export interface TeamRecordCheck {
 
 export interface TeamPull {
   /**
-   * 'whole' goes up to the last commit the server has, and 'more' stops before it. 'shorter' and 'other' are servers
-   * that no longer have the commits this device checked.
+   * 'whole' goes up to the last commit the server has, and 'more' stops before it. 'shorter' is a server that lacks
+   * the last commits this device checked, and 'other' one that has something else in the place of one of them.
    */
   found: 'whole' | 'more' | 'shorter' | 'other';
   rows: TeamChainRow[];
@@ -232,14 +232,9 @@ export async function pullTeamChain(
 ): Promise<TeamPull> {
   const rows: TeamChainRow[] = [];
   let page: TeamChainPage = await read(known.length);
-  if (known.length > 0) {
-    const last = known[known.length - 1];
-    if (page.headSeq < last.seq) {
-      return { found: 'shorter', rows };
-    }
-    if (page.headSeq === last.seq) {
-      return { found: page.headHash === last.hash ? 'whole' : 'other', rows };
-    }
+  if (page.headSeq < known.length) {
+    const isLast = page.headSeq === known.length - 1;
+    return { found: page.headHash !== known[page.headSeq].hash ? 'other' : isLast ? 'whole' : 'shorter', rows };
   }
   while (page.commits.length > 0) {
     for (let i = 0; i < page.commits.length; i++) {

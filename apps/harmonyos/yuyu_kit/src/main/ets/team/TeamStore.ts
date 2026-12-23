@@ -43,6 +43,8 @@ export interface TeamRows {
   deviceId: string;
   /** The commits of the projects by ID, and those of the team itself as ''. */
   scopes: Map<string, TeamChainRow[]>;
+  /** When the server did not know the account in the team for the last time while it was being restored, or 0. */
+  missedAt: number;
 }
 
 /** A request of this device whose keys are gone. */
@@ -131,9 +133,16 @@ const MARKS = 'marks.json';
 const FAREWELL = 'farewell.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
+/** How long after a restore somebody may still bring back what the server lacks. */
+const RESTORE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** How many of the requests that are over stay known. */
 const MOST_DROPPED = 20;
+
+/** Whether a restored server that does not know the account in the team may do so again. */
+export function isTeamAwaited({ missedAt }: TeamRows, now: number): boolean {
+  return now - missedAt < RESTORE_MS;
+}
 
 export function emptyTeamMarks(): TeamMarks {
   return { needsDigits: false, end: null, dropped: [], alarms: [] };
@@ -169,7 +178,10 @@ function readRecord(text: string): TeamRows {
       scopes.set(id, readRows(projects[id]));
     }
   }
-  return { deviceId: isTeamUuid(file['deviceId']) ? file['deviceId'] : '', scopes };
+  const { deviceId, missedAt } = file;
+  return {
+    deviceId: isTeamUuid(deviceId) ? deviceId : '', scopes, missedAt: typeof missedAt === 'number' ? missedAt : 0,
+  };
 }
 
 function readMarks(text: string): TeamMarks {
@@ -237,7 +249,8 @@ export class TeamStore {
         projects[id] = list;
       }
     });
-    const text = JSON.stringify({ format: FORMAT, deviceId: rows.deviceId, team: rows.scopes.get('') ?? [], projects });
+    const { deviceId, missedAt, scopes } = rows;
+    const text = JSON.stringify({ format: FORMAT, deviceId, missedAt, team: scopes.get('') ?? [], projects });
     await this.files.write(this.path(teamId, RECORD), utf8Encode(text));
   }
 
@@ -455,5 +468,5 @@ export class TeamStore {
 }
 
 function noRows(): TeamRows {
-  return { deviceId: '', scopes: new Map<string, TeamChainRow[]>() };
+  return { deviceId: '', scopes: new Map<string, TeamChainRow[]>(), missedAt: 0 };
 }

@@ -224,6 +224,24 @@ export class TeamWorld {
     scope.state = next;
   }
 
+  /** Goes back to what a record was `count` commits ago, and returns what brings the rest back. */
+  goBack(scope, count) {
+    const { rows, states, state, keys, envelopes } = scope;
+    scope.rows = rows.slice(0, rows.length - count);
+    scope.states = states.slice(0, scope.rows.length);
+    scope.state = scope.states.at(-1);
+    scope.keys = new Map(keys);
+    scope.envelopes = envelopes.slice();
+    return () => Object.assign(scope, { rows, states, state, keys, envelopes });
+  }
+
+  /** Puts another commit in the place of the last one, and returns what brings the right one back. */
+  async replaceLast(scope) {
+    const bringBack = this.goBack(scope, 1);
+    await (scope.project === undefined ? this.join(person('王敏')) : this.refresh(scope));
+    return bringBack;
+  }
+
   receipt(scope, seq, hash, seed = this.receiptSeed) {
     const signed = fields(scope.ids.instance, scope.ids.team, scope.ids.project, seq, hash);
     return currentCryptoPrimitives().ed25519Sign(seed, teamDomainMessage('receipt', [encodeTeamCbor(signed)]));
@@ -601,6 +619,11 @@ export class TeamWorld {
     }
     const [, link] = path.match(/^\/api\/v1\/team-invites\/([a-z]+)$/) ?? [];
     if (link !== undefined) return this.invitations.route(method, link, JSON.parse(body), who);
+    if (path === '/api/v1/teams' && method === 'POST') {
+      // No change is even looked at while it is restored.
+      return restoreReplayMode
+        ? reply(409, { error: 'restore_replay_mode' }) : reply(400, { error: 'invalid_request' });
+    }
     const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
     const mayAsk = this.isMember(who.id) ||
       (this.invitations.isGuest(who.id) && this.invitations.isForGuests(method, rest));

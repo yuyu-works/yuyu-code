@@ -865,6 +865,7 @@ private fun InlineMarkdownText(
 
     val nodes = remember(text) { parseInlineMarkdown(text) }
     val hasMath = remember(nodes) { containsInlineMath(nodes) }
+    val artifactTitles = artifactTitlesFor(nodes)
     val fontSizeDp = (style.fontSize.value * density.fontScale).coerceAtLeast(10f)
     val fontSizeCss = fontSizeDp.roundToInt().coerceIn(10, 48)
     val densityBucket = (density.density * 100f).roundToInt()
@@ -951,6 +952,7 @@ private fun InlineMarkdownText(
         boldMathColorHex,
         fontSizeCss,
         densityBucket,
+        artifactTitles,
     ) {
         val inlineMap = if (hasMath) HashMap<String, InlineTextContent>() else emptyMap<String, InlineTextContent>()
         val mutableInlineMap = inlineMap as? HashMap<String, InlineTextContent>
@@ -1067,12 +1069,9 @@ private fun InlineMarkdownText(
                             }
                         }
                         is InlineMdNode.Link -> {
-                            val isBare = node.label == node.url
+                            val isBare = node.artifactId == null && node.label == node.url
                             val linkColor = if (isBare) colors.control else colors.ink
-                            val linkSpanStyle = SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline,
-                            )
+                            val linkSpanStyle = SpanStyle(color = linkColor)
                             if (hasLinkClick) {
                                 val link = LinkAnnotation.Url(
                                     url = node.url,
@@ -1080,11 +1079,11 @@ private fun InlineMarkdownText(
                                     linkInteractionListener = { latestOnLinkClick?.invoke(node.url) },
                                 )
                                 pushLink(link)
-                                append(node.label)
+                                appendLinkText(node, artifactTitles)
                                 pop()
                             } else {
                                 withStyle(linkSpanStyle) {
-                                    append(node.label)
+                                    appendLinkText(node, artifactTitles)
                                 }
                             }
                         }
@@ -1166,7 +1165,7 @@ private fun InlineMarkdownText(
 
     Text(
         text = annotated,
-        inlineContent = inlineContent,
+        inlineContent = inlineContent + artifactIconContent(colors.ink),
         style = style,
         color = color,
         modifier = drawCodePillsModifier,

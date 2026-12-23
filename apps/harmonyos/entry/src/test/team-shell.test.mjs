@@ -38,6 +38,7 @@ async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} }
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', handleActiveCertVerifyBackPress: () => false,
+    artifactTitles: undefined,
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
   await before({ ...team, store });

@@ -179,6 +179,8 @@ const OWN_BY_KEY = new Map([
     '如需让 {name} 自动推送、提 PR 或合并，请在 ROLE.md 中写明 # Delivery 规则。',
   ],
   ['entry/src/main/ets/theme/BotV2Strings.ets:zh:folderPathPlaceholder', '/文件夹绝对路径'],
+  // The Tasks group holds more than approvals. The iPhone and Android say the same.
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:waitingForYou', '等你处理'],
   ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:pageTitle', '市场'],
   ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:searchDiscoverPlaceholder', '搜索市场'],
   ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:catSkills', '技能'],

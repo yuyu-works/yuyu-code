@@ -87328,16 +87328,6 @@
         }
       }
     },
-    "Direct P2P connection dropped. Reconnecting P2P…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "P2P 直连已中断，正在重新建立 P2P 连接…"
-          }
-        }
-      }
-    },
     "Direct P2P connection timed out before both sides could reach each other.": {
       "localizations": {
         "zh-Hans": {

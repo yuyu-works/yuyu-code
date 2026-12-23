@@ -14,8 +14,11 @@ export class Phone {
   /** Wednesday, 9:12 in Shanghai. */
   now = Date.UTC(2026, 11, 23, 1, 12);
   changes = 0;
-  /** What it put off for a while, in milliseconds. That is done at once here. */
+  /** What it put off for a while, in milliseconds. That is done at once here, unless no time goes by. */
   waited = [];
+  isStill = false;
+  /** The team whose pages are open. */
+  open = '';
 
   constructor(world, who) {
     this.world = world;
@@ -33,9 +36,10 @@ export class Phone {
       now: () => this.now, changed: () => { this.changes++; },
       after: (delayMs, run) => {
         this.waited.push(delayMs);
-        const timer = setImmediate(run);
+        const timer = setImmediate(this.isStill ? () => {} : run);
         return () => clearImmediate(timer);
       },
+      first: () => this.open,
     });
   }
 

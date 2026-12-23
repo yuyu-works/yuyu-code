@@ -374,6 +374,7 @@ describe('a paired device', () => {
         'manual-unread',
         'queue-reorder',
         'bot-routine-full-access',
+        'routine-keep-all-runs',
         'bot-move-keeps-chats',
         'personal-agent-v1',
         'response-stream',
@@ -645,6 +646,7 @@ describe("a device's notifications", () => {
         'manual-unread',
         'queue-reorder',
         'bot-routine-full-access',
+        'routine-keep-all-runs',
         'bot-move-keeps-chats',
         'personal-agent-v1',
         'response-stream',
@@ -698,6 +700,7 @@ describe("a device's notifications", () => {
         'manual-unread',
         'queue-reorder',
         'bot-routine-full-access',
+        'routine-keep-all-runs',
         'bot-move-keeps-chats',
         'personal-agent-v1',
         'response-stream',
@@ -728,6 +731,7 @@ describe("a device's notifications", () => {
         'manual-unread',
         'queue-reorder',
         'bot-routine-full-access',
+        'routine-keep-all-runs',
         'bot-move-keeps-chats',
         'personal-agent-v1',
         'response-stream',
@@ -870,7 +874,10 @@ describe("a device's notifications", () => {
     ports[0]!.send(patch(4, 1))
     await back.port.request('sessions.watch', { sessionId: 'a' })
     expect(back.messages).toContainEqual({ type: 'resync', sessionId: 'a', seq: 2 })
-    expect(back.port.events.map((e) => e.type === 'session.patches' && e.batch.seq)).toEqual([3, 4])
+    await back.send({ type: 'ack', received: phone.received() + back.received() })
+    await expect
+      .poll(() => back.port.events.map((e) => e.type === 'session.patches' && e.batch.seq))
+      .toEqual([3, 4])
     await show(back, [])
     ports[0]!.send(patch(5, 90 * 1024))
     await show(back, ['a'])
@@ -1163,16 +1170,27 @@ describe('a device session moving to another path', () => {
 
   it('goes on on the new connection with nothing lost or repeated, keeping the old as standby', async () => {
     const t = await setup()
+    // Joins and not names, of which the newest of those that wait would do.
+    const join = (id: string): void =>
+      t.server.adminEvent(
+        { type: 'remote.deviceJoined', device: { id, name: id }, via: 'code' },
+        null,
+      )
+    const joins = (messages: unknown[]): string[] =>
+      messages.flatMap((message) => {
+        const { event } = message as { event?: HostAdminEvent }
+        return event?.type === 'remote.deviceJoined' ? [event.device.id] : []
+      })
     const relay = await t.connect(undefined, { protocol })
     const welcome = (await relay.first) as { resume: string; features: string[] }
     expect(welcome.features).toContain('standby')
-    t.server.setHostName('A1')
-    t.server.setHostName('A2')
-    await expect.poll(() => renames(relay.messages)).toEqual(['A1', 'A2'])
+    join('A1')
+    join('A2')
+    await expect.poll(() => joins(relay.messages)).toEqual(['A1', 'A2'])
 
     // From its hello on the new path the device reads nothing of its session on the old one.
     const received = relay.received()
-    const before = renames(relay.messages)
+    const before = joins(relay.messages)
     const seen = relay.messages.length
     const direct = await open(
       t,
@@ -1180,19 +1198,19 @@ describe('a device session moving to another path', () => {
       received,
     )
     // These leave on the old connection while the hello is on its way.
-    t.server.setHostName('B1')
-    t.server.setHostName('B2')
+    join('B1')
+    join('B2')
     expect(await direct.first).toMatchObject({ type: 'welcome', resumed: { request: 0 } })
-    t.server.setHostName('C1')
-    await expect.poll(() => renames(direct.messages)).toEqual(['B1', 'B2', 'C1'])
-    expect([...before, ...renames(direct.messages)]).toEqual(['A1', 'A2', 'B1', 'B2', 'C1'])
+    join('C1')
+    await expect.poll(() => joins(direct.messages)).toEqual(['B1', 'B2', 'C1'])
+    expect([...before, ...joins(direct.messages)]).toEqual(['A1', 'A2', 'B1', 'B2', 'C1'])
 
     // The old connection is the standby: nothing of the session comes on it after it says so.
     await expect.poll(() => relay.messages.slice(seen).map(typeOf)).toContain('standby')
     const standingBy = relay.messages.indexOf(
       relay.messages.slice(seen).find((message) => typeOf(message) === 'standby'),
     )
-    expect(renames(relay.messages.slice(standingBy))).toEqual([])
+    expect(joins(relay.messages.slice(standingBy))).toEqual([])
     expect(t.server.online()).toEqual([t.phone.id])
   })
 

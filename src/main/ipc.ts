@@ -142,6 +142,7 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
@@ -1965,10 +1966,9 @@ export function registerIpcHandlers({
     const params = parseExecuteOwnerTransferInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.executeOwnerTransfer(params))
   })
-  handle('teams:replay-restore', 2, (_, rawTeamId, rawProjectId) => {
-    const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null
-    return onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId, projectId))
-  })
+  handle('teams:replay-restore', 1, (_, rawTeamId) =>
+    onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId)),
+  )
   handle('teams:project-create', 1, (_, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
@@ -2021,6 +2021,10 @@ export function registerIpcHandlers({
   handle('teams:resource-withdraw', 1, (_, rawInput) => {
     const input = parseWithdrawResourceInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
+  })
+  handle('teams:accept-rolled-back', 2, (_, rawTeamId, rawShown) => {
+    const shown = parseRolledBackItems(rawShown)
+    return onTeam(rawTeamId, (teams, teamId) => teams.acceptRolledBack(teamId, shown))
   })
   handle('teams:resync-scope', 2, (_, rawTeamId, rawProjectId) => {
     const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null

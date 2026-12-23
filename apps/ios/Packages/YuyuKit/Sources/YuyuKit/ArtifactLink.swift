@@ -27,15 +27,18 @@ public struct ArtifactLink: Hashable, Sendable {
     case range(String, CellRange)
   }
 
+  /// The desktop's scheme, which agents write.
   public static let prefix = "kettu://artifact/"
+  /// Links copied for people have the app's own scheme.
+  static let prefixes = [prefix, "\(YuyuBrand.urlScheme)://artifact/"]
   public let id: String
   public let place: Place?
 
   public init?(_ url: URL) {
-    // The artifact protocol keeps the desktop's scheme, independent of the app's registered scheme.
     let raw = url.absoluteString
-    guard raw.hasPrefix(Self.prefix), url.query == nil, url.fragment == nil else { return nil }
-    let parts = raw.dropFirst(Self.prefix.count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+    guard let prefix = Self.prefixes.first(where: raw.hasPrefix), url.query == nil, url.fragment == nil
+    else { return nil }
+    let parts = raw.dropFirst(prefix.count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
     guard let first = parts.first, first.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]{0,63}/) != nil else { return nil }
     id = String(first)
     if parts.count == 1 {

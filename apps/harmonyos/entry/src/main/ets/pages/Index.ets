@@ -87,6 +87,7 @@ import {
 } from '../state/DemoHostResponder';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
+import { artifactTitles } from '../state/ArtifactTitles';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
@@ -1488,6 +1489,7 @@ struct Index {
     themeStore.initialize();
     this.store.deviceCache = deviceCache() ?? null;
     this.store.attachBotAvatarImages(botAvatarImageStore);
+    this.store.attachArtifactTitles(artifactTitles);
     this.store.onHostConnected = (hostId: string): void => {
       void themeStore.refresh(this.store, hostId);
     };

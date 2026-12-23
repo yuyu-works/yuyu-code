@@ -4,8 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ACCOUNT_ORIGIN, defaultAccountInstanceConfig, encodeBase64, generateTeamDevice, PinnedAnswerReader, TeamApi,
-  TeamRequestError,
+  ACCOUNT_ORIGIN, AccountError, defaultAccountInstanceConfig, encodeBase64, generateTeamDevice, PinnedAnswerReader,
+  TeamApi, TeamRequestError,
 } from '../main/ets/index.ts';
 import { HOUR, reply, withPhone } from './company-server.mjs';
 
@@ -113,6 +113,46 @@ test('after two requests without an answer a pass asks no more', () => withPhone
   const pass = new TeamApi((request) => phone.session.request(request), true);
   for (let i = 0; i < 5; i++) assert.deepEqual(await troubleOf(pass.members(TEAM)), ['offline', 'network']);
   assert.equal(asked, 2);
+}));
+
+test('a pass asks for a hundred things, or takes a rest then', () => withPhone(async ({ server, phone }) => {
+  await phone.signIn();
+  let asked = 0;
+  let isSilent = false;
+  server.answer = aboutTeams(() => {
+    asked++;
+    if (isSilent) throw new Error('connect ETIMEDOUT');
+    return reply(200, { members: [], recorded: true });
+  });
+  const sender = (request) => phone.session.request(request);
+  const ask = async (api, count) => {
+    asked = 0;
+    const troubles = await Promise.all(Array.from({ length: count }, () => troubleOf(api.members(TEAM))));
+    return [asked, troubles.filter((trouble) => trouble !== null)];
+  };
+  const pass = new TeamApi(sender, true);
+  assert.deepEqual([await ask(pass, 99), pass.hasAskedEnough], [[99, []], false]);
+  assert.deepEqual([await ask(pass, 3), pass.hasAskedEnough], [[1, [['later', 'enough'], ['later', 'enough']]], true]);
+  // What it refused is told all the same.
+  await pass.alarm(TEAM, '', 'chain_conflict', null);
+  assert.equal(asked, 2);
+  let rests = 0;
+  const check = new TeamApi(sender, true, false, async () => { rests++; });
+  assert.deepEqual([await ask(check, 300), rests, check.hasAskedEnough], [[300, []], 2, false]);
+  const ended = new TeamApi(sender, true, false, () => Promise.reject(new AccountError('cancelled')));
+  assert.deepEqual(await ask(ended, 102), [100, [['offline', 'cancelled'], ['offline', 'cancelled']]]);
+  // A server that does not answer was not asked enough, and nobody waits for it either.
+  for (const rest of [null, async () => { rests++; }]) {
+    const silent = new TeamApi(sender, true, false, rest);
+    isSilent = false;
+    await ask(silent, 98);
+    isSilent = true;
+    assert.equal((await ask(silent, 2))[0], 2);
+    assert.deepEqual([await ask(silent, 1), silent.hasAskedEnough, rests], [[0, [['offline', 'network']]], false, 2]);
+  }
+  isSilent = false;
+  // Whoever asks for one thing is not counted.
+  assert.deepEqual(await ask(apiOf(phone), 101), [101, []]);
 }));
 
 test('leaving a server drops what it still answers', () => withPhone(async ({ server, phone }) => {

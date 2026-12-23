@@ -242,23 +242,20 @@ test('a paused project says so on its page and nowhere else, and can be checked 
   const team = await teamPage('project', settlementOf);
   const { app, world, settlement, checkout, page, at } = team;
   await fill(team);
-  const [last, before] = [settlement.rows.pop(), settlement.state];
-  settlement.state = settlement.states[settlement.rows.length - 1];
+  const bringBack = await world.replaceLast(settlement);
   await app.desk.refresh();
   has(team.says(), '这个项目已暂停以保护安全 项目记录没有通过这台手机的安全校验。存下的内容还能看。', '重新同步', '结算服务',
     'shanque / settlement', '结算口径说明');
   for (const [kind, id] of [['project', checkout.project], ['members'], ['resources']]) {
     hasNot(textOn(at(kind, id)), '已暂停');
   }
-  settlement.rows.push(last);
-  settlement.state = before;
+  bringBack();
   press(page, '重新同步');
   await until(() => app.team().pauses.size === 0 && !app.team().isChecking);
   hasNot(team.says(), '已暂停', '对不上');
 
   // The pause of the team is on every page of it.
-  world.team.rows.pop();
-  world.team.state = world.team.states[world.team.rows.length - 1];
+  await world.replaceLast(world.team);
   await app.desk.refresh();
   for (const [kind, id] of [['project', settlement.project], ['members'], ['resources'], ['devices']]) {
     has(textOn(at(kind, id)), '团队操作已暂停以保护安全');

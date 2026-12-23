@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   BOT_AVATAR_PRESETS,
   BOT_EXAMPLE_SPECS,
@@ -50,6 +51,7 @@ import {
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
   isBotDefaultChat,
+  isBotDeliveryPendingDecision,
   isBotIdleEligible,
   isBotMcpToolGrant,
   isBotPlaceGrant,
@@ -80,6 +82,12 @@ import {
   waitingOpenRequests,
   withBotUnread,
 } from '../main/ets/index.ts';
+import { parseBotDelivery } from '../../../entry/src/main/ets/state/BotProtocol.ts';
+import {
+  botDeliveryWaits as waitsOnComputer,
+  isBotDeliveryPendingDecision as decidesOnComputer,
+  parseBotDelivery as parseOnComputer,
+} from '../../../../../src/shared/bot-delivery.ts';
 
 function makeBot(overrides = {}) {
   return {
@@ -320,6 +328,27 @@ test('validates native BotPermissionMode ceilings and defaults across harnesses'
   assert.equal(BotPermissionMode.defaultMode(choices, 'write'), 'accept-edits');
   assert.equal(BotPermissionMode.defaultMode(choices, 'read'), 'default');
   assert.equal(BotPermissionMode.defaultMode(choices, 'full'), 'full-access');
+});
+
+test('waits for the user on the deliveries the computer counts', () => {
+  const samples = JSON.parse(readFileSync(new URL(
+    '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json', import.meta.url,
+  ), 'utf8'));
+  assert.ok(samples.length > 0);
+  for (const { name, waits, pendingDecision, delivery: raw } of samples) {
+    const computer = parseOnComputer(raw);
+    assert.equal(waitsOnComputer(computer), waits, `the computer: ${name}`);
+    assert.equal(decidesOnComputer(computer), pendingDecision, `the computer: ${name}`);
+
+    const delivery = parseBotDelivery(raw);
+    assert.equal(botDeliveryAwaitsAction(delivery), waits, name);
+    assert.equal(isBotDeliveryPendingDecision(delivery), pendingDecision, name);
+    const request = { id: 'req-1', botId: 'b1', title: '', status: 'delivered', updatedAt: 1000, delivery };
+    assert.equal(botRequestCanArchive(request), !waits, name);
+    const sections = buildBotTaskSections([request], 1000);
+    assert.equal(sections.needsYou.length, waits ? 1 : 0, name);
+    assert.equal(sections.todayDone.length, waits ? 0 : 1, name);
+  }
 });
 
 test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory models', () => {

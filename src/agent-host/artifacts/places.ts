@@ -3,7 +3,7 @@
 
 import type { ArtifactChanges } from '@shared/artifact-changes'
 import { documentSections, slideTitle } from '@shared/artifact-changes'
-import { artifactLink, slidePlace } from '@shared/artifact-links'
+import { artifactLink, markdownLink, slidePlace } from '@shared/artifact-links'
 import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
@@ -115,25 +115,33 @@ export function changedPlaces(places: readonly Place[], changes: ArtifactChanges
   return places.filter((place) => keys.has(place.key))
 }
 
+// yuyu: whole Markdown links, since an agent given an address may write it into a reply alone.
 /** The fields a result carries: the artifact's link, and the places, at most PLACES of them. */
 export function placeFields(
-  id: string,
+  { id, title }: { id: string; title: string },
   places: readonly Place[],
 ): { link: string; places: { kind: string; name: string; link: string }[]; places_more: number } {
   return {
-    link: artifactLink(id),
-    places: places.slice(0, PLACES).map(({ kind, name, link }) => ({ kind, name, link })),
+    link: markdownLink(title, artifactLink(id)),
+    places: places
+      .slice(0, PLACES)
+      .map(({ kind, name, link }) => ({ kind, name, link: markdownLink(name, link) })),
     places_more: Math.max(0, places.length - PLACES),
   }
 }
 
 /** A sentence for the result's text with the links, a few places by name. */
-export function placesText(id: string, places: readonly Place[], what: string): string {
+export function placesText(
+  { id, title }: { id: string; title: string },
+  places: readonly Place[],
+  what: string,
+): string {
   const named = places
     .slice(0, PLACES_IN_TEXT)
-    .map((place) => `${place.name} ${place.link}`)
+    .map((place) => markdownLink(place.name, place.link))
     .join('; ')
   const more = places.length > PLACES_IN_TEXT ? `; ${places.length - PLACES_IN_TEXT} more` : ''
   const listed = places.length > 0 ? ` ${what}: ${named}${more}.` : ''
-  return ` To point the user at it in a reply, write a Markdown link to ${artifactLink(id)}.${listed}`
+  const link = markdownLink(title, artifactLink(id))
+  return ` To point the user at it in a reply, copy this Markdown link as it is: ${link}.${listed}`
 }

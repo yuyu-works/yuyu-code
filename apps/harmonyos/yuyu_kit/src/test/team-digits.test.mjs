@@ -536,21 +536,17 @@ test('a team that has changed since is looked at again', async () => {
   assert.equal(phone.team.approval, 'approved');
 });
 
-test('an approval that the server lost with its last backup is asked for again', async () => {
+test('an approval that the server lost with its last backup is waited for, and another one may take its place', async () => {
   const { world, phone, requestId, row } = await firstPhone({ company: true });
   await phone.sync.answer(world.teamId, requestId, true);
   await world.approve(requestId, world.computer, 4);
   await phone.sync.refresh();
   await phone.sync.refresh();
   assert.equal(phone.asking.step, 'reviewing');
-  const { team } = world;
-  team.rows.pop();
-  team.states.pop();
-  team.state = team.states.at(-1);
+  world.goBack(world.team, 1);
   row.status = undefined;
   await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.asking.step, phone.asking.facts, phone.asking.isConfirmed],
-    [{}, 'comparing', null, true]);
+  assert.deepEqual([phone.pauses, phone.asking.step, phone.team.approval], [{}, 'reviewing', 'none']);
   await world.approve(requestId, world.computer, 4);
   await phone.sync.refresh();
   assert.deepEqual([phone.asking.step, phone.asking.isConfirmed, phone.team.approval], ['reviewing', false, 'none']);
