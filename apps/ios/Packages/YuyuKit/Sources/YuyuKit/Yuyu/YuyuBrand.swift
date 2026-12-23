@@ -60,6 +60,9 @@ public enum YuyuBrand {
   public static let bundleId = "com.anzhiyu.yuyucode.ios"
   /// The App Group the app shares with its extensions.
   public static let appGroup = "group.\(bundleId)"
+  /// The number of this app's ICP filing in mainland China, which About shows (`ICPFiling`). It is this
+  /// app's alone: a build under another name leaves it empty, and About shows nothing in its place.
+  public static let icpNumber = "湘ICP备2023015794号-4A"
   /// The scheme of the app's own links, as on the desktop.
   public static let urlScheme = "yuyu"
   /// The daemon's command, as in `yuyu pair`, which installs beside Kettu's `kettu`.

@@ -11,8 +11,10 @@ import { PRODUCT_NAME, withoutProductName } from '@shared/yuyu/brand-text' // yu
  * How Kettu's server lists its tools to an agent: `all` for one that declares MCP tools only as
  * it needs them; `core` and the gateway to the rest for one that drops tools past a budget;
  * `tiered`, all but the tools that act only when the user asks, for one that declares every tool.
+ * yuyu: `lean`, the core and the tools the agent asks the user about, for one that declares every
+ * tool and asks by a tool's name, so that its gateway runs only what never asks.
  */
-export type ToolListing = 'all' | 'core' | 'tiered'
+export type ToolListing = 'all' | 'core' | 'tiered' | 'lean'
 
 export const GATEWAY_TOOL = 'call_kettu_tool'
 /** Finds a tool by words, among Kettu's and the servers behind the gateway. */
@@ -154,7 +156,11 @@ export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
  * The tiered list: every tool but those `behind` says to hold back, and a gateway that names them
  * all, so the agent knows they exist without their descriptions and arguments.
  */
-export function tieredList(tools: readonly Tool[], behind: (tool: Tool) => boolean): Tool[] {
+export function tieredList(
+  tools: readonly Tool[],
+  behind: (tool: Tool) => boolean,
+  lean = false, // yuyu
+): Tool[] {
   const held = tools.filter(behind)
   if (held.length === 0) return [...tools]
   const listed = tools.filter((tool) => !behind(tool))
@@ -163,7 +169,7 @@ export function tieredList(tools: readonly Tool[], behind: (tool: Tool) => boole
     {
       ...GATEWAY,
       description:
-        `Runs these Kettu tools, which act only when the user asks and are not in your function ` +
+        `Runs these Kettu tools, which ${lean ? '' : 'act only when the user asks and '}are not in your function ` +
         `list: ${held.map((tool) => tool.name).join(', ')}. Leave out arguments to read a tool's ` +
         'description and arguments first.',
     },

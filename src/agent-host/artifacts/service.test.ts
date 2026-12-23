@@ -825,6 +825,85 @@ describe('an agent given the tiered list', () => {
   })
 })
 
+// Codex sends every tool with each request of a model it does not know. It asks by a tool's name, so
+// the gateway it may run unasked holds back only what runs unasked when called directly too.
+describe('an agent given the lean list', () => {
+  const lean = async (service: ArtifactService) =>
+    (await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'lean', true)).result!.tools
+  const all = async (service: ArtifactService) =>
+    (await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'all', true)).result!.tools
+  const viaLean = async (service: ArtifactService, args: unknown) =>
+    (
+      await answer<CallToolResult>(
+        service,
+        'tools/call',
+        { name: GATEWAY_TOOL, arguments: args },
+        'lean',
+        true,
+      )
+    ).result!
+  const allowed = (service: ArtifactService, listing: ToolListing) => {
+    const [server] = service.servers('s1', '/repo', listing, true)
+    return server?.type === 'http' ? (server.autoAllow ?? []) : []
+  }
+  const more: Partial<ArtifactServiceDeps> = {
+    settings: {},
+    routines: {},
+    mcp: {},
+    bots: {},
+    decision: {},
+  } as unknown as Partial<ArtifactServiceDeps>
+
+  it('holds back only tools that run unasked when called directly', async () => {
+    const service = await everythingOn({}, more)
+    const names = (await lean(service)).map((tool) => tool.name)
+    const held = (await all(service)).map((tool) => tool.name).filter((n) => !names.includes(n))
+    expect(held).toEqual(expect.arrayContaining(['create_bot', 'list_sessions', 'read_memory']))
+    const unasked = allowed(service, 'all')
+    for (const name of held) expect(unasked).toContain(name)
+    for (const name of CORE_TOOLS) expect(names).toContain(name)
+    for (const name of ['terminal_run', 'browser_click', 'device_tap', 'computer_click']) {
+      expect(names).toContain(name)
+    }
+    const gateway = (await lean(service)).find((tool) => tool.name === GATEWAY_TOOL)!
+    for (const name of held) expect(gateway.description).toContain(name)
+  })
+
+  it('runs nothing the agent asks about through the gateway, nor another server', async () => {
+    const service = await everythingOn({}, more)
+    expect(allowed(service, 'lean')).toContain(GATEWAY_TOOL)
+    for (const tool of ['terminal_run', 'browser_click', 'computer_click', 'delete_artifact']) {
+      const refused = await viaLean(service, { tool, arguments: {} })
+      expect(refused.isError).toBe(true)
+      expect(texts(refused)).toContain(`${tool} is in your function list: call it directly.`)
+    }
+    const other = await viaLean(service, { tool: 'search', server: 'github', arguments: {} })
+    expect(other.isError).toBe(true)
+    const described = await viaLean(service, { tool: 'list_sessions' })
+    expect(texts(described)).toContain('Arguments of list_sessions (JSON Schema): {')
+  })
+
+  it('sends less than half of what the whole list does, and says where the rest is', async () => {
+    const service = await everythingOn({}, more)
+    const size = (tools: Tool[]) =>
+      tools.reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
+    expect(size(await lean(service))).toBeLessThan(size(await all(service)) / 2)
+    const [server] = service.servers('s1', '/repo', 'lean', true)
+    const prompt = server?.type === 'http' ? (server.prompt ?? '') : ''
+    expect(prompt).toContain(`call any other`)
+    expect(prompt).toContain(GATEWAY_TOOL)
+  })
+
+  it("keeps a step's own tools listed", async () => {
+    const service = await everythingOn({}, {
+      ...more,
+      workflow: { library: { suggest: true }, isStep: () => true },
+    } as unknown as Partial<ArtifactServiceDeps>)
+    const names = (await lean(service)).map((tool) => tool.name)
+    expect(names).toEqual(expect.arrayContaining(['report_step', 'pick_step_agents']))
+  })
+})
+
 // agy drops the largest MCP tools past a budget of its own and cannot call a dropped one over ACP.
 describe('an agent that drops tools past a budget of its own', () => {
   it('is listed the core tools and the gateway, within 16800 bytes, the gateway the smallest', async () => {

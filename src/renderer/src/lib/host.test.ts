@@ -21,6 +21,7 @@ import {
   dispatchShowOnHosts,
   errorLogSummary,
   errorMessage,
+  followComputerIds,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -2024,6 +2025,120 @@ describe('synced Bots sharing botId across hosts', () => {
       forgetSessionHost('sent-2')
       followRemoteHosts(() => true)
       followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
+  it('tells whose Bot sent work by the pairing, the request and its own ID (#1108)', () => {
+    const DEVICE_A = 'd'.repeat(32)
+    const OWN_DEVICE = 'c'.repeat(32)
+    const UNKNOWN_DEVICE = 'e'.repeat(32)
+    const botId = 'bot-sent-work'
+    const work = (id: string, homeHostId: string, requestId?: string): SessionSummary =>
+      ({
+        id,
+        agentId: 'codex',
+        projectPath: '/repo',
+        origin: 'bot_work',
+        archivedAt: null,
+        bot: { botId, role: 'work', homeHostId, ...(requestId ? { requestId } : {}) },
+      }) as unknown as SessionSummary
+    const here = (summary: SessionSummary) =>
+      (fromLocalHost('sessions.list', [summary]) as SessionSummary[])[0]!
+    const onB = (summary: SessionSummary) =>
+      (fromHost(HOST_B, 'sessions.list', [summary]) as SessionSummary[])[0]!
+    const botOf = (id: string) => useSessionsStore.getState().byId[id]?.bot
+    let paired = false
+    const connects = (id: string): boolean => id === HOST_A || id === HOST_B
+    followRemoteHosts(connects)
+    followBotHosts(connects)
+    followComputerIds({
+      hostOfDevice: (id) => (paired && id === DEVICE_A ? HOST_A : null),
+      isSelf: (id) => id === OWN_DEVICE,
+    })
+    const ids = ['here-1', 'b-own', 'b-1', 'b-unknown']
+    try {
+      useSessionsStore
+        .getState()
+        .upsertMany([
+          here(work('here-1', DEVICE_A)),
+          onB(work('b-own', OWN_DEVICE, 'req-own')),
+          onB(work('b-1', DEVICE_A, 'req-1')),
+          onB(work('b-unknown', UNKNOWN_DEVICE, 'req-other')),
+        ])
+      // Work this computer sent is its own Bot's; another computer's is not, known or not.
+      expect(botOf('b-own')?.botId).toBe(botId)
+      expect(botOf('b-1')?.botId).toBe(botKey(DEVICE_A, botId))
+      expect(botOf('b-unknown')?.botId).toBe(botKey(UNKNOWN_DEVICE, botId))
+
+      // A's list comes later and keeps the request, which tells who the device is.
+      const list = (name: string) => ({
+        bots: [makeBotView({ id: botId, name, handle: 'dev' })],
+        requests: [makeBotRequest({ id: 'req-1', botId })],
+        channels: [],
+      })
+      useBotsStore.getState().receiveBotList(list('Dev'), HOST_A)
+      const key = botKey(HOST_A, botId)
+      for (const id of ['here-1', 'b-1']) {
+        expect(botOf(id)).toMatchObject({ botId: key, homeHostId: DEVICE_A })
+      }
+      expect(botOf('b-own')?.botId).toBe(botId)
+      expect(botOf('b-unknown')?.botId).toBe(botKey(UNKNOWN_DEVICE, botId))
+      useBotsStore.getState().receiveBotList(list('Renamed'), HOST_A)
+      expect(useBotsStore.getState().byId[botOf('b-1')!.botId]?.name).toBe('Renamed')
+
+      // An old session whose request is gone is still told by a confirmed pairing.
+      forgetHostSessions(HOST_A)
+      expect(here(work('here-1', DEVICE_A)).bot?.botId).toBe(botKey(DEVICE_A, botId))
+      paired = true
+      expect(here(work('here-1', DEVICE_A)).bot?.botId).toBe(key)
+      expect(onB(work('b-1', DEVICE_A)).bot?.botId).toBe(key)
+      // A computer this one no longer connects to is not named.
+      followRemoteHosts((id) => id === HOST_B)
+      expect(here(work('here-1', DEVICE_A)).bot?.botId).toBe(botKey(DEVICE_A, botId))
+    } finally {
+      for (const id of ids) {
+        useSessionsStore.getState().remove(id)
+        forgetSessionHost(id)
+      }
+      followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
+  it('keeps a chat its Bot left behind with the computer it is on, and learns no home from it', () => {
+    const botId = 'bot-moved-01'
+    const left = (id: string, homeHostId: string) => ({
+      items: [
+        {
+          summary: {
+            id,
+            agentId: 'codex',
+            projectPath: `/bots/${botId}/workspace`,
+            origin: 'bot_main',
+            archivedAt: 1,
+            bot: { botId, role: 'main', homeHostId, homeHostName: 'DevBox' },
+          },
+        },
+      ],
+    })
+    const botOf = (page: unknown) =>
+      (page as { items: { summary: { bot: { botId: string } } }[] }).items[0]!.summary.bot.botId
+    try {
+      // The Bot went from here to B, and on to A, where it lives now.
+      learnBotHost(botKey(HOST_A, botId), HOST_A)
+      expect(botOf(fromLocalHost('sessions.listArchived', left('left-here', HOST_B)))).toBe(botId)
+      expect(botOf(fromHost(HOST_B, 'sessions.listArchived', left('left-on-b', HOST_A)))).toBe(
+        botKey(HOST_B, botId),
+      )
+      expect(hasBotOnHost(botId, null)).toBe(false)
+      expect(hasBotOnHost(botId, HOST_B)).toBe(false)
+      expect(routeOf('bots.sendMain', { botId, text: 'hi' })).toBe(HOST_A)
+    } finally {
       forgetHostSessions(HOST_A)
       forgetHostSessions(HOST_B)
     }

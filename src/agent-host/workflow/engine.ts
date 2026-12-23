@@ -93,11 +93,13 @@ import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
+import { countFree, isGone, type IdleArchiveHold } from '../sessions/idle-archive'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { RepositoryBase } from '../worktrees/api'
 import type { MergeResult, TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
+import { idleTaskHold, type TaskIdleDeps } from './idle-archive'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   TASK_ID,
@@ -434,9 +436,20 @@ export interface TaskEngineDeps {
   attachments?: TaskAttachments
   /** 可选：跨主机步骤调度桥（接入主进程 HostSessions 或 Daemon 主机连接池）。 */
   remote?: TaskRemoteBridge
+  /** yuyu: What archiving a task left without activity asks of the host; without it none goes. */
+  idle?: TaskIdleDeps
   log: LogFn
   now?(): number
   random?(): string
+}
+
+/** What the user changes on a task as a whole. */
+interface TaskChange {
+  title?: string
+  pinned?: boolean
+  archived?: boolean
+  unread?: boolean
+  permissionMode?: WorkflowPermissionMode
 }
 
 /** 工作流步骤上报的默认服务端执行期限（毫秒），远低于客户端 3 分钟超时。 */
@@ -984,6 +997,10 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly worktreeMergeLocks = new Map<string, Promise<void>>()
   /** Tracks lanes currently being removed by `cleanLanes` to avoid duplicate removal calls. */
   private readonly cleaningLanes = new Set<string>()
+  /** yuyu: The tasks each client has open or holds text not sent for, and whether it `told` them. */
+  private readonly inUseBy = new Map<string, { tasks: ReadonlySet<string>; told: boolean }>()
+  /** yuyu: The steps' sessions on their way to the archive with a task, which restoring waits for. */
+  private readonly archivingSteps = new Map<string, Promise<void>>()
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
@@ -6816,6 +6833,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async cleanLanes(task: TaskRecord): Promise<void> {
     const worktrees = this.deps.worktrees
     if (!worktrees) return
+    const own = task.lanes.find((l) => l.id === MAIN)?.worktree
     const candidates: {
       lane: LaneRecord
       worktree: WorktreeRecord
@@ -6828,10 +6846,14 @@ export class TaskEngine implements TaskSessionHooks {
       const key = `${task.id}:${lane.id}`
       if (this.cleaningLanes.has(key)) continue
       this.cleaningLanes.add(key)
+      const merged = lane.state === 'merged'
       candidates.push({
         lane,
-        worktree: lane.worktree,
-        branch: lane.state === 'merged' ? 'delete' : 'keep',
+        // Cut from a commit, the branch would never count as merged: its work is in the task's own
+        // branch, so git looks for it there before the branch is deleted.
+        worktree:
+          merged && own ? { ...lane.worktree, base: `refs/heads/${own.branch}` } : lane.worktree,
+        branch: merged ? 'delete' : 'keep',
         key,
       })
     }
@@ -7253,7 +7275,7 @@ export class TaskEngine implements TaskSessionHooks {
    * Retriggers any step (completed, waiting, stuck, or on an ended task) with new user instructions
    * and/or attachments, stopping downstream work and re-running from this step forward.
    */
-  retriggerStep(
+  async retriggerStep(
     taskId: string,
     params: {
       stepId: string
@@ -7263,6 +7285,8 @@ export class TaskEngine implements TaskSessionHooks {
       choice?: string
     },
   ): Promise<TaskView> {
+    // yuyu: One that went to the archive with its steps' sessions comes back with them first.
+    if (this.tasks.get(taskId)?.archivedSessions) await this.update(taskId, { archived: false })
     return this.locked(async () => {
       const task = this.task(taskId)
       if (task.circuitBreaker?.tripped) throw new HostError('conflict', t('tasks.pausedByBreaker'))
@@ -7839,6 +7863,16 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
+  /** Whether a task that has not ended was started from the session or runs a step in it. */
+  hasOpenTaskOf(sessionId: string): boolean {
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'running' || task.archivedAt !== null) continue
+      if (task.from?.sessionId === sessionId) return true
+      if (task.rounds.some((round) => round.sessionId === sessionId && !round.hostId)) return true
+    }
+    return false
+  }
+
   /** 判断某本地会话是否正处于运行中的工作流步骤（供 SessionManager 阻止 idle in view 误释放）。 */
   isActiveStepSession(sessionId: string): boolean {
     const found = this.roundOfSession(sessionId)
@@ -8270,49 +8304,47 @@ export class TaskEngine implements TaskSessionHooks {
     return true
   }
 
-  update(
-    taskId: string,
-    change: {
-      title?: string
-      pinned?: boolean
-      archived?: boolean
-      unread?: boolean
-      permissionMode?: WorkflowPermissionMode
-    },
-  ): Promise<TaskView> {
-    return this.locked(() => {
-      const task = this.task(taskId)
-      if (change.title !== undefined && change.title.trim()) {
-        task.title = change.title.trim().slice(0, 120)
-        task.titleManuallySet = true
-        this.propagateTaskTitle(task)
-      }
-      if (change.pinned !== undefined) task.pinnedAt = change.pinned ? this.now() : null
-      if (change.archived !== undefined) task.archivedAt = change.archived ? this.now() : null
-      if (change.unread === true) {
-        task.unread = true
-        task.manualUnread = true
-      } else if (change.unread === false) {
-        task.unread = false
-        delete task.manualUnread
-      }
-      if (change.permissionMode !== undefined) {
-        task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
-      }
-      // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
-      const touchUpdatedAt =
-        change.archived === undefined ||
-        change.title !== undefined ||
-        change.permissionMode !== undefined
-      this.save(task, { touchUpdatedAt })
-      if (change.archived === true) {
-        this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
-          label: 'Archived',
-          outcome: 'Task archived',
-        })
-      }
-      return this.view(task)
-    })
+  async update(taskId: string, change: TaskChange): Promise<TaskView> {
+    const view = await this.locked(() => this.updateUnlocked(taskId, change))
+    // yuyu: What went to the archive with it comes back with it.
+    if (change.archived === false) await this.restoreSteps(taskId)
+    return view
+  }
+
+  private updateUnlocked(taskId: string, change: TaskChange): TaskView {
+    const task = this.task(taskId)
+    if (change.title !== undefined && change.title.trim()) {
+      task.title = change.title.trim().slice(0, 120)
+      task.titleManuallySet = true
+      this.propagateTaskTitle(task)
+    }
+    if (change.pinned !== undefined) task.pinnedAt = change.pinned ? this.now() : null
+    // yuyu: From here on its time without activity counts anew.
+    if (change.archived === false && task.archivedAt !== null) task.unarchivedAt = this.now()
+    if (change.archived !== undefined) task.archivedAt = change.archived ? this.now() : null
+    if (change.unread === true) {
+      task.unread = true
+      task.manualUnread = true
+    } else if (change.unread === false) {
+      task.unread = false
+      delete task.manualUnread
+    }
+    if (change.permissionMode !== undefined) {
+      task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
+    }
+    // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
+    const touchUpdatedAt =
+      change.archived === undefined ||
+      change.title !== undefined ||
+      change.permissionMode !== undefined
+    this.save(task, { touchUpdatedAt })
+    if (change.archived === true) {
+      this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
+        label: 'Archived',
+        outcome: 'Task archived',
+      })
+    }
+    return this.view(task)
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -8740,6 +8772,12 @@ export class TaskEngine implements TaskSessionHooks {
       this.deps.events.attention(summaryOf(task), 'needs-you')
     }
     task.needing = needing
+    this.write(task)
+    this.deps.events.changed(this.view(task))
+  }
+
+  /** Stores the task as it stands. */
+  private write(task: TaskRecord): void {
     const write: Promise<void> = this.deps.store.put(task).then(
       () => undefined,
       (error: unknown) => {
@@ -8752,7 +8790,158 @@ export class TaskEngine implements TaskSessionHooks {
     void tracked.finally(() => {
       if (this.pendingSaves.get(task.id) === tracked) this.pendingSaves.delete(task.id)
     })
-    this.deps.events.changed(this.view(task))
+  }
+
+  // yuyu: Archiving tasks that ended, once they were left without activity for long enough.
+
+  /** Keeps which tasks a client has open or holds text not sent for, whatever it said before. */
+  noteInUse(taskIds: readonly string[], portId: string): void {
+    const known = this.inUseBy.get(portId)
+    const before = known?.told ? known.tasks : new Set<string>()
+    const tasks = new Set(taskIds)
+    this.inUseBy.set(portId, { tasks, told: true })
+    for (const id of new Set([...before, ...tasks])) {
+      if (before.has(id) !== tasks.has(id)) this.noteViewed(id)
+    }
+  }
+
+  /**
+   * A phone, or an older app, reads a task as its page opens and tells no more, so it counts as open
+   * there until the device leaves.
+   */
+  noteRead(taskId: string, portId: string): void {
+    const known = this.inUseBy.get(portId)
+    if (known?.told) return
+    this.inUseBy.set(portId, { tasks: new Set([...(known?.tasks ?? []), taskId]), told: false })
+  }
+
+  portClosed(portId: string): void {
+    const known = this.inUseBy.get(portId)
+    this.inUseBy.delete(portId)
+    if (known?.told) for (const id of known.tasks) this.noteViewed(id)
+  }
+
+  /** Keeps when a task that ended was last open. No client shows that, so none is told. */
+  private noteViewed(taskId: string): void {
+    void this.locked(() => {
+      const task = this.tasks.get(taskId)
+      if (!task || this.closed || task.status === 'running' || task.archivedAt !== null) return
+      task.viewedAt = this.now()
+      this.write(task)
+    })
+  }
+
+  /** Tasks that ended and saw no activity for `idleMs` that nothing known right now holds back. */
+  inactiveTasks(idleMs: number): string[] {
+    return [...this.tasks.keys()].filter((id) => this.inactiveHold(id, idleMs) === null)
+  }
+
+  /** How many tasks archiving after `idleMs` would take now. */
+  countInactive(idleMs: number): Promise<number> {
+    return countFree(this.inactiveTasks(idleMs), (id) => this.inactiveWorkHold(id))
+  }
+
+  /**
+   * Archives a task that ended and saw no activity for `idleMs`, with its steps' sessions, unless
+   * something came up since it was found; resolves to what holds it, null once archived.
+   */
+  async archiveInactive(
+    taskId: string,
+    idleMs: number,
+    wanted: () => boolean = () => true,
+  ): Promise<IdleArchiveHold | null> {
+    const early = this.inactiveHold(taskId, idleMs) ?? (await this.inactiveWorkHold(taskId))
+    if (early !== null) return early
+    const held = await this.locked(() => {
+      // The look at its worktrees took a while; nothing is awaited until all of it is on its way.
+      const late = this.inactiveHold(taskId, idleMs)
+      if (late !== null) return late
+      const { idle } = this.deps
+      if (!idle || this.closed || !wanted()) return 'gone'
+      const task = this.task(taskId)
+      const steps = this.localSessionIdsOf(task).filter((id) => idle.stepHold(id, idleMs) === null)
+      // Stored along with it, so that restoring finds them even if the host stops halfway.
+      task.archivedSessions = [...new Set([...(task.archivedSessions ?? []), ...steps])]
+      this.updateUnlocked(taskId, { archived: true })
+      this.archivingSteps.set(
+        taskId,
+        this.eachStep(taskId, steps, 'archive', (id) => idle.archiveStep(id)).then(() => {
+          this.archivingSteps.delete(taskId)
+        }),
+      )
+      return null
+    })
+    // Outside the lock, since closing the steps' agents may take long and other tasks go on.
+    if (held === null) await this.archivingSteps.get(taskId)
+    return held
+  }
+
+  private inactiveHold(taskId: string, idleMs: number): IdleArchiveHold | null {
+    const { idle } = this.deps
+    const task = this.tasks.get(taskId)
+    if (!idle || !task) return 'gone'
+    const held = idleTaskHold(task, this.now(), idleMs) ?? idle.taskHold(task)
+    if (held !== null) return held
+    for (const { tasks } of this.inUseBy.values()) if (tasks.has(taskId)) return 'in-use'
+    for (const sessionId of this.localSessionIdsOf(task)) {
+      const step = idle.stepHold(sessionId, idleMs)
+      if (step !== null && step !== 'gone') return step
+    }
+    return null
+  }
+
+  /** What only asking elsewhere tells: its steps' terminals, and work in its worktrees. */
+  private async inactiveWorkHold(taskId: string): Promise<IdleArchiveHold | null> {
+    const { idle } = this.deps
+    const task = this.tasks.get(taskId)
+    if (!idle || !task) return 'gone'
+    const seen = new Set<string>()
+    for (const { worktree, state } of task.lanes) {
+      // The folder of a branch goes once it is merged or dropped, which its sessions do not tell.
+      if (worktree && state === 'removed' && (await isGone(worktree.path))) seen.add(worktree.path)
+    }
+    for (const sessionId of this.localSessionIdsOf(task)) {
+      const step = await idle.stepWorkHold(sessionId, seen)
+      if (step !== null && step !== 'gone') return step
+    }
+    // Without a session left that worked in it, a worktree cannot be told of.
+    const unknown = task.lanes.some(({ worktree }) => worktree && !seen.has(worktree.path))
+    return unknown ? 'worktree' : null
+  }
+
+  /** Brings back the steps' sessions that went to the archive with a task. */
+  private async restoreSteps(taskId: string): Promise<void> {
+    await this.archivingSteps.get(taskId)
+    const { idle } = this.deps
+    const task = this.tasks.get(taskId)
+    if (!idle || !task?.archivedSessions) return
+    const left = await this.eachStep(taskId, task.archivedSessions, 'restore', (id) =>
+      idle.restoreStep(id),
+    )
+    await this.locked(() => {
+      if (this.closed || this.tasks.get(taskId) !== task) return
+      if (left.length > 0) task.archivedSessions = left
+      else delete task.archivedSessions
+      this.write(task)
+    })
+  }
+
+  /** Runs `run` for each of a task's sessions side by side; resolves to those it failed for. */
+  private async eachStep(
+    taskId: string,
+    sessionIds: readonly string[],
+    what: 'archive' | 'restore',
+    run: (sessionId: string) => Promise<void>,
+  ): Promise<string[]> {
+    const results = await Promise.allSettled(sessionIds.map((id) => run(id)))
+    return results.flatMap((result, index) => {
+      if (result.status === 'fulfilled') return []
+      this.deps.log(
+        'warn',
+        `Could not ${what} a step's session with task ${taskId}: ${String(result.reason)}`,
+      )
+      return [sessionIds[index]!]
+    })
   }
 }
 

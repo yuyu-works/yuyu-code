@@ -10,9 +10,11 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -31,6 +33,7 @@ import {
   BOT_HANDOFF_TITLE_CHARS,
   BOT_ID_RE,
   BOT_MAX_AUTHORIZED_ROOTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -99,7 +102,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
-import type { MediaFile, MediaGrant } from '@shared/media'
+import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -1440,6 +1443,11 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
+  const joinedDedupKeys = Array.isArray(o.joinedDedupKeys)
+    ? o.joinedDedupKeys
+        .filter((key): key is string => typeof key === 'string')
+        .slice(-BOT_MAX_JOINED_DEDUP_KEYS)
+    : []
   const deliverables = normalizeBotDeliverables(o.deliverables)
   const routingReason = cleanBotRoutingReason(o.routingReason)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
@@ -1525,6 +1533,7 @@ function parseRequest(raw: unknown): BotRequest | null {
         }
       : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
+    ...(joinedDedupKeys.length > 0 ? { joinedDedupKeys } : {}),
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
@@ -1638,6 +1647,29 @@ export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]
     await mkdir(path.dirname(target), { recursive: true })
     await writeFile(target, Buffer.from(file.data, 'base64'))
   }
+}
+
+async function isLink(target: string): Promise<boolean> {
+  try {
+    return (await lstat(target)).isSymbolicLink()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** Removes every file under `dir` but media, and each folder that leaves empty. */
+async function removeAllButMedia(dir: string): Promise<{ left: boolean }> {
+  let left = false
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    const keep = entry.isDirectory()
+      ? (await removeAllButMedia(full)).left
+      : entry.isFile() && mediaKindOfName(entry.name) !== null
+    if (keep) left = true
+    else await rm(full, { recursive: true, force: true })
+  }
+  return { left }
 }
 
 function isTime(value: unknown): value is number {
@@ -2551,6 +2583,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2650,6 +2685,60 @@ export class BotStorage {
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
+  }
+
+  /**
+   * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
+   * the chats it left on this computer show by their path. A workspace that is a link stays as it
+   * is, whether or not its folder is there: what lies behind a link is the user's, not the Bot's.
+   */
+  async keepOnlyMedia(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    const workspace = this.workspaceDir(botId)
+    if (await isLink(dir)) return this.keepLinkedWorkspace(dir, workspace)
+    const linked = await isLink(workspace)
+    if (!linked) await mkdir(workspace, { recursive: true })
+    for (const name of await readdir(dir)) {
+      const target = path.join(dir, name)
+      if (target !== workspace) await rm(target, { recursive: true, force: true })
+    }
+    if (!linked) await removeAllButMedia(workspace)
+  }
+
+  /**
+   * Replaces `dir`, a link in place of the Bot's directory, with a directory that holds a link to
+   * the workspace alone: the bot.json behind it would bring the Bot back here at the next start.
+   */
+  private async keepLinkedWorkspace(dir: string, workspace: string): Promise<void> {
+    const parent = await realpath(path.dirname(dir))
+    const behind = path.resolve(parent, await readlink(dir), path.basename(workspace))
+    await rm(dir, { force: true })
+    try {
+      await mkdir(dir)
+      await symlink(behind, workspace, 'junction')
+    } catch (error) {
+      this.log('warn', `Could not link ${workspace} again: ${(error as Error).message}`)
+    }
+  }
+
+  /** The Bots with a directory here, one that moved away and left chats included. */
+  async botDirIds(): Promise<string[]> {
+    const names = await readdir(this.botsRoot).catch(() => [])
+    return names.filter((name) => BOT_ID_RE.test(name))
+  }
+
+  /** Lets go of the link `keepOnlyMedia` left, so that nothing is written behind it. */
+  async dropWorkspaceLink(botId: string): Promise<void> {
+    const workspace = this.workspaceDir(botId)
+    if (await isLink(workspace)) await rm(workspace, { force: true })
+  }
+
+  /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */
+  async deleteLeftDir(botId: string): Promise<void> {
+    const hasConfig = (await readText(path.join(this.botDir(botId), 'bot.json'))) !== null
+    if (hasConfig || (await this.statRole(botId)).exists) return
+    await this.deleteBotDir(botId)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
@@ -2778,13 +2867,24 @@ export class BotStorage {
   /** Loads the Home Host local dispatch ledger and offline pending queue. */
   async loadRequests(): Promise<BotRequest[]> {
     const text = await readText(this.requestsFile)
-    if (!text) return []
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return []
+    }
     try {
       const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+      if (!Array.isArray(parsed.requests)) {
+        this.workUnread = true
+        return []
+      }
+      const requests = parsed.requests
+        .map(parseRequest)
+        .filter((item): item is BotRequest => item !== null)
+      if (requests.length < parsed.requests.length) this.workUnread = true
+      return requests
     } catch (error) {
       this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return []
     }
   }
@@ -2828,7 +2928,10 @@ export class BotStorage {
     requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
+    }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2836,6 +2939,9 @@ export class BotStorage {
             .map(parseHandoff)
             .filter((item): item is BotHandoffRecord => item !== null)
         : []
+      if (!Array.isArray(parsed.handoffs) || handoffs.length < parsed.handoffs.length) {
+        this.workUnread = true
+      }
       const history = Array.isArray(parsed.history)
         ? parsed.history
             .map(parseHandoffView)
@@ -2854,6 +2960,7 @@ export class BotStorage {
       return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }

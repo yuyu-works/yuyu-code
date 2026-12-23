@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import type { PortChannel } from '@shared/port-channel'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  RemoteDesktopControlDecoder,
+  encodeRemoteDesktopControlMessage,
 } from '@shared/remote-desktop'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { generateKeyPair } from '@shared/remote/noise'
@@ -14,8 +17,9 @@ import {
   type RdRelayBinding,
 } from '@shared/remote/rd-relay'
 import type { IncomingLaneRequest } from './data-lane'
+import { FAREWELL_MS } from './device-remote-desktop'
 import { RdRelayPreparations } from './rd-relay-preparations'
-import type { RemoteServerOptions } from './server'
+import type { AcceptVia, RemoteServerOptions } from './server'
 import { connectDevice, type TestDevice } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 import { setupRdRelayServer } from './testing/rd-relay'
@@ -45,14 +49,22 @@ async function setup(options: Partial<RemoteServerOptions> = {}) {
     dedicated: boolean,
     hello: Record<string, unknown> = {},
     key = env.deviceKey,
+    { via = 'community-relay', pongs = true }: { via?: AcceptVia; pongs?: boolean } = {},
   ) => {
     const [local, remote] = memoryTransports()
-    if (dedicated) env.server.acceptRdRelay(remote, binding)
-    else env.server.accept(remote, 'community-relay')
+    // A node closes the host's end with 1000 once the device's end went.
+    const relayed = {
+      ...remote,
+      onClose: (closed: (code?: number) => void) => remote.onClose(() => closed(1000)),
+    }
+    if (dedicated) env.server.acceptRdRelay(relayed, binding)
+    else env.server.accept(remote, via)
     return connectDevice({
       transport: local,
       hostKey: env.hostKey.publicKey,
       key,
+      pongs,
+      received: (hello.resume as { received: number } | undefined)?.received,
       hello: {
         protocol: { min: 1, max: PROTOCOL_VERSION },
         features: [RD_RELAY_FEATURE],
@@ -92,7 +104,7 @@ describe('Paired Remote Desktop relay admission', () => {
       open: vi.fn(),
     })
     const refused = async (control: typeof owner, request: RdRelayBinding) => {
-      await offers.prepare(control, request, send)
+      await offers.prepare({}, control, request, send)
       expect(send).toHaveBeenLastCalledWith({ ...prepared, ...request, reason: 'forbidden' })
     }
     await refused(owner, binding)
@@ -104,7 +116,7 @@ describe('Paired Remote Desktop relay admission', () => {
     await pending
     expect(offers.candidates(window)).toHaveLength(0)
     visible = true
-    await offers.prepare(owner, window, send)
+    await offers.prepare({}, owner, window, send)
     expect(send).toHaveBeenLastCalledWith({ ...prepared, purpose: window.purpose })
     expect(parseRdRelayPrepared({ ...prepared, purpose: window.purpose })).toEqual({
       ...prepared,
@@ -135,8 +147,12 @@ describe('Paired Remote Desktop relay admission', () => {
       allowed: (control) => control === owner && visible,
       open,
     })
-    await offers.prepare(owner, window, vi.fn())
-    const lane = offers.claim(offers.candidates(window), env.device, window, drop, vi.fn())!
+    const session = {}
+    const claim = async () => {
+      await offers.prepare(session, owner, window, vi.fn())
+      return offers.claim(offers.candidates(window), env.device, window, drop, vi.fn())!
+    }
+    const lane = await claim()
     const request: IncomingLaneRequest = {
       streamId: 1,
       device: env.device,
@@ -168,8 +184,12 @@ describe('Paired Remote Desktop relay admission', () => {
     expect(drop).not.toHaveBeenCalled()
     offers.cancelViewer(owner, window.viewerId)
     expect(drop).toHaveBeenCalledOnce()
-    lane.release()
+    lane.release('with its connection')
     expect(drop).toHaveBeenCalledOnce()
+    // Unlike a desktop, it does not wait for the session's next connection.
+    await claim()
+    offers.move(session, null)
+    expect(drop).toHaveBeenCalledTimes(2)
   })
 
   it('keeps addresses, route hints and credentials out of the binding', () => {
@@ -241,15 +261,15 @@ describe('Paired Remote Desktop relay admission', () => {
     const control = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
     const answer = vi.fn()
     for (let i = 0; i < 8; i++) {
-      await relay.prepare(control, { ...binding, viewerId: 'pending_' + i }, answer)
+      await relay.prepare({}, control, { ...binding, viewerId: 'pending_' + i }, answer)
     }
-    await relay.prepare({ ...control }, binding, answer)
+    await relay.prepare({}, { ...control }, binding, answer)
     expect(answer).toHaveBeenLastCalledWith({ ...prepared, reason: 'failed' })
     expect(register).toHaveBeenCalledTimes(8)
-    await relay.prepare({ ...control, device: other }, binding, answer)
+    await relay.prepare({}, { ...control, device: other }, binding, answer)
     expect(answer).toHaveBeenLastCalledWith(prepared)
     relay.cancel(control, { ...binding, viewerId: 'pending_0' })
-    await relay.prepare(control, { ...binding, viewerId: 'replacement' }, answer)
+    await relay.prepare({}, control, { ...binding, viewerId: 'replacement' }, answer)
     expect(answer).toHaveBeenLastCalledWith({ ...prepared, viewerId: 'replacement' })
     relay.reset()
   })
@@ -329,35 +349,19 @@ describe('Paired Remote Desktop relay admission', () => {
     expect(await (await env.connect(true, data)).answered).toBe(false)
   })
 
-  it('invalidates the old data socket when the control channel resumes', async () => {
-    const env = await setup()
-    const control = await env.reserve()
-    const lane = await env.connect(true, data)
-    await lane.first
-    const { resume } = (await control.first) as Welcome
-    const next = await env.connect(false, {
-      resume: { token: resume, received: control.received() },
-      standby: 'keep',
-    })
-    expect(await next.first).toMatchObject({ type: 'welcome', resumed: expect.any(Object) })
-    await lane.closing
-    expect(await (await env.connect(true, data)).answered).toBe(false)
-  })
-
-  it.each(['logout', 'unpair', 'withdrawal', 'disconnect'])('releases on %s', async (cause) => {
+  it.each(['logout', 'unpair', 'withdrawal'])('releases on %s', async (cause) => {
     const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
       async () => null,
     )
     const env = await setup({ prepareRdRelay: register })
-    const control = await env.reserve()
+    await env.reserve()
     const lane = await env.connect(true, data)
     await lane.first
     if (cause === 'logout') {
       env.server.options.account = () => null
       env.server.accountChanged()
     } else if (cause === 'unpair') await env.server.removeDevice(env.device.id)
-    else if (cause === 'withdrawal') env.server.resetRdRelay()
-    else control.close()
+    else env.server.resetRdRelay()
     await lane.closing
     expect(register.mock.calls[0]![1].aborted).toBe(true)
   })
@@ -384,7 +388,7 @@ describe('Paired Remote Desktop relay admission', () => {
     const env = await setup({ prepareRdRelay: register })
     vi.useFakeTimers()
     const control = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
-    await env.server.rdRelay.prepare(control, binding, () => {})
+    await env.server.rdRelay.prepare({}, control, binding, () => {})
     await vi.advanceTimersByTimeAsync(31_000)
     expect(register.mock.calls[0]![1].aborted).toBe(true)
     expect(env.server.rdRelay.candidates(binding)).toHaveLength(0)
@@ -406,5 +410,448 @@ describe('Paired Remote Desktop relay admission', () => {
     })
     expect(await stale.answered).toBe(false)
     expect(await (await env.connect(true, data)).first).toMatchObject({ type: 'welcome' })
+  })
+})
+
+/** Waits as long as a test may take, so a busy machine fails none. */
+const patiently = { interval: 5, timeout: 4_000 }
+
+/** A desktop watched over the node: its session, its own lane, and main's ends of both streams. */
+async function watch(options: Partial<RemoteServerOptions> = {}, pongs = true) {
+  const streams = [
+    [1, controlTarget],
+    [3, videoTarget],
+  ] as const
+  const log: string[] = []
+  const main: PortChannel[] = []
+  const agents: PortChannel[] = []
+  const fromDevice: Uint8Array[][] = [[], []]
+  const clock = { now: 1_000_000 }
+  let signal: AbortSignal | undefined
+  const env = await setup({
+    log: (_level, message) => void log.push(message),
+    now: () => clock.now,
+    prepareRdRelay: async (_binding, aborted) => {
+      signal ??= aborted
+      return null
+    },
+    openAgentPort: async () => {
+      const [remote, agent] = memoryPorts()
+      agents.push(agent)
+      return remote
+    },
+    openRemoteDesktopLanePort: async () => {
+      const [remote, end] = memoryPorts()
+      const bytes = fromDevice[main.push(end) - 1]!
+      end.onMessage((raw) => {
+        const { type, data } = raw as { type: string; data: Uint8Array }
+        if (type === 'lane.data') bytes.push(data)
+      })
+      end.send({ type: 'lane.ack', ok: true })
+      return remote
+    },
+    ...options,
+  })
+  const control = await env.reserve()
+  const lane = await env.connect(true, data, env.deviceKey, { pongs })
+  expect(await lane.first).toMatchObject({ type: 'welcome' })
+  for (const [stream, target] of streams) {
+    const { viewerId } = binding
+    await lane.send({ type: 'lane.open', target, stream, initWindow: 262_144, meta: { viewerId } })
+    await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok: true }))
+  }
+  clock.now += 25_000
+
+  let mark = 0
+  /** Something crosses both streams in both directions, so the picture is open. */
+  const flows = async () => {
+    const sent = Uint8Array.of(++mark)
+    for (const [i, [stream]] of streams.entries()) {
+      main[i]!.send({ type: 'lane.data', data: sent })
+      await lane.sendBytes(stream, sent)
+    }
+    await vi.waitFor(() => {
+      for (const [i, [stream]] of streams.entries()) {
+        expect(lane.streams.get(stream)?.parts.at(-1)).toEqual(sent)
+        expect(fromDevice[i]!.at(-1)).toEqual(sent)
+      }
+    }, patiently)
+    expect(signal!.aborted).toBe(false)
+  }
+  /** The picture closed, and its one line in the log says who closed it and why. */
+  const ended = async (why: string) => {
+    await vi.waitFor(() => expect(signal!.aborted, 'still open').toBe(true), patiently)
+    await lane.closing
+    expect(log.filter((line) => line.startsWith('Data lane: rd-relay closed'))).toEqual([
+      `Data lane: rd-relay closed ${why}, watched 25 s`,
+    ])
+  }
+  const drop = async (connection = control) => {
+    connection.close()
+    await vi.waitFor(() => expect(env.server.online()).toEqual([]), patiently)
+  }
+  const token = async (from: TestDevice) => ((await from.first) as Welcome).resume
+  const resume = async (from = control, hello: Record<string, unknown> = {}) => {
+    const next = await env.connect(
+      false,
+      { resume: { token: await token(from), received: from.received() }, ...hello },
+      env.deviceKey,
+      { via: 'direct' },
+    )
+    expect(await next.first).toMatchObject({ type: 'welcome', resumed: expect.any(Object) })
+    return next
+  }
+  const join = async (hello: Record<string, unknown> = {}) => {
+    const standby = await env.connect(false, {
+      resume: { token: await token(control), received: 0 },
+      standby: 'join',
+      ...hello,
+    })
+    expect(await standby.first).toEqual({ type: 'standby' })
+    return standby
+  }
+  const promote = async (standby: TestDevice) => {
+    await standby.send({ type: 'standby.promote', received: control.received() })
+    await received(standby, expect.objectContaining({ type: 'welcome' }))
+    return standby
+  }
+  const open = () => !signal!.aborted
+  return {
+    env,
+    log,
+    main,
+    agents,
+    control,
+    lane,
+    fromDevice,
+    open,
+    flows,
+    ended,
+    drop,
+    token,
+    resume,
+    join,
+    promote,
+  }
+}
+
+type Watched = Awaited<ReturnType<typeof watch>>
+
+describe('an open picture while its session changes connection', () => {
+  const withdrawn = 'by this computer (authorization withdrawn)'
+
+  const moves: Record<string, (t: Watched) => Promise<TestDevice>> = {
+    'comes back after a drop': async (t) => {
+      await t.drop()
+      await t.flows()
+      return t.resume()
+    },
+    'comes back twice': async (t) => {
+      await t.drop()
+      const next = await t.resume()
+      await t.flows()
+      await t.drop(next)
+      await t.flows()
+      return t.resume(next)
+    },
+    'comes back before the drop is noticed': (t) => t.resume(),
+    'moves to another path': (t) => t.resume(t.control, { standby: 'keep' }),
+    'falls back to its standby after a drop': async (t) => {
+      const standby = await t.join()
+      await t.drop()
+      await t.flows()
+      return t.promote(standby)
+    },
+    'changes to its standby': async (t) => t.promote(await t.join()),
+  }
+  it.each(Object.keys(moves))('stays open when the session %s', async (move) => {
+    const t = await watch()
+    const next = await moves[move]!(t)
+    await t.flows()
+    // The connection it left no longer speaks for it, and the one it is on now does.
+    await t.control.send({ type: 'rd.cancel', ...binding }).catch(() => {})
+    await t.flows()
+    await next.send({ type: 'rd.cancel', ...binding })
+    await t.ended('by the device (canceled)')
+    const lines = t.log.join('\n')
+    for (const secret of [t.env.account, await t.token(t.control), 'relay.example.test']) {
+      expect(lines).not.toContain(secret)
+    }
+  })
+
+  it('closes with a session that does not come back in time', async () => {
+    const t = await watch({ resumeMs: 50 })
+    t.control.close()
+    await t.ended('by this computer (session did not come back)')
+  })
+
+  const revocations: Record<string, [(t: Watched) => unknown, string]> = {
+    'the device is unpaired': [(t) => t.env.server.removeDevice(t.env.device.id), withdrawn],
+    'the device is approved anew': [
+      ({ env }) => env.server.addDevice({ ...env.device, name: 'Viewer again' }),
+      withdrawn,
+    ],
+    'the device comes back with another account': [
+      async (t) => {
+        const resume = { token: await t.token(t.control), received: t.control.received() }
+        const other = await t.env.connect(false, { resume, account: 'another-account' })
+        expect(await other.first).toEqual({ type: 'closing', reason: 'other_account' })
+      },
+      withdrawn,
+    ],
+    'the device comes back signed out': [
+      async (t) => {
+        const other = await t.env.connect(false, { account: undefined })
+        expect(await other.first).toMatchObject({ type: 'welcome' })
+      },
+      withdrawn,
+    ],
+    'the host signs out': [
+      ({ env }) => {
+        env.server.options.account = () => null
+        env.server.accountChanged()
+      },
+      withdrawn,
+    ],
+    'the host changes account': [
+      ({ env }) => {
+        env.server.options.account = () => 'another-account'
+        env.server.accountChanged()
+      },
+      withdrawn,
+    ],
+    'the relay or its node is withdrawn': [(t) => t.env.server.resetRdRelay(binding), withdrawn],
+    'remote desktop is turned off': [
+      ({ main }) => {
+        main[0]!.send({ type: 'lane.close' })
+        main[0]!.close()
+      },
+      'by this computer (canceled here)',
+    ],
+    'the session is closed': [(t) => t.agents[0]!.close(), 'by this computer (unavailable)'],
+    'remote access is turned off': [
+      (t) => t.env.server.stop('remote_off'),
+      'by this computer (remote_off)',
+    ],
+    'the device ends a stream': [
+      (t) => t.lane.send({ type: 'stream.cancel', stream: 3 }),
+      'by the device (stream closed)',
+    ],
+    'the device leaves the node': [(t) => t.lane.close(), 'by the device (node code 1000)'],
+  }
+  it.each(Object.keys(revocations))('closes at once while it waits when %s', async (cause) => {
+    const t = await watch()
+    await t.drop()
+    await t.flows()
+    const [revoke, why] = revocations[cause]!
+    await revoke(t)
+    await t.ended(why)
+  })
+
+  it.each<[string, (t: Watched) => Promise<unknown>]>([
+    ['without an account', (t) => t.resume(t.control, { account: undefined })],
+    ['without the relay feature', (t) => t.resume(t.control, { features: [] })],
+    [
+      'on a standby without an account',
+      async (t) => t.promote(await t.join({ account: undefined })),
+    ],
+  ])('closes when its session goes on %s', async (_how, goOn) => {
+    const t = await watch()
+    await t.flows()
+    await goOn(t)
+    await t.ended(withdrawn)
+  })
+
+  it('goes by the account of its own connection while it has one', async () => {
+    const t = await watch()
+    for (const account of [undefined, 'another-account']) {
+      await (
+        await t.env.connect(false, { account })
+      ).first
+      await t.flows()
+    }
+  })
+
+  it.each(['another session of the device', 'another device'])(
+    'cannot be taken, canceled or prepared again by %s',
+    async (who) => {
+      const t = await watch()
+      const { server, deviceKey } = t.env
+      const resume = { token: await t.token(t.control), received: 0 }
+      const theirs = who === 'another device' ? await generateKeyPair() : deviceKey
+      if (theirs !== deviceKey) {
+        await server.options.devices.add({
+          publicKey: Buffer.from(theirs.publicKey).toString('base64'),
+          name: 'Other viewer',
+          kind: 'desktop',
+          platform: 'macOS',
+          model: 'Other',
+        })
+      }
+      await t.drop()
+      // Even another device that learned the token gets a session of its own.
+      const other = await t.env.connect(false, theirs === deviceKey ? {} : { resume }, theirs)
+      expect(await other.first).not.toHaveProperty('resumed')
+      await other.send({ type: 'rd.cancel', ...binding })
+      await other.send(prepare)
+      await received(other, { ...prepared, reason: 'forbidden' })
+      expect(await (await t.env.connect(true, data, theirs)).answered).toBe(false)
+      await t.flows()
+      // It ends with the session that opened it, not with theirs.
+      t.agents[0]!.close()
+      await t.ended('by this computer (unavailable)')
+      expect(server.online()).toHaveLength(1)
+    },
+  )
+
+  it.each(['drops', 'moves'])('gives up what is only prepared when it %s', async (how) => {
+    let signal: AbortSignal | undefined
+    const env = await setup({
+      prepareRdRelay: async (_binding, aborted) => {
+        signal = aborted
+        return null
+      },
+    })
+    const control = await env.reserve()
+    const { resume: token } = (await control.first) as Welcome
+    const resume = { token, received: control.received() }
+    if (how === 'drops') control.close()
+    else await env.connect(false, { resume, standby: 'keep' })
+    await vi.waitFor(() => expect(signal!.aborted).toBe(true), patiently)
+    expect(env.server.rdRelay.candidates(binding)).toHaveLength(0)
+  })
+
+  it('gives way to the next picture the session prepares on its new connection', async () => {
+    const t = await watch()
+    await t.drop()
+    const next = await t.resume()
+    await t.flows()
+    const again = { ...binding, viewerId: 'rd_again' }
+    await next.send({ type: 'rd.prepare', ...again })
+    await t.ended('by this computer (replaced by a newer picture)')
+    await received(next, { type: 'rd.prepared', ...again })
+  })
+
+  it('says in the log when the device went silent', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const t = await watch({}, false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await t.ended('by this computer (device stopped answering)')
+  })
+})
+
+describe('a picture this computer ends itself', () => {
+  const here = 'by this computer (canceled here)'
+  const goodbye = { type: 'session.closed', viewerId: binding.viewerId, reason: 'kicked_by_owner' }
+
+  /** Main's side of ending a viewer: it says so, then closes both streams without waiting. */
+  const end = ({ main }: Watched, order: readonly number[] = [1, 0]) => {
+    const data = encodeRemoteDesktopControlMessage(goodbye as never)
+    main[0]!.send({ type: 'lane.data', data })
+    for (const i of order) {
+      main[i]!.send({ type: 'lane.close', error: { code: 'unavailable', message: 'Closed' } })
+      main[i]!.close()
+    }
+  }
+  const heard = ({ lane }: Watched): unknown[] => {
+    const decoder = new RemoteDesktopControlDecoder()
+    return (lane.streams.get(1)?.parts ?? []).flatMap((part) => {
+      const decoded = decoder.push(part)
+      return decoded.ok ? decoded.messages : []
+    })
+  }
+  /** The device takes no more control bytes, so the goodbye cannot leave this computer. */
+  const stuck = async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true })
+    const t = await watch()
+    t.main[0]!.send({ type: 'lane.data', data: new Uint8Array(262_144) })
+    await vi.waitFor(() => expect(t.lane.streams.get(1)?.received).toBe(262_144), patiently)
+    const since = Date.now()
+    end(t)
+    await vi.advanceTimersByTimeAsync(100)
+    return { t, since }
+  }
+
+  /** The device has the goodbye, while the clock stands still but for what a message takes. */
+  const told = async (order?: readonly number[]) => {
+    const t = await watch()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const since = Date.now()
+    end(t, order)
+    await vi.waitFor(() => expect(heard(t)).toEqual([goodbye]), { interval: 1, timeout: 4_000 })
+    return { t, since }
+  }
+
+  it.each([
+    ['picture', [1, 0]],
+    ['control', [0, 1]],
+  ] as const)('tells the device why, which then closes it, %s first', async (_first, order) => {
+    const { t } = await told(order)
+    // The goodbye left this computer, yet the node may still hold it: only the device can tell.
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.open()).toBe(true)
+    // A viewer told of a closed stream first would take it for a lost connection.
+    expect(t.lane.cancels).toEqual([])
+    t.lane.close()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(t.open()).toBe(false)
+    await t.ended(here)
+  })
+
+  it('closes in time when the device heard and does not', async () => {
+    const { t, since } = await told()
+    // Main's messages take a moment to get here, and the wait begins with them.
+    await vi.advanceTimersByTimeAsync(since + FAREWELL_MS - 10 - Date.now())
+    expect(t.open()).toBe(true)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(t.open()).toBe(false)
+    await t.ended(here)
+  })
+
+  it('closes in time when the device takes nothing', async () => {
+    const { t, since } = await stuck()
+    expect(t.open()).toBe(true)
+    await vi.advanceTimersByTimeAsync(Math.max(0, since + FAREWELL_MS + 100 - Date.now()))
+    expect(t.open()).toBe(false)
+    await t.ended(here)
+    expect(t.lane.streams.get(1)!.received).toBe(262_144)
+  })
+
+  it.each<[string, (t: Watched) => unknown]>([
+    ['the relay is withdrawn', ({ env }) => env.server.resetRdRelay(binding)],
+    ['the device is unpaired', ({ env }) => env.server.removeDevice(env.device.id)],
+    [
+      'the host changes account',
+      ({ env }) => {
+        env.server.options.account = () => 'another-account'
+        env.server.accountChanged()
+      },
+    ],
+    ['remote access is turned off', ({ env }) => env.server.stop('remote_off')],
+    ['the session is closed', ({ agents }) => agents[0]!.close()],
+  ])('does not wait once %s', async (_cause, revoke) => {
+    const { t } = await stuck()
+    expect(t.open()).toBe(true)
+    // This drops the timers there were, so only the revocation can close it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    void revoke(t)
+    await vi.advanceTimersByTimeAsync(5)
+    for (let i = 0; i < 200 && t.open(); i++) await new Promise((next) => setImmediate(next))
+    expect(t.open()).toBe(false)
+  })
+
+  it('takes no more input or picture while it says goodbye', async () => {
+    const t = await watch()
+    t.main[1]!.send({ type: 'lane.data', data: new Uint8Array(262_144 + 100) })
+    await vi.waitFor(() => expect(t.lane.streams.get(3)?.received).toBe(262_144), patiently)
+    // Main's two ports are not ordered between them, so the picture's close can come first.
+    t.main[1]!.send({ type: 'lane.close' })
+    await new Promise((next) => setTimeout(next, 50))
+    expect(t.open()).toBe(true)
+    await t.lane.send({ type: 'lane.credit', stream: 3, addBytes: 1000 })
+    await t.lane.sendBytes(1, Uint8Array.of(9))
+    await t.ended(here)
+    expect(t.fromDevice[0]).toEqual([])
+    expect(t.lane.streams.get(3)!.received).toBe(262_144)
   })
 })

@@ -4,6 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { IdleArchiveDays } from './idle-archive'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -3680,6 +3681,9 @@ export interface HostContract {
   'tasks.get': { params: { taskId: string }; result: TaskView }
   // The summaries of its steps' sessions still there, which the session list leaves out.
   'tasks.sessions': { params: { taskId: string }; result: SessionSummary[] }
+  // yuyu: The tasks this client has open or holds text not sent for, all of them, which are not
+  // archived on their own.
+  'tasks.reportInUse': { params: { taskIds: string[] }; result: void }
   // `from` is the session whose agent suggested it.
   'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
   // Approves what a step handed in, or sends it back to the same step with a note.
@@ -4360,6 +4364,11 @@ export interface HostContract {
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
+  // The sessions this client holds an unsent draft for, all of them, which are not archived on
+  // their own; ids that are not this host's are left out.
+  'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // How many sessions, and yuyu: tasks, archiving after these days without activity would take now.
+  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -4968,10 +4977,13 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { dispatched: boolean }
   }
-  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports). The host
+  // keeps every open one, so a client reads the list in pages: `cursor` null asks for the first,
+  // and each answer's `nextCursor` for the next. Without `cursor` the answer holds the newest open
+  // ones alone. An answer without `nextCursor` has no more to read, as from a host with no pages.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number }
-    result: { items: AgentInboxItem[] }
+    params: { status?: AgentInboxListStatus; limit?: number; cursor?: string | null }
+    result: { items: AgentInboxItem[]; nextCursor?: string | null }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
@@ -5755,6 +5767,8 @@ export const HOST_METHODS = [
   'sessions.markUnread',
   'sessions.dismissReference',
   'sessions.delete',
+  'sessions.reportDrafts',
+  'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',
   'sessions.removeAll',
@@ -5915,6 +5929,7 @@ export const HOST_METHODS = [
   'tasks.list',
   'tasks.get',
   'tasks.sessions',
+  'tasks.reportInUse',
   'tasks.start',
   'tasks.review',
   'tasks.answer',
@@ -6215,6 +6230,8 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
+  // `rev`: how far the list of a device that has this event is complete, as `since` takes it. It is
+  // the event's own revision, or an earlier one when a change before it is still to come.
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
   | { type: 'session.removed'; sessionId: string; rev?: number }
   | { type: 'session.returned'; sessionId: string | null }

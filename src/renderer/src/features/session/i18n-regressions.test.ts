@@ -388,6 +388,7 @@ describe('renderer i18n regressions', () => {
         idrPerMin: 0,
         droppedFrames: 0,
         hostStats: null,
+        capabilities: [],
         connectedAt: null,
         pausedAt: null,
         pauseExpiresAt: null,

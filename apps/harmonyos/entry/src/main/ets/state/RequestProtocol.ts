@@ -2119,6 +2119,7 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
       title: asOptionalString(eventObj.title),
       inboxId: asOptionalString(eventObj.inboxId),
       inboxKind: asOptionalString(eventObj.inboxKind),
+      answeredAt: asNumber(eventObj.answeredAt),
       hostName,
       carriedText: trimmedCarried,
       rawEvent: rawKind,

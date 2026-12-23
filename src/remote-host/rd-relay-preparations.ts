@@ -7,6 +7,7 @@ import {
   type RdRelayPrepared,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
+import type { ConnectionEnd } from './connection-end'
 import { DataLaneRouter, type IncomingLaneRequest } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
 import type { RemoteServerOptions } from './server'
@@ -14,6 +15,15 @@ import type { RemoteServerOptions } from './server'
 // Bound memory for unclaimed preparations. Active viewer limits are enforced by the node.
 const MAX_PENDING = 64
 const MAX_PENDING_PER_DEVICE = 8
+
+const WITHDRAWN: ConnectionEnd = 'by this computer (authorization withdrawn)'
+
+/** What ended this computer's registration at a node: a close code, or what it found itself. */
+export function registrationLost(reason: RdRelayReason, code?: number): ConnectionEnd {
+  if (code === 1006) return 'by a broken line (code 1006)'
+  if (code !== undefined) return `by the node (code ${code})`
+  return reason === 'unavailable' ? WITHDRAWN : 'by this computer (node stopped answering)'
+}
 
 export type RdRelayControlConnection = {
   device: PairedDevice | null
@@ -34,16 +44,29 @@ interface LiveWindowRelay {
 
 export interface RdOffer {
   binding: RdRelayBinding
-  control: RdRelayControlConnection
+  /** The session that asked for it, the only one that may keep it past its connection. */
+  session: object
+  /** The session's connection; null while an open desktop waits for the session's next one. */
+  control: RdRelayControlConnection | null
+  /** Whether an earlier connection of the session opened it. */
+  carried: boolean
   device: PairedDevice
   account: string
   abort: AbortController
   timer: ReturnType<typeof setTimeout>
   ready: boolean
   drop?: () => void
+  /** When the device began to watch. */
+  openedAt?: number
+  /** What began to end it, where that is not what releases it. */
+  end?: ConnectionEnd
 }
 
-/** Only a live control connection may reserve a viewer, and only once per reservation. */
+/**
+ * Only a live control connection may reserve a viewer, and only once per reservation. A desktop
+ * the device has opened may outlive that connection, but not the session: it moves to the
+ * session's next connection, which is checked as the first one was. Nothing else outlives it.
+ */
 export class RdRelayPreparations {
   private readonly offers = new Map<string, RdOffer>()
 
@@ -64,18 +87,22 @@ export class RdRelayPreparations {
   }
 
   private current(offer: RdOffer): boolean {
+    const { control } = offer
     return (
       !offer.abort.signal.aborted &&
-      offer.control.supportsRdRelay &&
-      offer.control.helloAccount === offer.account &&
-      offer.control.device?.id === offer.device.id &&
+      !!control?.device &&
+      control.supportsRdRelay &&
+      control.helloAccount === offer.account &&
+      control.device.id === offer.device.id &&
+      this.eligible(control.device) &&
       this.eligible(offer.device) &&
       this.options.account?.() === offer.account &&
-      this.allowed(offer.control, offer.binding)
+      this.allowed(control, offer.binding)
     )
   }
 
   async prepare(
+    session: object,
     control: RdRelayControlConnection,
     binding: RdRelayBinding,
     send: (value: RdRelayPrepared) => void,
@@ -114,14 +141,16 @@ export class RdRelayPreparations {
 
     const offer: RdOffer = {
       binding,
+      session,
       device,
       account,
       control,
+      carried: false,
       abort: new AbortController(),
       ready: false,
       timer: setTimeout(() => {
         if (!offer.ready) answer('failed')
-        this.release(offer)
+        this.release(offer, 'by this computer (canceled here)')
       }, 30_000),
     }
     offer.timer.unref?.()
@@ -134,8 +163,17 @@ export class RdRelayPreparations {
     }
     if (offer.abort.signal.aborted) return
     if (reason !== null || !this.current(offer)) {
-      this.release(offer)
+      this.release(offer, WITHDRAWN)
       return answer(reason ?? 'forbidden')
+    }
+    // A device watches one desktop here. Asking for the next on a new connection, it has given up
+    // the one it had, which would keep the control until its lane is found silent.
+    if (binding.purpose === undefined) {
+      for (const older of this.offers.values()) {
+        if (older.session === session && older.carried) {
+          this.release(older, 'by this computer (replaced by a newer picture)')
+        }
+      }
     }
     offer.ready = true
     offer.timer.refresh()
@@ -159,7 +197,7 @@ export class RdRelayPreparations {
     binding: RdRelayBinding,
     drop: () => void,
     rejected: () => void,
-  ): { router: DataLaneRouter; release: () => void } | null {
+  ): { router: DataLaneRouter; release: (end: ConnectionEnd) => void } | null {
     const open = this.options.openRemoteDesktopLanePort
     const offer = this.offers.get(binding.viewerId)
     if (
@@ -175,7 +213,15 @@ export class RdRelayPreparations {
       return null
     }
     offer.drop = drop
-    const release = (): void => this.release(offer)
+    const release = (end: ConnectionEnd): void => this.release(offer, end)
+    const opened = (): void => {
+      clearTimeout(offer.timer)
+      offer.openedAt = this.now()
+    }
+    const refused = (): void => {
+      offer.end ??= 'by this computer (canceled here)'
+      rejected()
+    }
     // Register only the authorized service on this socket, with no fallback handlers.
     const router = new DataLaneRouter()
     const live = this.live
@@ -206,17 +252,17 @@ export class RdRelayPreparations {
             ...request,
             accept: (options) => {
               const stream = request.accept(options)
-              clearTimeout(offer.timer)
+              opened()
               return stream
             },
             reject: (error) => {
               request.reject(error)
-              rejected()
+              refused()
             },
           },
           binding.viewerId,
           offer.abort.signal,
-          release,
+          () => release('with its window'),
         )
       })
       return { router, release }
@@ -225,9 +271,15 @@ export class RdRelayPreparations {
       viewerId: binding.viewerId,
       rdSessionId: randomUUID(),
       signal: offer.abort.signal,
-      active: () => clearTimeout(offer.timer),
-      release,
-      rejected,
+      active: opened,
+      leaving: () => {
+        offer.end ??= 'by this computer (canceled here)'
+      },
+      release: (by) =>
+        release(
+          by === 'device' ? 'by the device (stream closed)' : 'by this computer (canceled here)',
+        ),
+      rejected: refused,
     })
     return { router, release }
   }
@@ -235,33 +287,86 @@ export class RdRelayPreparations {
   cancelViewer(control: RdRelayControlConnection, viewerId: string): void {
     const offer = this.offers.get(viewerId)
     if (offer?.control === control && offer.binding.purpose === COMPUTER_LIVE_FEATURE) {
-      this.release(offer)
+      this.release(offer, 'with its window')
     }
   }
 
-  cancel(control: RdRelayControlConnection, binding?: RdRelayBinding): void {
+  /** The device gives one up, on the connection its session is on now. */
+  cancel(control: RdRelayControlConnection, binding: RdRelayBinding): void {
     for (const offer of this.offers.values()) {
-      if (offer.control === control && (!binding || sameRdRelayBinding(binding, offer.binding))) {
-        this.release(offer)
+      if (offer.control === control && sameRdRelayBinding(binding, offer.binding)) {
+        this.release(offer, 'by the device (canceled)')
       }
     }
   }
 
-  reset(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+  /**
+   * The session goes on on `control`, or waits for its device with null. The desktop it has open
+   * goes along, to a connection that may have one; what it only reserved, and a window, do not.
+   */
+  move(session: object, control: RdRelayControlConnection | null): void {
+    for (const offer of this.offers.values()) {
+      if (offer.session !== session || offer.control === control) continue
+      if (!offer.drop || offer.binding.purpose !== undefined) {
+        this.release(offer, 'with its connection')
+        continue
+      }
+      offer.control = control
+      offer.carried = true
+      if (control && !this.current(offer)) this.release(offer, WITHDRAWN)
+    }
+  }
+
+  /** The session is over, and with it all it reserved or opened, on a connection or waiting. */
+  end(session: object, end: ConnectionEnd): void {
+    for (const offer of this.offers.values()) {
+      if (offer.session === session) this.release(offer, end)
+    }
+  }
+
+  /**
+   * The device was removed or approved anew, or a hello named the account it has now. What it opened
+   * under an earlier approval ends, and what waits for its session does unless the account is still
+   * the same. While the session has a connection, that one's hello speaks for the account.
+   */
+  recheck(deviceId: string): void {
+    const device = this.options.devices.get(deviceId)
+    for (const offer of this.offers.values()) {
+      if (offer.device.id !== deviceId) continue
+      const account = offer.control ? offer.control.helloAccount : device?.account
+      if (!this.eligible(offer.device) || account !== offer.account) this.release(offer, WITHDRAWN)
+    }
+  }
+
+  reset(
+    node?: Pick<RdRelayBinding, 'regionId' | 'generation'>,
+    end: ConnectionEnd = WITHDRAWN,
+  ): void {
     for (const offer of this.offers.values()) {
       if (
         !node ||
         (offer.binding.regionId === node.regionId && offer.binding.generation === node.generation)
       )
-        this.release(offer)
+        this.release(offer, end)
     }
   }
 
-  private release(offer: RdOffer): void {
+  private now(): number {
+    return (this.options.now ?? Date.now)()
+  }
+
+  private release(offer: RdOffer, end: ConnectionEnd): void {
     if (offer.abort.signal.aborted) return
     this.offers.delete(offer.binding.viewerId)
     clearTimeout(offer.timer)
     offer.abort.abort()
-    offer.drop?.()
+    if (!offer.drop) return
+    const { openedAt } = offer
+    const watched =
+      openedAt === undefined
+        ? 'never opened'
+        : `watched ${Math.round((this.now() - openedAt) / 1000)} s`
+    this.options.log('info', `Data lane: rd-relay closed ${offer.end ?? end}, ${watched}`)
+    offer.drop()
   }
 }

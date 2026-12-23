@@ -46,7 +46,12 @@ export interface PluginViewsDeps {
 
 export type HookAnswerPick = { ok: true; value: unknown } | { ok: false }
 
-const ACTION_HOOKS: ReadonlySet<string> = new Set(['view.action', 'action.run', 'yuyu.page.action'])
+/** The hooks that tell a script what the user pressed. */
+export const ACTION_HOOKS: ReadonlySet<string> = new Set([
+  'view.action',
+  'action.run',
+  'yuyu.page.action',
+])
 
 /**
  * Picks the effective listener answer by the host's hook rules: the first non-nullish reply wins.

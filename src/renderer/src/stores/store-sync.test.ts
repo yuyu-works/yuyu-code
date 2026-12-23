@@ -7339,6 +7339,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const line = { bytesPerSecond, freeAt: 0 }
       /** Methods whose next request times out. */
       const failing = new Set<string>()
+      /** The sessions watched on this connection, the only ones whose changes come over it. */
+      const watching = new Set<string>()
+      /** What is asked while there is no connection, and goes out in order once one opens. */
+      let held: (() => void)[] | null = null
       let snapshots = 0
       const most = { snapshots: 0 }
       const thread = (id: string): Thread => {
@@ -7394,6 +7398,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         return undefined
       }
       hostMock.mockImplementation((method: string, params: Record<string, unknown> = {}) => {
+        const waiting = held
+        if (waiting) {
+          return new Promise((resolve) => waiting.push(() => resolve(hostMock(method, params))))
+        }
+        if (method === 'sessions.watch') watching.add(params.sessionId as string)
         const isSnapshot = method === 'sessions.snapshot' || method === 'sessions.open'
         if (method.startsWith('sessions.') && !method.endsWith('watch')) {
           asked.push({ method, ...params } as (typeof asked)[number])
@@ -7430,7 +7439,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         asked,
         line,
         failing,
+        watching,
         most,
+        /** The connection goes, and with it what was watched on it. */
+        disconnect() {
+          watching.clear()
+          held = []
+        },
+        /** The next one opens: what waited for it goes out before the window hears of it. */
+        connect() {
+          const waited = held ?? []
+          held = null
+          for (const send of waited) send()
+        },
         seq: (id: string) => thread(id).seq,
         /** Puts entries at the thread's end, `skip` positions after its last. */
         add(id: string, entries: ThreadEntry[], skip = 0) {
@@ -7966,6 +7987,105 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       await view.readAll('after')
       expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    describe('asked for while the other computer connects (#1212)', () => {
+      type Host = ReturnType<typeof farHost>
+      type View = Awaited<ReturnType<typeof shown>>
+
+      /** Says something there, which the window hears of only while it watches the session. */
+      const say = (host: Host, view: View, id: string): void => {
+        const entries = texts(id, 0, 1)
+        host.add('S', entries)
+        if (!host.watching.has('S')) return
+        const patches = entries.map((entry) => ({ op: 'entry.add' as const, entry }))
+        view.receive(host.seq('S'), host.seq('S'), patches)
+      }
+
+      /** Connects, with something said before the window hears of that and something later. */
+      const connect = async (host: Host, view: View): Promise<void> => {
+        host.asked.length = 0
+        host.connect()
+        say(host, view, 'soon')
+        view.threads.rewatchHost('mac')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().at(-1)).toBe('soon0')
+        say(host, view, 'later')
+        expect(view.order().at(-1)).toBe('later0')
+        const pages = host.asked.filter(({ method }) => /\.(open|snapshot)$/.test(method))
+        expect(pages).toHaveLength(1)
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      }
+
+      it('follows a session that Retry asked for', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 10))
+        sessionHosts.set('S', 'mac')
+        host.failing.add('sessions.open')
+        const view = await shown('S', 1)
+        expect(view.replica()).toMatchObject({ status: 'error', state: null })
+
+        host.disconnect()
+        void view.threads.reloadSession('S')
+        await connect(host, view)
+      })
+
+      it.each([
+        ['more changes than it keeps', null, 1001],
+        ['an edit of an entry not loaded', 'e10', 1],
+      ] as const)(
+        'follows a session its window comes back to after %s',
+        async (_, edited, added) => {
+          const host = farHost()
+          host.add('S', texts('e', 0, 100))
+          sessionHosts.set('S', 'mac')
+          const view = await shown('S', 1)
+          // A window in the background runs no frames, so what comes waits there.
+          const frames: FrameRequestCallback[] = []
+          vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) =>
+            frames.push(frame),
+          )
+          vi.stubGlobal('cancelAnimationFrame', () => {})
+          const from = host.seq('S') + 1
+          const patches: Patch[] = []
+          if (edited) {
+            host.rewind('S', edited)
+            patches.push({ op: 'thread.truncate', id: edited })
+          }
+          const entries = texts('new', 0, added)
+          host.add('S', entries)
+          for (const entry of entries) patches.push({ op: 'entry.add', entry })
+          view.threads.receiveBatch({ sessionId: 'S', from, seq: host.seq('S'), patches })
+
+          host.disconnect()
+          for (const frame of frames.splice(0)) frame(16)
+          await connect(host, view)
+        },
+      )
+
+      it('follows a session whose page failed on the new connection, once Retry reads it', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 10))
+        sessionHosts.set('S', 'mac')
+        host.failing.add('sessions.open')
+        const view = await shown('S', 1)
+
+        host.disconnect()
+        void view.threads.reloadSession('S')
+        host.failing.add('sessions.open')
+        host.connect()
+        view.threads.rewatchHost('mac')
+        view.threads.rewatchHost('mac', { failed: true })
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica()).toMatchObject({ status: 'error', state: null })
+
+        await view.run(view.threads.reloadSession('S'))
+        expect(view.held()).toEqual(host.entries('S'))
+        say(host, view, 'later')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
     })
   })
 
@@ -28033,6 +28153,131 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         freshServerCopy,
       )
       expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe('open')
+    })
+  })
+
+  describe('agentInbox list read in pages (#1005)', () => {
+    type Item = import('@shared/agent-inbox').AgentInboxItem
+    type Page = { items: Item[]; nextCursor?: string | null }
+    const REMOTE_HOST = 'e'.repeat(32)
+
+    const message = (id: string, overrides: Partial<Item> = {}): Item => ({
+      id,
+      sessionId: `sess-${id}`,
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: `Message ${id}`,
+      taskTitle: 'Task',
+      status: 'open',
+      unread: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      ...overrides,
+    })
+
+    /** The store as it starts, and the pages asked for, each answered by the test. */
+    const setup = async (known: Item[] = []) => {
+      const { useAgentInboxStore: store } = await import('./agent-inbox')
+      store.setState({
+        byId: Object.fromEntries(known.map((item) => [item.id, item])),
+        hosts: Object.fromEntries(known.map((item) => [item.id, null])),
+        loadedHosts: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+      const asked: { params: unknown; answer: Deferred<Page> }[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method !== 'agentInbox.list') return new Promise(() => {})
+        const answer = deferred<Page>()
+        asked.push({ params, answer })
+        return answer.promise
+      })
+      const answer = async (index: number, page: Page): Promise<void> => {
+        asked[index]!.answer.resolve(page)
+        await flushMicrotasks()
+      }
+      return { store, asked, answer }
+    }
+
+    it('shows the first page at once and reads on, dropping what no page had only at the end', async () => {
+      const gone = message('gone')
+      const elsewhere = message('elsewhere')
+      const { store, asked, answer } = await setup([gone, elsewhere])
+      store.setState((s) => ({ hosts: { ...s.hosts, elsewhere: REMOTE_HOST } }))
+      const load = store.getState().load(null)
+      expect(asked.map((ask) => ask.params)).toEqual([{ status: 'all', cursor: null }])
+
+      await answer(0, { items: [message('a'), message('b')], nextCursor: 'after-b' })
+      expect(store.getState().loaded).toBe(true)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'elsewhere', 'gone'])
+      expect(asked[1]?.params).toEqual({ status: 'all', cursor: 'after-b' })
+
+      await answer(1, { items: [message('c')], nextCursor: null })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(2)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'c', 'elsewhere'])
+      expect(store.getState().hosts).toEqual({ a: null, b: null, c: null, elsewhere: REMOTE_HOST })
+    })
+
+    it('takes the whole list of a host from before the pages in one answer', async () => {
+      const { store, asked, answer } = await setup([message('gone')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')] })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(1)
+      expect(Object.keys(store.getState().byId)).toEqual(['a'])
+    })
+
+    it('keeps what changed since the list was asked for, though a page still has it as it was', async () => {
+      const { store, answer } = await setup([message('answered'), message('renamed')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('first')], nextCursor: 'after-first' })
+
+      // While the second page is on its way: news of messages known here, and of ones that are not.
+      const { archive, receive } = store.getState()
+      void archive('answered')
+      const renamed = message('renamed', { title: 'New title' })
+      receive({ item: renamed }, null)
+      receive({ removedId: 'deleted' }, null)
+      receive({ removedId: 'on-another-host' }, REMOTE_HOST)
+      receive({ allRead: true }, null)
+      const unread = message('unread-again')
+      receive({ item: unread }, null)
+      const posted = message('posted')
+      receive({ item: posted }, null)
+
+      await answer(1, {
+        items: [
+          message('answered'),
+          message('renamed'),
+          message('deleted'),
+          message('on-another-host'),
+          message('unread-again', { unread: false }),
+          message('older'),
+        ],
+        nextCursor: null,
+      })
+      await load
+      const { byId } = store.getState()
+      expect(byId.answered?.status).toBe('done')
+      expect(byId.renamed).toEqual({ ...renamed, unread: false })
+      expect(byId.deleted).toBeUndefined()
+      expect(byId['on-another-host']).toBeDefined()
+      expect(byId['unread-again']).toBe(unread)
+      expect(byId.posted).toBe(posted)
+      expect(byId.first?.unread).toBe(false)
+      expect(byId.older?.unread).toBe(false)
+    })
+
+    it('keeps the pages it has when a later one fails, and drops nothing', async () => {
+      const { store, asked, answer } = await setup([message('known')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')], nextCursor: 'after-a' })
+      asked[1]!.answer.reject(new Error('Request timed out'))
+      expect(await load).toEqual({ ok: false, error: 'Request timed out' })
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'known'])
+      expect(store.getState().error).toBe('Request timed out')
     })
   })
 

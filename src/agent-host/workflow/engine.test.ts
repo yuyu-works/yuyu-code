@@ -7802,6 +7802,112 @@ steps:
     })
   })
 
+  describe('what is left of branch steps once a task is done (#984)', () => {
+    /** Runs a task over two real branch steps that each commit a file, up to its last step. */
+    async function joined() {
+      const fixture = makeGitRepoFixture('kettu-wf-left-')
+      const exec = createExec(() => fixture.gitEnv).exec
+      const worktrees = createWorktreeGit({
+        // Before 2.41 git also fails for a base that is no branch, as 2.39.5 does here.
+        exec: async (file, args, options) => {
+          const result = await exec(file, args, options)
+          const name = /^(.+)@\{upstream\}/.exec(args.at(-1) ?? '')?.[1]
+          return name === undefined || result.code !== 1
+            ? result
+            : { ...result, code: 128, stderr: `fatal: no such branch: '${name}'\n` }
+        },
+        platform: process.platform as Platform,
+        homeDir: path.join(fixture.fixture, 'home'),
+        random: () => 'fedcba9876',
+      })
+      const h = await harness({
+        projectPath: fixture.repo,
+        workflows: { parallel: AGENT_JOIN },
+        useRealDefault: true,
+        git: fixture.realGit,
+        createWorktree: (projectPath, request) =>
+          worktrees.create({
+            projectPath,
+            root: path.join(fixture.fixture, 'worktrees'),
+            template: 'kettu/{slug}',
+            ...request,
+          }),
+        // As the host removes them.
+        removeWorktree: async (projectPath, record, branch) => {
+          const expected = await worktrees.inspect(projectPath, record)
+          if (expected.uncommitted > 0) return
+          await worktrees.remove(projectPath, record, { branch, expected })
+        },
+      })
+      const task = await h.start('parallel', { model: 'opus' })
+      const working = (stepId: string) =>
+        waitFor(() =>
+          h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working'),
+        )
+      const report = (stepId: string) =>
+        h.engine.report(h.sessionOf(task.id, stepId), {
+          outcome: 'Done',
+          note: stepId,
+          artifactId: null,
+        })
+      const treeOf = (stepId: string) =>
+        h.created.find((entry) => entry.task.stepId === stepId)!.worktree!
+      await working('split')
+      await report('split')
+      for (const stepId of ['a', 'b']) {
+        await working(stepId)
+        fixture.commitFile(treeOf(stepId).path, `${stepId}.txt`, `${stepId}\n`, stepId)
+      }
+      await report('a')
+      await report('b')
+      await working('join')
+      const finish = async () => {
+        await report('join')
+        const warnings = () => h.logs.filter((entry) => entry.level === 'warn')
+        const left = () =>
+          h.store
+            .get(task.id)!
+            .lanes.filter((lane) => lane.id !== 'main' && lane.state !== 'removed')
+        // A worktree that cannot be removed leaves a warning instead.
+        await waitFor(() => left().length <= warnings().length, 15_000)
+        h.engine.close()
+        const listed = fixture.runGit(fixture.repo, 'worktree', 'list', '--porcelain')
+        return {
+          branches: fixture
+            .runGit(fixture.repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')
+            .split('\n'),
+          worktrees: listed.split('\n').filter((line) => line.startsWith('worktree ')).length,
+          warnings: warnings(),
+        }
+      }
+      return { fixture, main: treeOf('split'), a: treeOf('a'), b: treeOf('b'), finish }
+    }
+
+    it('is only the worktree and the branch of the task', async () => {
+      const { fixture, main, finish } = await joined()
+      expect(await finish()).toEqual({
+        branches: [main.branch, 'main'],
+        worktrees: 2,
+        warnings: [],
+      })
+      expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:a.txt`)).toBe('a')
+      expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:b.txt`)).toBe('b')
+    }, 15_000)
+
+    it('is also a branch with a commit made after it was merged', async () => {
+      const { fixture, main, a, finish } = await joined()
+      fixture.commitFile(a.path, 'late.txt', 'late\n', 'late')
+      expect((await finish()).branches).toEqual([main.branch, a.branch, 'main'])
+      expect(fixture.runGit(fixture.repo, 'show', `${a.branch}:late.txt`)).toBe('late')
+    }, 15_000)
+
+    it('is also every branch when the task left the one it was made with', async () => {
+      const { fixture, main, a, b, finish } = await joined()
+      fixture.runGit(main.path, 'branch', '-q', '-m', main.branch, 'fix/elsewhere')
+      expect((await finish()).branches).toEqual(['fix/elsewhere', a.branch, b.branch, 'main'])
+    }, 15_000)
+  })
+
   it('#6014: relocates branch worktree file deliverables to the retained main worktree before cleanup', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-deliverable-')
     const h = await harness({

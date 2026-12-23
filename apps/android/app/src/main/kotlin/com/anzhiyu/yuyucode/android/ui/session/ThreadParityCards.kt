@@ -282,7 +282,8 @@ internal fun YuyuEventLine(
                 note != null -> YuyuStrings.tf("Replied from inbox: %@", note)
                 else -> YuyuStrings.t("Replied from inbox")
             }
-            Triple(YuyuIcon.Inbox, line, null)
+            val time = event.answeredAt?.takeIf { it > 0.0 }?.let(::formatDelegationTime)?.takeIf { it.isNotBlank() }
+            Triple(YuyuIcon.Inbox, if (time != null) "$line · $time" else line, null)
         }
         is FromYuyuEvent.FileAccessReopened ->
             Triple(YuyuIcon.FolderOpen, YuyuStrings.t("Kettu reopened with Full Disk Access · continuing the task"), null)

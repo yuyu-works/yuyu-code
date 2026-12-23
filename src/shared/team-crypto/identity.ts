@@ -65,16 +65,12 @@ export function signEnrollment(e: Enrollment, seed: Uint8Array) {
   verifyEnrollment(record)
   return record
 }
-export function verifyEnrollment(record: Signed): Enrollment {
-  const m = map(decode(record.body), [0, 1, 2, 3, 4, 5, 6, 7], [8, 9])
+/** What the body of a request says. Whether it was signed is for `verifyEnrollment` to tell. */
+function readEnrollment(body: Uint8Array): Enrollment {
+  const m = map(decode(body), [0, 1, 2, 3, 4, 5, 6, 7], [8, 9])
   check(!m.has(9) || m.has(8))
-  const k = keys(m.get(3), m.get(4))
-  check(
-    verify(k.sign, message('enroll-request', record.body), record.signature),
-    'invalid_signature',
-  )
   return {
-    ...k,
+    ...keys(m.get(3), m.get(4)),
     instance: bytes(m.get(0), 16),
     team: bytes(m.get(1), 16),
     account: bytes(m.get(2), 16),
@@ -84,6 +80,11 @@ export function verifyEnrollment(record: Signed): Enrollment {
     invite: m.has(8) ? bytes(m.get(8), 16) : undefined,
     mac: m.has(9) ? bytes(m.get(9), 32) : undefined,
   }
+}
+export function verifyEnrollment({ body, signature }: Signed): Enrollment {
+  const e = readEnrollment(body)
+  check(verify(e.sign, message('enroll-request', body), signature), 'invalid_signature')
+  return e
 }
 export function safetyCode(
   e: Enrollment,
@@ -161,13 +162,21 @@ export function verifyInvite(
     'invalid_signature',
   )
 }
-function base64url(s: string, len: number) {
-  check(s.length === Math.ceil((len * 8) / 6) && /^[A-Za-z0-9_-]+$/.test(s))
+function toBase64url(b: Uint8Array) {
+  return btoa(String.fromCharCode(...b))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+}
+function base64url(s: string, len?: number) {
+  check(len === undefined ? s.length % 4 !== 1 : s.length === Math.ceil((len * 8) / 6))
+  check(/^[A-Za-z0-9_-]+$/.test(s))
   const data = atob(
     s.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (s.length % 4)) % 4),
   )
-  check(btoa(data).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') === s)
-  return Uint8Array.from(data, (c) => c.charCodeAt(0))
+  const b = Uint8Array.from(data, (c) => c.charCodeAt(0))
+  check(toBase64url(b) === s)
+  return b
 }
 // Call only in the native client, with an explicitly selected instance.
 export function parseInvite(input: string, instance: string, directed: boolean) {
@@ -179,6 +188,47 @@ export function parseInvite(input: string, instance: string, directed: boolean) 
   check(directed && parts.length === 4 && /^(0|[1-9][0-9]*)$/.test(parts[2]))
   const anchor: Head = [uint(Number(parts[2])), base64url(parts[3], 32)]
   return { token, method: 3 as const, secret: base64url(parts[1], 16), anchor }
+}
+
+const scanPrefix = 'yuyu-team-enroll:'
+/** The code of a new device: the body of its request, and a secret made for that request alone. */
+export function scanCode(body: Uint8Array, secret: Uint8Array) {
+  return `${scanPrefix}${toBase64url(body)}.${toBase64url(bytes(secret, 16))}`
+}
+export function parseScanCode(input: string) {
+  const parts = input.startsWith(scanPrefix) ? input.slice(scanPrefix.length).split('.') : []
+  check(parts.length === 2)
+  const body = base64url(parts[0])
+  return { ...readEnrollment(body), body, secret: base64url(parts[1], 16) }
+}
+/** What a device answers with once it has read a code. The new device tells by it which one did. */
+export function scanAnswer(
+  e: Omit<Applicant, 'kind'> & { request: Uint8Array },
+  secret: Uint8Array,
+  approver: Keys,
+) {
+  const key = derive(bytes(secret, 16), 'scan-key')
+  try {
+    return hmac(
+      sha256,
+      key,
+      message(
+        'scan-mac',
+        encode(
+          fields(
+            bytes(e.instance, 16),
+            bytes(e.team, 16),
+            uuid(e.request),
+            bytes(e.account, 16),
+            [bytes(e.sign, 32), bytes(e.kem, 32)],
+            [bytes(approver.sign, 32), bytes(approver.kem, 32)],
+          ),
+        ),
+      ),
+    ).slice(0, 16)
+  } finally {
+    key.fill(0)
+  }
 }
 
 export function recovery(seed: Uint8Array, kind: 3 | 4 | 5) {

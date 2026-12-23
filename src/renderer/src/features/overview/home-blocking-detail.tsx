@@ -861,6 +861,12 @@ export function HomeBlockingSuggestionBody({
   )
 }
 
+/** What a stuck workflow's row says below its title: the step it stopped at, and why. */
+export function StuckTaskLine({ row }: { row: InboxTaskItem['row'] }) {
+  const { now, detail } = useRowFacts(row)
+  return detail ? `${now} ${detail}` : now
+}
+
 /** Single-layer body + sticky dock for a blocking workflow task waiting directly on the user. */
 export function HomeBlockingTaskBody({
   item,
@@ -885,6 +891,11 @@ export function HomeBlockingTaskBody({
           <p className="k-ov-detail-lead" dir="auto">
             {facts.now}
           </p>
+          {facts.detail && (
+            <div className="k-ov-cmd" data-selectable="">
+              <pre className="k-ov-mono">{facts.detail}</pre>
+            </div>
+          )}
           {contextChips}
         </div>
       </div>

@@ -1280,8 +1280,8 @@ export function botTotalWaitingCount(bot: BotView): number {
   return bot.needsYouCount + (bot.channelReplies?.length ?? 0) + (bot.grantAsks?.length ?? 0);
 }
 
-/** Returns a shallow copy of `bot` with `unread` updated (ArkTS-safe, without object spread). */
-export function withBotUnread(bot: BotView, unread: boolean): BotView {
+/** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
+function copyOfBot(bot: BotView): BotView {
   return {
     id: bot.id,
     hostId: bot.hostId,
@@ -1309,6 +1309,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
     chatLevel: bot.chatLevel,
     notify: bot.notify,
     collab: bot.collab,
+    routing: bot.routing,
     roleChangedAt: bot.roleChangedAt,
     createdBy: bot.createdBy,
     lastWorkAt: bot.lastWorkAt,
@@ -1324,7 +1325,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
     todayCount: bot.todayCount,
     memoryCount: bot.memoryCount,
     lastActivityAt: bot.lastActivityAt,
-    unread,
+    unread: bot.unread,
     webhookBaseUrl: bot.webhookBaseUrl,
     webhookDeliveries: bot.webhookDeliveries,
     channelReplies: bot.channelReplies,
@@ -1332,6 +1333,22 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
     grantAsks: bot.grantAsks,
     pausedCalls: bot.pausedCalls,
   };
+}
+
+/** Returns a shallow copy of `bot` with `unread` updated. */
+export function withBotUnread(bot: BotView, unread: boolean): BotView {
+  const copy = copyOfBot(bot);
+  copy.unread = unread;
+  return copy;
+}
+
+/** Returns a shallow copy of `bot` with the chats of `source`, another state of the same Bot. */
+export function withBotChatsOf(bot: BotView, source: BotView): BotView {
+  const copy = copyOfBot(bot);
+  copy.chats = source.chats;
+  copy.mainSessionId = source.mainSessionId;
+  copy.defaultChatId = source.defaultChatId;
+  return copy;
 }
 
 export function botActiveChannels(bot: BotView, allChannels: BotChannelView[]): BotChannelView[] {

@@ -47,6 +47,7 @@ import {
   canUserDeleteBotWorkSession,
   findBotWorkRequest,
   isBotWorkSession,
+  isLeftBotChat,
   type BotRequest,
 } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
@@ -95,7 +96,7 @@ import {
 } from '@renderer/stores/archived-sessions'
 import { setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { archivedProjects, findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -1892,7 +1893,9 @@ function FullArchivedRow({
         <Highlight text={entry.title} query={query} />
       </span>
 
-      {entry.summary.bot && <ArchivedBotBadge bot={entry.summary.bot} />}
+      {entry.summary.bot && (
+        <ArchivedBotBadge bot={entry.summary.bot} left={isLeftBotChat(entry.summary)} />
+      )}
 
       {entry.parentTitle !== null && (
         <span className="k-ar-sub" title={t('archived.parent', { title: entry.parentTitle })}>
@@ -1933,14 +1936,16 @@ function FullArchivedRow({
 
       {!selecting && (
         <span className="k-ar-acts">
-          <SetButton
-            size="sm"
-            loading={restoring}
-            icon={<Icon icon={Undo02Icon} size={13} />}
-            onClick={() => void handleRestore()}
-          >
-            {t('archived.restore')}
-          </SetButton>
+          {!isLeftBotChat(entry.summary) && (
+            <SetButton
+              size="sm"
+              loading={restoring}
+              icon={<Icon icon={Undo02Icon} size={13} />}
+              onClick={() => void handleRestore()}
+            >
+              {t('archived.restore')}
+            </SetButton>
+          )}
           <IconAction
             label={deletable ? t('archived.delete') : t('archived.deleteBotWorkRunning')}
             icon={Delete02Icon}
@@ -2029,11 +2034,20 @@ function ArchivedTaskRow({
   )
 }
 
-function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['bot']> }) {
+function ArchivedBotBadge({
+  bot,
+  left = false,
+}: {
+  bot: NonNullable<ArchivedEntry['summary']['bot']>
+  /** The chat stayed here when its Bot moved to another computer. */
+  left?: boolean
+}) {
   const { t } = useTranslation('bots')
   const live = useBotsStore((s) => s.byId[bot.botId])
+  const home = useResolvedHostLabel(bot.homeHostId, bot.homeHostName)
   const name = live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
-  const label = bot.role === 'main' ? `${name} · ${t('sourceShort.main')}` : name
+  const role = left ? t('movedTo', { host: home }) : t('sourceShort.main')
+  const label = bot.role === 'main' ? `${name} · ${role}` : name
   return (
     <span
       className="k-ar-kids inline-flex items-center gap-1"

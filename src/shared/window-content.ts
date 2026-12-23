@@ -28,6 +28,7 @@ const MAIN_KINDS = [
   'team-project',
   'team-resources',
   'team-devices',
+  'team-tasks',
 ] as const
 
 const SIDE_KINDS = [

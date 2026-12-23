@@ -167,6 +167,15 @@ function taskPrefix(taskId: string): string {
   return `${taskId.length}:${taskId}:`
 }
 
+/** yuyu: The tasks with a draft for one of their steps, read back from the keys. */
+export function draftedTaskIds(drafts: TaskStepDraftMap): string[] {
+  const ids = Object.keys(drafts).map((key) => {
+    const start = key.indexOf(':') + 1
+    return key.slice(start, start + Number.parseInt(key, 10))
+  })
+  return [...new Set(ids)]
+}
+
 /**
  * Collision-free map key for `(taskId, stepId)`. Returns `null` when either identifier is empty so
  * unloaded views never share a placeholder slot.
