@@ -36,6 +36,12 @@ Sync sends only part of a stored provider, so the fields it leaves out stayed st
 
 Seen 2026-12-18 (#107, #109), 2026-12-19 (#218, #276, #278), 2026-12-21 (#457).
 
+## Send a key only to hosts its user chose
+
+Bind every form of credential to destinations the user has approved. Apply the same decision to manual and synced edits, and recheck the destination before sending or restoring stored credentials. Test with synthetic values and an injected transport.
+
+Seen 2026-12-18 (#107), 2026-12-19 (#165, #236, #276, #278), 2026-12-20 (#345, #362), 2026-12-21 (#457).
+
 ## Check every output that carries user-supplied text for secrets
 
 User-supplied labels, replies and errors can all contain credentials. Apply the same redaction policy to every outward representation and assert that synthetic secrets stay out of those outputs.
