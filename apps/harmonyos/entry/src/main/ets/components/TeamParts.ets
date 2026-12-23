@@ -37,28 +37,6 @@ export struct TeamGroupTitle {
   }
 }
 
-/** A white card on a grey page, around rows that belong together. */
-@Component
-export struct TeamCardBox {
-  @Prop palette: ThemePalette;
-  @BuilderParam content: () => void = this.emptyContent;
-
-  @Builder
-  emptyContent() {
-  }
-
-  build() {
-    Column() {
-      this.content();
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14 })
-    .borderRadius(16)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.5, color: this.palette.line });
-  }
-}
-
 /** One thing in a list, with an icon or somebody's face before it. */
 @Component
 export struct TeamRow {
@@ -76,6 +54,10 @@ export struct TeamRow {
   @Prop isGoodBadge: boolean = false;
   /** Whether it leads somewhere. */
   @Prop opens: boolean = false;
+  /** Digits shown whole below the row, with a line about them. */
+  @Prop code: string = '';
+  @Prop codeSpoken: string = '';
+  @Prop codeNote: string = '';
   /** Whether another row comes after it in a card. */
   @Prop hasLine: boolean = false;
   @Prop palette: ThemePalette;
@@ -132,13 +114,14 @@ export struct TeamRow {
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
-          if (this.digits.length > 0) {
+          if (this.digits.length > 0 && this.code.length === 0) {
             Text(this.digits)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink3)
               .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .accessibilityLevel('no');
           }
         }
         .layoutWeight(1)
@@ -153,19 +136,40 @@ export struct TeamRow {
             .backgroundColor(this.isGoodBadge ? this.palette.successTint : this.palette.subtle);
         }
         if (this.opens) {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+          YuyuIcon({
+            icon: this.code.length > 0 ? 'chevron-down' : 'chevron-right', iconSize: 14, tint: this.palette.faint,
+          });
         }
       }
       .width('100%')
       .constraintSize({ minHeight: 58 })
       .padding({ top: 9, bottom: 9 })
-      .alignItems(VerticalAlign.Center);
+      .alignItems(VerticalAlign.Center)
+      .accessibilityGroup(true);
+      if (this.code.length > 0) {
+        Column({ space: 5 }) {
+          Text(this.code)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .lineHeight(scaledFont(22, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink)
+            .copyOption(CopyOptions.LocalDevice)
+            .accessibilityText(this.codeSpoken);
+          if (this.codeNote.length > 0) {
+            Text(this.codeNote)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 50, bottom: 13 });
+      }
       if (this.hasLine) {
         Divider().strokeWidth(0.5).color(this.palette.line).margin({ left: 50 });
       }
     }
-    .width('100%')
-    .accessibilityGroup(true);
+    .width('100%');
   }
 
   build() {

@@ -1,10 +1,13 @@
 // The pages about teams in Node. What they show comes from a desk over a pretend server, and `did` notes what they ask
 // the rest of the app for.
 
+import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
+import * as pageText from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
-import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
 
 /** Every color goes by its name. */
 const palette = new Proxy({}, { get: (_, name) => name });
@@ -30,10 +33,12 @@ export class Pages {
     };
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
-      ...kit, ...instanceText, ...teamText, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
+      ...kit, ...instanceText, ...teamText, ...pageText, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,
+      hdsMaterial: { MaterialType: {}, MaterialLevel: {} },
+      botStrings: (language) => ({ copy: language === 'zh-CN' ? '复制' : 'Copy' }),
       homeGreeting: (name) => ['早上好', name].filter(Boolean).join('，'),
       backToMyComputers: note('back to my computers'), copyPlainText: note('copy'),
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
@@ -45,12 +50,14 @@ export class Pages {
     };
     this.load('state/InstanceStore.ets', 'emptyInstanceSnapshot');
     this.load('pages/AccountPage.ets', 'companyAccountView', 'companySignInAgainProblem');
+    this.load('components/PageTitleBar.ets');
     this.load('components/YuyuControls.ets', 'YuyuButton');
     this.load('components/AccountParts.ets', 'SignInEndsSoonLine');
     this.load('components/TeamParts.ets');
     this.load('components/CompanyServerHome.ets');
     this.load('components/TeamPauseNote.ets');
     this.load('pages/TeamHomePage.ets');
+    this.load('pages/TeamPage.ets');
     const official = this.parts.emptyInstanceSnapshot();
     const record = {
       ...official.activeInstance, id: 'shanque', mode: 'self-hosted', name: '山雀内网',
@@ -82,6 +89,7 @@ export class Pages {
       ...this.stored, store: { textSizeIndex: 2, reduceMotion: false, chosenDeviceName: '', requestBarHeight: 0 }, palette,
       isDark: false, strings: { language: this.language }, language: this.language,
       getUIContext: () => ({ getHostContext: () => ({}) }), onOpenPage: this.openPage,
+      onOpenHome: () => this.did.push('open the home'), onBack: () => this.did.push('back'),
     };
   }
 
@@ -105,4 +113,37 @@ export class Pages {
   update(page) {
     Object.assign(page, this.around);
   }
+}
+
+export const labels = (page) => controls(page).map(({ label }) => label);
+
+export function press(page, label) {
+  const control = controls(page).find((one) => one.label.includes(label));
+  assert.ok(control, `${label} is not among ${labels(page).join(' | ')}`);
+  return control.press();
+}
+
+/** What a page says now. */
+export function look(pages, page) {
+  pages.update(page);
+  return textOn(page);
+}
+
+export function has(text, ...parts) {
+  for (const part of parts) assert.ok(text.includes(part), `${part} is not in: ${text}`);
+}
+
+export function hasNot(text, ...parts) {
+  for (const part of parts) assert.ok(!text.includes(part), `${part} is in: ${text}`);
+}
+
+/** The app with 支付组 open the way 陈默 sees it, or 林晓, who owns the team. */
+export async function openTeam(server = SHANQUE, name = 'chen', before) {
+  const team = await appOf(name, server, before);
+  const { app, world, who } = team;
+  await app.desk.choose(server.id, world.teamId);
+  const pages = new Pages(app);
+  pages.instance = server.isHosted ? pages.official : pages.company;
+  pages.account.reading.account = { id: who.id, name: who.name };
+  return { ...team, pages };
 }

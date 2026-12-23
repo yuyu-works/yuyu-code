@@ -3,41 +3,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountError } from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { appOf, OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
-import { askToJoin, COMPUTER, PROMPT } from '../../../yuyu_kit/src/test/team-world.mjs';
-import { Pages } from './team-pages.mjs';
+import { all, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { askToJoin, COMPUTER, newDevice, person, PROMPT } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 const MINUTE = 60_000;
-const labels = (page) => controls(page).map(({ label }) => label);
-const press = (page, label) => {
-  const control = controls(page).find((one) => one.label.includes(label));
-  assert.ok(control, `${label} is not among ${labels(page).join(' | ')}`);
-  return control.press();
-};
 
-/** The home of 支付组 the way 陈默 sees it, or 林晓, who owns the team. */
+/** The home of 支付组 the way 陈默 sees it, or 林晓. */
 async function chensHome(server = SHANQUE, name = 'chen') {
-  const team = await appOf(name, server);
-  const { app, world, who } = team;
-  await app.desk.choose(server.id, world.teamId);
-  const pages = new Pages(app);
-  pages.instance = server.isHosted ? pages.official : pages.company;
-  pages.account.reading.account = { id: who.id, name: who.name };
-  return { ...team, pages, page: pages.open('TeamHomePage') };
-}
-
-const look = (pages, page) => {
-  pages.update(page);
-  return textOn(page);
-};
-
-function has(text, ...parts) {
-  for (const part of parts) assert.ok(text.includes(part), `${part} is not in: ${text}`);
-}
-
-function hasNot(text, ...parts) {
-  for (const part of parts) assert.ok(!text.includes(part), `${part} is in: ${text}`);
+  const team = await openTeam(server, name);
+  return { ...team, page: team.pages.open('TeamHomePage') };
 }
 
 test('the home says that nothing waits, and leads to the projects and the pages of the team', async () => {
@@ -270,4 +246,78 @@ test('a phone whose key store does not work says so and can be tried again', asy
   press(page, '再试一次');
   await until(() => app.team().approval === 'approved');
   has(look(pages, page), '结算服务');
+});
+
+test('what happened to a colleague stays on top until it was read, and can be looked up after that', async () => {
+  const { app, world, pages, page } = await chensHome();
+  const he = person('何佳');
+  await world.revoke(await world.join(he));
+  await world.admit(await newDevice(he));
+  await app.desk.refresh();
+  const card = '何佳的全部设备已更换 说重要的事之前，先打电话或者当面确认是本人。';
+  const devices = pages.open('TeamPage', { kind: 'devices', teamId: world.teamId });
+  has(look(pages, page), card);
+  hasNot(textOn(devices), '何佳');
+  press(page, '知道了');
+  await until(() => !app.team().content.notices[0].isNew);
+  hasNot(look(pages, page), '何佳');
+  has(look(pages, devices), card);
+});
+
+test('a project that waits for its key opens the explanation, and older content says that it still comes', async () => {
+  let handOver;
+  const { app, pages, settlement } = await openTeam(SHANQUE, 'chen', ({ settlement, device }) => {
+    const kept = settlement.envelopes;
+    settlement.envelopes = kept.filter(({ deviceId }) => deviceId !== device.id);
+    handOver = () => { settlement.envelopes = kept; };
+  });
+  const page = pages.open('TeamHomePage');
+  has(textOn(page), '收银台 林晓负责 · 2 人', 'key 正在等密钥 1 个项目');
+  hasNot(textOn(page), 'P-1', '结算服务', '较早的内容', '0 项');
+  press(page, '正在等密钥');
+  assert.deepEqual(pages.did, [`open project ${settlement.project}`]);
+  handOver();
+  await app.desk.refresh();
+  has(look(pages, page), '结算服务');
+  hasNot(textOn(page), '正在等密钥');
+  has(textOn(page), '团队资源 0 项');
+  // Newer keys came first, and the ones before them are on their way.
+  const state = structuredClone(app.desk.state());
+  state.servers[0].teams[0].content.isFilling = true;
+  page.teamState = state;
+  has(textOn(page), 'clock 较早的内容还在补 你的电脑或同事的设备在线时，会接着补。');
+});
+
+test('an owner whose server no longer has the team may keep it or take it off the list', async () => {
+  const { app, world, pages, page } = await chensHome(SHANQUE, 'lin');
+  world.isMember = () => false;
+  await app.desk.refresh();
+  has(look(pages, page), '团队记录对不上，已经停下');
+  assert.deepEqual(labels(page), ['复制详情', '先看存下的内容', '从列表中移除']);
+  press(page, '先看存下的内容');
+  has(textOn(page), '结算服务');
+  assert.ok(app.team().content !== null);
+  press(pages.open('TeamHomePage'), '从列表中移除');
+  await until(() => app.desk.state().servers.length === 0);
+});
+
+test('many projects are shown in steps', async () => {
+  const { app, page } = await chensHome();
+  const state = structuredClone(app.desk.state());
+  const { content } = state.servers[0].teams[0];
+  const [first] = content.projects;
+  content.projects = Array.from({ length: 100 }, (_, i) => ({ ...first, id: `p${i}`, name: `第${i + 1}个` }));
+  page.teamState = state;
+  const shows = () => (textOn(page).match(/第\d+个/g) ?? []).length;
+  assert.equal(shows(), 60);
+  has(textOn(page), '项目 100');
+  all(page, 'List')[0].onReachEnd[0]();
+  assert.equal(shows(), 100);
+});
+
+test('the home speaks English to those who read it', async () => {
+  const { pages, page } = await chensHome();
+  pages.language = 'en';
+  has(look(pages, page), 'Nothing needs you here', 'Projects 2', 'You’re the lead · 2 people', 'Led by 林晓 · 2 people',
+    'Members & approvals 2 people', 'Team resources 0 items', 'Devices & security This phone is approved');
 });

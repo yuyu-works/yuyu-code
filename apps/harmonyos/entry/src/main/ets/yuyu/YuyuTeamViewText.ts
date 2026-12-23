@@ -466,7 +466,9 @@ export interface TeamServerLook {
   isHosted: boolean;
 }
 
-export function teamServerLook(server: TeamServerTeams, records: SavedInstanceRecord[], language: string): TeamServerLook {
+export function teamServerLook(
+  server: TeamServerTeams, records: SavedInstanceRecord[], language: string,
+): TeamServerLook {
   const record = records.find(({ id }: SavedInstanceRecord): boolean => id === server.serverId);
   const isHosted = record?.mode === 'hosted';
   const name = isHosted ? yuyuInstanceCopy(language).serverOfficialShort : record?.name ?? '';
@@ -689,7 +691,7 @@ export function teamNamesLater(team: TeamSnapshot, language: string): string {
 
 /** Something about a team that takes no answer. */
 export interface TeamLine {
-  icon: 'clock' | 'key' | 'alert' | 'refresh';
+  icon: 'clock' | 'key' | 'alert' | 'refresh' | 'wifi-off' | 'user' | 'shield';
   title: string;
   body: string;
 }
@@ -706,6 +708,10 @@ function updateLine(since: number, canHelp: boolean, now: number, language: stri
     : { icon: 'refresh', title: words.updateTitle, body: words.updateBody }];
 }
 
+function isTeamOwner({ people }: TeamContent, me: string): boolean {
+  return people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
+}
+
 /** What goes on in a team by itself. */
 export function teamLines(team: TeamSnapshot, me: string, now: number, language: string): TeamLine[] {
   const { content, approval } = team;
@@ -713,7 +719,7 @@ export function teamLines(team: TeamSnapshot, me: string, now: number, language:
     return [];
   }
   const words = yuyuTeamCopy(language);
-  const isOwner = content.people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
+  const isOwner = isTeamOwner(content, me);
   const lines = updateLine(content.updatingSince, isOwner, now, language);
   if (content.isFilling) {
     lines.push({ icon: 'clock', title: words.fillingTitle, body: words.fillingBody });
@@ -738,13 +744,32 @@ export function teamResourceLines(team: TeamSnapshot, language: string): TeamLin
   switch (team.content?.keyState) {
     case 'waiting':
       return [{
-        icon: 'key', title: words.waitingForKey, body: hasComputer(team) ? words.keyFromYourComputer : words.fillingBody,
+        icon: 'key', title: words.waitingForKey,
+        body: hasComputer(team) ? words.keyFromYourComputer : words.fillingBody,
       }];
     case 'broken':
       return [{ icon: 'key', title: words.keyBrokenTitle, body: words.keyBrokenBody }];
     default:
       return [];
   }
+}
+
+/** Whether everything that was published is here. Without that, nothing here does not mean that there is nothing. */
+export function areTeamResourcesWhole({ keyState, isPartial, projects }: TeamContent): boolean {
+  return keyState === 'open' && !isPartial &&
+    projects.every((project: TeamProject): boolean => project.keyState === 'open' && !project.isPartial);
+}
+
+/** How many resources there are, or why there may be more. */
+export function teamResourcesText(team: TeamSnapshot, language: string): string {
+  const { content } = team;
+  if (content === null) {
+    return '';
+  }
+  const [line] = teamResourceLines(team, language);
+  const count = teamResourceRows(content, language).length;
+  return line !== undefined ? line.title :
+    count > 0 || areTeamResourcesWhole(content) ? teamCount(count, 'items', language) : '';
 }
 
 /** Why a project cannot be read or changed as usual right now. */
@@ -759,10 +784,11 @@ export function teamProjectLines(
     lines.push({ icon: 'key', title: words.keyBrokenTitle, body: words.keyBrokenBody });
   } else if (keyState === 'waiting') {
     lines.push({
-      icon: 'key', title: words.keyMissingTitle, body: hasComputer(team) ? words.keyFromYourComputer : words.keyFromOthers,
+      icon: 'key', title: words.keyMissingTitle,
+      body: hasComputer(team) ? words.keyFromYourComputer : words.keyFromOthers,
     });
   }
-  const isOwner = content.people.some(({ accountId, role }: TeamPerson): boolean => accountId === me && role === 'owner');
+  const isOwner = isTeamOwner(content, me);
   const isLead = people.some((person: TeamProjectPerson): boolean => person.accountId === me && person.isLead);
   // A project waits for the team's own keys too.
   const since = [project.updatingSince, content.updatingSince].filter((at: number): boolean => at > 0);
@@ -952,7 +978,8 @@ export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, lang
 
 /** Groups of digits the way a screen reader is to say them. */
 export function teamSpokenDigits(digits: string, language: string): string {
-  return digits.split(' ').map((group: string): string => group.split('').join(' ')).join(isChinese(language) ? '，' : ', ');
+  const groups = digits.split(/\s+/).map((group: string): string => group.split('').join(' '));
+  return groups.join(isChinese(language) ? '，' : ', ');
 }
 
 /** Whether this phone has every key there is now. */

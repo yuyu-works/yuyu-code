@@ -20,13 +20,11 @@ import { scaledFont } from '../theme/Typography';
 import { formatInstanceTemplate, YuyuInstanceCopy, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   isTeamStopped, TeamCard, teamCards, teamCount, TeamLine, teamLines, teamNamesLater, TeamProjectRow, teamProjectRows,
-  teamResourceLines, teamResourceRows, teamSentence, TeamServerLook, teamServerLook, TeamWaitingRow, teamWaitingRows,
-  YuyuTeamCopy, yuyuTeamCopy,
+  teamResourcesText, teamSentence, TeamServerLook, teamServerLook, TeamWaitingRow, teamWaitingRows, YuyuTeamCopy,
+  yuyuTeamCopy,
 } from '../yuyu/YuyuTeamViewText';
+import type { TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { homeGreeting } from './HomeSessionsTab';
-
-/** The pages about a team, beside its home. */
-export type TeamPageKind = 'project' | 'members' | 'resources' | 'resource' | 'devices';
 
 type TeamFace = 'none' | 'removed' | 'revoked' | 'stopped' | 'home';
 
@@ -194,12 +192,7 @@ export struct TeamHomePage {
 
   private resourcesText(): string {
     const team = this.team();
-    if (team === null || team.content === null) {
-      return '';
-    }
-    const lines = teamResourceLines(team, this.lang());
-    return lines.length > 0 ? lines[0].title :
-      teamCount(teamResourceRows(team.content, this.lang()).length, 'items', this.lang());
+    return team === null ? '' : teamResourcesText(team, this.lang());
   }
 
   private stillConnecting(): string {

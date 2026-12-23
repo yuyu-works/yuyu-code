@@ -103,8 +103,8 @@ export class App {
 /** 陈默 signed in to 山雀内网, or another server, on a phone that is approved there, with the app in front. */
 export const chensApp = (server) => appOf('chen', server);
 
-/** The same for `lin`, who owns the team. */
-export async function appOf(name, server = SHANQUE) {
+/** The same for `lin`, who owns the team. `before` can change something before the phone asks for the first time. */
+export async function appOf(name, server = SHANQUE, before = () => {}) {
   const team = await paymentsTeam({ mode: server.isHosted ? 'hosted' : 'self-hosted' });
   const { world, [name]: who } = team;
   const app = new App();
@@ -113,6 +113,7 @@ export async function appOf(name, server = SHANQUE) {
   const phone = Object.assign(new Phone(world, who), { files: app.files, safe: app.safe, scope: server.scope });
   phone.start();
   await phone.holds(device);
+  await before({ ...team, who, device });
   app.start();
   await app.desk.setInFront(true);
   await app.use(server, who);
