@@ -362,8 +362,8 @@ it('keeps every file once a session in the list is damaged', async () => {
   const { version, sessions } = JSON.parse(await readFile(list, 'utf8'))
   await writeFile(list, JSON.stringify({ version, sessions: [...sessions, { id: 'damaged' }] }))
 
-  // The next start lists only what came after the damage, and says nothing of it any more.
-  for (const listed of [0, 1]) {
+  // The second start finds nothing damaged in the list any more, only the copy beside it.
+  for (const listed of [1, 2]) {
     const today = await start()
     expect(await today.window.request('sessions.list', {})).toHaveLength(listed)
     await today.sweep()

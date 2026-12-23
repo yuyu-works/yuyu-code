@@ -1,7 +1,7 @@
 // A routine deletes the sessions of its older runs on its own, for good. One that the user may still
 // need stays, however many runs it keeps, and takes none of their places.
 import { execFile } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
@@ -254,6 +254,24 @@ it('keeps a session while it cannot read what waits for the user', async () => {
 
   await writeFile(path.join(userDataPath, 'state', 'agent-inbox.json'), '{')
   expect(await stays(await start({ userDataPath }))).toBe(true)
+})
+
+it('keeps a session above one whose record did not read', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const first = await start({ userDataPath })
+  const { run } = runsOf(first, await createRoutine(first.window))
+  const above = await run('above')
+  const alone = await run('alone')
+  const stay = ({ host }: Started) =>
+    Promise.all([above, alone].map((id) => host.host.sessions.mustStay(id)))
+  await vi.waitFor(async () => expect(await stay(first)).toEqual([false, false]), PATIENT)
+  await first.host.stop()
+
+  const file = path.join(userDataPath, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as { sessions: object[] }
+  saved.sessions.push({ id: 'below', parentId: above })
+  await writeFile(file, JSON.stringify(saved))
+  expect(await stay(await start({ userDataPath }))).toEqual([true, false])
 })
 
 it('keeps the sessions whose worktree holds changes, or may hold some', async () => {

@@ -90,6 +90,7 @@ import { QuestionCard } from '../components/QuestionCard';
 import { permissionOptionLabel } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
+import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
@@ -1874,7 +1875,11 @@ export struct OverviewDetailPage {
           .borderRadius(11)
           .backgroundColor(this.palette.dangerTint)
           .opacity(this.submitting ? 0.5 : 1)
-          .onClick((): void => { void this.submitBotDelivery(item, req, 'discard'); });
+          .onClick((): void => {
+            if (this.submitting) return;
+            confirmBotDiscard(this.getUIContext(), this.palette, this.lang,
+              (): void => { void this.submitBotDelivery(item, req, 'discard'); });
+          });
       }
 
       if (actions.includes('push_pr') || req.delivery?.held === true) {

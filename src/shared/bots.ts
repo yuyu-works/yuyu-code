@@ -2544,11 +2544,29 @@ export function countsTowardBotDailyLimit(
 }
 
 /**
+ * Whether work stopped in line for the user to start or cancel, since the record of the work it
+ * waits for did not read. It keeps its place, and goes on by itself once that record reads again.
+ */
+export function isHeldInLine(
+  request: Pick<BotRequest, 'status' | 'errorCode' | 'escalatedEntryId'>,
+): boolean {
+  return (
+    request.status === 'waiting_user' &&
+    request.errorCode === 'bot_dependency_unread' &&
+    !request.escalatedEntryId
+  )
+}
+
+/**
  * Whether work holds one of its Bot's concurrent slots: it runs, or waits for the user's answer
  * without having given its slot up yet (work that did is `approval_timeout` or queued again).
  */
-export function holdsBotSlot(request: Pick<BotRequest, 'status'>): boolean {
-  return request.status === 'running' || request.status === 'waiting_user'
+export function holdsBotSlot(
+  request: Pick<BotRequest, 'status' | 'errorCode' | 'escalatedEntryId'>,
+): boolean {
+  return (
+    request.status === 'running' || (request.status === 'waiting_user' && !isHeldInLine(request))
+  )
 }
 
 /** All possible request origins for Bot dispatches and isolated external threads. */
@@ -3440,10 +3458,15 @@ export interface BotAccountContextData {
   webhookUnavailable?: 'own_relay_upgrade_required' | null
 }
 
-/** Result returned by the main/remote-host bridge. */
+/** Result returned by the main/remote-host bridge; `data` of a failure is the other host's own. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
+  | {
+      ok: false
+      code: 'offline' | 'timeout' | 'not_found' | 'failed'
+      message: string
+      data?: unknown
+    }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。

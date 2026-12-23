@@ -741,22 +741,76 @@ export interface BotDelivery {
   cleanedAt?: number;
   empty?: boolean;
   stoppedAt?: number;
+  /**
+   * When the user moved on in chat instead of picking an action on the card. An older computer never
+   * sends it.
+   */
+  passedAt?: number;
   reportedAt: number;
 }
 
-export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
-  return delivery.stoppedAt !== undefined && delivery.cleanedAt === undefined &&
-    delivery.empty !== true && delivery.choice === undefined;
+/** Whether a delivery's change is merged, by its `merge` step. */
+export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean {
+  if (delivery === undefined) return false;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'merge' && step.state === 'done') return true;
+  }
+  return false;
 }
 
+/** The step a delivery did not get through, and whether it failed or was left to do. */
+export interface BotDeliveryStuckInfo {
+  step: BotDeliveryStep;
+  failed: boolean;
+}
+
+/**
+ * The step a delivery with steps did not get through: one that failed, or once its turn ended,
+ * the first non-cleanup step still unfinished (excluding a user-held merge).
+ */
+export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
+  if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
+  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) return null;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'cleanup') continue;
+    if (step.state === 'failed') return { step, failed: true };
+  }
+  if (delivery.stoppedAt === undefined) return null;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'cleanup') continue;
+    if (step.state !== 'done' && !(delivery.held === true && step.kind === 'merge')) {
+      return { step, failed: false };
+    }
+  }
+  return null;
+}
+
+export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
+  return findBotDeliveryStuck(delivery) !== null;
+}
+
+/**
+ * Whether the user still picks what happens to the change. The steps tell, not `rule`: a work session
+ * can push and open a pull request in a project whose role file says nothing.
+ */
 export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
-  return delivery.rule === undefined && delivery.choice === undefined &&
-    delivery.empty !== true && delivery.cleanedAt === undefined && delivery.stoppedAt === undefined;
+  if (delivery.choice !== undefined || delivery.empty === true || delivery.cleanedAt !== undefined ||
+    delivery.passedAt !== undefined) {
+    return false;
+  }
+  for (let i = 0; i < delivery.steps.length; i++) {
+    if (delivery.steps[i].kind !== 'cleanup') return false;
+  }
+  return true;
 }
 
 export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   if (delivery.rule === undefined || delivery.held === true || delivery.stoppedAt !== undefined ||
-    delivery.cleanedAt !== undefined || delivery.empty === true) {
+    delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.empty === true ||
+    isBotDeliveryMerged(delivery)) {
     return false;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -766,6 +820,7 @@ export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   return false;
 }
 
+/** Whether a delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
 export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): boolean {
   if (delivery === undefined) return false;
   return botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);

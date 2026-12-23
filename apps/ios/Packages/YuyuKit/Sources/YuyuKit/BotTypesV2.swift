@@ -1024,6 +1024,9 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
+  /// When the user moved on in chat instead of picking an action on the card. An older computer never
+  /// sends it.
+  public var passedAt: Double?
   public var reportedAt: Double
 
   /// Whether the delivery's change has already been merged according to its `merge` step.
@@ -1031,9 +1034,14 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind == .merge && $0.state == .done }
   }
 
+  /// Whether it records any delivery step: push, pull request, checks or merge.
+  public var hasSteps: Bool {
+    steps.contains { $0.kind != .cleanup }
+  }
+
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
   public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
-    guard empty != true, choice != .discard, cleanedAt == nil, !isMerged else { return nil }
+    guard empty != true, choice != .discard, cleanedAt == nil, passedAt == nil, !isMerged else { return nil }
     let nonCleanup = steps.filter { $0.kind != .cleanup }
     if let failed = nonCleanup.first(where: { $0.state == .failed }) {
       return (failed, true)
@@ -1050,22 +1058,28 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     stuckStep != nil
   }
 
-  /// Whether the delivery waits for the user to pick a delivery action (no rule, not chosen, not merged/cleaned).
+  /// Whether the user still picks what happens to the change. The steps tell, not `rule`: a work
+  /// session can push and open a pull request in a project whose role file says nothing.
   public var awaitsChoice: Bool {
-    !isMerged && rule == nil && choice == nil && empty != true && cleanedAt == nil
+    !hasSteps && choice == nil && empty != true && cleanedAt == nil && passedAt == nil
+  }
+
+  /// Whether the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`).
+  public var waitsForUser: Bool {
+    awaitsChoice || isUnfinished
   }
 
   /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
-      && steps.contains { $0.state == .todo || $0.state == .running }
+    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && passedAt == nil
+      && empty != true && steps.contains { $0.state == .todo || $0.state == .running }
   }
 
   public init(
     summary: String, checks: [BotDeliveryCheck] = [], checksMs: Double? = nil, rule: String? = nil,
     steps: [BotDeliveryStep] = [], base: String? = nil, added: Int? = nil, removed: Int? = nil,
     files: Int? = nil, held: Bool? = nil, choice: BotDeliveryChoice? = nil, cleanedAt: Double? = nil,
-    empty: Bool? = nil, stoppedAt: Double? = nil, reportedAt: Double = 0
+    empty: Bool? = nil, stoppedAt: Double? = nil, passedAt: Double? = nil, reportedAt: Double = 0
   ) {
     self.summary = summary
     self.checks = checks
@@ -1081,6 +1095,7 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     self.cleanedAt = cleanedAt
     self.empty = empty
     self.stoppedAt = stoppedAt
+    self.passedAt = passedAt
     self.reportedAt = reportedAt
   }
 
@@ -1100,6 +1115,7 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     cleanedAt = try c.decodeIfPresent(Double.self, forKey: .cleanedAt)
     empty = try c.decodeIfPresent(Bool.self, forKey: .empty)
     stoppedAt = try c.decodeIfPresent(Double.self, forKey: .stoppedAt)
+    passedAt = try c.decodeIfPresent(Double.self, forKey: .passedAt)
     reportedAt = try c.decodeIfPresent(Double.self, forKey: .reportedAt) ?? 0
   }
 }

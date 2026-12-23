@@ -107,7 +107,7 @@ fun BotAVProfileHeader(
     compact: Boolean = false,
     isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
-    waitingLabel: String = YuyuStrings.t("Waiting for you"),
+    waitingLabel: String = YuyuStrings.t("Waiting for you (board)"),
 ) {
     val colors = Palette.colors
     val avatarSize = if (compact) 54.dp else 64.dp
@@ -360,7 +360,7 @@ internal fun botWaitingLabel(
         own.any { !it.isInterruptedWaiting } ||
         handedOff.any { resolveLinkedHandoffRequest(requests, it.id)?.isCutOff != true }
     val interrupted = !asks && (own.isNotEmpty() || handedOff.isNotEmpty())
-    return if (interrupted) YuyuStrings.t("Interrupted") else YuyuStrings.t("Waiting for you")
+    return if (interrupted) YuyuStrings.t("Interrupted") else YuyuStrings.t("Waiting for you (board)")
 }
 
 /** The same under a job handed to another Bot, which [request] follows. */

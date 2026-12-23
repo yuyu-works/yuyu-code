@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -11,12 +12,8 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/link"
 )
 
-const (
-	// DefaultNodeConnections keeps a node within the memory its service file gives it.
-	DefaultNodeConnections = 1000
-	// minNodePort keeps a node off the ports other services use.
-	minNodePort = 1024
-)
+// minNodePort keeps a node off the ports other services use.
+const minNodePort = 1024
 
 // parseNode reads the settings of a node: a relay that joins an account service, which tells it
 // the rest. It has no domain, key, web client, host listing, webhooks or sync store.
@@ -67,8 +64,13 @@ func parseNode(get func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if c.MaxConnections == 0 {
-		c.MaxConnections = DefaultNodeConnections
+	switch v := get("KETTU_RELAY_AUTO_UPDATE"); v {
+	case "", "on":
+		c.AutoUpdate = true
+	case "off":
+	default:
+		// Whoever wrote something there did not want things left as they were.
+		c.Warnings = append(c.Warnings, fmt.Sprintf("KETTU_RELAY_AUTO_UPDATE is on or off, not %q; taking it for off", v))
 	}
 	return c, nil
 }

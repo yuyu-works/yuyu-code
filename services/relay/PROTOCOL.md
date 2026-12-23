@@ -391,6 +391,45 @@ From 90% of its limit, or when told `yield`, a node sends `drain`; at 100% it cl
 takes none until the limit or the month changes. After 24 hours without an answer it takes no new
 clients.
 
+### Nodes that update themselves
+
+`install-node.sh` sets a node up with a launcher, which starts the newest version of `yuyu-relay` that
+is signed and works on the computer. Such a node adds `updater` to its heartbeats, as
+`{"launcher":1,"enabled":true,"ready":"0.4.0"}`, and follows two more objects in the answers. The service
+leaves both out for a node without `updater`, which would ignore them.
+
+| `updater` | Meaning |
+| --- | --- |
+| `launcher` | Generation of the launcher, which no update changes. |
+| `enabled` | `false` when the owner turned updates off. No answer turns them on. |
+| `trial` | `true` while the running version has yet to prove itself. Omit otherwise. |
+| `ready` | The version that is downloaded, checked and found to run here. Omit for none. |
+| `failed` | `{"version","reason"}` of the newest version above the running one that failed on this node and is never tried again: `no_heartbeat`, `exited`, `stopped` or `not_started`. Omit for none. |
+| `problem` | `{"version","reason"}`: why the version named by the service is not ready. `not_newer` and `failed` stay; `download`, `no_space`, `signature`, `checksum`, `cannot_run` and `blocked` are tried again after 5 minutes, and after twice as long each time, up to 6 hours. `blocked`: what else is in the node's data would keep the launcher from starting that version, and the node cannot clear it away. Omit for none. |
+
+Each answer says everything anew: what it leaves out no longer holds.
+
+`"update":{"version":"0.4.0","switch":true}` names the version to have ready. The node downloads it from
+Yuyu Code's download service, at an address built into it, and checks its signature. With `switch` it
+then changes over, unless a remote desktop is being watched: it sends `drain`, takes no new clients and
+answers with 503 until all have left or a minute has passed, and exits for the launcher to start the
+new version. A version on trial does not switch. The new version has two minutes to have a heartbeat
+taken and ten to run without a break. When it misses the first, exits three times before the second, or
+exits with status 78, the one before it comes back and reports it as `failed`.
+
+`"tuning"` sets limits. The node goes by its own value for one that is missing, out of its bounds or of
+another type, and `KETTU_RELAY_MAX_CONNECTIONS` and `KETTU_RELAY_MAX_CONNECTIONS_PER_ADDRESS` in its
+settings come before both.
+
+| `tuning` | Own value | Bounds | Holds for |
+| --- | --- | --- | --- |
+| `maxConnections` | 1000 | 100 to 4000, and no more than four tenths of the computer's memory hold, at 200 KiB each and 50 KiB more for each queued message above 4 | new connections |
+| `maxConnectionsPerAddress` | 64 | 16 to 1000 | new connections |
+| `keepaliveSeconds` | 30 | 15 to 120 | new connections |
+| `writeTimeoutSeconds` | 15 | 5 to 60 | new connections |
+| `queuedMessages` | 4 | 2 to 8; more than 4 only where that memory holds 1000 connections | new connections |
+| `fairShare` | `true` | | all; `false` passes messages in the order they come |
+
 ### Remote Desktop on a sponsor node
 
 Any number of active, non-main `community` regions operated by a `sponsor` may
@@ -410,7 +449,8 @@ On signature failure, stale disk data or a missing sponsor list, keep ordinary r
 and disable this path. Discard the view
 and ETag on account change. A peer, node or historical address cannot confer permission.
 Both peers must support `rd-relay-v1` on their paired control connection. Only try this
-path if settings allow it and direct and P2P attempts failed.
+path if settings allow it and direct and P2P attempts failed. A viewer whose connection
+dropped may go back to its node first, while that entry and its generation are unchanged.
 
 The optional signed `rd.load` is integer egress utilization in percent (0..100,
 default 0). It affects ranking only. The viewer ranks eligible nodes with measured
@@ -452,7 +492,9 @@ accounts use the same rules. The request parameter alone grants nothing.
   viewer or preparation timeout. Keep ordinary traffic separate.
 - Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
   **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
-  automatically retry a capacity refusal. Divide the desktop budget equally among
+  automatically retry a capacity refusal, except 4431 for a viewer whose connection
+  just dropped: the node may still count that pair, so the viewer may try again every
+  few seconds for up to a minute. Divide the desktop budget equally among
   accounts with pending or joined pairs. All rooms and both directions for one
   account share its allocation. Pace each account before the aggregate limiter
   under the whole-node budget, allowing 5% overhead. At 95% of its share over
