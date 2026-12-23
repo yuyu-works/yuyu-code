@@ -3,10 +3,11 @@
 // sign-in; only its own word that the sign-in is over does.
 
 import { DESKTOP_CLIENT_ID } from '@shared/yuyu/brand'
-import type {
-  CertificateSummary,
-  InstanceSignInFailure,
-  SavedInstanceRecord,
+import {
+  parseClientVersion,
+  type CertificateSummary,
+  type InstanceSignInFailure,
+  type SavedInstanceRecord,
 } from '@shared/instances'
 import type { Logger } from '../log'
 import { SESSION_PROOF_HEADER, signSessionProof } from './session-proof'
@@ -79,12 +80,12 @@ export interface TokenAnswer {
   body: Record<string, unknown> | null
 }
 
-const END_REASONS: Record<string, SessionEnd> = {
-  refresh_token_reused: 'signed-out-for-safety',
-  authorization_code_reused: 'signed-out-for-safety',
-  signed_out_from_account_page: 'signed-out-elsewhere',
-  signed_out_by_admin: 'signed-out-by-admin',
-}
+const END_REASONS = new Map<string, SessionEnd>([
+  ['refresh_token_reused', 'signed-out-for-safety'],
+  ['authorization_code_reused', 'signed-out-for-safety'],
+  ['signed_out_from_account_page', 'signed-out-elsewhere'],
+  ['signed_out_by_admin', 'signed-out-by-admin'],
+])
 
 /** The words a server gives a reason with. */
 const WITH_REASON = new Set(['invalid_grant', 'invalid_session_proof', 'account_disabled'])
@@ -123,13 +124,15 @@ export function readRenewalAnswer({ status, headers, body }: TokenAnswer): Renew
   }
   if (status === 429) return { kind: 'limited', pauseMs: retryAfterMs(headers, 60_000) }
   if (status === 426) {
+    const minimum = body?.minimumClientVersion
+    const version = typeof minimum === 'string' ? parseClientVersion(minimum, true) : null
     return {
       kind: 'trouble',
       trouble: {
         failure: 'upgrade-required',
         blocks: true,
-        minimumClientVersion:
-          typeof body?.minimumClientVersion === 'string' ? body.minimumClientVersion : null,
+        // A page shows it as the version to get, so only a version will do.
+        minimumClientVersion: version?.join('.') ?? null,
       },
       pauseMs: SLOWEST_MS,
     }
@@ -154,7 +157,7 @@ export function readRenewalAnswer({ status, headers, body }: TokenAnswer): Renew
       return { kind: 'ended', failure: 'disabled' }
     case '400 invalid_grant': {
       const reason = typeof body?.reason === 'string' ? body.reason : ''
-      return { kind: 'ended', failure: END_REASONS[reason] ?? null }
+      return { kind: 'ended', failure: END_REASONS.get(reason) ?? null }
     }
     case '400 invalid_session_proof':
       // The key is not this sign-in's. Refused for anything else, it was signed again already.
