@@ -241,6 +241,7 @@ async function setupModule(storage: QuotaStorage, options?: { request?: HostRequ
   ])
   const handlers = {
     event: vi.fn(),
+    connected: vi.fn(),
     opened: vi.fn((hostId: string) => hostRequests.hostRequestsOpened(hostId)),
     closed: vi.fn((hostId: string) => hostRequests.hostRequestsClosed(hostId)),
     resync: vi.fn(),
@@ -893,6 +894,27 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(env.hostListed(HOST_A)).toBe(false)
     expect(env.useSessionsStore.getState().byId['ghost-s']).toBeUndefined()
     expect(env.useProjectsStore.getState().projects).toEqual([])
+  })
+
+  it('says that a host connected before it asks for the lists, which may never come (#1104)', async () => {
+    const order: string[] = []
+    const env = await setupModule(createQuotaStorage(), {
+      request: (_hostId, method) => {
+        order.push(method)
+        return Promise.reject(codedError('timeout', 'No answer'))
+      },
+    })
+    env.handlers.connected.mockImplementation((hostId: string) => order.push(hostId))
+    seedOnlineHost(env.useHostsStore, HOST_A, [])
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(order[0]).toBe(HOST_A)
+    expect(order).toContain('sessions.list')
+    expect(env.handlers.connected).toHaveBeenCalledTimes(1)
+    expect(env.handlers.opened).not.toHaveBeenCalled()
   })
 
   it('propagates disconnect errors from sessions.archivedStats without opening the host', async () => {

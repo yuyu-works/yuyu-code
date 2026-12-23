@@ -131,7 +131,10 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
-import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
+import {
+  pluginPageInvalidated,
+  pluginPagePicked,
+} from '@renderer/features/plugin-pages/page-events'
 import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
   clearLocalPluginJobs,
@@ -237,7 +240,13 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll, useThreadsStore } from '@renderer/stores/threads'
+import {
+  keepWatched,
+  receiveBatch,
+  rewatchAll,
+  rewatchHost,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -440,7 +449,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useRoutinesStore.getState().receiveRun(event.run, hostId)
       return
     case 'bot.changed':
-      useBotsStore.getState().receiveBot(event.bot, hostId)
+      useBotsStore.getState().receiveBot(event.bot, hostId, { pushed: true })
       return
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
@@ -525,6 +534,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'plugins.pageInvalidated') {
     pluginPageInvalidated(hostId, event.pluginId, event.page)
+    return
+  }
+  if (event.type === 'plugins.pagePick') {
+    pluginPagePicked(hostId, event)
     return
   }
   if (event.type === 'plugins.changed') {
@@ -1111,6 +1124,7 @@ export function bootstrap(): Promise<unknown> {
     void loadHosts()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
+      connected: (hostId) => rewatchHost(hostId),
       opened: (hostId) => {
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
@@ -1130,7 +1144,7 @@ export function bootstrap(): Promise<unknown> {
         hostShortageOpened(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)
-        rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        rewatchHost(hostId, { failed: true })
         showFront(true)
         rewatchGit(hostId)
         void loadGitTools(hostId)

@@ -1,4 +1,4 @@
-// Yuyu Code's own Bot routine Full access copy on HarmonyOS.
+// Yuyu Code's own routine copy on HarmonyOS: a Bot routine's Full access, and where routines pause.
 // Upstream's RoutineStrings.ets is replaced verbatim on sync, so Yuyu-only keys live here.
 
 export interface YuyuRoutineStrings {
@@ -10,6 +10,8 @@ export interface YuyuRoutineStrings {
   fullAccessQuestion: string;
   allowFullAccess: string;
   routineChangedReconfirm: string;
+  pauseAt: string;
+  pauseAtDetail: string;
 }
 
 const EN: YuyuRoutineStrings = {
@@ -25,6 +27,9 @@ const EN: YuyuRoutineStrings = {
   fullAccessQuestion: 'Grant Full access?',
   allowFullAccess: 'Allow Full access',
   routineChangedReconfirm: 'This routine changed. Review it and confirm again.',
+  pauseAt: 'Pause routines at',
+  pauseAtDetail:
+    'Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on the computer.',
 };
 
 const ZH: YuyuRoutineStrings = {
@@ -40,8 +45,21 @@ const ZH: YuyuRoutineStrings = {
   fullAccessQuestion: '授予完全访问权限？',
   allowFullAccess: '允许完全访问',
   routineChangedReconfirm: '任务已被修改，请重新确认',
+  pauseAt: '定时任务用到多少就先停',
+  pauseAtDetail:
+    '智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在电脑的设置中更改。',
 };
 
 export function yuyuRoutineText(language: string): YuyuRoutineStrings {
   return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}
+
+/** What a run skipped for a plan limit says, with the plan use that paused its routine then. */
+export function routinePausedRunText(count: number, percent: number, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  const use = `${Math.round(percent)}%`;
+  if (count > 1) {
+    return zh ? `已跳过 ${count} 次 · 套餐限额已用到 ${use}` : `Skipped ${count} times · Plan use reached ${use}`;
+  }
+  return zh ? `已暂停 · 套餐限额已用到 ${use}` : `Paused · plan use reached ${use}`;
 }

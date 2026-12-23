@@ -310,7 +310,20 @@
     "A subscription limit needs attention": "有套餐限额需要留意",
     "Allow edits, commands and reads outside the project without asking where the Bot has Full access.": "在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。",
     "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.": "每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。",
-    "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。"
+    "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
+    "Add a provider": "添加服务商",
+    "Add provider": "添加服务商",
+    "Couldn’t read providers.": "无法读取服务商。",
+    "Hold a provider for Use and Log out. An API key goes to %@, where OpenCode stores it. Signing in with a plan opens a browser, so it is done on the computer.": "长按一个服务商可以使用或退出登录。API key 会交给 %@，由 OpenCode 保存。用套餐登录要打开浏览器，所以在电脑上进行。",
+    "It can tap, type and take screenshots, and the screenshots go to the agent's model provider.": "它可以点按、输入和截屏，截图会交给智能体的模型服务商。",
+    "No provider is connected yet.": "还没有连接服务商。",
+    "No provider matches.": "没有匹配的服务商。",
+    "OpenCode reported no providers.": "OpenCode 未提供服务商信息。",
+    "OpenCode stores the key on %@. Kettu uses it only to read usage from this provider, and this %@ keeps no copy.": "key 由 OpenCode 保存在 %1$@ 上。鱼鱼 Code 仅用它向这个服务商查询用量，这台 %2$@ 不留副本。",
+    "Providers": "服务商",
+    "Search providers": "搜索服务商",
+    "Search the providers OpenCode knows, then add an API key. OpenCode stores it on %@; Kettu uses it only to read usage from that provider.": "搜索 OpenCode 支持的服务商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应服务商查询用量。",
+    "Your own key and provider, in place of a sign-in.": "用你自己的 key 和服务商，代替登录。"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Plan %lld/%lld": "计划 %1$lld/%2$lld",

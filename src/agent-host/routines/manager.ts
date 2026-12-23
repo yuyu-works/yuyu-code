@@ -1,6 +1,10 @@
 // The routines: their JSON file, the runs they record, and the lifecycle of each run.
 
-import { template, type NotificationTemplates } from '@shared/message-templates'
+import {
+  template,
+  type MessageTemplate,
+  type NotificationTemplates,
+} from '@shared/message-templates'
 import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -15,6 +19,7 @@ import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/p
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import {
+  DEFAULT_ROUTINE_PAUSE_PERCENT,
   DEFAULT_ROUTINE_REPORT_POLICY,
   effectiveRoutineReportPolicy,
   isKeptRunSessions,
@@ -191,6 +196,8 @@ export interface RoutinesDeps {
   timings?: Partial<RoutineTimings>
   /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
   limitView?: () => LimitView
+  /** The use of a plan limit, in percent, that pauses routines; the default when omitted. */
+  pausePercent?: () => number | undefined
 }
 
 /** A run in flight: its record, the clock of its time limit, and how it is being stopped. */
@@ -283,6 +290,7 @@ export class RoutinesManager {
       due: (routineId, at, trigger, count) => this.scheduled(routineId, at, trigger, count),
       accounted: (routineId, at) => this.account(routineId, at),
       limits: (agentId, model) => this.limitsFor(agentId, model),
+      pausePercent: () => this.pausePercent(),
       paused: (agentId, model, pause, change) => this.pauseChanged(agentId, model, pause, change),
     })
   }
@@ -377,6 +385,14 @@ export class RoutinesManager {
       if (routine.enabled && this.agentOf(routine) === agentId) models.add(this.modelOf(routine))
     }
     for (const model of models) this.scheduler.check(agentId, model)
+  }
+
+  /** The user changed the use of a plan limit that pauses routines: decide again with it. */
+  pausePercentChanged(): void {
+    const agents = new Set(this.scheduler.pausedAgents())
+    for (const routine of this.routines.values()) agents.add(this.agentOf(routine))
+    for (const agentId of agents) this.limitsChanged(agentId)
+    for (const routineId of this.routines.keys()) void this.publish(routineId)
   }
 
   async list(): Promise<RoutineList> {
@@ -1031,6 +1047,11 @@ export class RoutinesManager {
     return typeof own === 'string' ? own : null
   }
 
+  /** The use of a plan limit, in percent, that pauses the routines on it. */
+  private pausePercent(): number {
+    return this.deps.pausePercent?.() ?? DEFAULT_ROUTINE_PAUSE_PERCENT
+  }
+
   /** The agent's plan limits that hold back `model`. */
   private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
     if (this.bypassesOfficialLimits(agentId, model)) return []
@@ -1124,15 +1145,26 @@ export class RoutinesManager {
             ? 'routines.pausedLeft'
             : 'routines.pausedUsed'
     const titleParams = { agent: this.deps.agents.name(agentId) }
-    this.deps.events.paused(agentId, t('routines.pausedTitle', titleParams), t(bodyKey, params), {
+    let body = t(bodyKey, params)
+    // Clients format the window id and reset instant (epoch ms) in their own locale.
+    let bodyTemplate: MessageTemplate = template(bodyKey, {
+      limit: limit.window,
+      label: limit.label,
+      percent: params.percent,
+      ...(limit.resetsAt === null ? {} : { time: limit.resetsAt }),
+    })
+    // The use alone does not say why routines pause once the user has changed where they do.
+    const at = { percent: this.pausePercent() }
+    if (!reached && at.percent !== DEFAULT_ROUTINE_PAUSE_PERCENT) {
+      body = t('joined.dot', { first: body, rest: t('routines.pausesAt', at) })
+      bodyTemplate = template('joined.dot', {
+        first: bodyTemplate,
+        rest: template('routines.pausesAt', at),
+      })
+    }
+    this.deps.events.paused(agentId, t('routines.pausedTitle', titleParams), body, {
       titleTemplate: template('routines.pausedTitle', titleParams),
-      // Clients format the window id and reset instant (epoch ms) in their own locale.
-      bodyTemplate: template(bodyKey, {
-        limit: limit.window,
-        label: limit.label,
-        percent: params.percent,
-        ...(limit.resetsAt === null ? {} : { time: limit.resetsAt }),
-      }),
+      bodyTemplate,
     })
   }
 
@@ -1195,9 +1227,11 @@ export class RoutinesManager {
     reason: NonNullable<RoutineRun['reason']>,
   ): void {
     const existing = this.lastSkips.get(routine.id)
+    const heldAt = reason === 'plan_limit' ? { pausePercent: this.pausePercent() } : {}
     if (existing?.reason === reason) {
       const run: RoutineRun = {
         ...existing,
+        ...heldAt,
         count: existing.count + count,
         endedAt: this.now(),
       }
@@ -1215,6 +1249,7 @@ export class RoutinesManager {
       count,
       status: 'skipped',
       reason,
+      ...heldAt,
       sessionId: null,
       startedAt: null,
       endedAt: this.now(),
@@ -1878,6 +1913,7 @@ export class RoutinesManager {
       ...live.run,
       status: 'skipped',
       reason: 'plan_limit',
+      pausePercent: this.pausePercent(),
       sessionId: null,
       startedAt: null,
       endedAt: this.now(),
@@ -2103,6 +2139,7 @@ export class RoutinesManager {
       state,
       nextRunAt: this.scheduler.nextRunAt(schedulerRoutine(routine, agentId, model)),
       pause: pause ? pauseView(pause) : null,
+      pausePercent: this.pausePercent(),
       activeRun: stats.active,
       lastRun: stats.last,
       unseen: { failed: stats.unseenFailed, ended: stats.unseenEnded },

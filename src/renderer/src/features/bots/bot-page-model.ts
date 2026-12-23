@@ -1,7 +1,7 @@
 // What New Bot and a Bot's settings read and work out: the computers and SSH servers a Bot can be
-// granted, the agents that can run it, level words and a role's summary.
+// granted, the agents that can run it, how many chats it has, level words and a role's summary.
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
@@ -18,8 +18,14 @@ import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { canStart, menuAgents } from '@renderer/features/session/new-session/start-options'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  archivedHostKey,
+  refreshArchivedStats,
+  useArchivedStatsStore,
+} from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
 
 export function platformName(platform: Platform): string {
@@ -36,6 +42,39 @@ export function useBotChannels(botId: string): BotChannelView[] {
   const local = useBotsStore((s) => s.channels ?? NO_CHANNELS)
   const remote = useBotsStore((s) => (home === null ? undefined : s.remoteChannels?.[home]))
   return home === null ? local : (remote ?? NO_CHANNELS)
+}
+
+/**
+ * How many of a Bot's chats hold a message, archived ones too, for a dialog that says what becomes
+ * of them: read while it is open and held while it closes.
+ */
+export function useBotChatCount(botId: string, open: boolean): number {
+  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const archivedStats = useArchivedStatsStore((s) =>
+    open ? (s.byHost[archivedHostKey(home)] ?? null) : null,
+  )
+  const active = useSessionsStore((s) => {
+    if (!open) return null
+    let count = 0
+    for (const session of Object.values(s.byId)) {
+      if (
+        session.bot?.botId === botId &&
+        session.origin === 'bot_main' &&
+        session.empty !== true &&
+        (archivedStats === null || !sessionArchived(s.byId, session.id))
+      ) {
+        count++
+      }
+    }
+    return count
+  })
+  useEffect(() => {
+    if (open) void refreshArchivedStats(home)
+  }, [open, home])
+  const [shown, setShown] = useState(0)
+  const count = active === null ? shown : active + (archivedStats?.byBot[botId]?.mainChats ?? 0)
+  if (count !== shown) setShown(count)
+  return count
 }
 
 /** The computers a Bot can be granted, as its home host lists them, read once on mount. */

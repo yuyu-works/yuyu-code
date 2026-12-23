@@ -9126,6 +9126,37 @@ fun HostSettingsScreen(
                                 }
                             }
                         }
+
+                        // The plan use that pauses the computer's routines, which is changed there.
+                        cfg.general.routinePausePercent?.let { percent ->
+                            val zh = YuyuStrings.isChinese()
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (zh) "定时任务用到多少就先停" else "Pause routines at",
+                                        style = YuyuType.rowTitle,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = if (zh) {
+                                            "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 ${hostUi.name} 的设置中更改。"
+                                        } else {
+                                            "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on ${hostUi.name}."
+                                        },
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
+                                Text(text = "${percent.roundToInt()}%", style = YuyuType.facts, color = colors.ink2)
+                            }
+                        }
                     }
                 }
 

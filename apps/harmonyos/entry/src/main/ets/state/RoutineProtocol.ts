@@ -226,6 +226,7 @@ export function parseRoutineRun(value: unknown): RoutineRun | undefined {
   };
   const scheduledFor = optNum(raw.scheduledFor);
   const reason = optStr(raw.reason);
+  const pausePercent = optNum(raw.pausePercent);
   const sessionId = optStr(raw.sessionId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
@@ -234,6 +235,7 @@ export function parseRoutineRun(value: unknown): RoutineRun | undefined {
   const usage = parseTokenTotals(raw.usage);
   if (scheduledFor !== undefined) run.scheduledFor = scheduledFor;
   if (reason !== undefined) run.reason = reason;
+  if (pausePercent !== undefined) run.pausePercent = pausePercent;
   if (sessionId !== undefined) run.sessionId = sessionId;
   if (startedAt !== undefined) run.startedAt = startedAt;
   if (endedAt !== undefined) run.endedAt = endedAt;
@@ -404,6 +406,7 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
   const botId = optStr(raw.botId);
   const nextRunAt = optNum(raw.nextRunAt);
   const pause = parseRoutinePause(raw.pause);
+  const pausePercent = optNum(raw.pausePercent);
   const activeRun = parseRoutineRun(raw.activeRun);
   const lastRun = parseRoutineRun(raw.lastRun);
   if (projectPath !== undefined) routine.projectPath = projectPath;
@@ -411,6 +414,7 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
   if (typeof raw.botFullAccess === 'boolean') routine.botFullAccess = raw.botFullAccess;
   if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
   if (pause !== undefined) routine.pause = pause;
+  if (pausePercent !== undefined) routine.pausePercent = pausePercent;
   if (activeRun !== undefined) routine.activeRun = activeRun;
   if (lastRun !== undefined) routine.lastRun = lastRun;
   return routine;

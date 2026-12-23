@@ -291,11 +291,12 @@ import {
 } from '@shared/agent-providers'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
 import type { PortErrorCode } from '@shared/port-rpc'
-import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import { holdingLimit, modelOptionForValue, NEAR_PERCENT } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
+  DEFAULT_ROUTINE_PAUSE_PERCENT,
   DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_TIME_LIMIT,
   isPermissionScope,
@@ -957,10 +958,13 @@ export interface BotSessionBridge {
   /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
   syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
-   * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
-   * Bot moves to another home computer, without turning any Bot session into a regular session.
+   * After a Bot moves to another home computer, archives its local chats with a message, deletes
+   * the empty ones and updates local `bot_work` sessions' `homeHostId`, without turning any Bot
+   * session into a regular session. Returns the ids of the deleted chats.
    */
-  rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
+  rebindBotSessionsHome?(botId: string, hostId: string, hostName: string): Promise<string[] | void>
+  /** Takes the mark of a move off the chats a Bot left here, once it lives here again. */
+  botCameHome?(botId: string): void
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
@@ -1602,23 +1606,24 @@ function botAuthorizesRemoteHost(
   return false
 }
 
-/** 检查本地 Agent 目标模型所受约束的套餐窗口是否已达 90% 无人值守保护阈值。 */
+/** The agent's plan window that is at `percent` or more and holds `model` back, in words. */
 function highPlanUsage(
   agent: AgentStatus | undefined,
   modelOption: ConfigOption | undefined,
   model: string | null | undefined,
   now: number,
+  percent: number,
 ): string | null {
   if (!agent || agent.limits.length === 0) return null
   const configured = typeof model === 'string' && model.trim() !== '' ? model.trim() : null
   const targetModel = configured ? modelOptionForValue(modelOption, configured) : modelOption
   // 跳过已开启按量付费兜底的窗口；holdingLimit 会按模型池过滤并自动忽略已过重置时间的过期窗口。
   const eligible = agent.limits.filter((limit) => !limit.extraUsage)
-  const held = holdingLimit(eligible, targetModel, now)
+  const held = holdingLimit(eligible, targetModel, now, percent)
   if (!held) return null
   const { limit } = held
-  const percent = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
-  return `${agent.name} (${limit.label}: ${percent}%)`
+  const used = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
+  return `${agent.name} (${limit.label}: ${used}%)`
 }
 
 /** Verifies that the chosen agent is enabled and supports HTTP MCP required by Bots. */
@@ -4573,11 +4578,14 @@ export class BotManager {
     return this.expandLocalRootPaths(roots)
   }
 
-  /** Whether `canonical` is the workspace directory of any Bot on this host. */
+  /** Whether `canonical` is the workspace of a Bot on this host, or of one that left chats here. */
   async isWorkspaceDir(canonical: string): Promise<boolean> {
     await this.load()
-    for (const bot of this.bots.values()) {
-      const dir = this.storage.workspaceDir(bot.id)
+    const left = (await this.storage.botDirIds()).filter(
+      (botId) => !this.bots.has(botId) && this.hasLeftChats(botId),
+    )
+    for (const botId of [...this.bots.keys(), ...left]) {
+      const dir = this.storage.workspaceDir(botId)
       const resolved = await canonicalizePath(dir, this.deps.platform, realpath).catch(() => null)
       if (resolved !== null && samePath(canonical, resolved, this.deps.platform)) {
         return true
@@ -8004,6 +8012,7 @@ export class BotManager {
       return { status: 'skipped', warning: 'Preserved locally modified ROLE.md during Bot sync.' }
     }
     this.bots.set(created.id, created)
+    this.deps.sessions.botCameHome?.(created.id)
     this.roles.set(created.id, syncedRole.snapshot)
     this.markPersonalBotContextsDirty()
     await this.emitBotChanged(created)
@@ -8061,7 +8070,9 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; hostName: string },
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -8093,11 +8104,9 @@ export class BotManager {
       await this.returnAssistantCards(bot)
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
-          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId, mode.hostName)
         } else {
-          for (const sid of retiringSessionIds) {
-            await this.deps.sessions.deleteSession(sid).catch(() => {})
-          }
+          for (const sid of retiringSessionIds) await this.retireMainSession(sid)
         }
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
@@ -8218,8 +8227,9 @@ export class BotManager {
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
+    const leftChats = mode.kind === 'moved' && this.hasLeftChats(botId)
     await Promise.all([
-      this.storage.deleteBotDir(botId),
+      leftChats ? this.storage.keepOnlyMedia(botId) : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
@@ -8244,6 +8254,20 @@ export class BotManager {
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
+  }
+
+  /** Whether chats of a Bot that moved to another computer are still in the archive here. */
+  private hasLeftChats(botId: string): boolean {
+    return (this.deps.sessions.countBotMainSessions?.(botId) ?? 0) > 0
+  }
+
+  /** Once the last chat a Bot left here is deleted, removes the pictures kept for those chats. */
+  async onLeftChatRemoved(botId: string): Promise<void> {
+    await this.load()
+    await this.writeBot(botId, async () => {
+      if (this.bots.has(botId) || this.hasLeftChats(botId)) return
+      await this.storage.deleteLeftDir(botId)
+    })
   }
 
   /**
@@ -8364,8 +8388,8 @@ export class BotManager {
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
-   * by the Bot with their home host updated.
+   * once no work of its own still runs; its chats stay in the archive here and work sessions stay
+   * owned by the Bot with their home host updated.
    */
   async moveHome(botId: string, hostId: string): Promise<void> {
     await this.load()
@@ -8419,7 +8443,7 @@ export class BotManager {
     }
     const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
-    await this.removeBotRecord(botId, { kind: 'moved', hostId })
+    await this.removeBotRecord(botId, { kind: 'moved', hostId, hostName: target.name })
     if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
     this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
   }
@@ -8452,7 +8476,8 @@ export class BotManager {
       ...parsed,
       grants,
       mainSessionId: null,
-      chats: mainChatOnly(parsed),
+      // It names a session of the computer it came from, or an archived one of an earlier stay here.
+      chats: mainChatOnly(parsed).map((chat) => ({ ...chat, sessionId: null })),
       unread: false,
       homeClaimedAt: this.now(),
       updatedAt: this.now(),
@@ -8469,6 +8494,9 @@ export class BotManager {
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(bot.id, async () => {
+      // The files it brings go in a folder of its own, not over the user's behind a link that an
+      // earlier stay left.
+      await this.storage.dropWorkspaceLink(bot.id)
       await this.storage.saveBotConfig(bot)
       movedRole.snapshot = await this.storage.saveRole(bot.id, movedRoleMarkdown)
     })
@@ -8482,6 +8510,7 @@ export class BotManager {
       )
     }
     this.bots.set(bot.id, bot)
+    this.deps.sessions.botCameHome?.(bot.id)
     this.markPersonalBotContextsDirty()
     if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.requests.set(request.id, request)
@@ -15015,7 +15044,7 @@ export class BotManager {
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
-    // Step 4: 可选每日防跑飞上限（仅约束无人值守/外部触发，用户当面对话派活永不拦截）与 90% 套餐保护。
+    // Step 4: the optional daily limit and the plan-limit guard, neither of which stops the user.
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
     const isOwnerDirect = fromMain && !this.outsideChatOf(bot, source?.sessionId)
@@ -15940,22 +15969,25 @@ export class BotManager {
     return false
   }
 
-  /** 判断本次派单是否源自用户当面交互（包含用户对话与用户发起的 handoff，不受无人值守 90% 配额保护拦截）。 */
-  private isOwnerTriggeredDispatch(
+  /**
+   * Where a dispatch began: the user in person, in a chat or by a hand-off, whom the plan-limit
+   * guard never stops; one of the user's Routines; or outside.
+   */
+  private dispatchOrigin(
     bot: Bot,
     source: BotRequestSource | undefined,
     fromMain: boolean,
     parent: BotRequest | undefined,
-  ): boolean {
-    if (this.outsideChatOf(bot, source?.sessionId)) return false
+  ): BotWorkOrigin {
+    if (this.outsideChatOf(bot, source?.sessionId)) return 'outside'
     if (parent) {
-      if (this.isRequestFromOutside(parent)) return false
-      if (parent.source.kind === 'routine' || parent.handoffOrigin === 'routine') return false
+      if (this.isRequestFromOutside(parent)) return 'outside'
+      if (parent.source.kind === 'routine' || parent.handoffOrigin === 'routine') return 'routine'
       if (source?.kind === 'handoff') {
         const served = this.handoffOfSource(source)
-        if (served) return served.origin === 'owner'
+        if (served) return served.origin
       }
-      return true
+      return 'owner'
     }
     if (fromMain) {
       if (this.isMainChatSource(bot, source)) {
@@ -15964,25 +15996,24 @@ export class BotManager {
           activeSlot && activeSlot.kind !== 'other'
             ? this.handoffs.get(activeSlot.handoffId)
             : undefined
-        if (activeHandoff?.origin === 'routine') return false
+        if (activeHandoff?.origin === 'routine') return 'routine'
       }
-      return true
+      return 'owner'
     }
-    if (!source || source.kind === 'main') return true
+    if (!source || source.kind === 'main') return 'owner'
     if (source.kind === 'handoff') {
       const served = this.handoffOfSource(source)
-      if (served) return served.origin === 'owner'
-      if (source.sessionId) {
-        return this.handoffTrailOf(source.sessionId).origin === 'owner'
-      }
-      return false
+      if (served) return served.origin
+      if (source.sessionId) return this.handoffTrailOf(source.sessionId).origin
+      return 'outside'
     }
-    return false
+    return source.kind === 'routine' ? 'routine' : 'outside'
   }
 
   /**
-   * 无人值守派单前核验本地 Agent 目标模型所受约束的套餐额度是否达到 90% 保护线；
-   * 命中旧缓存时先尝试静默刷新一次最新配额，避免官方提前重置后仍被过时快照误拦。
+   * Refuses work the user did not start in person while a plan window that holds its model back on
+   * the local agent is nearly used up: for work of the user's Routines from where those pause, else
+   * from `NEAR_PERCENT`. The limits are read again first, since they may have reset early.
    */
   private async assertUnattendedPlanQuota(
     bot: Bot,
@@ -15992,16 +16023,21 @@ export class BotManager {
     fromMain: boolean,
     parent: BotRequest | undefined,
   ): Promise<void> {
-    if (this.isOwnerTriggeredDispatch(bot, source, fromMain, parent)) return
+    const origin = this.dispatchOrigin(bot, source, fromMain, parent)
+    if (origin === 'owner') return
     if ((model && decodeProviderModelChoice(model)) || this.deps.isOfficialDisabled?.(agentId)) {
       return
     }
+    const percent =
+      origin === 'routine'
+        ? (this.deps.settings().routinePausePercent ?? DEFAULT_ROUTINE_PAUSE_PERCENT)
+        : NEAR_PERCENT
     const check = (): string | null => {
       const localAgent = this.deps.agents().find((a) => a.id === agentId)
       const modelOption = this.deps
         .agentOptions?.(agentId)
         ?.config.find((option) => option.category === 'model')
-      return highPlanUsage(localAgent, modelOption, model, this.now())
+      return highPlanUsage(localAgent, modelOption, model, this.now(), percent)
     }
     let high = check()
     if (!high) return
@@ -16017,9 +16053,10 @@ export class BotManager {
       high = check()
       if (!high) return
     }
+    const reached = percent < 100 ? `Plan usage reached ${percent}% or more` : 'Plan limit reached'
     throw new HostError(
       'conflict',
-      `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
+      `${reached} on ${high}. Pause unattended dispatches until it resets.`,
     )
   }
 

@@ -119,6 +119,11 @@
       "description": "被套餐限额停下的会话，在窗口重置后自己接着做。为避免冷缓存全量重写消耗大量额度，当上下文达到 150k tokens 且重置时提示词缓存已过期，会自动暂停续跑。",
       "keywords": "套餐 限额 重置 自动继续 session"
     },
+    "routinePausePercent": {
+      "name": "定时任务用到多少就先停",
+      "description": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置；Bot 正在跑的定时任务也不再用它开新会话。限额用完时一定会停。",
+      "keywords": "定时任务 套餐 限额 额度 用量 百分比 暂停 停止 重置 bot routine pause limit quota percent"
+    },
     "promptSuggestions": {
       "name": "建议下一条消息",
       "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
@@ -1673,7 +1678,7 @@
     "signOut": "退出登录",
     "needsSignIn": "{{name}} 需要你先登录。",
     "signInTitle": "登录 {{name}} 后才能使用",
-    "addProviderTitle": "为 {{name}} 配置模型厂商后才能使用",
+    "addProviderTitle": "为 {{name}} 配置模型服务商后才能使用",
     "signInOnComputer": "{{method}}会在 {{name}} 所在的电脑上打开浏览器，请到那台电脑上登录。",
     "launch": "启动命令",
     "copyLaunch": "复制启动命令",
@@ -2165,9 +2170,9 @@
     "geminiKeyConfigured": "已配置 Gemini API 密钥",
     "geminiCheckSignIn": "打开 Gemini CLI 查看登录状态",
     "needsSignInLine": "需要你登录",
-    "needsProviderLine": "未配置模型厂商",
+    "needsProviderLine": "未配置模型服务商",
     "signInPill": "登录",
-    "addProviderPill": "配置厂商",
+    "addProviderPill": "配置服务商",
     "notCreatedLine": "尚未创建。",
     "createdByKettu": "由 Kettu 创建",
     "chosenInKettu": "在 Kettu 中选定",
@@ -2183,14 +2188,14 @@
       "slate": "石板灰"
     },
     "providers": {
-      "group": "厂商",
-      "add": "添加厂商",
-      "refresh": "重新读取厂商",
-      "reading": "正在读取厂商…",
-      "readFailed": "无法读取厂商。",
+      "group": "服务商",
+      "add": "添加服务商",
+      "refresh": "重新读取服务商",
+      "reading": "正在读取服务商…",
+      "readFailed": "无法读取服务商。",
       "retry": "重试",
-      "none": "还没有连接厂商。",
-      "noneReported": "OpenCode 未提供厂商信息。",
+      "none": "还没有连接服务商。",
+      "noneReported": "OpenCode 未提供服务商信息。",
       "connected": "已连接",
       "notConnected": "未连接",
       "active": "使用中",
@@ -2212,14 +2217,14 @@
         "external": "外部登录",
         "env": "环境变量"
       },
-      "addTitle": "添加厂商",
-      "addDescription": "搜索 OpenCode 支持的厂商，然后用套餐或 API key 登录。",
-      "search": "搜索厂商",
-      "searchPlaceholder": "搜索厂商…",
-      "noMatches": "没有匹配的厂商。",
+      "addTitle": "添加服务商",
+      "addDescription": "搜索 OpenCode 支持的服务商，然后用套餐或 API key 登录。",
+      "search": "搜索服务商",
+      "searchPlaceholder": "搜索服务商…",
+      "noMatches": "没有匹配的服务商。",
       "key": {
         "title": "{{name}} 的 API key",
-        "description": "key 由 OpenCode 保存。Kettu 仅用它向对应厂商查询用量。",
+        "description": "key 由 OpenCode 保存。Kettu 仅用它向对应服务商查询用量。",
         "label": "API key",
         "save": "保存 key"
       },
@@ -2411,7 +2416,7 @@
     "modelProviders": {
       "models_other": "{{count}} 个模型",
       "unread": "{{name}} 启动过一次后显示。",
-      "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
+      "hint": "{{name}} 自己登录每个服务商：点「添加服务商」，会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
       "title": "模型服务商",
       "sectionSubtitle": "打开后，它的模型就出现在 {{agent}} 的模型菜单里",
       "pickButton": "选 API",
@@ -2447,7 +2452,7 @@
       "setApiKey": "填写 API Key",
       "replaceApiKey": "更换 API Key",
       "convertedBadge": "经转换",
-      "conversionFootnote": "经转换：{{agent}} 只接 {{agentProto}}，由 Kettu 在本机转换。思考签名不跨协议保留，缓存改用上游自动缓存，厂商内置服务端工具不发送。",
+      "conversionFootnote": "经转换：{{agent}} 只接 {{agentProto}}，由 Kettu 在本机转换。思考签名不跨协议保留，缓存改用上游自动缓存，服务商内置的服务端工具不发送。",
       "bridge": {
         "downloading": "正在下载协议转换组件… {{percent}}%",
         "verifying": "正在校验协议转换组件…",

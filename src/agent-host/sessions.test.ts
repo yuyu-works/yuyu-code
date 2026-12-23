@@ -19,7 +19,7 @@ import { PassThrough } from 'node:stream'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
-import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
+import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -37,6 +37,7 @@ import {
   type FromYuyuEvent,
 } from '@shared/thread'
 import { formatRetryAtIso } from '@shared/session-failure'
+import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
@@ -12589,7 +12590,24 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     }
   }
 
-  it('distinguishes empty vs non-empty bot_main, removes all main sessions on home move while keeping bot_work owned by the Bot', async () => {
+  const thread = (entries: ThreadEntry[]): StoredThread => ({
+    head: { agentId: 'claude-code', acpSessionId: 'acp-chat' },
+    session: {
+      title: null,
+      config: [],
+      commands: [],
+      usage: null,
+      subagent: null,
+      context: null,
+      sideChat: null,
+      speed: null,
+      lastRequest: null,
+    },
+    entries: entries.map((entry, pos) => ({ pos, entry })),
+    setAside: [],
+  })
+
+  it('distinguishes empty vs non-empty bot_main, archives the non-empty ones on home move and keeps bot_work owned by the Bot', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-alpha', 'workspace')
@@ -12633,7 +12651,8 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     })
     await file.flush()
 
-    const { sessions, added } = manager({}, { scratch })
+    const threads = { load: async () => thread([]), remove: async () => {} }
+    const { sessions, added } = manager({}, { scratch, threads })
     await sessions.load()
 
     // Empty bot_main is marked empty and excluded from Bot counts; non-empty current & archived main are counted.
@@ -12647,13 +12666,19 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.countBotMainSessions('bot-alpha')).toBe(2)
     expect(sessions.countBotSessions('bot-alpha')).toBe(3)
 
-    // Rebinding after moveHome removes every local bot_main (never turning them into scratch user
-    // sessions) and keeps bot_work owned by the Bot with homeHostId updated to the new host.
-    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox')
-    expect(deletedMain.sort()).toEqual(['main-active', 'main-archived', 'main-empty'])
+    // Rebinding after moveHome archives every local bot_main with a message (never turning them
+    // into scratch user sessions), removes the empty ones, and keeps bot_work owned by the Bot
+    // with homeHostId updated to the new host.
+    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')
+    expect(deletedMain).toEqual(['main-empty'])
     expect(sessions.has('main-empty')).toBe(false)
-    expect(sessions.has('main-active')).toBe(false)
-    expect(sessions.has('main-archived')).toBe(false)
+    const left = sessions.listArchived().items.map((item) => item.summary)
+    expect(left.map((summary) => summary.id).sort()).toEqual(['main-active', 'main-archived'])
+    for (const summary of left) {
+      expect(summary.origin).toBe('bot_main')
+      expect(summary.bot).toMatchObject({ homeHostId: 'devbox', homeHostName: 'DevBox' })
+    }
+    expect(sessions.summary('main-archived').archivedAt).toBe(2_000)
     expect(added).toEqual([])
 
     const workSummary = sessions.summary('work-1')
@@ -12662,6 +12687,217 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(workSummary.bot?.homeHostId).toBe('devbox')
     expect(workSummary.scratch).toBe(false)
     expect(workSummary.projectPath).toBe(workRepo)
+  })
+
+  describe('a chat whose record names no message, when its Bot moves to another computer', () => {
+    async function moveAway(load: ThreadStore['load']) {
+      const file = sessionsFile(dir, log)
+      file.save({ version: 1, sessions: [seedRecord({ id: 'chat' })] })
+      await file.flush()
+      const removed: (readonly string[])[] = []
+      const { sessions } = manager(
+        {},
+        { threads: { load, remove: async (ids) => void removed.push(ids) } },
+      )
+      await sessions.load()
+      const deleted = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')
+      const archived = sessions.listArchived().items.map((item) => item.summary.id)
+      return { deleted, removed: removed.flat(), archived }
+    }
+
+    const notice = (noticeCopy?: ThreadNoticeCopy): ThreadEntry => ({
+      kind: 'notice',
+      id: 'e:1',
+      severity: 'info',
+      title: 'Codex configuration warning',
+      ...(noticeCopy ? { noticeCopy } : {}),
+    })
+
+    it.each<{ when: string; entries: ThreadEntry[] }>([
+      { when: 'is empty too', entries: [] },
+      {
+        when: 'holds only a notice of its start',
+        entries: [notice({ kind: 'codex_config_warning' })],
+      },
+    ])('is deleted when its thread $when', async ({ entries }) => {
+      expect(await moveAway(async () => thread(entries))).toEqual({
+        deleted: ['chat'],
+        removed: ['chat'],
+        archived: [],
+      })
+    })
+
+    const message: ThreadEntry = {
+      kind: 'user',
+      id: 'e:1',
+      content: [{ type: 'text', text: 'Plan the week' }],
+    }
+
+    it.each<{ when: string; load: ThreadStore['load'] }>([
+      { when: 'its thread holds one', load: async () => thread([message]) },
+      {
+        when: 'its thread holds one set aside',
+        load: async () => ({ ...thread([]), setAside: [{ pos: 0, entry: message }] }),
+      },
+      {
+        when: 'its thread holds a card',
+        load: async () =>
+          thread([{ kind: 'session_started', id: 'e:1', sessionId: 'other', after: null }]),
+      },
+      { when: 'its thread holds an old notice of no kind', load: async () => thread([notice()]) },
+      { when: 'its thread does not parse', load: async () => null },
+      {
+        when: 'its thread cannot be read',
+        load: async () => {
+          throw new Error('disk I/O error')
+        },
+      },
+    ])('is kept in the archive when $when', async ({ load }) => {
+      expect(await moveAway(load)).toEqual({ deleted: [], removed: [], archived: ['chat'] })
+    })
+
+    describe('with the chat open', () => {
+      const unavailable = async () => {
+        throw new HostError('agent_unavailable', 'It does not run')
+      }
+      const resumes = (resumeSession: () => Promise<{ config: ConfigOption[] }>) => async () => ({
+        init: { capabilities: { loadSession: false, resumeSession: true } },
+        connection: { isClosed: false, register: () => {}, unregister: () => {}, resumeSession },
+      })
+
+      /** Sessions over a thread database that holds nothing of the seeded chats. */
+      async function overEmptyDatabase(
+        agents: Record<string, unknown>,
+        records: SessionRecord[] = [seedRecord({ id: 'chat' })],
+      ) {
+        const file = sessionsFile(dir, log)
+        file.save({ version: 1, sessions: records })
+        await file.flush()
+        const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+        cleanups.push(() => db.close())
+        const { sessions } = manager(
+          {},
+          {
+            agents: {
+              name: () => 'Cline',
+              environmentConfig: () => null,
+              signedIn: () => {},
+              ...agents,
+            },
+            threads: {
+              page: async (id, before, from) => db.page(id, before ?? null, from),
+              load: async (id) => db.load(id),
+              write: async (id, change) => db.write(id, change),
+              remove: async (ids) => db.remove(ids),
+            },
+          },
+        )
+        await sessions.load()
+        return { sessions, db }
+      }
+
+      async function moveBotOf(sessions: SessionManager) {
+        const deleted = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')
+        const archived = sessions.listArchived().items.map((item) => item.summary.id)
+        return { deleted, archived }
+      }
+
+      describe.each(['open', 'revive'] as const)('after its %s', (way) => {
+        it.each([
+          { agent: 'is turned off', off: true, ensureReady: unavailable, status: 'failed' },
+          { agent: 'does not start', off: false, ensureReady: unavailable, status: 'failed' },
+          {
+            agent: 'cannot resume it',
+            off: false,
+            ensureReady: resumes(async () => {
+              throw new Error('The session file is locked')
+            }),
+            status: 'failed',
+          },
+          {
+            agent: 'goes on without its history',
+            off: false,
+            ensureReady: resumes(async () => ({ config: [] })),
+            status: 'ready',
+          },
+        ])(
+          'is kept when nothing stored can be read and its agent $agent',
+          async ({ off, ensureReady, status }) => {
+            const { sessions } = await overEmptyDatabase({ isDisabled: () => off, ensureReady })
+            await (way === 'open' ? sessions.open('chat') : sessions['revive']('chat'))
+            const live = sessions['live'].get('chat')!
+            expect(live.thread.session.status).toBe(off && way === 'revive' ? 'closed' : status)
+            // What it shows can change all the same, as by the commands of an agent that then fails.
+            sessions['update'](live, { commands: [] })
+            expect(await moveBotOf(sessions)).toEqual({ deleted: [], archived: ['chat'] })
+          },
+        )
+      })
+
+      it.each<Partial<SessionRecord>>([
+        { customTitle: 'Plans' },
+        { titleSource: 'agent' },
+        { lastTurn: { reason: 'end_turn', endedAt: 1_900 } },
+        { cache: { ttl: null, lastRequestAt: 1_900 } },
+      ])('is kept when its thread is empty and its record has %o', async (trace) => {
+        const { sessions, db } = await overEmptyDatabase({}, [seedRecord({ id: 'chat', ...trace })])
+        const head = { agentId: 'claude-code' as const, acpSessionId: 'acp-chat' }
+        db.write('chat', { head, entries: [] })
+        await sessions['revive']('chat')
+        expect(await moveBotOf(sessions)).toEqual({ deleted: [], archived: ['chat'] })
+      })
+
+      it('is deleted when its agent has yet to answer its start', async () => {
+        const { sessions } = await overEmptyDatabase(
+          { ensureReady: () => new Promise(() => {}) },
+          [],
+        )
+        const bot = { id: 'bot-alpha', name: 'Alpha Bot', handle: 'alpha', agentId: 'claude-code' }
+        void sessions.createBotMainSession({
+          bot: { ...bot, model: null, effort: null, grants: [] } as unknown as Bot,
+          workspaceDir: path.join(dir, 'bots', 'bot-alpha', 'workspace'),
+          workspaceScoped: false,
+          title: 'Alpha Bot',
+        })
+        await vi.waitFor(() => expect(sessions.list()).toHaveLength(1))
+        const { id } = sessions.list()[0]!
+        expect(await moveBotOf(sessions)).toEqual({ deleted: [id], archived: [] })
+      })
+    })
+  })
+
+  it('leaves a chat a Bot left here in the archive when its session is imported again', async () => {
+    const chat = seedRecord({ id: 'chat', hasMessages: true, archivedAt: 2_000 })
+    chat.bot = { ...chat.bot!, homeHostId: 'devbox', homeHostName: 'DevBox' }
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [chat] })
+    await file.flush()
+    const { sessions } = manager()
+    await sessions.load()
+
+    const { agentId, projectPath, acpSessionId } = chat
+    const imported = await sessions.importSession({ agentId, projectPath, acpSessionId })
+    expect(imported).toMatchObject({ id: 'chat', archivedAt: 2_000 })
+    expect(sessions.listArchived().items.map((item) => item.summary.id)).toEqual(['chat'])
+  })
+
+  it('archives the chats of a Bot that moved away even when their agent refuses to', async () => {
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [seedRecord({ id: 'chat', hasMessages: true })] })
+    await file.flush()
+    const archiveSession = vi.fn(async () => {
+      throw new Error('thread is locked')
+    })
+    const runtime = {
+      init: { capabilities: { archiveSession: true } },
+      connection: { archiveSession },
+    }
+    const { sessions } = manager({}, { agents: { runtime: () => runtime } })
+    await sessions.load()
+
+    expect(await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')).toEqual([])
+    expect(archiveSession).toHaveBeenCalledOnce()
+    expect(sessions.listArchived().items.map((item) => item.summary.id)).toEqual(['chat'])
   })
 
   it('syncBotIdentity updates and persists botName/botHandle across local Bot sessions without touching remote-home sessions', async () => {

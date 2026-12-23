@@ -34,12 +34,14 @@ import { useIsPersonalChat } from '@renderer/features/bots/personal-agent'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { isOptimisticSendingId } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
 import {
   collapseHistoryGap,
+  isFresh,
   loadForJump,
   loadGap,
   loadOlder,
@@ -531,17 +533,26 @@ export interface ThreadJumps {
  * its end. No message is a scroll anchor: MessageScroller pads the end with a spacer so an anchor
  * can sit at the top, and after a short reply that padding stayed as room to scroll into.
  */
-function ScrollOnSend({ sent, onSend }: { sent: string | null; onSend: () => void }) {
+function ScrollOnSend({
+  sessionId,
+  sent,
+  onSend,
+}: {
+  sessionId: string
+  sent: string | null
+  onSend: () => void
+}) {
   const { scrollToEnd } = useMessageScroller()
   const seen = useRef(sent)
   useEffect(() => {
     if (sent === seen.current) return
     seen.current = sent
-    if (sent) {
+    // One that came with a refresh was sent before, and leaves the reader where they are.
+    if (sent && (isOptimisticSendingId(sent) || isFresh(sessionId, sent))) {
       onSend()
       scrollToEnd({ behavior: 'auto' })
     }
-  }, [sent, onSend, scrollToEnd])
+  }, [sessionId, sent, onSend, scrollToEnd])
   return null
 }
 
@@ -1991,7 +2002,7 @@ export const Thread = memo(function Thread({
       defaultScrollPosition={returning ? 'start' : 'end'}
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
-      <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
+      <ScrollOnSend sessionId={sessionId} sent={sent} onSend={resumeFollowBottom} />
       <MessageScroller
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"

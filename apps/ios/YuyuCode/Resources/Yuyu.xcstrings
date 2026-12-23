@@ -937,6 +937,30 @@
         }
       }
     },
+    "ICP filing number %@": {
+      "comment": "About: the number of the app's ICP filing in mainland China",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ICP 备案号 %@"
+          }
+        }
+      }
+    },
+    "MIIT filing system %@": {
+      "comment": "About: the site the filing can be looked up on, under its number",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工信部备案系统 %@"
+          }
+        }
+      }
+    },
     "Third-party notices": {
       "extractionState": "manual",
       "localizations": {
@@ -999,6 +1023,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "另一台电脑"
+          }
+        }
+      }
+    },
+    "Its memory, files, and configuration will move to %@. Make sure no active tasks are running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记忆、文件和配置会移到 %@。请先确认没有正在运行的任务。"
+          }
+        }
+      }
+    },
+    "Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话不会搬过去，会留在 %@ 的「已归档」里，只能在那台电脑上看，不能接着发。"
+          }
+        }
+      }
+    },
+    "Its chats don’t move: they will be permanently deleted from %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话不会搬过去，会从 %@ 上永久删除。"
           }
         }
       }
@@ -6689,6 +6746,83 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "Paused · plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 · 套餐限额已用到 %@"
+          }
+        }
+      }
+    },
+    "Plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐限额已用到 %@"
+          }
+        }
+      }
+    },
+    "Plan use reached %@, paused until %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐限额已用到 %1$@，%2$@ 恢复"
+          }
+        }
+      }
+    },
+    "Skipped %lld times · Plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 %1$lld 次 · 套餐限额已用到 %2$@"
+          }
+        }
+      }
+    },
+    "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent has used %@ of a plan limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐限额用到 %@ 时，定时任务会暂停。"
+          }
+        }
+      }
+    },
+    "Pause routines at": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务用到多少就先停"
+          }
+        }
+      }
+    },
+    "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 %@ 的设置中更改。"
           }
         }
       }

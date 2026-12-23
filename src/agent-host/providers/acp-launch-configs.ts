@@ -229,7 +229,7 @@ function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
       {
         file: '.codebuddy/models.json',
         reason:
-          'CodeBuddy cannot use a model API in this project because .codebuddy/models.json can override the selected endpoint.',
+          'CodeBuddy cannot use a model provider in this project because .codebuddy/models.json can override the selected endpoint.',
       },
     ],
     mirrors: [

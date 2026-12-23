@@ -17,6 +17,7 @@ import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
@@ -292,6 +293,22 @@ export struct HostGeneralSettingsPage {
                     },
                   });
                 }.width('100%');
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+
+            // The plan use that pauses the computer's routines, which is changed there
+            if (this.settings()!.general.routinePausePercent !== undefined) {
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text(yuyuRoutineText(this.strings.language).pauseAt)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                  Text(yuyuRoutineText(this.strings.language).pauseAtDetail)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                Text(`${Math.round(this.settings()!.general.routinePausePercent!)}%`)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink2);
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');

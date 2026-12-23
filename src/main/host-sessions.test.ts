@@ -665,4 +665,35 @@ describe('HostSessions remote harness update proxy', () => {
 
     relay.close()
   })
+
+  it.each(['sessions.snapshot', 'files.read', 'bots.workspaceRead'])(
+    'tells the asking window alone that the answer to %s is on its way (#1104)',
+    (method) => {
+      const relay = new HostSessions({ media: { grant: vi.fn() } })
+      const [asking, askingPort] = portPair()
+      const [, otherPort] = portPair()
+      const [host, hostPort] = portPair()
+      relay.attach(askingPort)
+      relay.attach(otherPort)
+      relay.opened(HOST_A, hostPort)
+      asking.postMessage({ hostId: HOST_A, message: { type: 'request', id: 7, method } })
+      const { id } = hostPort.sent[0] as { id: number }
+      askingPort.sent = []
+      otherPort.sent = []
+
+      host.postMessage({ type: 'progress', id })
+      host.postMessage({ type: 'progress', id: id + 1 })
+      host.postMessage({ type: 'error', id, error: { code: 'gone', message: 'Gone' } })
+      expect(askingPort.sent).toEqual([
+        { kind: 'message', hostId: HOST_A, message: { type: 'progress', id: 7 } },
+        {
+          kind: 'message',
+          hostId: HOST_A,
+          message: { type: 'error', id: 7, error: { code: 'gone', message: 'Gone' } },
+        },
+      ])
+      expect(otherPort.sent).toEqual([])
+      relay.close()
+    },
+  )
 })

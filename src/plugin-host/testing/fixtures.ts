@@ -5,6 +5,7 @@ import { PluginCallError, type PluginCallErrorCode } from '@shared/plugin-host'
 import { effectiveSetting, PLUGIN_API_VERSIONS } from '@shared/plugins'
 import type { TestFixtures } from '../../../packages/plugin-api/testing'
 import {
+  madeInAction,
   missingPermission,
   optionalPermission,
   SecretAnswer,
@@ -12,6 +13,7 @@ import {
   type PluginInvocationContext,
 } from '../../agent-host/plugin-runtime/call'
 import { PluginFiles } from '../../agent-host/plugin-runtime/files'
+import { imageCalls } from '../../agent-host/plugin-runtime/files-api'
 import { jobCalls } from '../../agent-host/plugin-runtime/jobs-api'
 import {
   FETCH_RESPONSE_BYTES,
@@ -32,6 +34,7 @@ import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
 import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
 import { HOST_FUNCTIONS } from '../host-functions'
+import { TestImages, type TestImagesDeps } from './images'
 import { TestJobs, type TestJobsDeps } from './jobs'
 
 export type { TestFixtures }
@@ -55,7 +58,7 @@ export function fixtureCalls(
   fixtures: TestFixtures,
   storage: PluginStorage,
   stats: TestStats,
-  run: Pick<TestJobsDeps, 'pluginId' | 'timeline' | 'dir' | 'deliver'>,
+  run: Pick<TestJobsDeps, 'timeline' | 'dir' | 'deliver'> & Pick<TestImagesDeps, 'page'>,
 ) {
   const files = new PluginFiles({ now: () => fixtures.now ?? Date.now() })
   const permissions = [
@@ -163,12 +166,20 @@ export function fixtureCalls(
   }
   const { platform } = manifest
   const desktop = fixtures.desktop !== false
+  const { pluginId } = run.page
+  const common = { ...run, title: manifest.name, permissions, fixtures }
+  const images = desktop && !fixtures.legacy ? new TestImages(common) : undefined
   const jobs =
-    platform && desktop && !fixtures.legacy
-      ? new TestJobs({ ...run, title: manifest.name, platform, permissions, fixtures, stats })
+    platform && images
+      ? new TestJobs({ ...common, pluginId, platform, stats, media: images.media })
       : undefined
   if (!fixtures.legacy) {
-    Object.assign(api, profileCalls(jobs?.profiles), jobCalls(jobs?.calls), {
+    const calls = {
+      ...profileCalls(jobs?.profiles),
+      ...jobCalls(jobs?.calls),
+      ...imageCalls(images?.calls),
+    }
+    Object.assign(api, calls, {
       'yuyu.pages.invalidate': {
         permission: 'yuyu.pages',
         run: (_, [input]) => {
@@ -187,6 +198,7 @@ export function fixtureCalls(
   return {
     files,
     answers,
+    images,
     jobs,
     async invoke(
       pluginId: string,
@@ -200,6 +212,8 @@ export function fixtureCalls(
         if (!Object.hasOwn(api, name))
           throw new PluginCallError('unknown_function', 'Not available offline')
         const call = api[name]!
+        if (!madeInAction(call, invocation))
+          throw new PluginCallError('permission_denied', 'Only an action on a page may do this')
         const request = optionalPermission(call.permission, permissions, optional, name, args)
         if (request) {
           const allowed = answers.get(request)

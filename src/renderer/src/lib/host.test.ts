@@ -2029,6 +2029,40 @@ describe('synced Bots sharing botId across hosts', () => {
     }
   })
 
+  it('keeps a chat its Bot left behind with the computer it is on, and learns no home from it', () => {
+    const botId = 'bot-moved-01'
+    const left = (id: string, homeHostId: string) => ({
+      items: [
+        {
+          summary: {
+            id,
+            agentId: 'codex',
+            projectPath: `/bots/${botId}/workspace`,
+            origin: 'bot_main',
+            archivedAt: 1,
+            bot: { botId, role: 'main', homeHostId, homeHostName: 'DevBox' },
+          },
+        },
+      ],
+    })
+    const botOf = (page: unknown) =>
+      (page as { items: { summary: { bot: { botId: string } } }[] }).items[0]!.summary.bot.botId
+    try {
+      // The Bot went from here to B, and on to A, where it lives now.
+      learnBotHost(botKey(HOST_A, botId), HOST_A)
+      expect(botOf(fromLocalHost('sessions.listArchived', left('left-here', HOST_B)))).toBe(botId)
+      expect(botOf(fromHost(HOST_B, 'sessions.listArchived', left('left-on-b', HOST_A)))).toBe(
+        botKey(HOST_B, botId),
+      )
+      expect(hasBotOnHost(botId, null)).toBe(false)
+      expect(hasBotOnHost(botId, HOST_B)).toBe(false)
+      expect(routeOf('bots.sendMain', { botId, text: 'hi' })).toBe(HOST_A)
+    } finally {
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
   it('keeps duplicate synced Bot entries, requests, proposals, and channels isolated in useBotsStore', () => {
     const sharedId = 'bot-synced-store-01'
     const remoteKeyB = botKey(HOST_B, sharedId)

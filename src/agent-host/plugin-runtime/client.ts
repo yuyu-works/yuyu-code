@@ -33,6 +33,7 @@ import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
 import {
+  madeInAction,
   missingPermission,
   optionalPermission,
   SecretAnswer,
@@ -702,6 +703,19 @@ export class PluginHostClient {
       fail(STALE_CALL)
       return
     }
+    const invocation =
+      typeof message.invocation === 'string' ? this.invocations.get(message.invocation) : undefined
+    const verifiedInvocation =
+      invocation && invocation.pluginId === pluginId && invocation.generation === generation
+        ? invocation
+        : undefined
+    // Also after the user allowed the permission below: by then the action may be over.
+    if (!madeInAction(call, verifiedInvocation)) {
+      const refused = `"${name}" answers only an action the user takes on the plugin's page`
+      this.recordLog(pluginId, 'error', refused, { source: 'host' })
+      fail({ code: 'permission_denied', message: refused })
+      return
+    }
     const permissions = this.grants.get(pluginId) ?? []
     const requested = optionalPermission(
       call.permission,
@@ -742,12 +756,6 @@ export class PluginHostClient {
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const waitMs = pluginCallWaitMs(name, args)
-    const invocation =
-      typeof message.invocation === 'string' ? this.invocations.get(message.invocation) : undefined
-    const verifiedInvocation =
-      invocation && invocation.pluginId === pluginId && invocation.generation === generation
-        ? invocation
-        : undefined
     Promise.race([
       Promise.resolve().then(() => {
         if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)

@@ -431,7 +431,9 @@
   "connection": {
     "slow": "Slow connection. Waiting for {{computer}}…",
     "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
-    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
+    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself.",
+    "stale": "This may be out of date",
+    "refreshing": "Refreshing…"
   },
   "avatar": {
     "set": "Set",
@@ -748,6 +750,8 @@
       "internetOnNote": "Accounts and local data stay separate from your own computers.",
       "internetModelsLabel": "Models",
       "internetGitLabel": "Code",
+      "internetNoneInCommon": "The two lists have no address in common, so none can be used now",
+      "internetNoneAllowed": "Your company allows no address, so none can be used now",
       "recoveryCardTitle": "Who can recover team content",
       "recoveryMembersBadge": "Members only",
       "recoveryTeamChoiceBadge": "Each team decides",
@@ -1417,7 +1421,7 @@
       "desktop_only": "Do this on a computer.",
       "offline_only": "Company recovery shares can only be used in the offline recovery tool.",
       "unauthorized": "You don’t have permission for this action, or your sign-in needs to be refreshed.",
-      "device_not_allowed": "The server no longer accepts this computer. Register it again and have it approved.",
+      "device_not_allowed": "The server no longer accepts this computer. Once the team has dealt with it, register it again and have it approved.",
       "reauth_required": "To keep things safe, sign in to this server again, then try once more.",
       "not_found": "This item wasn’t found or is no longer available.",
       "chain_conflict": "Someone else just changed the team. Refresh and try again.",
@@ -1439,6 +1443,7 @@
       "storage_full": "The team can’t store more resource versions, so nothing was published. Ask the team owner.",
       "team_limit": "You’ve reached the limit for teams, so no new one was created.",
       "project_limit": "You’ve reached the limit for projects, so no new one was created.",
+      "new_owner_limit": "They’ve reached the limit for teams or projects they can own, so nothing was transferred.",
       "validation": "Please check the entered information and try again.",
       "needs_server": "Add and verify this server before opening the invite.",
       "needs_sign_in": "Sign in to this server before opening the invite.",

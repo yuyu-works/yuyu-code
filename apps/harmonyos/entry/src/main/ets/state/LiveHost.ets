@@ -220,6 +220,8 @@ export class LiveHost {
         getRelayToken: this.options.getRelayToken,
         getMainRelayToken: this.options.getMainRelayToken,
         getRelayPin: this.options.getRelayPin,
+        getSponsorNode: this.options.getSponsorNode,
+        isRelayBarred: this.options.isRelayBarred,
         prepareRelayToken: this.options.prepareRelayToken,
         resolveRelayTargets: this.options.resolveRelayTargets,
         isOfficialRelayAllowed: this.options.isOfficialRelayAllowed,

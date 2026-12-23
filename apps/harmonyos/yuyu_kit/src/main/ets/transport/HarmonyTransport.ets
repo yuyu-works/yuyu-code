@@ -9,7 +9,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/RelayDial';
 import type { RdGrant } from '../protocol/RdCatalog';
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
-import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
+import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, relayTokenNode, trustedRelay } from '../protocol/Relay';
 import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
 import { inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
 import type { CertificateRuntimeMatchFail, ParsedCertificate, TrustedCertificateRecord } from '../yuyu/CertificateVerification';
@@ -1502,6 +1502,15 @@ export class HarmonyTransportDialer implements TransportDialer {
     expectedPin?: string,
     options?: RelayDialOptions
   ): Promise<FrameTransport> {
+    const sponsor = options?.sponsor;
+    if (sponsor !== undefined) {
+      if (token === null || relayTokenNode(token) !== sponsor.id || expectedPin !== undefined ||
+        options?.officialPin !== undefined || trustedRelay(relayOrigin, RELAY_URL) ||
+        (this.pinOf?.(relayOrigin) ?? null) !== null) {
+        throw new Error('A sponsor node takes only its own token');
+      }
+      return PinnedRelayTransport.join(relayOrigin, hostId, sponsor.pin, token, onDrain, options);
+    }
     if (token?.startsWith('kr2.')) throw new Error('Node grants cannot join an ordinary relay');
     const pin = expectedPin ?? this.pinOf?.(relayOrigin) ?? options?.officialPin ?? null;
     if (pin !== null) {

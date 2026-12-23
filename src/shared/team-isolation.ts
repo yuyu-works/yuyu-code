@@ -525,6 +525,12 @@ export function normalizeTeamApiEndpoint(
   }
 }
 
+/** The origin that an entry of `allowedModelEndpoints` names, by its host or in an address. */
+export function modelOriginOf(entry: string): string | null {
+  const url = /^https?:\/\//i.test(entry) ? entry : `https://${entry}`
+  return normalizeTeamApiEndpoint(url)?.origin ?? null
+}
+
 /** Normalizes a list of policy-approved API origins, dropping any invalid entries. */
 export function normalizeAllowedApiOrigins(origins: readonly string[]): string[] {
   const seen = new Set<string>()

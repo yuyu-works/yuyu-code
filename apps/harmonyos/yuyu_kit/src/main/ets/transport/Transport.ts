@@ -79,6 +79,13 @@ export interface RelayDialOptions {
   signal?: CancelSignal;
   /** Official SPKI pin from a verified signed region list (allows scoped relay token). */
   officialPin?: string;
+  /** The sponsor node dialed, as its signed list gives it: it takes only the token that names it. */
+  sponsor?: SponsorTarget;
+}
+
+export interface SponsorTarget {
+  id: string;
+  pin: string;
 }
 
 export interface FrameTransport {

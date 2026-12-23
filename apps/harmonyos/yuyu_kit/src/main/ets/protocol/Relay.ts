@@ -52,6 +52,7 @@ const REGION_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const OWN_RELAY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const TOKEN_FAMILY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RELAY_TOKEN_PREFIX = 'kr1.';
+const NODE_TOKEN_PREFIX = 'kr2.';
 const MAX_RELAY_TOKEN_PAYLOAD = 1024;
 const PLATFORM_RE = /^[a-z0-9_-]{1,32}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
@@ -839,11 +840,12 @@ export function parseHostRelay(value: unknown): HostRelay | null {
   return out;
 }
 
-function parseRelayTokenPayload(token: string | null | undefined): Record<string, unknown> | null {
-  if (typeof token !== 'string' || !token.startsWith(RELAY_TOKEN_PREFIX)) {
+function parseRelayTokenPayload(token: string | null | undefined,
+  prefix: string = RELAY_TOKEN_PREFIX): Record<string, unknown> | null {
+  if (typeof token !== 'string' || !token.startsWith(prefix)) {
     return null;
   }
-  const rest = token.slice(RELAY_TOKEN_PREFIX.length);
+  const rest = token.slice(prefix.length);
   const dot = rest.indexOf('.');
   if (dot <= 0 || rest.indexOf('.', dot + 1) >= 0) {
     return null;
@@ -867,6 +869,19 @@ function parseRelayTokenPayload(token: string | null | undefined): Record<string
     return null;
   }
   return parsed as Record<string, unknown>;
+}
+
+/**
+ * The region id (`n`) of the one node a `kr2.<payload>.<sig>` token is for, or null when it is not such
+ * a token. One that also grants remote desktop (`rd`) is for the desktop's own connections alone.
+ */
+export function relayTokenNode(token: string | null | undefined): string | null {
+  const parsed = parseRelayTokenPayload(token, NODE_TOKEN_PREFIX);
+  if (parsed === null || parsed['rd'] !== undefined) {
+    return null;
+  }
+  const node = parsed['n'];
+  return typeof node === 'string' && REGION_ID_RE.test(node) ? node : null;
 }
 
 /** Account client id (`f`) in a `kr1.<payload>.<sig>` relay token, or null if invalid/absent. */

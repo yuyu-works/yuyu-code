@@ -120,6 +120,11 @@
       "description": "A session stopped by a used-up plan window carries on by itself when the window resets. To avoid a costly cold-cache rewrite, automatic continue pauses when context is at least 150k tokens and the prompt cache will have expired by reset time.",
       "keywords": "plan limit quota reset continue session"
     },
+    "routinePausePercent": {
+      "name": "Pause routines at",
+      "description": "Once an agent has used this much of a plan limit, its routines wait for the limit to reset, and a Bot’s running routines start no more sessions on it. A used-up limit always pauses them.",
+      "keywords": "routine schedule plan usage limit quota percent threshold pause stop reset bot"
+    },
     "promptSuggestions": {
       "name": "Suggest the next message",
       "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache. Agents that need an extra request skip suggestions at 80k tokens or near a plan limit.",

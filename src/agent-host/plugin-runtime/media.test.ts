@@ -22,7 +22,7 @@ import { tempFolder } from '../testing/temp'
 import { inThreadWorker } from '../testing/thread-worker'
 import { inUsageWorker } from '../testing/usage-worker'
 import { MediaParser } from './media-parser'
-import { PluginMedia, type MediaOrigin } from './media'
+import { PluginMedia, UnsupportedImage, type MediaOrigin } from './media'
 
 const remote = { pluginId: 'photo', portId: 'paired', instance: 'page' }
 const local = { ...remote, portId: 'window' }
@@ -294,13 +294,14 @@ describe('temporary plugin media', () => {
     await expect(media.pick(remote, ['/unknown'])).rejects.toMatchObject(denied)
     const [item] = await media.pick(local, [pixel])
     const refs = [item!.ref]
-    expect(() => media.describe(remote, refs)).toThrow()
-    expect(() => media.release({ ...local, instance: 'another' }, refs)).toThrow()
-    expect(() => media.describe(local, ['pf_old'])).toThrow()
+    expect(media.describe(remote, refs)).toEqual([])
+    expect(media.release({ ...local, instance: 'another' }, refs)).toBe(0)
+    expect(media.describe(local, ['pf_old'])).toEqual([])
     media.open(local, item!.ref).data.fill(0)
     expect(media.open(local, item!.ref).data[0]).toBe(137)
     state.now = item!.expiresAt
-    expect(() => media.describe(local, refs)).toThrow()
+    expect(media.describe(local, refs)).toEqual([])
+    expect(() => media.open(local, item!.ref)).toThrow()
   })
 
   it('permits one job snapshot after page close but never after revocation or cancellation', async () => {
@@ -312,13 +313,86 @@ describe('temporary plugin media', () => {
       const refs = [item!.ref]
       media.pin(remote, refs, outcome)
       media.close(remote)
-      expect(() => media.describe(remote, refs)).toThrow()
+      expect(media.describe(remote, refs)).toEqual([])
       expect(() => media.take(local, outcome)).toThrow()
       if (outcome === 'confirmed') expect(media.take(remote, outcome)[0]!.data).toEqual(pixel)
       if (outcome === 'cancelled') media.unpin(outcome)
       if (outcome === 'revoked') media.setImportGrant(remote.pluginId, 'phone', false)
       expect(() => media.take(remote, outcome)).toThrow()
     }
+  })
+
+  it('names what is wrong with an image by its content, never by its name', async () => {
+    const { media, parse } = fixture()
+    const named = join(await realpath(await tempFolder('media-type-')), 'photo.png')
+    await writeFile(named, 'text, whatever its name says')
+    const huge = pixel.slice()
+    new DataView(huge.buffer).setUint32(16, MEDIA_LIMITS.edge + 1)
+    parse.mockResolvedValue(null)
+    await expect(media.pick(local, [named])).rejects.toBeInstanceOf(UnsupportedImage)
+    await expect(media.pick(local, [huge])).rejects.toMatchObject({ code: 'too_large' })
+    // The decoder's own failure says nothing of a sound image.
+    await expect(media.pick(local, [pixel])).rejects.toMatchObject({ code: 'unavailable' })
+    parse.mockResolvedValue(parsed)
+    const others = ['image/jpeg', 'image/webp'] as const
+    await expect(media.pick(local, [pixel], others)).rejects.toBeInstanceOf(UnsupportedImage)
+    await expect(media.pick(local, [pixel], ['image/png'])).resolves.toHaveLength(1)
+  })
+
+  it('names images only for the page they were chosen on, or for all of its plugin', async () => {
+    const { media, state } = fixture()
+    const [mine] = await media.pick(local, [pixel])
+    const [behind] = await media.pick({ ...local, instance: 'behind' }, [pixel])
+    const [foreign] = await media.pick({ ...local, pluginId: 'other' }, [pixel])
+    const plugin = { pluginId: local.pluginId }
+    expect(media.describe(local, [mine!.ref])).toEqual([mine])
+    expect(media.describe(plugin, [behind!.ref, mine!.ref])).toEqual([behind, mine])
+    for (const [scope, ref] of [
+      [local, behind],
+      [local, foreign],
+      [plugin, foreign],
+      [{ pluginId: '' }, mine],
+    ] as const) {
+      expect(media.describe(scope, [ref!.ref])).toEqual([])
+      expect(media.release(scope, [ref!.ref])).toBe(0)
+    }
+    for (const origin of [
+      { ...local, instance: 'behind' },
+      { ...local, pluginId: 'other' },
+    ])
+      expect(() => media.pin(origin, [mine!.ref], 'job')).toThrowError(
+        expect.objectContaining(denied),
+      )
+    // One that is not the caller's, or is gone, keeps none of the others.
+    const mixed = [foreign!.ref, 'pm_gone', mine!.ref, mine!.ref]
+    expect(media.describe(local, mixed.slice(0, 3))).toEqual([mine])
+    expect(media.release(local, mixed)).toBe(1)
+    expect(media.describe(plugin, [mine!.ref, behind!.ref])).toEqual([behind])
+    expect(media.describe({ pluginId: 'other' }, [foreign!.ref])).toEqual([foreign])
+    // Not being allowed to know is not the same as holding none.
+    state.granted = false
+    const unknown = () => media.describe(plugin, [behind!.ref])
+    expect(unknown).toThrowError(expect.objectContaining(denied))
+    state.granted = true
+    state.generation++
+    expect(unknown()).toEqual([])
+  })
+
+  it('is full of the images a plugin holds, until they end or go', async () => {
+    const { media, state } = fixture()
+    const fill = () => media.pick(local, Array<Uint8Array>(MEDIA_LIMITS.items).fill(pixel))
+    const refs = (await fill()).map(({ ref }) => ref)
+    expect(media.full(local.pluginId)).toBe(true)
+    expect(media.full('other')).toBe(false)
+    await expect(media.pick(local, [pixel])).rejects.toMatchObject({ code: 'busy' })
+    media.release(local, refs.slice(0, 1))
+    expect(media.full(local.pluginId)).toBe(false)
+    await media.pick(local, [pixel])
+    state.now = MEDIA_LIMITS.referenceMs
+    expect(media.full(local.pluginId)).toBe(false)
+    await fill()
+    media.close(local)
+    await expect(fill()).resolves.toHaveLength(MEDIA_LIMITS.items)
   })
 
   it('rechecks authority after processing and invalidates references on release', async () => {

@@ -38,6 +38,12 @@ function setup(still = false) {
         expect(vi.getTimerCount()).toBeLessThanOrEqual(1)
       }
     },
+    /** Lets a long time go by at once, which is safe only without a timer: none may start either. */
+    pass(ms: number) {
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(ms)
+      expect(vi.getTimerCount()).toBe(0)
+    },
     /** What it did since the last time this was asked, such as `yu send`. */
     did() {
       const acts = drawn.map(({ pet, act }) => `${pet} ${act}`)
@@ -49,7 +55,7 @@ function setup(still = false) {
 
 describe('The pet left alone', () => {
   it('blinks, does its own little act, nods off after a minute and then runs no timer', () => {
-    const { actor, advance, did, now } = setup()
+    const { actor, advance, pass, did, now } = setup()
     expect(vi.getTimerCount()).toBe(1)
     advance(BLINK_AT - 10)
     expect(did()).toEqual(['yu sit'])
@@ -59,8 +65,7 @@ describe('The pet left alone', () => {
     expect(did()).toContain('yu play')
     advance(NAP_MS - PLAY_AT + lasts('play', 'nap', 'sleep'))
     expect(did().slice(-2)).toEqual(['yu nap', 'yu sleep'])
-    expect(vi.getTimerCount()).toBe(0)
-    advance(10 * NAP_MS)
+    pass(10 * NAP_MS)
     expect(now()).toEqual({ pet: 'yu', act: 'sleep', frame: 1 })
     actor.pressed()
     expect(did()).toEqual(['yu sleep', 'yu wake'])
@@ -70,15 +75,16 @@ describe('The pet left alone', () => {
   })
 
   it('has no timer while nobody sees it, and starts over when it is back', () => {
-    const { actor, advance, did, now } = setup()
+    const { actor, advance, pass, did, now } = setup()
     for (const start of [() => {}, () => actor.typed(false), () => actor.pressed()]) {
       start()
       advance(90)
       actor.setPaused(true)
       expect(vi.getTimerCount()).toBe(0)
       expect(now()).toEqual({ pet: 'yu', act: 'sit', frame: 0 })
-      advance(10 * NAP_MS)
       did()
+      pass(10 * NAP_MS)
+      expect(did()).toEqual(['yu sit'])
       actor.setPaused(false)
       advance(BLINK_AT - 10)
       expect(did()).toEqual(['yu sit'])

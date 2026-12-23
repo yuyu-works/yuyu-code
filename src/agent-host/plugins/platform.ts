@@ -7,6 +7,7 @@ import validRange from 'semver/ranges/valid'
 import { classifyHost } from '@shared/network-host'
 import {
   pluginCapabilities,
+  PLANNED_PERMISSIONS,
   PLUGIN_PLATFORMS,
   PLATFORM_LIMITS,
   PLATFORM_PERMISSIONS,
@@ -564,6 +565,9 @@ export function getPlatformIssues(
   const supported = pluginCapabilities(profiles)
   for (const name of platform.requires) {
     if (!supported.includes(name)) issues.push(`Requires ${name}.`)
+  }
+  for (const name of platform.permissions) {
+    if (PLANNED_PERMISSIONS.includes(name)) issues.push(`Requires ${name}.`)
   }
   return issues
 }

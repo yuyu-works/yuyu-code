@@ -832,6 +832,91 @@ describe('platform 2 managed plugin jobs end-to-end (QuickJS + pages + TLS + rec
     }
   })
 
+  it('finishes a job that an action submits once its page has closed', async () => {
+    const host = await startTestHost({ isDesktopApp: true, appVersion: '1.0.0', pluginHost: true })
+    const { pluginJobBridge } = host.host
+    const image = { mime: 'image/png' as const, width: 1, height: 1 }
+    const main = setInterval(() => {
+      for (const message of host.sent) {
+        if (message.type === 'host:plugin-job-prepare')
+          pluginJobBridge.finishPrepare(message.callId, {
+            ok: true,
+            profileLabel: 'Studio',
+            model: 'm1',
+            target: 'https://images.example.com/v1/images/edits',
+            auth: 'bearer',
+            templateId: 'openai',
+            downloadDomains: [],
+            bindingDigest: 'bound',
+          })
+        else if (message.type === 'host:plugin-job-execute')
+          pluginJobBridge.finishExecute(message.callId, {
+            ok: true,
+            sent: true,
+            outputs: [
+              {
+                index: 0,
+                kind: 'image',
+                image: { ...image, data: TINY_PNG, thumbnail: TINY_WEBP },
+              },
+            ],
+          })
+      }
+    }, 10)
+    try {
+      const window = host.connect()
+      const folder = await tempFolder('yuyu-e2e-jobs-closed-')
+      await mkdir(path.join(folder, 'sh.kettu'))
+      await writeFile(path.join(folder, 'plugin.json'), makeManifest())
+      await writeFile(
+        path.join(folder, 'sh.kettu/main.js'),
+        `
+          const closed = new Promise((resolve) => kettu.on('yuyu.page.closed', resolve))
+          kettu.on('yuyu.page.data', () => ({
+            body: [{ type: 'button', action: 'generate', label: 'Generate' }],
+          }))
+          kettu.on('yuyu.page.action', async () => {
+            await closed
+            await kettu.call('yuyu.jobs.submit', {
+              profile: 'prof-1',
+              revision: 1,
+              operation: 'edit',
+              request: { prompt: 'a boat' },
+            })
+          })
+          kettu.on('yuyu.job.changed', async ({ job, state }) => {
+            if (state !== 'succeeded') return
+            const { items } = await kettu.call('yuyu.jobs.get', { job })
+            console.log('Images: ' + items.length)
+          })
+        `,
+      )
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+        platform: 2,
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+      const page = { pluginId, pageId: 'studio', widthClass: 'wide' as const }
+      const { instance, revision } = await window.request('plugins.pageData', page)
+      const press = { pluginId, instance, revision, action: 'generate' }
+      const pressed = window.request('plugins.pageAction', press)
+      await window.request('plugins.pageClose', { pluginId, instance })
+
+      const card = () => window.events.find((event) => event.type === 'plugins.jobConsentAsked')
+      await window.until(() => card() !== undefined)
+      // The page is gone for good, whatever its action still does.
+      expect((await pressed).result).toMatchObject({ ok: false, error: { code: 'gone' } })
+      await new Promise((r) => setTimeout(r, PLUGIN_JOB_LIMITS.consentArmMs + 50))
+      const { job, token } = card()!.ask
+      await window.request('plugins.answerJobConsent', { job, token, allow: true })
+      await vi.waitFor(() => expect(host.pluginLogs.join()).toContain('Images: 1'), 5_000)
+      expect(host.sent.filter((m) => m.type === 'host:plugin-job-execute')).toHaveLength(1)
+    } finally {
+      clearInterval(main)
+      await host.stop()
+    }
+  })
+
   it.each([
     ['a secret', 'held-by-the-script', '"<redacted>"'],
     ['a long secret', 'held-by-the-script'.repeat(4), 'of 72 characters'],

@@ -135,6 +135,8 @@ export const TEAM_TASK_ERROR_CODES = [
   /** The system's keyring is locked or missing, so nothing can be signed or read. */
   'keyring_unavailable',
   'signed_out',
+  /** Another account is signed in than when this began. */
+  'account_changed',
   'offline',
   'not_found',
   /** Not in the team or the project (any more). */

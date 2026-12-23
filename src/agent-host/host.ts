@@ -443,6 +443,7 @@ import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
+import { PluginFilePicks } from './plugin-runtime/file-picks'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
 import { PluginPages } from './plugin-runtime/pages'
@@ -1366,6 +1367,24 @@ export class AgentHost {
     generation: (id) => (this.pluginScripts.syncing ? null : this.pluginHost.mediaGeneration(id)),
     parse: (bytes, signal) => this.mediaParser.parse(bytes, signal),
   })
+  /** Images users choose for plugins' pages, in the picker main opens over the page's window. */
+  readonly pluginFilePicks: PluginFilePicks = new PluginFilePicks({
+    window: (portId) => this.hub.windowOf(portId),
+    pageOpen: ({ portId, pluginId, instance }) =>
+      this.pluginPages.origin(portId, pluginId, instance) !== null,
+    title: (id) => this.plugins.infoOf(id, this.settings.locale)?.title ?? id,
+    open: (request) => this.options.send({ type: 'host:plugin-files-pick', ...request }),
+    media: this.pluginMedia,
+    tell: (id, result) =>
+      this.pluginHost.hookReply(id, 'yuyu.page.result', result, 'call').then(
+        () => {},
+        () => {},
+      ),
+    show: ({ pluginId, portId, instance }, action, progress) => {
+      const event = { type: 'plugins.pagePick' as const, pluginId, instance, action, ...progress }
+      this.hub.send([portId], event)
+    },
+  })
 
   async requestMediaAccess(pluginId: string): Promise<boolean> {
     return (
@@ -1419,6 +1438,11 @@ export class AgentHost {
         list: (pluginId, input) => this.pluginJobs.list(pluginId, input),
         cancel: (pluginId, input) => this.pluginJobs.cancel(pluginId, input),
         retryDownload: (pluginId, input) => this.pluginJobs.retryDownload(pluginId, input),
+      },
+      images: {
+        available: () => this.options.isDesktopApp === true,
+        picks: this.pluginFilePicks,
+        media: this.pluginMedia,
       },
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
@@ -1624,7 +1648,10 @@ export class AgentHost {
       this.hub.isInteractivePort(portId) &&
       this.hub.deviceOf(portId) === null,
     send: (ports, event) => this.hub.send(ports, { type: 'plugins.pageInvalidated', ...event }),
-    closed: (origin) => this.pluginMedia.close(origin),
+    closed: (origin) => {
+      this.pluginFilePicks.close(origin)
+      this.pluginMedia.close(origin)
+    },
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's views are asked of its script, and what it answers. */
@@ -4273,6 +4300,14 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
+      onLeftBotChatRemoved: (botId) => {
+        void this.bots?.onLeftChatRemoved(botId).catch((error: unknown) => {
+          this.diagnostics.log(
+            'warn',
+            `Could not remove the folder Bot ${botId} left here: ${(error as Error).message}`,
+          )
+        })
+      },
       botMainContext: (botId, sessionId, options) =>
         this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
@@ -4622,6 +4657,7 @@ export class AgentHost {
       timings: options.routineTimings,
       ...(options.routineClock ? { clock: options.routineClock } : {}),
       limitView: () => this.settings.usage.limits ?? 'used',
+      pausePercent: () => this.settings.routinePausePercent,
       events: {
         changed: (routine) => {
           this.broadcast({ type: 'routine.changed', routine })
@@ -4784,13 +4820,15 @@ export class AgentHost {
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
-        rebindBotSessionsHome: async (botId, hostId) => {
-          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+        rebindBotSessionsHome: async (botId, hostId, hostName) => {
+          // The chats that stay in the archive still show their pictures.
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId, hostName)
           for (const sessionId of deleted) {
             this.options.send({ type: 'host:media-revoke', sessionId })
           }
           return deleted
         },
+        botCameHome: (botId) => this.sessions.botCameHome(botId),
         releaseBotSessions: async (botId, spaceDir) => {
           const deleted = await this.sessions.releaseBotSessions(botId, spaceDir)
           for (const sessionId of deleted) {
@@ -6562,6 +6600,9 @@ export class AgentHost {
     }
     if (previous.continueAfterLimit !== next.continueAfterLimit) {
       this.sessions.continueSettingChanged(next.continueAfterLimit)
+    }
+    if (previous.routinePausePercent !== next.routinePausePercent) {
+      this.routines.pausePercentChanged()
     }
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
@@ -8769,6 +8810,8 @@ export class AgentHost {
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
+        // First, or the end of its images looks like an import that failed, which the user is told.
+        this.pluginFilePicks.close({ pluginId: prevId })
         this.pluginMedia.clear(prevId)
         void this.pluginJobs.pluginChanged(prevId, null)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
@@ -12914,6 +12957,10 @@ export class AgentHost {
         } catch {
           return null
         }
+      },
+      'plugins.pageMediaRelease': ({ pluginId, instance, refs }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        return { released: origin ? this.pluginMedia.release(origin, refs) : 0 }
       },
       'plugins.pendingJobConsents': (_params, { portId }) => ({
         asks: this.pluginJobs.pendingConsents(portId),

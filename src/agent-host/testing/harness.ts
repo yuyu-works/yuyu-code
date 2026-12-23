@@ -11,6 +11,7 @@ import type {
   HostResult,
   SessionSummary,
 } from '@shared/agent-host'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostToMain } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type FromPort } from '@shared/port-rpc'
@@ -344,6 +345,8 @@ export interface TestHostOptions {
   personalAgentV1?: boolean
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
+  /** Answers for the other computers a Bot reaches; without it there are none. */
+  onBotRemoteCall?: (call: BotRemoteCall) => BotRemoteAnswer | Promise<BotRemoteAnswer>
   /** When the first pass over archived Bot work runs, and how often after, the real times unless given. */
   botWorkRetentionStartupDelayMs?: number
   botWorkRetentionIntervalMs?: number
@@ -520,7 +523,12 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
       // Single-host tests have no paired remote computers unless a test injects a bridge.
-      if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
+      if (message.type === 'host:bot-remote-call' && options.onBotRemoteCall) {
+        const { callId, call } = message
+        void Promise.resolve(options.onBotRemoteCall(structuredClone(call))).then((answer) => {
+          started?.botRemoteResult(callId, answer)
+        })
+      } else if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
         const { callId } = message
         queueMicrotask(() => started?.botRemoteResult(callId, { ok: true, data: [] }))
       }

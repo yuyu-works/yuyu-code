@@ -30,6 +30,7 @@
   "pause": "暂停",
   "resume": "恢复",
   "thisComputer": "本机",
+  "movedTo": "已搬到 {{host}}",
   "sourceShort": {
     "channel": "渠道",
     "routine": "定时",
@@ -1000,6 +1001,7 @@
     "moveHomeChoose": "搬到哪台",
     "moveConfirmTitle": "把「{{name}}」搬到 {{host}}？",
     "moveConfirmBody": "搬完后这台电脑不再保留；渠道要在 {{host}} 上重新连。",
+    "moveConfirmBodyChats": "它的对话不会跟着搬过去；渠道要在 {{host}} 上重新连。",
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
     "backToChat": "回到对话",
@@ -1142,8 +1144,7 @@
     "webhookRotateOnce": "新密钥只显示一次。",
     "moveLedgerMove": "搬过去",
     "moveLedgerMoveItem": "职责、记忆、工作区、授权和工作记录",
-    "moveLedgerClean": "会清理",
-    "moveLedgerCleanItem": "旧主控上的主对话",
+    "moveLedgerStaysChats_other": "<b>{{count}} 个对话</b>，在 {{home}} 的「已归档」里，只能看，不能接着发",
     "moveLedgerStaysItem": "工作会话，仍归「{{name}}」",
     "pages": {
       "role": "身份",
@@ -1268,6 +1269,7 @@
     "archiveNote": "归档对话不会停掉它派出去的活；已归档对话可随时在上方恢复。",
     "emptyTitle": "新对话",
     "emptyBody": "共用 {{name}} 的记忆、工作区和授权，从干净的上下文开始。这里交代的活，进度和审批都回到这个对话。",
+    "starting": "正在新建对话…",
     "starterWork": "看看手上在做什么",
     "starterWeek": "总结这周的改动",
     "placeholderNew": "说说这个对话要做什么…",

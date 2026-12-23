@@ -425,6 +425,37 @@ describe('team egress bridge', () => {
     }
   })
 
+  it('judges NAT64 and 6to4 addresses by the IPv4 address inside as well', () => {
+    const allows = (ip: string, allowedCidrs?: string[], literal = '') =>
+      isAllowedResolvedEgressIp(ip, { explicitLiteralIp: parseCanonicalIp(literal), allowedCidrs })
+    const everything = ['0.0.0.0/0', '::/0']
+    const wrapped = (v4: string) => {
+      const [a, b, c, d] = v4.split('.').map((part) => Number(part).toString(16).padStart(2, '0'))
+      return [`64:ff9b::${v4}`, `64:ff9b::${a}${b}:${c}${d}`, `2002:${a}${b}:${c}${d}::1`]
+    }
+
+    for (const v4 of ['0.0.0.0', '127.0.0.1', '169.254.169.254', '224.0.0.1', '255.255.255.255']) {
+      for (const ip of wrapped(v4)) {
+        expect(allows(ip), ip).toBe(false)
+        expect(allows(ip, [...everything, `${ip}/128`], ip), ip).toBe(false)
+      }
+    }
+    for (const v4 of ['10.0.1.50', '100.64.0.1', '172.16.0.5', '192.168.1.10', '198.18.0.1']) {
+      for (const ip of wrapped(v4)) {
+        expect(allows(ip), ip).toBe(false)
+        expect(allows(ip, []), ip).toBe(false)
+        expect(allows(ip, ['::/0']), ip).toBe(false)
+        expect(allows(ip, [`${v4}/32`]), ip).toBe(false)
+        expect(allows(ip, [`${v4}/32`, `${ip}/128`]), ip).toBe(true)
+      }
+    }
+    for (const ip of wrapped('93.184.216.34')) {
+      expect(allows(ip), ip).toBe(true)
+      expect(allows(ip, [`${ip}/128`]), ip).toBe(true)
+      expect(allows(ip, ['93.184.216.34/32']), ip).toBe(false)
+    }
+  })
+
   it('lets no new request out while it is held', async () => {
     const hits: string[] = []
     const server = http.createServer((req, res) => {

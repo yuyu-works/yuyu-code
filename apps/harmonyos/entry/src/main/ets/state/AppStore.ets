@@ -376,6 +376,8 @@ import {
   QueuedMessage,
   QuestionAnswer,
   RELAY_REGIONS_FEATURE,
+  SPONSORS_CHANNEL_FEATURE,
+  SponsorNode,
   RelayAttempt,
   RelayEndpoint,
   relayPreferenceRaw,
@@ -1456,6 +1458,7 @@ export class AppStore {
   private pairingGeneration: number = 0;
   private signedInAccount: string | undefined;
   private preferSent: Map<string, string> = new Map();
+  private sponsorPreferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
   private sessionRead: SessionRead | null = null;
@@ -3215,6 +3218,7 @@ export class AppStore {
       state: routine.state,
       nextRunAt: routine.nextRunAt,
       pause: routine.pause,
+      pausePercent: routine.pausePercent,
       activeRun,
       lastRun,
       unseen: routine.unseen,
@@ -8378,6 +8382,7 @@ export class AppStore {
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
     this.preferSent.clear();
+    this.sponsorPreferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
@@ -8431,6 +8436,7 @@ export class AppStore {
       watcher.disconnected();
     });
     this.preferSent.clear();
+    this.sponsorPreferSent.clear();
     this.legacyBotAvatarHosts.clear();
     this.listRequests.clear();
     this.failedListHosts = [];
@@ -10518,6 +10524,7 @@ export class AppStore {
 
   /** `relay.prefer` for one connected host, resent only when its content changes. */
   private async syncRelayPrefer(id: string): Promise<void> {
+    void this.syncSponsorPrefer(id);
     const link = this.connections.get(id);
     const signed = relayRegions.signedList();
     if (link === undefined || signed === null || !relayRegions.relayOn) {
@@ -10548,6 +10555,33 @@ export class AppStore {
       // A prefer that never sent is retried at the next change or reconnect.
     }
   }
+
+  /** `relay.prefer-sponsor` for one connected host that reads it, resent only when its content changes. */
+  private async syncSponsorPrefer(id: string): Promise<void> {
+    const link = this.connections.get(id);
+    if (link === undefined || !this.hostWelcomeFeatures(id).includes(SPONSORS_CHANNEL_FEATURE)) {
+      return;
+    }
+    if (relayRegions.preferSponsorMessage() === null || (await accountSession.relayToken()) === null) {
+      return;
+    }
+    // Worked out after the wait, so that nothing older goes out after a newer one.
+    const raw = relayRegions.preferSponsorMessage();
+    if (raw === null || this.connections.get(id) !== link || this.sponsorPreferSent.get(id) === raw) {
+      return;
+    }
+    // Noted before the send, or a change meanwhile would send the same again.
+    this.sponsorPreferSent.set(id, raw);
+    try {
+      await link.sendControl(raw);
+    } catch {
+      // One that never went is sent again at the next change or reconnect.
+      if (this.connections.get(id) === link && this.sponsorPreferSent.get(id) === raw) {
+        this.sponsorPreferSent.delete(id);
+      }
+    }
+  }
+
   private hostSummary(host: PairedHost, connection: HostConnectionKind, signal: HostSignal, reason?: string): HostSummary {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
     const link = this.connections.get(host.id);
@@ -10696,7 +10730,14 @@ export class AppStore {
           return;
         }
         if (value['type'] === 'relay.sponsors') {
-          if (this.connections.get(id) === link) void relayRegions.adoptHostSponsors(value);
+          if (this.connections.get(id) === link) {
+            void relayRegions.adoptHostSponsors(this.savedHosts.get(id)?.relay?.id ?? id, value).then((): void => {
+              if (this.connections.get(id) === link) {
+                this.refreshHostRelayLabels();
+                link.relayRegionsChanged();
+              }
+            });
+          }
           return;
         }
         if (value['type'] === 'relay.regions') {
@@ -10734,6 +10775,7 @@ export class AppStore {
         this.connections.delete(id);
         this.hostConnectionGenByHost.delete(id);
         this.preferSent.delete(id);
+        this.sponsorPreferSent.delete(id);
         this.clearLegacyBotAvatarHost(id);
         this.closeClient(id);
         this.sessionViewers = recordDropPrefix(this.sessionViewers, id + '/');
@@ -10803,6 +10845,8 @@ export class AppStore {
       getMainRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
+      getSponsorNode: (origin: string): SponsorNode | null => relayRegions.sponsorNode(origin),
+      isRelayBarred: (origin: string): boolean => relayRegions.isRelayBarred(origin),
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
         (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
@@ -10885,6 +10929,7 @@ export class AppStore {
       void this.refreshHostNotifications(host.id);
     }
     this.preferSent.delete(host.id);
+    this.sponsorPreferSent.delete(host.id);
     void this.syncRelayPrefer(host.id);
     void this.refreshDevices();
     this.releaseAttachments(host.id);
@@ -11013,6 +11058,8 @@ export class AppStore {
     // Region or timing changes resend `relay.prefer` to every connected host.
     if (relayRegions.onStateChange === null) {
       let relayOn = relayRegions.relayOn;
+      let officialOnly = relayRegions.officialOnly;
+      let nodeTokens = relayRegions.nodeTokensRevision;
       let preference = relayPreferenceRaw(relayRegions.preferring);
       let signedPayload = relayRegions.signedList()?.payload ?? '';
       relayRegions.onStateChange = (): void => {
@@ -11022,13 +11069,19 @@ export class AppStore {
         const nextSignedPayload = relayRegions.signedList()?.payload ?? '';
         const listChanged = nextSignedPayload.length > 0 && nextSignedPayload !== signedPayload;
         signedPayload = nextSignedPayload;
+        const nodeTokensCame = nodeTokens !== relayRegions.nodeTokensRevision;
+        nodeTokens = relayRegions.nodeTokensRevision;
+        const officialOnlyChanged = officialOnly !== relayRegions.officialOnly;
+        officialOnly = relayRegions.officialOnly;
         if (relayOn !== relayRegions.relayOn) {
           relayOn = relayRegions.relayOn;
           for (const link of this.connections.values()) link.relayChanged();
           void this.refreshDevices();
         } else if (preferenceChanged) {
           for (const link of this.connections.values()) link.relayChanged(true);
-        } else if (listChanged) {
+        } else if (officialOnlyChanged) {
+          for (const link of this.connections.values()) link.relayChanged();
+        } else if (listChanged || nodeTokensCame) {
           for (const link of this.connections.values()) link.relayRegionsChanged();
         }
         for (const id of Array.from(this.connections.keys())) {

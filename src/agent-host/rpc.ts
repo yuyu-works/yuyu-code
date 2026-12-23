@@ -390,6 +390,11 @@ export class PortHub {
     return this.devices.get(portId) ?? null
   }
 
+  /** The window an open port belongs to; null for a paired device's, the panel's and a closed one. */
+  windowOf(portId: string): number | null {
+    return this.isInteractivePort(portId) ? (this.windowIds.get(portId) ?? null) : null
+  }
+
   /** Whether at least one full local desktop window port (non-device, non-panel) is connected. */
   hasLocalWindowPort(): boolean {
     for (const portId of this.ports.keys()) {

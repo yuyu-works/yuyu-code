@@ -16,7 +16,7 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { NotificationToggleKey } from '@shared/attention'
 import { originLabel } from '@shared/browser'
-import { AUTOFIX_FAILURES_NUMBER_FIELD } from '@shared/number-field'
+import { AUTOFIX_FAILURES_NUMBER_FIELD, ROUTINE_PAUSE_NUMBER_FIELD } from '@shared/number-field'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
   appliesCustomProxyToBrowser,
@@ -264,6 +264,27 @@ export function NewSessionListChoice() {
           label: t(`general.newSessionList.${list}`),
         }))}
         onChange={(v) => apply({ general: { newSessionList: v } })}
+      />
+    </>
+  )
+}
+
+/** The use of a plan limit that pauses an agent's routines. */
+export function RoutinePausePercent() {
+  const { t } = useTranslation('settings')
+  const value = useSettings().general.routinePausePercent
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <NumberField
+        label={t('general.routinePausePercent.name')}
+        value={value}
+        spec={ROUTINE_PAUSE_NUMBER_FIELD}
+        data-number-field="routine-pause-percent"
+        onChange={(next) => {
+          if (next !== null) apply({ general: { routinePausePercent: next } })
+        }}
       />
     </>
   )

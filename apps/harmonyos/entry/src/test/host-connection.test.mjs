@@ -1169,6 +1169,95 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   assert.equal(link.regionChanges, 1);
 });
 
+test('a host that reads it hears of the sponsor nodes once, and again only when they change', async () => {
+  const f = storeFixture();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const sent = link => link.controls.filter(message => message.type === 'relay.prefer-sponsor');
+  const say = rtt => {
+    f.regions.preferSponsorMessage = () =>
+      rtt === null ? null : JSON.stringify({ type: 'relay.prefer-sponsor', rtts: [{ id: 's-1', rtt }] });
+  };
+  f.regions.preferring = { kind: 'auto' };
+  f.store.refreshHostRelayLabels = () => {};
+  await f.store.restoreHosts();
+  const older = f.store.newLink('older');
+  const link = f.store.newLink('host');
+  older.welcomeFeatures = [kit.RELAY_REGIONS_FEATURE];
+  link.welcomeFeatures = [kit.RELAY_REGIONS_FEATURE, kit.SPONSORS_CHANNEL_FEATURE];
+  f.store.connections.set('older', older);
+  f.store.connections.set('host', link);
+
+  say(null);
+  f.regions.onStateChange();
+  await settle();
+  assert.equal(sent(link).length, 0);
+  say(10);
+  for (let i = 0; i < 3; i++) f.regions.onStateChange();
+  await settle();
+  f.regions.onStateChange();
+  await settle();
+  assert.deepEqual(sent(link).map(message => message.rtts[0].rtt), [10]);
+
+  // One that did not go is sent at the next change.
+  say(12);
+  const send = link.sendControl;
+  link.sendControl = async () => { throw new Error('offline'); };
+  f.regions.onStateChange();
+  await settle();
+  link.sendControl = send;
+  f.regions.onStateChange();
+  await settle();
+  assert.deepEqual(sent(link).map(message => message.rtts[0].rtt), [10, 12]);
+
+  f.account.relayToken = async () => null;
+  say(14);
+  f.regions.onStateChange();
+  await settle();
+  assert.equal(sent(link).length, 2);
+  assert.equal(sent(older).length, 0);
+});
+
+test('a host\'s sponsor nodes reach its connection, which hears when they or the official-only switch change', async () => {
+  const f = storeFixture();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  Object.assign(f.regions, { preferring: { kind: 'auto' }, officialOnly: false, nodeTokensRevision: 0, preferSponsorMessage: () => null });
+  f.store.refreshHostRelayLabels = () => {};
+  await f.store.restoreHosts();
+  const link = f.store.newLink('host');
+  link.welcomeFeatures = [];
+  let changes = 0;
+  link.relayChanged = () => { changes += 1; };
+  f.store.connections.set('host', link);
+  f.store.savedHosts.set('host', { id: 'host', relay: { id: 'relay-id', urls: [kit.RELAY_URL] } });
+  const adopted = [];
+  const adoption = gate();
+  f.regions.adoptHostSponsors = async (id, raw) => { adopted.push([id, raw.type]); await adoption.promise; };
+  link.callbacks.onReceive(JSON.stringify({ type: 'relay.sponsors' }));
+  assert.deepEqual(adopted, [['relay-id', 'relay.sponsors']]);
+  assert.equal(link.regionChanges, undefined);
+  adoption.resolve();
+  await settle();
+  assert.equal(link.regionChanges, 1);
+
+  f.regions.onStateChange();
+  assert.deepEqual([link.regionChanges, changes], [1, 0]);
+  f.regions.nodeTokensRevision += 1;
+  f.regions.onStateChange();
+  assert.deepEqual([link.regionChanges, changes], [2, 0]);
+  f.regions.officialOnly = true;
+  f.regions.onStateChange();
+  f.regions.onStateChange();
+  assert.deepEqual([link.regionChanges, changes], [2, 1]);
+
+  const node = { id: 's-1', pin: 'pin', token: 'kr2.fixture' };
+  f.regions.sponsorNode = origin => origin === 'https://203.0.113.21:7443' ? node : null;
+  f.regions.isRelayBarred = origin => origin === 'https://203.0.113.21:7443';
+  assert.equal(link.options.getSponsorNode('https://203.0.113.21:7443'), node);
+  assert.equal(link.options.getRelayPin('https://203.0.113.21:7443'), null);
+  assert.equal(link.options.isRelayBarred('https://203.0.113.21:7443'), true);
+  assert.equal(link.options.isRelayBarred(kit.RELAY_URL), false);
+});
+
 test('account discovery queries active verified regional IP nodes with SPKI pin, deduplicates by relayId, and survives blocked main', async () => {
   const f = discoveryFixture();
   const cnOrigin = 'https://47.77.214.74:34945';

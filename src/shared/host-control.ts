@@ -27,6 +27,7 @@ import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publi
 import type { ProfileOwner, ProfileRequest } from './plugin-profiles'
 import type { ManagedRequestBodySpec, PluginJobFailureCode } from './plugin-jobs'
 import type { PlatformOperation, PlatformProfile } from './plugin-platform'
+import type { PluginPickAnswer, PluginPickRequest } from './plugin-files'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
@@ -382,6 +383,8 @@ export type MainToHost =
   | { type: 'host:live-activity-enabled'; enabled: boolean }
   | { type: 'profile-result'; id: string; value: unknown }
   | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
+  // Whether the picker of host:plugin-files-pick opened, then what the user chose in it.
+  | { type: 'plugin-files-result'; id: string; answer: PluginPickAnswer }
   | {
       type: 'plugin-job-prepare-result'
       callId: string
@@ -930,6 +933,8 @@ export type HostToMain =
   | { type: 'host:profile-request'; id: string; pluginId: string; query: ProfileRequest }
   | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
   | { type: 'host:plugin-media-cancel'; id: string }
+  // A plugin's page asked for images: main opens the system's picker over that page's window.
+  | ({ type: 'host:plugin-files-pick' } & PluginPickRequest)
   | {
       type: 'host:plugin-job-prepare'
       callId: string
