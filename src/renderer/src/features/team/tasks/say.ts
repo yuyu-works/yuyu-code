@@ -3,6 +3,7 @@
 
 import type {
   TeamDetailSnapshot,
+  TeamTaskCommand,
   TeamTaskDelivery,
   TeamTaskDetail,
   TeamTaskPerson,
@@ -65,12 +66,15 @@ export function rowSays(
     task,
     turn,
     lead,
+    blocked,
     detail,
     presence,
   }: {
     task: TeamTaskSummary
     turn: TaskTurn | null
     lead: boolean
+    /** Nothing can be done for now, so a button only shows what comes back. */
+    blocked: boolean
     detail: TeamTaskDetail | null
     presence: TeamTaskPresence | undefined
   },
@@ -80,6 +84,7 @@ export function rowSays(
   const isRead = detail?.task.revision === task.revision
   const n = (attempt ?? (isRead ? lastAttempt(detail) : null))?.attemptNo
   const who = mine ? null : assignee
+  const can = (command: TeamTaskCommand) => isRead && detail.allowed.includes(command)
   if (task.submission) {
     const sending = task.submission.state === 'sending'
     return { who, text: t(sending ? 'row.sending' : 'row.unconfirmed'), act: 'look' }
@@ -88,6 +93,14 @@ export function rowSays(
   switch (task.status) {
     case 'unclaimed': {
       const declined = lastDecline(detail)
+      const gives = blocked ? lead : can('assign')
+      const act = gives
+        ? declined
+          ? 'reassign'
+          : 'assign'
+        : blocked || can('claim')
+          ? 'claim'
+          : null
       if (declined) {
         const { by } = declined
         const reason = reasonText(t, declined.reason)
@@ -97,10 +110,10 @@ export function rowSays(
             ? t(by.isMe ? 'row.declinedByMeReason' : 'row.declinedReason', { reason })
             : t(by.isMe ? 'row.declinedByMe' : 'row.declined'),
           tone: turn ? 'need' : undefined,
-          act: lead ? 'reassign' : 'claim',
+          act,
         }
       }
-      return { who: null, text: t('row.unclaimed'), act: lead ? 'assign' : 'claim' }
+      return { who: null, text: t('row.unclaimed'), act }
     }
     case 'assigned':
       return mine

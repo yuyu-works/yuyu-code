@@ -402,34 +402,22 @@ function PlainPage({
                       again={turn === 'assign'}
                     />
                   )}
-                  {mine && task.status === 'manual_active' && !isWeb && (
-                    <>
-                      {can('reject') && (
-                        <Button size="md" variant="ghost" onClick={() => declining.ask(null)}>
-                          {t('task.giveBack')}
-                        </Button>
-                      )}
-                      {!elsewhere && (
-                        <Button
-                          size="md"
-                          onClick={() => openTeamTasks(teamId, { ...place, page: 'result' })}
-                        >
-                          {t('task.manualDone')}
-                        </Button>
-                      )}
-                    </>
-                  )}
-                  {can('review') && (
-                    <Button size="md" variant="secondary" onClick={onReview}>
-                      {t('review.stepIn')}
+                  {can('reject') && (
+                    <Button size="md" variant="ghost" onClick={() => declining.ask(null)}>
+                      {t('task.giveBack')}
                     </Button>
                   )}
-                  {mine && task.status === 'pending_publish' && !elsewhere && !isWeb && (
+                  {can('deliver') && (
                     <Button
                       size="md"
                       onClick={() => openTeamTasks(teamId, { ...place, page: 'result' })}
                     >
-                      {t('run.checkResult')}
+                      {t(task.status === 'manual_active' ? 'task.manualDone' : 'run.checkResult')}
+                    </Button>
+                  )}
+                  {can('review') && (
+                    <Button size="md" variant="secondary" onClick={onReview}>
+                      {t('review.stepIn')}
                     </Button>
                   )}
                 </TeamItem>

@@ -413,6 +413,7 @@ function TaskRow({
     task,
     turn,
     lead,
+    blocked,
     detail,
     presence: presence?.find((p) => p.accountId === task.assignee?.accountId),
   })

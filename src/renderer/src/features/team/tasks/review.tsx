@@ -33,10 +33,10 @@ export function ReviewPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const returning = useAsked<null>()
   const delivery = deliveries.at(-1)
   const earlier = deliveries.slice(0, -1)
-  const viewOnly = isViewOnly(team.summary, project, detail)
+  const viewOnly = isViewOnly(team.summary, project, detail) || !allowed.includes('review')
   // Nobody answers for something they have not seen.
   const isUnread = !delivery?.content
-  const isBlocked = isUnread || !allowed.includes('review')
+  const isBlocked = isUnread || viewOnly
 
   return (
     <TaskSheet>

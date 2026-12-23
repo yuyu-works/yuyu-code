@@ -1,0 +1,375 @@
+// What the task pages make of what the main process answers: they offer what it allows and nothing
+// else, show a task as it stands now, and have a thing done once however often it is asked for.
+
+import { createInstance } from 'i18next'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { I18nextProvider } from 'react-i18next'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  TeamDetailSnapshot,
+  TeamProjectSummary,
+  TeamTaskCommand,
+  TeamTaskDetail,
+  TeamTaskErrorCode,
+  TeamTaskPerson,
+  TeamTaskResult,
+  TeamTaskRun,
+  TeamTasksApi,
+  TeamTasksChange,
+  TeamTaskSummary,
+} from '@shared/teams'
+
+vi.mock('@renderer/lib/platform', () => ({
+  isMac: true,
+  isWindows: false,
+  isLinux: false,
+  isMod: () => false,
+  isWeb: false,
+  isHosted: false,
+  platform: 'darwin',
+  hasBand: false,
+  formatShortcut: (shortcut: string) => shortcut,
+}))
+// A static render runs no effects, and the pages read what they show in theirs.
+vi.mock(import('react'), async (original) => {
+  const react = await original()
+  return { ...react, useEffect: (run: () => unknown) => void run() }
+})
+
+import { TaskBoard } from './board'
+import { command, createTask, putRun, readOpenTasks, readTask, useTaskStore } from './store'
+import { TaskPage } from './task-page'
+
+const ids = { teamId: 'team', projectId: 'project' }
+const me: TeamTaskPerson = { accountId: 'me', displayName: 'Lin', isMe: true }
+const other: TeamTaskPerson = { accountId: 'other', displayName: 'He', isMe: false }
+
+type Changes = Partial<Omit<TeamTaskDetail, 'task'>> & { task?: Partial<TeamTaskSummary> }
+
+function detailOf({ task, ...changes }: Changes = {}): TeamTaskDetail {
+  return {
+    access: 'ready',
+    connection: 'online',
+    syncedAt: 1,
+    task: {
+      ...ids,
+      ...{
+        taskId: 'task',
+        shortNo: 7,
+        read: 'ready',
+        title: 'Fix the sign-in',
+        status: 'unclaimed',
+      },
+      ...{ priority: 3, creator: other, assignee: null, reviewer: null, revision: 1 },
+      ...{ contentVersion: 1, attempt: null, latestDelivery: null, stopUnconfirmed: false },
+      ...{ lock: null, submission: null, createdAt: 1, updatedAt: 1 },
+      ...task,
+    },
+    content: {
+      ...{ title: 'Fix the sign-in', description: 'It fails.', acceptance: 'It works.' },
+      ...{ repositories: [], permission: 'read', resourcesVersion: null, relatedTaskId: null },
+    },
+    ...{ steps: [], attempts: [], deliveries: [], lostSources: [], afterStop: null },
+    ...{ allowed: [], assignedAt: null, closedAt: null },
+    ...changes,
+  }
+}
+
+const failed = (code: TeamTaskErrorCode) => ({ ok: false as const, code })
+
+/** What the window has of the main process. It keeps one task and does each request ID once. */
+class FakeTasks {
+  task = detailOf()
+  /** In place of the next answers to `get`. */
+  readFails: TeamTaskErrorCode | null = null
+  /** What becomes of a command, given what it would answer. */
+  fate: (answer: TeamTaskResult<TeamTaskDetail>) => TeamTaskResult<TeamTaskDetail> = (a) => a
+  readonly asked: string[] = []
+  readonly done = new Map<string, TeamTaskResult<TeamTaskDetail>>()
+  changed: (change: TeamTasksChange) => void = () => {}
+  runChanged: (run: TeamTaskRun) => void = () => {}
+
+  readonly api = {
+    list: async () => ({
+      ok: true,
+      data: {
+        ...{ ...ids, access: this.task.access, connection: this.task.connection, syncedAt: 1 },
+        ...{ tasks: [this.task.task], nextCursor: null, creating: [] },
+      },
+    }),
+    get: async () => (this.readFails ? failed(this.readFails) : { ok: true, data: this.task }),
+    inbox: async () => ({ ok: true, data: { items: [], servers: [] } }),
+    presence: async () => ({ ok: true, data: [] }),
+    runs: async () => ({ ok: true, data: [] }),
+    claim: (input: { requestId: string; revision: number }) => this.take(input),
+    create: (input: { requestId: string }) => this.take({ ...input, revision: null }),
+    onChanged: (listener: (change: TeamTasksChange) => void) => (this.changed = listener),
+    onRunChanged: (listener: (run: TeamTaskRun) => void) => (this.runChanged = listener),
+  } as unknown as TeamTasksApi
+
+  /** Somebody took the task, or did something else to it. */
+  becomes(changes: Changes): void {
+    const { task, ...rest } = changes
+    const revision = this.task.task.revision + 1
+    this.task = { ...this.task, ...rest, task: { ...this.task.task, revision, ...task } }
+  }
+
+  private async take(input: { requestId: string; revision: number | null }) {
+    const { requestId, revision } = input
+    this.asked.push(requestId)
+    let answer = this.done.get(requestId)
+    if (!answer) {
+      if (revision !== null && revision !== this.task.task.revision) return failed('task_changed')
+      this.becomes({ task: { status: 'assigned', assignee: me }, allowed: ['reject'] })
+      answer = { ok: true, data: this.task }
+      this.done.set(requestId, answer)
+    }
+    return this.fate(answer)
+  }
+}
+
+let tasks: FakeTasks
+const translations = createInstance()
+const unread = useTaskStore.getInitialState()
+const empty = { ...unread }
+
+beforeAll(async () => {
+  await translations.init({ lng: 'cimode' })
+  vi.stubGlobal('window', {
+    addEventListener() {},
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    // The pages listen to it once, so each test's stand-in is behind the same two calls.
+    kettu: {
+      teamTasks: new Proxy({} as TeamTasksApi, {
+        get: (_, name) =>
+          name === 'onChanged'
+            ? (listener: (change: TeamTasksChange) => void) => (change = listener)
+            : name === 'onRunChanged'
+              ? (listener: (run: TeamTaskRun) => void) => (runChange = listener)
+              : tasks.api[name as keyof TeamTasksApi],
+      }),
+    },
+  })
+})
+let change: (change: TeamTasksChange) => void
+let runChange: (run: TeamTaskRun) => void
+
+beforeEach(() => {
+  tasks = new FakeTasks()
+  useTaskStore.setState(empty, true)
+})
+
+const project = {
+  ...{ ...ids, code: 'APP', name: 'App', myRole: 'lead', repo: null, localBinding: null },
+  ...{ rekeyPending: false, writesPaused: false, recovering: false, lockState: { level: 'none' } },
+  members: [
+    { accountId: 'me', displayName: 'Lin', role: 'lead' },
+    { accountId: 'other', displayName: 'He', role: 'member' },
+  ],
+} as unknown as TeamProjectSummary
+
+const team = {
+  summary: {
+    ...{ teamId: 'team', instanceId: 'server', instanceName: 'Server', name: 'Team' },
+    ...{ myAccountId: 'me', myDeviceStatus: 'approved', connection: 'online', syncedAt: 1 },
+    lockState: { level: 'none' },
+  },
+  ...{ members: [], projects: [project], devices: [] },
+} as unknown as TeamDetailSnapshot
+
+const names = { name: () => 'Lin', startName: () => 'Lin' }
+
+function draw(what: 'task' | 'board'): string {
+  // A static render only reads a store's first state.
+  Object.assign(unread, useTaskStore.getState())
+  const scope = { team, project, lead: true, names }
+  return renderToStaticMarkup(
+    createElement(I18nextProvider, {
+      i18n: translations,
+      children:
+        what === 'task'
+          ? createElement(TaskPage, { scope, taskId: 'task', page: undefined })
+          : createElement(TaskBoard, { team, projectId: 'project' }),
+    }),
+  )
+}
+
+/** The buttons of a page by their label, and whether they can be pressed. */
+function buttons(page: string): Record<string, boolean> {
+  const found = [...page.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)]
+  return Object.fromEntries(
+    found.map(([, attributes, label]) => [
+      label!.replace(/<[^>]*>/g, '').replace('teamTasks.', ''),
+      !/\sdisabled=/.test(attributes!),
+    ]),
+  )
+}
+
+/** What a page does to the task, by the button for it. */
+const DOES = {
+  update_content: 'task.edit',
+  cancel: 'task.cancelTask',
+  assign: 'task.assign',
+  claim: 'task.claim',
+  reject: 'task.giveBack',
+  deliver: 'task.manualDone',
+  review: 'review.stepIn',
+} as const satisfies Partial<Record<TeamTaskCommand, string>>
+
+function offered(page: string): string[] {
+  const shown = buttons(page)
+  return Object.entries(DOES).flatMap(([what, label]) => (shown[label] ? [what] : []))
+}
+
+describe('what a task page offers', () => {
+  it.each([
+    { status: 'unclaimed', allowed: ['update_content', 'assign', 'claim', 'cancel'] },
+    // The same task and the same member, who may do less of it now.
+    { status: 'unclaimed', allowed: ['claim'] },
+    { status: 'unclaimed', allowed: [] },
+    { status: 'manual_active', allowed: ['cancel', 'reject', 'deliver'] },
+    { status: 'manual_active', allowed: ['cancel'] },
+    { status: 'manual_active', allowed: [] },
+    { status: 'pending_review', allowed: ['cancel', 'review'] },
+    { status: 'pending_review', allowed: [] },
+  ] as const)('is what is allowed: $allowed at $status', async ({ status, allowed }) => {
+    const assignee = { unclaimed: null, manual_active: me, pending_review: other }[status]
+    tasks.task = detailOf({
+      task: { status, assignee, reviewer: other },
+      allowed: [...allowed],
+    })
+    await readTask({ ...ids, taskId: 'task' })
+    expect(offered(draw('task')).toSorted()).toEqual([...allowed].toSorted())
+  })
+
+  it('is nothing once the task could not be read again, and its words stay', async () => {
+    tasks.task = detailOf({ allowed: ['claim', 'assign'] })
+    await readTask({ ...ids, taskId: 'task' })
+    expect(offered(draw('task'))).toEqual(['assign', 'claim'])
+
+    tasks.readFails = 'scope_locked'
+    await readTask({ ...ids, taskId: 'task' })
+    const page = draw('task')
+    expect(offered(page)).toEqual([])
+    expect(page).toContain('It fails.')
+    expect(page).toContain('teamTasks.errors.scope_locked')
+  })
+})
+
+describe('what a row of the list offers', () => {
+  const row = async (changes: Changes) => {
+    tasks.task = detailOf(changes)
+    await readOpenTasks('team', 'project')
+    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBeTruthy())
+    return buttons(draw('board'))
+  }
+
+  it('follows what is allowed, not that the member leads the project', async () => {
+    expect(await row({ allowed: ['assign', 'claim'] })).toMatchObject({ 'row.assign': true })
+    useTaskStore.setState(empty, true)
+    const mayClaim = await row({ allowed: ['claim'], task: { revision: 2 } })
+    expect(mayClaim).toMatchObject({ 'row.claim': true })
+    expect(mayClaim).not.toHaveProperty('row.assign')
+    useTaskStore.setState(empty, true)
+    const mayNothing = await row({ allowed: [], task: { revision: 3 } })
+    expect(mayNothing).not.toHaveProperty('row.assign')
+    expect(mayNothing).not.toHaveProperty('row.claim')
+  })
+
+  it('is grey while offline, and so is a new task', async () => {
+    const offline = await row({ connection: 'offline', allowed: [], task: { revision: 4 } })
+    expect(offline).toMatchObject({ 'row.assign': false, 'board.newLead': false })
+    expect(draw('board')).toContain('title="teamTasks.board.offlineAction"')
+  })
+})
+
+describe('a task that changes', () => {
+  it('is read again and shown as it stands', async () => {
+    tasks.task = detailOf({ allowed: ['claim'] })
+    draw('task')
+    await vi.waitFor(() => expect(offered(draw('task'))).toEqual(['claim']))
+
+    tasks.becomes({
+      task: { status: 'manual_active', assignee: me },
+      allowed: ['reject', 'deliver'],
+    })
+    change({ ...ids, taskIds: ['task'] })
+    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBe(tasks.task))
+    expect(offered(draw('task'))).toEqual(['reject', 'deliver'])
+  })
+
+  it('is not changed from what a page showed of it before, but shown as it is now', async () => {
+    tasks.task = detailOf({ allowed: ['claim'] })
+    await readTask({ ...ids, taskId: 'task' })
+    const seen = tasks.task.task
+    tasks.becomes({ task: { status: 'assigned', assignee: other }, allowed: [] })
+
+    expect(await command(seen, 'claim', {})).toEqual(failed('task_changed'))
+    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBe(tasks.task))
+    expect(offered(draw('task'))).toEqual([])
+  })
+
+  it('keeps the newest answer when an older one comes after it', async () => {
+    const answers: Array<(detail: TeamTaskDetail) => void> = []
+    const get = vi
+      .spyOn(tasks.api, 'get')
+      .mockImplementation(
+        () => new Promise((resolve) => answers.push((data) => resolve({ ok: true, data }))),
+      )
+    const reads = [readTask({ ...ids, taskId: 'task' }), readTask({ ...ids, taskId: 'task' })]
+    const newest = detailOf({ task: { revision: 2 } })
+    answers[1]!(newest)
+    answers[0]!(detailOf())
+    await Promise.all(reads)
+    get.mockRestore()
+    expect(useTaskStore.getState().details.task?.data).toBe(newest)
+  })
+})
+
+describe('asking for something', () => {
+  beforeEach(async () => {
+    tasks.task = detailOf({ allowed: ['claim'] })
+    await readTask({ ...ids, taskId: 'task' })
+  })
+
+  it('is done once when it is clicked twice', async () => {
+    const { task } = tasks.task
+    const [first, second] = await Promise.all([
+      command(task, 'claim', {}),
+      command(task, 'claim', {}),
+    ])
+    expect(first.ok && second.ok).toBe(true)
+    expect(tasks.asked).toHaveLength(2)
+    expect(tasks.done.size).toBe(1)
+    expect(tasks.task.task.revision).toBe(task.revision + 1)
+  })
+
+  it('is the same request again after no answer, and a new one after an answer', async () => {
+    const { task } = tasks.task
+    tasks.fate = () => failed('unconfirmed')
+    expect(await command(task, 'claim', {})).toEqual(failed('unconfirmed'))
+    tasks.fate = (answer) => answer
+    expect((await command(task, 'claim', {})).ok).toBe(true)
+    expect(tasks.done.size).toBe(1)
+
+    tasks.fate = () => failed('offline')
+    const input = { ...ids, content: tasks.task.content! }
+    await createTask(input)
+    await createTask(input)
+    expect(new Set(tasks.asked).size).toBe(3)
+  })
+})
+
+describe('a run on this computer', () => {
+  it('shows as it is told, without being read again', async () => {
+    const run = { ...ids, taskId: 'task', attemptId: 'a1', run: null, phase: 'starting' }
+    useTaskStore.setState({ runs: [] })
+    draw('task')
+    putRun(run as TeamTaskRun)
+    runChange({ ...run, phase: 'running' } as TeamTaskRun)
+    expect(useTaskStore.getState().runs).toEqual([{ ...run, phase: 'running' }])
+  })
+})

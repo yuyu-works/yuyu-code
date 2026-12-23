@@ -162,8 +162,10 @@ export function taskProjects(projects: readonly TeamProjectSummary[]): TeamProje
 /** What a list or a task was read with. */
 type ReadWith = Pick<TeamTaskList, 'access' | 'connection'>
 
+/** What a page read itself says more than the team, which is read at other times. */
 export function isAway(team: Pick<TeamSummary, 'connection'>, read?: ReadWith | null): boolean {
-  return [team.connection, read?.connection].some((c) => c === 'offline' || c === 'signed-out')
+  const { connection } = read ?? team
+  return connection === 'offline' || connection === 'signed-out'
 }
 
 /** Whether everything in a project only shows for now, whoever looks at it. */
@@ -209,7 +211,7 @@ export function isWithin(level: TeamTaskPermission, most: TeamTaskPermission): b
  * Until then its copy of the code cannot be deleted, and this computer takes no other task.
  */
 export function mayGoOn({ endedAt, run }: TeamTaskRun): boolean {
-  return endedAt !== null && (run as { processesGone?: boolean } | null)?.processesGone === false
+  return endedAt !== null && run?.processesGone === false
 }
 
 /** As much of a commit as people read out to each other. */

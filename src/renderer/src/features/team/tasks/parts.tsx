@@ -90,13 +90,13 @@ export function ScopeNotices({
   read?: Pick<TeamTaskList, 'access' | 'connection' | 'syncedAt'> | null
 }) {
   const t = useTaskText()
+  const locks = [team.summary.lockState, project?.lockState]
   const summary = {
     ...team.summary,
     ...(read ? { connection: read.connection, syncedAt: read.syncedAt } : {}),
     lockState:
-      team.summary.lockState.level === 'none' && project
-        ? project.lockState
-        : team.summary.lockState,
+      locks.find((lock) => lock && lock.level !== 'none') ??
+      ({ level: read?.access === 'locked' ? 'locked' : 'none' } as const),
   }
   const restoring = project?.recovering || project?.writesPaused || read?.access === 'writes_paused'
   const rekeying = project?.rekeyPending || read?.access === 'rekey_pending'

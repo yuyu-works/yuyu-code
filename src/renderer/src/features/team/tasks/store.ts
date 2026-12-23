@@ -107,6 +107,19 @@ function takeTurn(key: string): () => boolean {
 type Slot = 'open' | 'closed' | 'details'
 type SlotData<S extends Slot> = NonNullable<TaskStore[S][string]['data']>
 
+/** What stays on a page that could not be read again. Nothing can be done with what is only that. */
+function asLastKnown<D extends TeamTaskList | TeamTaskDetail>(
+  data: D,
+  error: TeamTaskErrorCode,
+): D {
+  return {
+    ...data,
+    ...('allowed' in data ? { allowed: [] } : {}),
+    ...(error === 'offline' ? { connection: 'offline' } : {}),
+    ...(error === 'signed_out' ? { connection: 'signed-out' } : {}),
+  }
+}
+
 /** Reads a slot again. When that fails, what was read before stays beside the error. */
 async function read<S extends Slot>(
   slot: S,
@@ -117,9 +130,10 @@ async function read<S extends Slot>(
   const result = await call()
   if (!isLatest()) return
   useTaskStore.setState((s) => {
+    const last = s[slot][id]?.data
     const next = result.ok
       ? { data: result.data, error: null }
-      : { data: s[slot][id]?.data ?? null, error: result.code }
+      : { data: last ? asLastKnown(last, result.code) : null, error: result.code }
     return { [slot]: { ...s[slot], [id]: next } } as Partial<TaskStore>
   })
 }
