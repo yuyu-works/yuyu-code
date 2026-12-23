@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -58,15 +59,15 @@ private val MouseKeyButtons = listOf(
  * button is down for as long as the finger is on its key, so another finger on the picture drags.
  * More of the picture shows through those that are [floating] over it.
  *
- * [onUp] says whether the finger was lifted, or taken away by the system. [onScroll] takes wheel
- * units, negative to scroll up.
+ * [onDown] says when the finger came down, and [onUp] when it was lifted, in milliseconds, or null if
+ * the system took it away. [onScroll] takes wheel units, negative to scroll up.
  */
 @Composable
 internal fun RemoteDesktopMouseKeys(
     layout: RemoteDesktopLayout,
     floating: Set<RemoteDesktopControl>,
-    onDown: (RemoteDesktopMouseButton) -> Unit,
-    onUp: (RemoteDesktopMouseButton, lifted: Boolean) -> Unit,
+    onDown: (RemoteDesktopMouseButton, time: Long) -> Unit,
+    onUp: (RemoteDesktopMouseButton, liftedAt: Long?) -> Unit,
     onScroll: (Float) -> Unit,
     onScrollStart: () -> Unit,
 ) {
@@ -76,8 +77,8 @@ internal fun RemoteDesktopMouseKeys(
             button = button,
             bounds = bounds,
             floating = control in floating,
-            onDown = { onDown(button) },
-            onUp = { lifted -> onUp(button, lifted) },
+            onDown = { time -> onDown(button, time) },
+            onUp = { liftedAt -> onUp(button, liftedAt) },
         )
     }
     layout.targets[RemoteDesktopControl.WHEEL]?.let { bounds ->
@@ -95,8 +96,8 @@ private fun MouseKey(
     button: RemoteDesktopMouseButton,
     bounds: Rect,
     floating: Boolean,
-    onDown: () -> Unit,
-    onUp: (Boolean) -> Unit,
+    onDown: (Long) -> Unit,
+    onUp: (Long?) -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
     val currentDown by rememberUpdatedState(onDown)
@@ -113,8 +114,9 @@ private fun MouseKey(
                 role = Role.Button
                 contentDescription = name
                 onClick {
-                    currentDown()
-                    currentUp(true)
+                    val now = SystemClock.uptimeMillis()
+                    currentDown(now)
+                    currentUp(now)
                     true
                 }
             }
@@ -123,22 +125,22 @@ private fun MouseKey(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     pressed = true
-                    currentDown()
-                    var lifted = false
+                    currentDown(down.uptimeMillis)
+                    var liftedAt: Long? = null
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }
                             if (change == null || !change.pressed) {
                                 // A touch the system takes over ends with changes consumed already.
-                                lifted = change?.isConsumed == false
+                                liftedAt = change?.takeIf { !it.isConsumed }?.uptimeMillis
                                 break
                             }
                             event.changes.forEach { it.consume() }
                         }
                     } finally {
                         pressed = false
-                        currentUp(lifted)
+                        currentUp(liftedAt)
                     }
                 }
             }

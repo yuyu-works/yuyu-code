@@ -435,6 +435,9 @@ function fetchSnapshot(
   const clear = (): void => {
     if (snapshotsInFlight.get(sessionId) === entry) snapshotsInFlight.delete(sessionId)
   }
+  // Asked together: the host takes them in order, so it watches before it reads the snapshot. Both
+  // may wait for a new connection to open, and nothing is watched on that one yet.
+  void host('sessions.watch', { sessionId }).catch(() => {})
   const run = host(method, { sessionId })
     .then((snapshot) => {
       clear()
@@ -1763,10 +1766,7 @@ export function focusSession(sessionId: string): Promise<void> {
   } else if (replica.status === 'error') {
     setReplica(sessionId, { ...replica, status: 'loading', error: null })
   }
-  // Asked together: the host takes them in order, so it watches before it reads the snapshot.
-  const watching = host('sessions.watch', { sessionId }).catch(() => {})
-  const method = replica?.state ? 'sessions.snapshot' : 'sessions.open'
-  return Promise.all([watching, fetchSnapshot(sessionId, method)]).then(() => {})
+  return fetchSnapshot(sessionId, replica?.state ? 'sessions.snapshot' : 'sessions.open')
 }
 
 /**
@@ -1795,8 +1795,7 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
   void (async () => {
     for (const { sessionId, gen } of turns) {
       if (!isCurrentReplicaGen(sessionId, gen) || !awaitingTurn.has(sessionId)) continue
-      const watching = host('sessions.watch', { sessionId }).catch(() => {})
-      await Promise.all([watching, fetchSnapshot(sessionId, 'sessions.snapshot')])
+      await fetchSnapshot(sessionId, 'sessions.snapshot')
     }
   })()
 }
@@ -1804,7 +1803,8 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
 /**
  * Reads the sessions of another host again as soon as its connection opens, or with `failed`, once
  * its lists came, those that could not be read, as one that only the lists told to be there. One
- * whose page is asked for already waited for this connection and is not asked for twice.
+ * whose page is asked for already waited for this connection, as did its watch, and is not asked
+ * for twice.
  */
 export function rewatchHost(hostId: string, { failed = false } = {}): void {
   const { replicas } = useThreadsStore.getState()

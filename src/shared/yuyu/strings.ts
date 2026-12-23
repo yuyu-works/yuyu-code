@@ -335,6 +335,19 @@ export const YUYU_STRINGS: Strings = {
       'appearance.trayIcon.swatches.fox': 'Orange',
       'appearance.trayIcon.contrast.suggestFox': 'Use orange',
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
+      // Upstream archives sessions alone; here a Bot's other chats and workflow tasks go as well.
+      'conversation.archiveInactive.description':
+        'Archives sessions, a Bot’s chats other than its main one, and workflow tasks that ended, once they had no activity for this long. Any that are running, waiting for you, unread, pinned, open on a device, or that hold a draft or unmerged changes stay. Nothing is deleted, and you can restore them at any time.',
+      'conversation.archiveInactive.keywords':
+        'archive auto archive inactive idle old sessions bot chats workflow tasks days sidebar clean up',
+      'conversation.archiveInactive.waiting':
+        'Set to {{days}} days on another computer. Nothing is archived on this one until you review how many sessions and tasks that takes.',
+      'conversation.archiveInactive.dialogCount_one':
+        '{{count}} session or workflow task will be archived shortly, together with its sub-sessions or steps. From then on, Yuyu Code archives sessions and tasks as they reach that age. Nothing is deleted, worktrees stay, and you can restore them at any time.',
+      'conversation.archiveInactive.dialogCount_other':
+        '{{count}} sessions or workflow tasks will be archived shortly, together with their sub-sessions and steps. From then on, Yuyu Code archives sessions and tasks as they reach that age. Nothing is deleted, worktrees stay, and you can restore them at any time.',
+      'conversation.archiveInactive.dialogNone':
+        'No session or workflow task to archive has been inactive that long yet. From then on, Yuyu Code archives sessions and tasks as they reach that age. Nothing is deleted, worktrees stay, and you can restore them at any time.',
       'about.wechat.name': 'QQ group',
       'about.wechat.keywords': 'qq group chat community qr code contact',
       'providers.keywords':
@@ -595,6 +608,16 @@ export const YUYU_STRINGS: Strings = {
       'appearance.trayIcon.contrast.suggestFox': '改用橙色',
       'appearance.appIcon.options.origami-orange': '折纸白鱼',
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
+      'conversation.archiveInactive.description':
+        '会话、Bot 主对话以外的对话，以及已结束的工作流任务，超过这段时间没有活动就归档。正在运行、等你处理、未读、置顶、有草稿、正在任一设备上打开或有未合并改动的会跳过。只归档不删除，随时可以恢复。',
+      'conversation.archiveInactive.keywords':
+        '归档 自动归档 不活跃 闲置 旧会话 Bot 对话 工作流 任务 天数 侧栏 清理 archive inactive idle',
+      'conversation.archiveInactive.waiting':
+        '已在另一台电脑上设为 {{days}} 天。你在这台电脑上查看会归档多少个会话和任务并确认之前，这里不会归档。',
+      'conversation.archiveInactive.dialogCount_other':
+        '稍后会归档 {{count}} 个会话或工作流任务，子会话和各步骤的会话一起归档。之后会话和任务闲置到这个天数时，鱼鱼 Code 会自动归档。只归档不删除，工作树会保留，随时可以恢复。',
+      'conversation.archiveInactive.dialogNone':
+        '目前没有闲置这么久、可以归档的会话或工作流任务。之后会话和任务闲置到这个天数时，鱼鱼 Code 会自动归档。只归档不删除，工作树会保留，随时可以恢复。',
       'about.wechat.name': 'QQ 群',
       'about.wechat.keywords': 'QQ QQ群 群聊 社区 交流 二维码 qq group community',
       'providers.keywords':

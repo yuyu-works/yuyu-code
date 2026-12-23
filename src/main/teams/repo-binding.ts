@@ -253,13 +253,20 @@ export async function inspectLocalFolderForRepo(
     }
   }
 
+  // Asked for none, it names the folder's own, up to where its branch was last pushed: whoever
+  // takes a task that starts there has to be able to fetch it.
+  const baselineCommit =
+    options?.baselineCommit ??
+    (await runReadOnlyGit(repoRoot, ['merge-base', 'HEAD', '@{upstream}'])) ??
+    (await runReadOnlyGit(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']))
+
   return {
     repoId: locator.repoId,
     localPath: repoRoot,
     remoteName: chosen.name,
     detectedRemoteUrl: sanitizedRemote,
     detectedBranch: branch,
-    baselineCommit: options?.baselineCommit ?? null,
+    baselineCommit,
     status: 'bound',
     checkedAt,
   }

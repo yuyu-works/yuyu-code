@@ -158,6 +158,7 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
+import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
   isComputerScreenToolName,
@@ -512,6 +513,7 @@ import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
+import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { requestMarker, yuyuApiOrigins } from './letter/marker' // yuyu: ours
 import { letterFile, letterProviders, LetterService } from './letter/service' // yuyu: ours
@@ -553,6 +555,7 @@ import {
   workflowCompletionFromSession,
   type FinalStepOutcome,
 } from './workflow/completion-report'
+import { TASK_ID } from './workflow/model'
 import { deliveryOf } from './workflow/views'
 import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
@@ -624,6 +627,7 @@ import {
   type RegistryListingFile,
   type HarnessManifestFile,
   type LogFn,
+  type SessionRecord, // yuyu
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { digestEntries } from './threads/digest'
@@ -1064,6 +1068,31 @@ export class AgentHost {
   private readonly media: MediaService
   private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
   private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
+  /** yuyu: The files of what waits for the user in a session's or task's own cards. */
+  private readonly cardFiles: Pick<JsonFile<unknown>, 'unread'>[] = []
+  /** yuyu: Some stored task could not be read, so what is still open is not known. */
+  private tasksUnread = false
+  /** Archives the sessions left without activity for as long as the user chose. */
+  private readonly idleArchiver = new IdleArchiver({
+    now: () => Date.now(),
+    days: () =>
+      effectiveIdleArchiveDays(
+        this.settings.archiveInactiveDays,
+        this.settings.archiveInactiveConfirmedDays,
+      ),
+    connected: () => this.hub.interactivePorts().length > 0,
+    candidates: (idleMs) => [
+      ...this.sessions.inactiveSessions(idleMs),
+      ...this.tasks.inactiveTasks(idleMs),
+    ],
+    archive: async (id, idleMs, wanted) => {
+      if (!TASK_ID.test(id)) return this.sessions.archiveInactive(id, idleMs, wanted)
+      const held = await this.tasks.archiveInactive(id, idleMs, wanted)
+      if (held === null) this.projects.refreshActivity()
+      return held
+    },
+    log: (level, message) => this.diagnostics.log(level, message),
+  })
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -1422,6 +1451,8 @@ export class AgentHost {
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
+    pageOpen: ({ portId, pluginId, pageInstance = '' }) =>
+      this.pluginPages.origin(portId, pluginId, pageInstance) !== null,
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
@@ -2022,8 +2053,10 @@ export class AgentHost {
       existingTitleAndContext: (sessionId, entryId) =>
         this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
+    const inboxFile = agentInboxFile(options.userDataPath, log)
+    this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
-      file: agentInboxFile(options.userDataPath, log),
+      file: inboxFile,
       onChanged: (event) => this.hub.broadcast(event),
     })
     this.inboxTools = new InboxTools({
@@ -3964,7 +3997,9 @@ export class AgentHost {
           const listing =
             record.provider && harness === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(record.agentId)
+              : this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           return this.agents.mcpServersByName(record.agentId)
@@ -4109,7 +4144,9 @@ export class AgentHost {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(agentId)
+              : record && this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(agentId)
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -4300,6 +4337,9 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
+      isBotSideChat: (sessionId) => this.bots?.isSideChat(sessionId) ?? false,
+      archiveBotSideChat: (sessionId) =>
+        this.bots?.archiveSideChat(sessionId) ?? Promise.resolve(false),
       onLeftBotChatRemoved: (botId) => {
         void this.bots?.onLeftChatRemoved(botId).catch((error: unknown) => {
           this.diagnostics.log(
@@ -4355,6 +4395,11 @@ export class AgentHost {
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
       botWorkPermission: (sessionId) =>
         this.bots?.workPermissionForSession(null, sessionId) ?? null,
+      sessionInUse: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId) || this.hasOpenWork(sessionId),
+      sessionHasOpenWork: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId, 'hand_off') || this.hasOpenWork(sessionId),
+      terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -4630,6 +4675,7 @@ export class AgentHost {
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         delete: (sessionId) => this.sessions.delete(sessionId),
+        mustStay: (sessionId) => this.sessions.mustStay(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
@@ -5336,6 +5382,16 @@ export class AgentHost {
           this.agentInbox.removeForTasks([taskId])
         },
       },
+      idle: {
+        taskHold: ({ id, projectPath }) => {
+          if (this.projects.find(projectPath)?.archivedAt !== undefined) return 'gone'
+          return this.openWorkUnread() || this.agentInbox.hasOpenFor(id) ? 'attention' : null
+        },
+        stepHold: (sessionId, idleMs) => this.sessions.inactiveStepHold(sessionId, idleMs),
+        stepWorkHold: (sessionId, seen) => this.sessions.inactiveWorkHold(sessionId, seen),
+        archiveStep: (sessionId) => this.sessions.archive(sessionId, true, { withoutAgent: true }),
+        restoreStep: (sessionId) => this.sessions.restoreStep(sessionId),
+      },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>
         this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
@@ -5427,8 +5483,10 @@ export class AgentHost {
       log,
     })
     const taskGit = createTaskGit(this.execRunner.exec)
+    const cardsFile = suggestionsFile(options.userDataPath, log)
+    this.cardFiles.push(cardsFile)
     this.workflowSuggestions = new WorkflowSuggestions({
-      file: suggestionsFile(options.userDataPath, log),
+      file: cardsFile,
       dir: path.join(options.userDataPath, 'workflow-cards'),
       library: this.workflowLibrary,
       market: {
@@ -5759,6 +5817,9 @@ export class AgentHost {
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
+    host.tasksUnread =
+      host.threads !== null &&
+      (storedTaskIds === null || storedTaskIds.some((id) => !tasksById.has(id)))
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -5860,6 +5921,7 @@ export class AgentHost {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
     host.startBotWorkRetentionMaintenance(worktreesChecked)
+    void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
 
@@ -6410,6 +6472,7 @@ export class AgentHost {
     this.bots.portClosed(portId)
     this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
+    this.tasks.portClosed(portId)
     this.gitRetains.dropPort(portId)
     this.git?.releaseAll(portId)
     this.fileWatches.dropPort(portId)
@@ -9110,7 +9173,8 @@ export class AgentHost {
 
   busy(requestId: number): void {
     try {
-      this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
+      const sessions = [...this.sessions.busy(), ...this.teamIsolation.busy()]
+      this.options.send({ type: 'host:busy', requestId, sessions })
     } catch (error) {
       writeLog('warn', 'host', `Could not read busy sessions: ${String(error)}`)
     }
@@ -9504,6 +9568,19 @@ export class AgentHost {
       providers: this.providers.list(),
       officialSignedOut: status?.signIn === 'required',
     })
+  }
+
+  /**
+   * yuyu: Whether the session's agent may send every MCP tool with each request although its harness
+   * holds them back for the models it knows, as Codex does for a third-party model.
+   */
+  private sendsEveryTool(record: SessionRecord): boolean {
+    const { agentId } = record
+    const option = this.agentOptions.get(agentId)?.config.find((o) => o.category === 'model')
+    // A new session on the user's own config has no model yet, and opens with the agent's current.
+    const model = record.provider?.model ?? record.model ?? option?.value
+    if (typeof model !== 'string' || model === '') return false
+    return this.agents.runtime(agentId)?.connection.defersMcpToolsFor?.(model) === false
   }
 
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
@@ -10672,6 +10749,44 @@ export class AgentHost {
     })
   }
 
+  /**
+   * yuyu: Whether some record of what is still open, or waits for the user, could not be read. It
+   * may name any session or task, so none counts as left alone.
+   */
+  private openWorkUnread(): boolean {
+    return (
+      this.tasksUnread ||
+      this.dispatcher.unread ||
+      this.bots.workUnread ||
+      this.cardFiles.some((file) => file.unread)
+    )
+  }
+
+  /** Whether work a session handed on is still open, or some record of such work is not known. */
+  private hasOpenWork(sessionId: string): boolean {
+    return (
+      this.openWorkUnread() ||
+      this.dispatcher.hasOpenDispatchFrom(sessionId) ||
+      this.tasks.hasOpenTaskOf(sessionId) ||
+      this.bots.hasOpenWorkFrom(sessionId) ||
+      this.bots.hasActiveWorkForMainSession(sessionId)
+    )
+  }
+
+  /**
+   * Whether ending the session's terminals would take something: one that runs a command, waits for
+   * a password, or that the user opened. A host that cannot tell counts as holding one.
+   */
+  private async terminalsOpen(sessionId: string): Promise<boolean> {
+    const answer = await this.terminalCall({ kind: 'list', sessionId })
+    // Without a terminal host no terminal is open.
+    if ('error' in answer) return answer.error.code !== 'unavailable'
+    if (answer.result.kind !== 'list') return true
+    return answer.result.terminals.some(
+      (item) => item.exitCode === null && (item.busy || item.password || item.opener === 'user'),
+    )
+  }
+
   /** `terminal-result`: the terminal host's answer to a call this host forwarded. */
   terminalResult(callId: number, answer: TerminalCallAnswer): void {
     const resolve = this.terminalCalls.get(callId)
@@ -11116,6 +11231,7 @@ export class AgentHost {
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
       this.attachments.sent.stop()
+      this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -11642,7 +11758,10 @@ export class AgentHost {
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
-      'agentInbox.list': (params) => ({ items: this.agentInbox.list(params) }),
+      'agentInbox.list': ({ cursor, ...filter }) =>
+        cursor === undefined
+          ? { items: this.agentInbox.list(filter) }
+          : this.agentInbox.page({ ...filter, cursor }),
       'agentInbox.answer': (params, { portId, device }) =>
         this.answerAgentInbox(params, portId, fromDevice(device)),
       'agentInbox.markRead': ({ id, unread }) => ({
@@ -12666,6 +12785,13 @@ export class AgentHost {
         await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
+      'sessions.reportDrafts': ({ sessionIds }, { device }) =>
+        sessions.noteDrafts(sessionIds, device?.id ?? null),
+      'sessions.countInactive': async ({ days }) => {
+        const idleMs = days * IDLE_DAY_MS
+        const count = await sessions.countInactive(idleMs)
+        return { count: count + (await this.tasks.countInactive(idleMs)) }
+      },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
         sessions.takeReturned(sessionId, portId),
@@ -13124,7 +13250,11 @@ export class AgentHost {
         return this.workflowSettings()
       },
       'tasks.list': () => this.tasks.list(),
-      'tasks.get': ({ taskId }) => this.tasks.get(taskId),
+      'tasks.get': ({ taskId }, { device, portId }) => {
+        if (device) this.tasks.noteRead(taskId, portId) // yuyu: ours
+        return this.tasks.get(taskId)
+      },
+      'tasks.reportInUse': ({ taskIds }, { portId }) => this.tasks.noteInUse(taskIds, portId),
       'tasks.sessions': ({ taskId }) => {
         const ids = new Set(
           this.tasks

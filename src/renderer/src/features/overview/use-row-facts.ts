@@ -10,10 +10,11 @@ import { openActiveRun } from '@renderer/features/routines/actions'
 import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
-import { stepTitle, stepWord, workflowTitle } from '@renderer/features/tasks/model'
+import { stepTitle, stepWord, stuckText, workflowTitle } from '@renderer/features/tasks/model'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { hostWords } from '@renderer/lib/host-words'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -56,6 +57,8 @@ export interface RowFacts {
   host: string | null
   steps: OverviewStep[] | null
   now: string
+  /** What a stuck workflow ran into, as Git or the agent put it, or the files it is about. */
+  detail?: string | null
   outputs: RowOutput[]
   /** When what it does now started, for a running row. */
   since: number
@@ -123,9 +126,15 @@ export function useRowFacts(row: OverviewRow): RowFacts {
     if (row.kind === 'task') {
       const { task } = row
       const steps = taskSteps(task, (id, fallback) => stepTitle(view?.workflow, id, fallback))
-      const front = frontStep(steps)
+      // The task's page opens at the first thing that waits, so the row is about that step.
+      const need = view?.needs[0]
+      const front = steps.find((step) => step.id === need?.stepId) ?? frontStep(steps)
       const source = front ? task.steps.find((step) => step.id === front.id) : undefined
       const word = source ? stepWord(source, view) : null
+      const stuck = word === 'failed' && need?.kind === 'stuck' ? need : null
+      const unmerged = word === 'failed' && need?.kind === 'end_merge' ? need : null
+      const why =
+        stuck && front ? stuckText(stuck.reason, front.name) : unmerged ? tt('merge.title') : null
       const documents = new Map<string, RowOutput>()
       for (const round of view?.rounds ?? []) {
         if (round.document) {
@@ -148,8 +157,14 @@ export function useRowFacts(row: OverviewRow): RowFacts {
           task.status !== 'running'
             ? tt(`ended.${task.status}`)
             : front && word
-              ? t('now.step', { step: front.name, state: tt(`state.${word}`) })
+              ? [t('now.step', { step: front.name, state: tt(`state.${word}`) }), why]
+                  .filter(Boolean)
+                  .join(t('separator'))
               : tt('state.waiting'),
+        detail: unmerged
+          ? (hostWords(unmerged.error, unmerged.errorCode, unmerged.errorParams) ??
+            unmerged.conflicts.join('\n'))
+          : stuck?.detail,
         outputs: [...documents.values()].reverse(),
         since: front?.startedAt ?? task.updatedAt,
         read: null,

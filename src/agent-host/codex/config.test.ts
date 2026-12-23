@@ -6,6 +6,7 @@ import {
   buildModelLevels,
   buildModelSpeeds,
   clampCodexMode,
+  codexKnowsModel,
   codexModeForWorkflowPermission,
   ConfigValueError,
   effortFor,
@@ -944,5 +945,45 @@ describe('Codex permission mode mapping and sandbox helpers (#7378, #8544)', () 
         [],
       ),
     ).toBeNull()
+  })
+})
+
+// Codex is sure to hold MCP tools back only for a model of OpenAI's that its list has.
+describe('whether Codex has a model in its list', () => {
+  const listed = [FAST_ONLY_MODEL, { ...MULTI_TIER_MODEL, id: 'ultra', model: 'gpt-6.3-ultra' }]
+
+  it('takes a listed name, one that starts with it, and either behind one provider prefix', () => {
+    for (const name of [
+      'gpt-6.1-sol',
+      'gpt-6.1-sol-high',
+      'openai/gpt-6.1-sol',
+      'gpt-6.3-ultra',
+      'my_relay/gpt-6.3-ultra-2026-12-01',
+    ]) {
+      expect(codexKnowsModel(listed, name)).toBe(true)
+    }
+  })
+
+  it('does not take another model, an older GPT model or a longer prefix', () => {
+    for (const name of [
+      'glm-5',
+      'deepseek-chat',
+      'gpt-5.4',
+      'gpt-oss-120b',
+      'a/b/gpt-6.1-sol',
+      'my relay/gpt-6.1-sol',
+    ]) {
+      expect(codexKnowsModel(listed, name)).toBe(false)
+    }
+  })
+
+  it('does not vouch for another model that the user’s own catalog puts in the list', () => {
+    const own = { ...FAST_ONLY_MODEL, id: 'glm-5', model: 'glm-5' }
+    expect(codexKnowsModel([...listed, own], 'glm-5')).toBe(false)
+  })
+
+  it('goes by the family name until the list is read', () => {
+    expect(codexKnowsModel([], 'gpt-5.4')).toBe(true)
+    expect(codexKnowsModel([], 'glm-5')).toBe(false)
   })
 })

@@ -86,7 +86,7 @@ class CompanySessionTest {
         /** One the app has nothing to do with here. */
         val other = FakeCompanyServer(renews, OTHER_ORIGIN) { START_MS / 1000 + elapsedMs / 1000 }
         val log = ArrayList<String>()
-        private val apps = ArrayList<App>()
+        val apps = ArrayList<App>()
         private val time = SessionTime(
             elapsedMs = { elapsedMs },
             wallMs = { START_MS + elapsedMs + offMs },
@@ -898,9 +898,10 @@ class CompanySessionTest {
     private suspend fun TestScope.signIn(
         phone: Phone,
         isRestarted: Boolean,
+        isWanted: () -> Boolean = { true },
         answer: (url: String) -> String,
     ): Pair<App, AccountStatus?> {
-        if (!isRestarted) return phone.start().let { it to it.account.signIn { url -> answer(url) } }
+        if (!isRestarted) return phone.start().let { it to it.account.signIn(isWanted) { url -> answer(url) } }
         var callback = ""
         val gone = launch {
             phone.start().account.signIn { url ->
@@ -911,7 +912,7 @@ class CompanySessionTest {
         runCurrent()
         gone.cancel()
         runCurrent()
-        return phone.start().let { it to it.account.completeSignIn(callback) }
+        return phone.start().let { it to it.account.completeSignIn(callback, isWanted) }
     }
 
     private fun exchanges(phone: Phone) =
@@ -986,15 +987,18 @@ class CompanySessionTest {
     }
 
     @Test
-    fun `an answer to another sign-in is refused as ever, wherever it is from`() {
+    fun `an answer to another sign-in is not taken, wherever it is from`() {
         for (named in misnamed + listOf(listOf(FakeCompanyServer.ORIGIN))) for (isRestarted in listOf(false, true)) {
             onPhone { phone ->
                 val case = "$named, restarted: $isRestarted"
                 val (_, outcome) = signIn(phone, isRestarted) {
                     phone.company.approve(it, named).replace("&state=", "&state=x")
                 }
-                assertEquals(AccountStatus.SignedOut(null, SignInFailure.SERVICE), outcome) { case }
-                assertTrue(exchanges(phone).isEmpty() && phone.vault.items.isEmpty() && phone.log.isEmpty()) { case }
+                // Nothing has ended the one that was left in the browser.
+                val refused = AccountStatus.SignedOut(null, SignInFailure.SERVICE)
+                assertEquals(if (isRestarted) null else refused, outcome) { case }
+                assertEquals(if (isRestarted) setOf(AccountStore.PENDING_KEY) else emptySet(), phone.vault.items.keys) { case }
+                assertTrue(exchanges(phone).isEmpty() && phone.log.isEmpty()) { case }
             }
         }
     }
@@ -1029,29 +1033,31 @@ class CompanySessionTest {
     /** What the page says goes for the account, whichever of the two was first. */
     @Test
     fun `a sign-in given up while it is saved is signed out again`() {
-        for ((renews, replaces) in listOf(true to false, false to false, true to true)) onPhone(renews) { phone ->
-            val app = if (replaces) phone.signedIn() else phone.start()
+        val kinds = listOf(true to false, false to false, true to true)
+        for ((renews, replaces) in kinds) for (isRestarted in listOf(false, true)) onPhone(renews) { phone ->
+            val case = "renews: $renews, replaces: $replaces, restarted: $isRestarted"
+            if (replaces) phone.signedIn()
             val before = phone.record?.refreshToken
             var isWanted = true
             phone.vault.onWrite = { item ->
                 if (item == AccountStore.ITEM_KEY) {
                     isWanted = false
-                    launch { app.account.cancelSignIn() }
+                    launch { phone.apps.last().account.cancelSignIn() }
                 }
             }
-            val outcome = app.account.signIn({ isWanted }) { phone.company.approve(it) }
+            val (app, outcome) = signIn(phone, isRestarted, { isWanted }) { phone.company.approve(it) }
             runCurrent()
-            assertFalse(isWanted)
-            assertEquals(outcome, app.account.status.value)
+            assertFalse(isWanted) { case }
+            assertEquals(outcome, app.account.status.value) { case }
             if (replaces) {
                 // The one before is gone already, so signing out would leave the user with none.
-                assertEquals("emp_42", app.signedIn?.profile?.id)
-                assertEquals(listOf(before), phone.company.revoked)
+                assertEquals("emp_42", app.signedIn?.profile?.id) { case }
+                assertEquals(listOf(before), phone.company.revoked) { case }
                 app.account.clients()
             } else {
-                assertEquals(AccountStatus.PlainSignedOut, outcome)
-                assertTrue(phone.vault.items.isEmpty() && phone.company.good.isEmpty())
-                assertEquals(1, phone.company.revoked.size)
+                assertEquals(AccountStatus.PlainSignedOut, outcome) { case }
+                assertTrue(phone.vault.items.isEmpty() && phone.company.good.isEmpty()) { case }
+                assertEquals(1, phone.company.revoked.size) { case }
             }
         }
     }

@@ -93,8 +93,9 @@ export type OverviewRowOpenAction =
 function taskState(task: TaskSummary): OverviewState | null {
   if (task.archivedAt) return null
   if (task.status !== 'running') return task.unread ? 'ready' : null
-  if (task.error) return 'stopped'
+  // A stuck workflow sets both, and goes on only once the user has dealt with it.
   if (task.needsYou) return 'you'
+  if (task.error) return 'stopped'
   return 'running'
 }
 
@@ -689,9 +690,21 @@ export function planSteps(
   }))
 }
 
-/** The step in front: the first that is neither done nor still to come. */
+/**
+ * The step in front: the first that waits for the user or failed, since others may still work
+ * beside it, else the first that is neither done nor still to come.
+ */
 export function frontStep(steps: readonly OverviewStep[] | null): OverviewStep | null {
-  return steps?.find((step) => step.look !== 'done' && step.look !== 'todo') ?? null
+  return (
+    steps?.find((step) => step.look === 'you' || step.look === 'error') ??
+    steps?.find((step) => step.look !== 'done' && step.look !== 'todo') ??
+    null
+  )
+}
+
+/** The jobs at work, of those Overview lists: one that waits or was cut off is not. */
+export function runningJobs<T extends { state: string }>(jobs: readonly T[]): T[] {
+  return jobs.filter((job) => job.state === 'running')
 }
 
 /** How many steps are done, as "3/5". */

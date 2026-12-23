@@ -83,6 +83,7 @@ import {
   isSchedule,
   isTimeLimit,
   isKeptRunSessions,
+  keptRunFields,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ROUTINE_REPORT_POLICY,
   routineSourceOf,
@@ -358,6 +359,11 @@ export class JsonFile<T> {
 
   get file(): string {
     return this.options.file
+  }
+
+  /** yuyu: Whether there was a file whose content this run does not know, unlike one not there. */
+  get unread(): boolean {
+    return this.status === 'corrupt' || this.status === 'newer'
   }
 
   /** 动态设置或清除原始 JSON 序列化回调，用于局部增量序列化缓存。 */
@@ -710,6 +716,10 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  /** When it was last restored or imported, from which its time without activity counts anew. */
+  unarchivedAt?: number
+  /** Who holds an unsent draft for it: paired devices by id, `local` for this computer's windows. */
+  draftedOn?: string[]
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   /** Shown at the top level: the parent it left, which permission checks still count. */
@@ -1107,6 +1117,9 @@ function routineOf(value: unknown): Routine | null {
   if (value.inheritBotAgent !== undefined && typeof value.inheritBotAgent !== 'boolean') {
     return null
   }
+  // Only a plain no lets sessions go: anything else that is there may stand for keeping them all.
+  const keepAll = value.keepAllRunSessions
+  const kept = keepAll === undefined || keepAll === false ? keptRunSessions : 'all'
   // Only a label: one that cannot be read is not worth setting the routines aside for.
   const syncedFrom = routineSourceOf(value.syncedFrom)
   return {
@@ -1135,7 +1148,10 @@ function routineOf(value: unknown): Routine | null {
       ? { reportPolicy: value.reportPolicy }
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
-    keptRunSessions,
+    ...keptRunFields(kept, keepAll === false ? { keepAllRunSessions: false } : undefined),
+    ...(isKeptRunSessions(value.syncedKeptRunSessions)
+      ? { syncedKeptRunSessions: value.syncedKeptRunSessions }
+      : {}),
     ...(syncedFrom ? { syncedFrom } : {}),
     enabled: value.enabled,
     createdAt: value.createdAt,
@@ -2257,6 +2273,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
+      ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
+        ? { draftedOn: item.draftedOn.filter(isString) }
+        : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),

@@ -36,9 +36,9 @@ export class TestImages {
   readonly media: PluginMedia
   /** The calls of `yuyu.files.*` and `yuyu.media.*`. */
   readonly calls: PluginImagesDeps
-  private readonly picks: PluginFilePicks
   /** Until a step closes the page. A case may start with an action, whose page is open then. */
-  private pageOpen = true
+  pageOpen = true
+  private readonly picks: PluginFilePicks
   private readonly open: string[] = []
   private told = Promise.withResolvers<boolean>()
   private chosen: TestPick = {}

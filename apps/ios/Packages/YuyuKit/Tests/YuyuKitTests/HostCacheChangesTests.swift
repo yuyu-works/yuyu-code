@@ -3,13 +3,14 @@ import Testing
 
 @testable import YuyuKit
 
-private func summary(_ id: String, parentId: String? = nil, task: String? = nil, title: String = "Title")
-  throws -> SessionSummary
-{
+private func summary(
+  _ id: String, parentId: String? = nil, task: String? = nil, origin: String = "user", title: String = "Title"
+) throws -> SessionSummary {
   let json: JSONValue = [
     "id": .string(id), "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": .string(title),
     "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 2,
-    "parentId": parentId.map(JSONValue.string) ?? nil, "origin": task == nil ? "user" : "task", "description": nil,
+    "parentId": parentId.map(JSONValue.string) ?? nil, "origin": task == nil ? .string(origin) : "task",
+    "description": nil,
     "missing": false, "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
     "task": task.map { ["taskId": .string($0), "stepId": "build", "roundId": "r1"] } ?? nil,
   ]
@@ -225,6 +226,28 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(cache.summaries["a"]?.status == .ready)
     #expect(cache.summaries["a"]?.working == false)
     #expect(cache.sessionsRevision == 62)
+  }
+
+  @Test func onlyWhatTheHostWouldHaveListedIsTakenAsDeletedMeanwhile() throws {
+    var cache = listed([
+      try summary("kept"), try summary("deleted"), try summary("bot-work", origin: "bot_work"),
+      try summary("routine-run", origin: "routine"), try summary("newer-kind", origin: "something_new"),
+      try summary("step", task: "t1"),
+    ])
+    let token = cache.beginSessionsSync(supportsDelta: true, forceFull: true)
+    // Created while the list was on its way, so that it is not on it either.
+    cache.apply(.sessionSummary(try summary("created"), rev: 12))
+    var before = cache.summaries
+    let list = SessionListDelta(revision: 10, full: true, changed: [try summary("kept")], removed: [])
+    let finished = cache.finishSessionsSync(
+      token, sync: SessionListSync(delta: list, sessions: list.changed, runState: false))
+    #expect(finished)
+    #expect(cache.deletedSessions(since: before) == ["deleted", "bot-work"])
+
+    // A task's steps are not on that list; they go with the task.
+    before = cache.summaries
+    cache.load(tasks: [])
+    #expect(cache.deletedSessions(since: before) == ["step"])
   }
 
   @Test func reconcileSummaryFromOpenedSnapshotClearsStaleRunning() throws {

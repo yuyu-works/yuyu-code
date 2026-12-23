@@ -27,6 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError, portErrorCode, type PortError } from '@shared/port-rpc'
+import { STREAM_READ_BYTES } from '@shared/remote/channel'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import {
   formatCollisionFilename,
@@ -55,7 +56,7 @@ import {
   type ResolvedZipEntry,
 } from './zip-stream'
 
-const CHUNK_BYTES = 64 * 1024
+const CHUNK_BYTES = STREAM_READ_BYTES
 const MAX_CONTROL_FRAME_BYTES = 16 * 1024
 const MAX_ARCHIVE_PATHS = 200
 const MAX_COLLISION_ATTEMPTS = 10_000

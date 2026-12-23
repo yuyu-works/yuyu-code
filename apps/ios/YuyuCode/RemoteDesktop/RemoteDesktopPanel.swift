@@ -8,6 +8,7 @@ struct RemoteDesktopPanel: View {
   let layout: RemoteDesktopLayout
   let stream: RemoteDesktopStream
   @Binding var touchMode: RemoteDesktopTouchMode
+  @Binding var pointerSpeed: Double
   @Binding var showsMouseKeys: Bool
   /// Puts a zoomed picture back; nil while it is not zoomed.
   let onFit: (() -> Void)?
@@ -19,6 +20,8 @@ struct RemoteDesktopPanel: View {
   @State private var showsDiagnostics = false
   @State private var atTop = true
   @State private var tilesAtStart = true
+  /// Where the pointer's speed is set, by a slide that goes the way of a pull to the side.
+  @State private var speedSlider = CGRect.zero
   /// Whether a pull closes the panel, which one that began by scrolling its content does not.
   @State private var pullCloses: Bool?
 
@@ -62,7 +65,8 @@ struct RemoteDesktopPanel: View {
       .onChanged { drag in
         guard pullCloses == nil else { return }
         let across = abs(drag.translation.width) > abs(drag.translation.height)
-        pullCloses = sideways ? across && tilesAtStart : !across && atTop
+        pullCloses =
+          sideways ? across && tilesAtStart && !speedSlider.contains(drag.startLocation) : !across && atTop
       }
       .onEnded { drag in
         let far = sideways ? drag.translation.width : drag.translation.height
@@ -81,6 +85,7 @@ struct RemoteDesktopPanel: View {
           .init(value: .direct, name: Text("Touch (remote desktop)", tableName: "Yuyu"), icon: .tap),
           .init(value: .trackpad, name: Text("Pointer (remote desktop)", tableName: "Yuyu"), icon: .cursor),
         ])
+      pointerSpeedRow
       mouseKeysRow
       shortcuts
       quality
@@ -171,10 +176,10 @@ struct RemoteDesktopPanel: View {
 
   private var statusColor: Color {
     if needsTakeOver { return Palette.paneYou }
-    guard stream.connectionState.isConnected else { return Palette.limitWarn }
+    guard !stream.isWaitingForHost else { return Palette.limitWarn }
     return switch stream.phase {
     case .live: Palette.online
-    case .connecting, .connectingP2p, .reconnectingP2p, .paused, .restricted: Palette.limitWarn
+    case .connecting, .connectingP2p, .reconnecting, .paused, .restricted: Palette.limitWarn
     case .closed, .failed: Palette.dangerStrong
     }
   }
@@ -305,7 +310,39 @@ struct RemoteDesktopPanel: View {
     return narrow
   }
 
-  // MARK: - Mouse Buttons, Shortcuts and Quality
+  // MARK: - Pointer Speed, Mouse Buttons, Shortcuts and Quality
+
+  private var pointerSpeedRow: some View {
+    let works = touchMode == .trackpad
+    let speed = Text(verbatim: pointerSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×")
+    return HStack(spacing: 12) {
+      Text("Pointer speed", tableName: "Yuyu")
+        .font(.desktop(15))
+        .foregroundStyle(.white)
+        .accessibilityHidden(true)
+      Slider(value: $pointerSpeed, in: 0.5...2, step: 0.25) {
+        Text("Pointer speed", tableName: "Yuyu")
+      }
+      .tint(Palette.switchOn)
+      .accessibilityValue(speed)
+      .onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: {
+        speedSlider = $0
+      }
+      speed
+        .font(.desktop(13.5))
+        .monospacedDigit()
+        .foregroundStyle(.white.opacity(0.6))
+        .frame(minWidth: Font.desktopSpace(38), alignment: .trailing)
+        .accessibilityHidden(true)
+    }
+    .padding(.horizontal, 14)
+    .frame(minHeight: 52)
+    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .disabled(!works)
+    .opacity(works ? 1 : 0.38)
+  }
 
   private var mouseKeysRow: some View {
     Button {

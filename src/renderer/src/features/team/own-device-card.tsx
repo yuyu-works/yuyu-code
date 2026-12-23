@@ -1,6 +1,6 @@
 // What this computer shows until a team lets it in: who has to do something next, and what.
 
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import {
   Alert02Icon,
   Call02Icon,
@@ -37,15 +37,29 @@ export function OwnDeviceGate({ detail }: { detail: TeamDetailSnapshot }) {
   )
 }
 
+/** How long the code shows before it can be confirmed, so that a double click does not do it. */
+const CONFIRM_ARM_MS = 500
+
 export interface OwnDeviceCardProps {
   detail: TeamDetailSnapshot
+  busy: boolean
+  /** Busy, or the server gives no answer. */
   blocked: boolean
   onRequest: () => void
   /** Resolves with the safety code, or null when it could not be shown. */
   onReveal: (approverDeviceId: string) => Promise<string | null>
+  /** Whether the approver has the same code. */
+  onAnswer: (requestId: string, matches: boolean) => void
 }
 
-export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDeviceCardProps) {
+export function OwnDeviceCard({
+  detail,
+  busy,
+  blocked,
+  onRequest,
+  onReveal,
+  onAnswer,
+}: OwnDeviceCardProps) {
   const { t } = useTeamWorkspaceText()
   const now = useNow()
   const [chosen, setChosen] = useState('')
@@ -131,8 +145,9 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
   if (approver) {
     const own = approver.approverAccountId === summary.myAccountId
     const name = nameOf(approver)
+    const timeLeft = timeLeftText(t, approver.expiresAt, now)
     const facts = [
-      timeLeftText(t, approver.expiresAt, now),
+      timeLeft,
       <span key="fp">
         {t('teamWorkspace.devices.approverFingerprint')}{' '}
         <TeamMono>{approver.approverFingerprint}</TeamMono>
@@ -140,25 +155,16 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
     ]
     if (code) {
       return (
-        <Step
-          icon={Call02Icon}
-          title={
-            own
-              ? t('teamWorkspace.devices.readOwnTitle')
-              : t('teamWorkspace.devices.readTitle', { name })
-          }
-          body={own ? t('teamWorkspace.devices.readOwnBody') : t('teamWorkspace.devices.readBody')}
+        <CodeStep
+          key={request.requestId}
+          code={code}
+          approver={own ? null : name}
+          confirmed={request.codeConfirmed}
+          late={timeLeft === null}
           facts={facts}
-          action={askAgain}
-        >
-          <div className="yy-team-sas-row" aria-live="polite">
-            {code.split(/[-\s]+/).map((group, idx) => (
-              <span key={idx} className="yy-team-sas-group">
-                {group}
-              </span>
-            ))}
-          </div>
-        </Step>
+          busy={busy}
+          onAnswer={(matches) => onAnswer(request.requestId, matches)}
+        />
       )
     }
     return (
@@ -243,13 +249,16 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
             <div className="yy-team-qr-box">
               <QrCode text={qrPayload} label={t('teamWorkspace.devices.qrAriaLabel')} />
             </div>
-            <Button
-              size="md"
-              icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-              onClick={() => void copy()}
-            >
-              {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
-            </Button>
+            <div className="grid min-w-0 flex-1 basis-56 justify-items-start gap-2">
+              <Button
+                size="md"
+                icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+                onClick={() => void copy()}
+              >
+                {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
+              </Button>
+              <p className="yy-team-status-hero__sub">{t('teamWorkspace.devices.copyCodeNote')}</p>
+            </div>
           </div>
         )}
         <p className="yy-team-status-hero__sub">
@@ -275,6 +284,82 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
       facts={facts}
       action={askAgain}
     />
+  )
+}
+
+/** The code to compare, and whether it was the same. Saying so needs no connection. */
+function CodeStep({
+  code,
+  approver,
+  confirmed,
+  late,
+  facts,
+  busy,
+  onAnswer,
+}: {
+  code: string
+  /** Null for the user's own other device. */
+  approver: string | null
+  confirmed: boolean
+  /** The time for the check is up. */
+  late: boolean
+  facts: ReactNode[]
+  busy: boolean
+  onAnswer: (matches: boolean) => void
+}) {
+  const { t } = useTeamWorkspaceText()
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), CONFIRM_ARM_MS)
+    return () => clearTimeout(timer)
+  }, [])
+
+  const name = approver ?? ''
+  const own = approver === null
+  const title = confirmed
+    ? own
+      ? t('teamWorkspace.devices.confirmedOwnTitle')
+      : t('teamWorkspace.devices.confirmedTitle', { name })
+    : own
+      ? t('teamWorkspace.devices.readOwnTitle')
+      : t('teamWorkspace.devices.readTitle', { name })
+  const body = confirmed
+    ? t('teamWorkspace.devices.confirmedBody')
+    : own
+      ? t('teamWorkspace.devices.readOwnBody')
+      : t('teamWorkspace.devices.readBody', { name })
+
+  return (
+    <Step icon={confirmed ? Clock01Icon : Call02Icon} title={title} body={body} facts={facts}>
+      <div className="yy-team-sas-row" aria-live="polite">
+        {code.split(/[-\s]+/).map((group, idx) => (
+          <span key={idx} className="yy-team-sas-group">
+            {group}
+          </span>
+        ))}
+      </div>
+      {late && !confirmed && (
+        <p className="yy-team-status-hero__sub">
+          {own
+            ? t('teamWorkspace.devices.codeLateOwn')
+            : t('teamWorkspace.devices.codeLate', { name })}
+        </p>
+      )}
+      <div className="yy-team-buttons">
+        {/* Stays in its place once it is given, or the other answer would move under the pointer. */}
+        <Button
+          size="md"
+          disabled={busy || confirmed || !armed}
+          icon={confirmed ? <TeamIcon icon={Tick02Icon} size={14} /> : undefined}
+          onClick={() => onAnswer(true)}
+        >
+          {t('teamWorkspace.devices.codeMatches')}
+        </Button>
+        <Button size="md" variant="secondary" disabled={busy} onClick={() => onAnswer(false)}>
+          {t('teamWorkspace.devices.codeDiffers')}
+        </Button>
+      </div>
+    </Step>
   )
 }
 

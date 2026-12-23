@@ -2,10 +2,9 @@ import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
-import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
-import { AGENT_INBOX_LIMITS, type AgentInboxItem } from '@shared/agent-inbox'
+import { ALREADY_ANSWERED, type HostEvent, type HostResult } from '@shared/agent-host'
+import type { AgentInboxItem } from '@shared/agent-inbox'
 import { PortRequestError } from '@shared/port-rpc'
-import { OPEN_INBOX_FULL } from '../inbox/store'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -585,9 +584,9 @@ it.each([
   expect(items.map((item) => item.id)).toContain(itemId)
 })
 
-it('rejects agentInbox.reopen at open capacity over RPC without losing the done item or its reply (#7479)', async () => {
-  const userDataPath = await tempFolder('kettu-inbox-reopen-cap-data-')
-  const projectDir = await tempFolder('kettu-inbox-reopen-cap-project-')
+it('keeps more open messages than one answer holds and reads them in pages over RPC (#7479, #1005)', async () => {
+  const userDataPath = await tempFolder('kettu-inbox-pages-data-')
+  const projectDir = await tempFolder('kettu-inbox-pages-project-')
   const { host, id } = await readySession({ userDataPath, projectDir })
 
   const inboxPath = path.join(userDataPath, 'state', 'agent-inbox.json')
@@ -613,21 +612,19 @@ it('rejects agentInbox.reopen at open capacity over RPC without losing the done 
       outcome: 'Sent follow-up to session',
     },
   }
-  const openItems: AgentInboxItem[] = Array.from(
-    { length: AGENT_INBOX_LIMITS.maxOpenItems },
-    (_, index) => ({
-      id: `ibx-open-${String(index + 1).padStart(3, '0')}`,
-      sessionId: id,
-      kind: 'hand_off',
-      renderKind: 'question',
-      title: `Open item ${index + 1}`,
-      taskTitle: 'Queue fill',
-      createdAt: baseAt + 1_000 + index,
-      updatedAt: baseAt + 1_000 + index,
-      unread: true,
-      status: 'open',
-    }),
-  )
+  const openItems: AgentInboxItem[] = Array.from({ length: 250 }, (_, index) => ({
+    id: `ibx-open-${String(index + 1).padStart(3, '0')}`,
+    sessionId: id,
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: `Open item ${index + 1}`,
+    taskTitle: 'Queue fill',
+    createdAt: baseAt + 1_000 + index,
+    updatedAt: baseAt + 1_000 + index,
+    unread: true,
+    status: 'open',
+  }))
+  const openIds = openItems.map((item) => item.id).toReversed()
 
   await writeFile(
     inboxPath,
@@ -645,27 +642,34 @@ it('rejects agentInbox.reopen at open capacity over RPC without losing the done 
   const restarted = await startTestHost({ userDataPath, projectDir })
   hosts.push(restarted)
   const nextWindow = restarted.connect()
-  nextWindow.events.length = 0
-
-  let err: unknown
-  try {
-    await nextWindow.request('agentInbox.reopen', { id: doneItem.id })
-  } catch (caught) {
-    err = caught
+  const readPages = async (window: TestPort): Promise<string[][]> => {
+    const pages: string[][] = []
+    let cursor: string | null = null
+    do {
+      const page: HostResult<'agentInbox.list'> = await window.request('agentInbox.list', {
+        status: 'all',
+        cursor,
+      })
+      pages.push(page.items.map((item) => item.id))
+      cursor = page.nextCursor ?? null
+    } while (cursor !== null)
+    return pages
   }
-  expect(err).toBeInstanceOf(PortRequestError)
-  expect((err as PortRequestError).code).toBe('conflict')
-  expect((err as PortRequestError).data).toMatchObject({
-    reason: OPEN_INBOX_FULL,
-    limit: AGENT_INBOX_LIMITS.maxOpenItems,
+  expect(await readPages(nextWindow)).toEqual([
+    openIds.slice(0, 100),
+    openIds.slice(100, 200),
+    [...openIds.slice(200), doneItem.id],
+  ])
+
+  // A client that knows no pages gets what one answer held before, and nothing to go on from.
+  expect(await nextWindow.request('agentInbox.list', { status: 'all' })).toEqual({
+    items: [...openItems.toReversed().slice(0, 200), doneItem],
   })
-  expect(inboxEvents(nextWindow)).toEqual([])
+  await expect(
+    nextWindow.request('agentInbox.list', { status: 'all', cursor: 'open' }),
+  ).rejects.toMatchObject({ code: 'invalid_params' })
 
-  const doneList = (await nextWindow.request('agentInbox.list', { status: 'done' })).items
-  expect(doneList.find((item) => item.id === doneItem.id)).toEqual(doneItem)
-
-  // Archiving one open item frees capacity so reopening succeeds and persists across restart.
-  await nextWindow.request('agentInbox.archive', { id: openItems[0]!.id })
+  // However many are open, one more can be reopened, and all of them outlive a restart.
   const reopened = await nextWindow.request('agentInbox.reopen', { id: doneItem.id })
   expect(reopened.item.status).toBe('open')
   expect(reopened.item.done).toBeUndefined()
@@ -675,7 +679,5 @@ it('rejects agentInbox.reopen at open capacity over RPC without losing the done 
 
   const thirdStart = await startTestHost({ userDataPath, projectDir })
   hosts.push(thirdStart)
-  const thirdWindow = thirdStart.connect()
-  const openAfterRestart = (await thirdWindow.request('agentInbox.list', { status: 'open' })).items
-  expect(openAfterRestart.find((item) => item.id === doneItem.id)?.status).toBe('open')
+  expect((await readPages(thirdStart.connect())).flat()).toEqual([...openIds, doneItem.id])
 })

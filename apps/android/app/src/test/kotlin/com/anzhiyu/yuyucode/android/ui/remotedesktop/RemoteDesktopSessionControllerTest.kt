@@ -40,7 +40,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
@@ -243,10 +246,14 @@ class RemoteDesktopSessionControllerTest {
         )
     }
 
-    private fun sampleSessionReady(viewerId: String = "rd_ready_1") =
+    private fun sampleSessionReady(
+        viewerId: String = "rd_ready_1",
+        mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
+        capabilities: List<String> = emptyList(),
+    ) =
         RemoteDesktopHostToViewerControl.SessionReady(
             viewerId = viewerId,
-            mode = RemoteDesktopMode.CONTROL,
+            mode = mode,
             displays = listOf(RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true)),
             activeDisplayIndex = 0,
             codec = RemoteDesktopCodec.H264,
@@ -255,14 +262,16 @@ class RemoteDesktopSessionControllerTest {
             height = 1080,
             activeController = null,
             agentOperator = null,
+            capabilities = capabilities,
         )
 
     private fun TestScope.bringToLive(
         session: FakeBinarySession,
         routeKind: RemoteDesktopRouteKind,
         viewerId: String = session.viewerId,
+        ready: RemoteDesktopHostToViewerControl.SessionReady = sampleSessionReady(viewerId),
     ) {
-        session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(viewerId)))
+        session.emit(RemoteDesktopBinaryInbound.Control(ready))
         session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
         runCurrent()
     }
@@ -324,6 +333,102 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(JsonPrimitive(false), asked?.get("mapPrimaryModifier"))
         } finally {
             rpc.tearDown()
+        }
+    }
+
+    @Test
+    fun `what the computer takes is what it last said for this connection`() = runTest {
+        val h = createHarness()
+        val clicks = listOf("later", "input.clicks")
+        fun takesClicks() = h.controller.uiState.value.takesClicks
+        try {
+            h.controller.start()
+            runCurrent()
+            assertFalse(takesClicks())
+            val first = h.transport!!.openedSessions[0]
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(first.viewerId, capabilities = clicks))
+            assertTrue(takesClicks())
+
+            // The computer's side was replaced by another version while the connection stayed.
+            first.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(first.viewerId)))
+            runCurrent()
+            assertFalse(takesClicks())
+            first.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(first.viewerId, capabilities = clicks)))
+            runCurrent()
+            assertTrue(takesClicks())
+
+            h.controller.reconnect()
+            runCurrent()
+            assertFalse(takesClicks(), "it has not said so again")
+            val second = h.transport.openedSessions[1]
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
+            assertFalse(takesClicks())
+
+            h.controller.reconnect()
+            runCurrent()
+            val third = h.transport.openedSessions[2]
+            bringToLive(third, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(third.viewerId, capabilities = clicks))
+            assertTrue(takesClicks())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `without a data lane it says so as the session opens`() = runTest {
+        for (names in listOf(listOf("input.clicks"), emptyList())) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ ->
+                buildJsonObject {
+                    put("viewerId", "legacy_v1")
+                    put("mode", "control")
+                    put("displays", buildJsonArray {})
+                    put("activeDisplayIndex", 0)
+                    put("codec", "h264")
+                    put("hardwareEncoder", true)
+                    put("width", 1920)
+                    put("height", 1080)
+                    if (names.isNotEmpty()) put("capabilities", buildJsonArray { names.forEach { add(JsonPrimitive(it)) } })
+                }
+            }
+            val h = createHarness(useBinaryTransport = false, channel = channel)
+            try {
+                h.controller.start()
+                runCurrent()
+                assertEquals("legacy_v1", h.controller.uiState.value.viewerId)
+                assertEquals(names.isNotEmpty(), h.controller.uiState.value.takesClicks)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `one who only watches sends no input`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions[0]
+            fun ready(mode: RemoteDesktopMode) = sampleSessionReady(session.viewerId, mode, listOf("input.clicks"))
+            fun TestScope.sendAll(): List<RemoteDesktopInputEvent> {
+                val events = RemoteDesktopMouseAction.entries.map {
+                    RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, it, clicks = 1)
+                } + RemoteDesktopInputEvent.MouseMoveRel(4.0, 0.0)
+                events.forEach(h.controller::sendInput)
+                advanceTimeBy(100)
+                return events
+            }
+            fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready(RemoteDesktopMode.VIEW))
+            sendAll()
+            assertEquals(emptyList<RemoteDesktopInputEvent>(), inputs())
+
+            session.emit(RemoteDesktopBinaryInbound.Control(ready(RemoteDesktopMode.CONTROL)))
+            runCurrent()
+            assertEquals(sendAll(), inputs())
+        } finally {
+            h.tearDown()
         }
     }
 

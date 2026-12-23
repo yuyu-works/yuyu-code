@@ -8,6 +8,7 @@ import {
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { useTeamText } from './team-i18n'
 import { canShow } from '@renderer/app/history'
 import { isWeb } from '@renderer/lib/platform'
@@ -17,8 +18,9 @@ import {
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { useTeamsStore } from '@renderer/stores/teams'
+import { useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
+import { RemoveQuestion } from './tasks/remove-question'
 import {
   Button,
   FingerprintHex,
@@ -50,6 +52,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   // The one in force is that of the server in use, which may be another by now.
   const policy = snapshot?.activeInstanceId === instanceId ? snapshot.effectivePolicy : null
   const teamsSnap = useTeamsStore((s) => s.snapshot)
+  const teams = useTeamsForInstance(instanceId)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
@@ -141,6 +144,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     if (ok) {
       openNewSession(null, null)
     }
+    return ok
   }
 
   return (
@@ -315,30 +319,46 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                 className="yy-team-remove-box"
                 role="alertdialog"
                 aria-labelledby="yy-remove-title"
+                aria-describedby="yy-remove-body yy-remove-keys"
               >
                 <b id="yy-remove-title">
                   {t('teamInstances.info.removeTitle', { server: instance.name })}
                 </b>
-                <p>{t('teamInstances.info.removeBody')}</p>
-                {!isWeb && <p className="yy-team-remove-box__keys">{removeKeysText}</p>}
-                <div className="yy-team-buttons">
-                  <Button
-                    size="md"
-                    variant="secondary"
-                    disabled={removing}
-                    onClick={() => setConfirmRemove(false)}
-                  >
-                    {t('teamInstances.common.cancel')}
-                  </Button>
-                  <Button
-                    size="md"
-                    variant="destructive"
-                    disabled={removing}
-                    onClick={() => void handleRemove()}
-                  >
-                    {t('teamInstances.info.removeConfirm')}
-                  </Button>
-                </div>
+                <p id="yy-remove-body">{t('teamInstances.info.removeBody')}</p>
+                {!isWeb && (
+                  <p id="yy-remove-keys" className="yy-team-remove-box__keys">
+                    {removeKeysText}
+                  </p>
+                )}
+                {TEAM_TASKS && !isWeb ? (
+                  <RemoveQuestion
+                    of="server"
+                    teams={teams.map((team) => team.teamId)}
+                    isSignedOut={!session?.account}
+                    action={t('teamInstances.info.removeConfirm')}
+                    onCancel={() => setConfirmRemove(false)}
+                    onRemove={handleRemove}
+                  />
+                ) : (
+                  <div className="yy-team-buttons">
+                    <Button
+                      size="md"
+                      variant="secondary"
+                      disabled={removing}
+                      onClick={() => setConfirmRemove(false)}
+                    >
+                      {t('teamInstances.common.cancel')}
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="destructive"
+                      disabled={removing}
+                      onClick={() => void handleRemove()}
+                    >
+                      {t('teamInstances.info.removeConfirm')}
+                    </Button>
+                  </div>
+                )}
               </div>
             </TeamCard>
           )}

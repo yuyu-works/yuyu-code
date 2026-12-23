@@ -98,6 +98,14 @@ export function formatTeamError(
       return t('teamWorkspace.errors.rekey_pending')
     case 'restore_replay_mode':
       return t('teamWorkspace.errors.restore_replay_mode')
+    case 'restore_over':
+      return t('teamWorkspace.errors.restore_over')
+    case 'records_missing':
+      return t('teamWorkspace.errors.records_missing')
+    case 'rolled_back_changed':
+      return t('teamWorkspace.errors.rolled_back_changed')
+    case 'list_rolled_back':
+      return t('teamWorkspace.errors.list_rolled_back')
     case 'last_lead':
       return t('teamWorkspace.errors.last_lead')
     case 'invalid_code':
@@ -110,6 +118,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.sas_mismatch')
     case 'sas_expired':
       return t('teamWorkspace.errors.sas_expired')
+    case 'check_started':
+      return t('teamWorkspace.errors.check_started')
     case 'request_expired':
       return t('teamWorkspace.errors.request_expired')
     case 'anchor_mismatch':

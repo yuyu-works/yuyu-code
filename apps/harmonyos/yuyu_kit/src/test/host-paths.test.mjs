@@ -36,6 +36,9 @@ async function fixture(t, config = {}) {
     current: null, standby: null, preferred: null, available: [RELAY_URL], direct: false,
     protocol: 4, features: ['standby', 'bytes'], handshakeDelay: {}, dials: [], denied: [], ...config,
   };
+  // A first connection takes whichever path is through first: with `direct` in `config`, that one.
+  const opened = gate();
+  if (!f.direct) opened.resolve();
   const relay = config.relay ?? { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, 'https://hk.yuyu-code-relay.anzhiyu.com'] };
   const address = { host: '192.168.1.2', port: 1234 };
   async function dial(path, onDrain) {
@@ -143,6 +146,7 @@ async function fixture(t, config = {}) {
     },
     dialRelay: async (origin, _id, _token, onDrain) => {
       f.dials.push({ origin });
+      await opened.promise;
       if (f.beforeRelayDial) await f.beforeRelayDial(origin);
       return f.available.includes(origin) && !f.denied.includes(origin) ? dial(origin, onDrain) : Promise.reject(new Error('No relay route'));
     },
@@ -170,6 +174,7 @@ async function fixture(t, config = {}) {
     addresses: f.direct ? [address] : [], relay,
     ...(config.relayPreference !== undefined ? { relayPreference: config.relayPreference } : {}) }, key);
   await until(() => f.connected.length === 1);
+  opened.resolve();
   return f;
 }
 
@@ -177,10 +182,11 @@ const HK = 'https://hk.yuyu-code-relay.anzhiyu.com';
 const SH = 'https://sh.yuyu-code-relay.anzhiyu.com';
 
 /**
- * A session over the main relay on a clock that only its round trips move: each handshake and ping
- * takes what `trips` lists next for its path, whose last entry goes on. Null is never answered.
+ * A session on a clock that only its round trips move, over the main relay unless `config` says
+ * otherwise: each handshake and ping takes what `trips` lists next for its path, whose last entry
+ * goes on. Null is never answered.
  */
-async function timed(t, trips, keepaliveTimings) {
+async function clocked(t, trips, config = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 });
   const pings = [];
   const travel = round => {
@@ -190,7 +196,7 @@ async function timed(t, trips, keepaliveTimings) {
     return ms !== null;
   };
   const f = await fixture(t, {
-    available: [RELAY_URL, HK], trips, pings, beforeReply: travel, linkOptions: { keepaliveTimings },
+    available: [RELAY_URL], trips, pings, beforeReply: travel, ...config,
     onPing: async round => {
       pings.push({ path: round.path, at: Date.now() });
       if (travel(round)) await round.send({ type: 'pong' });
@@ -205,12 +211,23 @@ async function timed(t, trips, keepaliveTimings) {
     await f.publish({ type: 'response', id: f.read.at(-1).id, result: null });
     await answer;
   };
+  // Waits as `until` does, and runs what is due by now, which may only be set meanwhile.
+  f.until = predicate => until(() => {
+    t.mock.timers.tick(0);
+    return predicate();
+  });
   // Lets time pass, and a comparison due by then and the move it may end in come to their end.
   f.pass = async ms => {
     t.mock.timers.tick(ms);
     await until(() => !f.link.comparing);
     await f.settled();
   };
+  return f;
+}
+
+/** One over the main relay, whose handshake has been checked, and with another relay to compare. */
+async function timed(t, trips, keepaliveTimings) {
+  const f = await clocked(t, trips, { available: [RELAY_URL, HK], linkOptions: { keepaliveTimings } });
   await f.settled();
   return f;
 }
@@ -374,13 +391,13 @@ test('desktop legacy control requires an explicit owner route outside the verifi
 
 test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {
   // The relay's handshake and pings take 200ms (score 102.5, a gain over LAN of more than 25).
-  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const f = await clocked(t, { [RELAY_URL]: [200], direct: [0] });
   const relay = f.current;
   f.direct = true;
   const pending = f.request(8);
   await until(() => f.read.length === 1);
   f.link.networkChanged(false);
-  await until(() => f.connected.length === 2 && f.link.standby?.isStandby);
+  await f.until(() => f.connected.length === 2 && f.link.standby?.isStandby);
   assert.equal(f.current.path, 'direct');
   assert.equal(f.current.hello.standby, 'keep');
   assert.equal(relay.closed, false);
@@ -551,7 +568,7 @@ test('composite stability scoring applies 150ms sweet spot, jitter, fixed-step f
 });
 
 test('failed welcome on a relay-to-direct move reclaims the old connection and replays its frozen cursor', async t => {
-  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const f = await clocked(t, { [RELAY_URL]: [200], direct: [0] });
   const old = f.current;
   const greeting = gate();
   f.direct = true;
@@ -560,7 +577,7 @@ test('failed welcome on a relay-to-direct move reclaims the old connection and r
   const pending = f.request(7);
   await until(() => f.read.length === 1);
   f.link.networkChanged(false);
-  await until(() => f.rounds.some(round => round.path === 'direct' && round.hello));
+  await f.until(() => f.rounds.some(round => round.path === 'direct' && round.hello));
   await f.publish({ type: 'response', id: 1, result: 'finished' });
   const queued = f.request(8);
   greeting.resolve();
@@ -604,14 +621,14 @@ test('a reclaimed connection closed just after welcome goes through reconnect be
     this.disconnect(new Error('Reclaim path lost'));
     return host;
   };
-  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const f = await clocked(t, { [RELAY_URL]: [200], direct: [0] });
   const old = f.current;
   f.direct = true;
   f.beforeWelcome = async round => {
     if (round.path === 'direct') { f.direct = false; throw new Error('Lost welcome'); }
   };
   f.link.networkChanged(false);
-  await until(() => f.connected.length === 2);
+  await f.until(() => f.connected.length === 2);
   assert.equal(old.closed, true);
   assert.notEqual(f.current, old);
   assert.equal(f.states.includes('reconnecting'), true);
@@ -1042,16 +1059,17 @@ test('cold start prepares relay token BEFORE resolving targets so regional and p
 });
 
 test('connecting over relay automatically schedules comparison after 3 seconds and migrates to faster LAN', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 120 } });
+  const f = await clocked(t, { [RELAY_URL]: [120], direct: [0] });
+  await f.settled();
   assert.equal(f.current.path, RELAY_URL);
   f.direct = true;
   // No manual networkChanged or relayRegionsChanged call: HostLink.connected() schedules compareSoon(3000).
-  t.mock.timers.tick(2999);
-  await delay(5);
+  // The ping that checks the handshake has taken 120 ms of that.
+  await f.pass(2879);
+  assert.equal(f.connected.length, 1);
   assert.equal(f.current.path, RELAY_URL);
-  t.mock.timers.tick(1);
-  await until(() => f.connected.length === 2);
+  await f.pass(1);
+  assert.equal(f.connected.length, 2);
   assert.equal(f.current.path, 'direct');
 });
 
@@ -1268,48 +1286,47 @@ test('manual relay switch to a slower node is not cancelled by faster non-prefer
 });
 
 test('unrelated global relay preference does not freeze host optimization or churn healthy standby', async t => {
-  // 1) Host A on slow relay must still migrate to faster hk when global preference names Computer B's own relay.
-  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
-  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 120 } });
-  assert.equal(f.current.path, RELAY_URL);
-  f.available.push(hk);
-  f.preferred = 'https://computer-b-own.example';
-  f.link.relayChanged();
-  await until(() => f.connected.length === 2);
-  assert.equal(f.current.path, hk);
+  await t.test('a slow relay is left for a faster one', async t => {
+    // The global preference names the relay of another computer, which this host does not have.
+    const f = await clocked(t, { [RELAY_URL]: [120], [HK]: [0] });
+    assert.equal(f.current.path, RELAY_URL);
+    f.available.push(HK);
+    f.preferred = 'https://computer-b-own.example';
+    f.link.relayChanged();
+    await f.pass(0);
+    assert.equal(f.connected.length, 2);
+    assert.equal(f.current.path, HK);
+  });
+  await t.test('a healthy standby stays unless the host prefers another relay', async t => {
+    const f = await clocked(t, { direct: [0], [RELAY_URL]: [100], [HK]: [100] }, { direct: true });
+    await f.until(() => f.link.standby?.isStandby);
+    const initialStandby = f.standby;
+    const dialsBefore = f.dials.length;
+    // Neither a relay the host does not have nor the one the standby is on rotates it.
+    for (const preferred of ['https://computer-b-own.example', RELAY_URL]) {
+      f.preferred = preferred;
+      f.link.relayChanged();
+      await f.pass(0);
+      assert.equal(f.standby, initialStandby);
+      assert.equal(initialStandby.closed, false);
+      assert.equal(f.dials.length, dialsBefore);
+    }
 
-  // 2) Host on direct LAN with healthy standby must NOT rotate/close standby for unrelated or matching preferences.
-  const f2 = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
-  await until(() => f2.link.standby?.isStandby);
-  const initialStandby = f2.standby;
-  const dialsBefore = f2.dials.length;
-  f2.preferred = 'https://computer-b-own.example';
-  f2.link.relayChanged();
-  await delay(30);
-  assert.equal(f2.standby, initialStandby);
-  assert.equal(initialStandby.closed, false);
-  assert.equal(f2.dials.length, dialsBefore);
-
-  // Same origin as current standby also does not rotate standby.
-  f2.preferred = RELAY_URL;
-  f2.link.relayChanged();
-  await delay(30);
-  assert.equal(f2.standby, initialStandby);
-  assert.equal(initialStandby.closed, false);
-
-  // Only when the per-host preference is non-null AND differs from standby origin does standby rotate.
-  f2.available.push(hk);
-  f2.preferred = hk;
-  f2.link.relayChanged();
-  await until(() => f2.link.standby?.isStandby && f2.standby !== initialStandby);
-  assert.equal(initialStandby.closed, true);
-  assert.equal(f2.standby.path, hk);
+    f.available.push(HK);
+    f.preferred = HK;
+    f.link.relayChanged();
+    await f.pass(0);
+    await f.until(() => f.link.standby?.isStandby && f.standby !== initialStandby);
+    assert.equal(initialStandby.closed, true);
+    assert.equal(f.standby.path, HK);
+    assert.equal(f.current.path, 'direct');
+  });
 });
 
 test('per-host relayPreference (own / official / auto) steers dual-relay routing cleanly', async t => {
   const ownUrl = 'https://own.example';
   const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
-  const f = await fixture(t, { handshakeDelay: { [ownUrl]: 80, [RELAY_URL]: 5 } });
+  const f = await clocked(t, { [ownUrl]: [80], [RELAY_URL]: [5], [hk]: [0] });
   // Attach own relay to host via relay.own channel message.
   await f.publish({ type: 'relay.own', own: { url: ownUrl } });
   await until(() => f.connected.length === 2);
@@ -1317,14 +1334,14 @@ test('per-host relayPreference (own / official / auto) steers dual-relay routing
 
   // Switching per-host preference to 'own' moves to slower own relay even while official is faster.
   f.link.setRelayPreference('own');
-  await until(() => f.connected.length === 3);
+  await f.until(() => f.connected.length === 3);
   assert.equal(f.current.path, ownUrl);
 
   // Switching per-host preference to 'official' moves off own relay to official even if own is fast.
-  f.handshakeDelay[ownUrl] = 0;
-  f.handshakeDelay[RELAY_URL] = 40;
+  f.trips[ownUrl] = [0];
+  f.trips[RELAY_URL] = [40];
   f.link.setRelayPreference('official');
-  await until(() => f.connected.length === 4);
+  await f.until(() => f.connected.length === 4);
   assert.notEqual(f.current.path, ownUrl);
 });
 
@@ -1679,9 +1696,8 @@ test('dropping an active low-RTT relay puts it in 90s cooldown, reports onRelayF
 test('injecting penaltyMs in comparePaths smoothly moves off penalized low-RTT relay onto healthy higher-RTT cross-region relay', async t => {
   const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
   let hkPenalty = 0;
-  const f = await fixture(t, {
+  const f = await clocked(t, { [hk]: [15], [RELAY_URL]: [120] }, {
     available: [hk, RELAY_URL],
-    handshakeDelay: { [hk]: 15, [RELAY_URL]: 120 },
     linkOptions: {
       getRelayPenalty: origin => (origin === hk ? hkPenalty : 0),
     },
@@ -1690,7 +1706,8 @@ test('injecting penaltyMs in comparePaths smoothly moves off penalized low-RTT r
   const statesBefore = f.states.slice();
   hkPenalty = 200;
   f.link.relayChanged();
-  await until(() => f.connected.length === 2);
+  await f.pass(0);
+  assert.equal(f.connected.length, 2);
   assert.equal(f.current.path, RELAY_URL);
   assert.equal(f.states.slice(statesBefore.length).includes('reconnecting'), false);
 });
