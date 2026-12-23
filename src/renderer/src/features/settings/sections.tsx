@@ -51,6 +51,7 @@ import {
   type ThinkingTranslationModel,
   type ZoomStep,
 } from '@shared/settings'
+import { ROUTINE_PAUSE_PERCENTS, type RoutinePausePercent } from '@shared/routines'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import { ProxyTestRow } from './proxy-test-row'
 import type { LoginItemStatus, ProxyTestResult } from '@shared/ipc'
@@ -280,6 +281,27 @@ export function NewSessionListChoice() {
           label: t(`general.newSessionList.${list}`),
         }))}
         onChange={(v) => apply({ general: { newSessionList: v } })}
+      />
+    </>
+  )
+}
+
+const PAUSE_PERCENTS = ROUTINE_PAUSE_PERCENTS.map((n) => ({ value: String(n), label: `${n}%` }))
+
+export function RoutinePausePercentChoice() {
+  const { t } = useTranslation('settings')
+  const value = useSettings().general.routinePausePercent
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={t('general.routinePausePercent.name')}
+        value={String(value)}
+        options={PAUSE_PERCENTS}
+        onChange={(v) =>
+          apply({ general: { routinePausePercent: Number(v) as RoutinePausePercent } })
+        }
       />
     </>
   )

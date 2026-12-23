@@ -174,6 +174,7 @@ function setup(overrides?: {
   timings?: { minuteMs: number }
   limits?: () => readonly PlanLimit[]
   limitView?: () => LimitView
+  pausePercent?: () => number
   modelOption?: (agentId: string) => ConfigOption | undefined
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
@@ -268,6 +269,7 @@ function setup(overrides?: {
     ...(overrides?.timeZone ? { timeZone: overrides.timeZone } : {}),
     ...(overrides?.timings ? { timings: overrides.timings } : {}),
     ...(overrides?.limitView ? { limitView: overrides.limitView } : {}),
+    ...(overrides?.pausePercent ? { pausePercent: overrides.pausePercent } : {}),
     log: () => {},
     events: {
       changed: (view) => {
@@ -1645,6 +1647,117 @@ describe('RoutinesManager', () => {
     expect(hDefaultProvider.createdRuns[0]).toMatchObject({
       agentId: 'opencode',
       options: { model: encodedGateway, effort: 'high' },
+    })
+  })
+
+  describe('the share of a plan limit that pauses routines (#1086)', () => {
+    const dueAt = nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at
+    const nextDueAt = nextRuns(ROUTINE.trigger.schedule, dueAt, { count: 1 })[0]!.at
+    const weekly = (usedPercent: number, state: PlanLimit['state'] = 'ok'): PlanLimit => ({
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent,
+      resetsAt: nextDueAt + 3_600_000,
+      state,
+      observedAt: NOW,
+    })
+
+    it.each([
+      ['starts at 89% by default', undefined, weekly(89), true],
+      ['waits at 90% by default', undefined, weekly(90), false],
+      ['starts at 95% when set to 100%', 100, weekly(95, 'warning'), true],
+      ['waits at a reached limit when set to 100%', 100, weekly(95, 'reached'), false],
+      ['starts at 69% when set to 70%', 70, weekly(69), true],
+      ['waits at 75% when set to 70%', 70, weekly(75), false],
+    ] as const)('%s', async (_name, percent, limit, starts) => {
+      const h = setup({
+        limits: () => [limit],
+        ...(percent === undefined ? {} : { pausePercent: () => percent }),
+      })
+      await h.manager.load()
+      h.manager.start()
+      h.advance(dueAt)
+      await settle()
+
+      const runs = [...h.store.runs.values()]
+      expect(runs).toHaveLength(1)
+      expect(h.createdRuns).toHaveLength(starts ? 1 : 0)
+      expect(h.shown.get(ID)).toMatchObject({ state: starts ? 'on' : 'paused' })
+      if (!starts) expect(runs[0]).toMatchObject({ status: 'skipped', reason: 'plan_limit' })
+    })
+
+    it('lifts and starts a pause at once when the share changes', async () => {
+      let percent = 90
+      const h = setup({ limits: () => [weekly(95)], pausePercent: () => percent })
+      await h.manager.load()
+      h.manager.start()
+      h.manager.limitsChanged('claude-code')
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'paused', nextRunAt: null, pausePercent: 90 })
+
+      percent = 100
+      h.manager.pausePercentChanged()
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'on', nextRunAt: dueAt, pausePercent: 100 })
+
+      percent = 70
+      h.manager.pausePercentChanged()
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'paused', nextRunAt: null, pausePercent: 70 })
+
+      percent = 100
+      h.manager.pausePercentChanged()
+      h.advance(dueAt)
+      await settle()
+      expect(h.createdRuns).toHaveLength(1)
+    })
+
+    it('records the share a run was skipped at, the latest for skips counted in one', async () => {
+      let percent = 90
+      const h = setup({ limits: () => [weekly(95)], pausePercent: () => percent })
+      await h.manager.load()
+      h.manager.start()
+      // The first is held once its limits, too old to trust, are read again; the next at once.
+      h.advance(dueAt)
+      await settle()
+      const skips = () => [...h.store.runs.values()]
+      expect(skips()).toMatchObject([{ count: 1, reason: 'plan_limit', pausePercent: 90 }])
+
+      percent = 80
+      h.manager.pausePercentChanged()
+      h.advance(nextDueAt)
+      await settle()
+      expect(skips()).toMatchObject([{ count: 2, reason: 'plan_limit', pausePercent: 80 }])
+    })
+
+    it('names a changed share in the notification, unless the limit is reached', async () => {
+      const noticeAt = async (
+        percent: number | undefined,
+        limit: PlanLimit,
+      ): Promise<{ body: string; key: string | undefined }> => {
+        let limits: PlanLimit[] = []
+        const h = setup({
+          limits: () => limits,
+          ...(percent === undefined ? {} : { pausePercent: () => percent }),
+        })
+        await h.manager.load()
+        limits = [{ ...limit, resetsAt: null }]
+        h.manager.limitsChanged('claude-code')
+        expect(h.paused).toHaveLength(1)
+        return { body: h.paused[0]!.body, key: h.paused[0]!.bodyTemplate?.key }
+      }
+      setLocale('en')
+      const unchanged = { body: 'Weekly limit 92% used', key: 'routines.pausedUsedNoReset' }
+      expect(await noticeAt(undefined, weekly(92))).toEqual(unchanged)
+      expect(await noticeAt(90, weekly(92))).toEqual(unchanged)
+      expect(await noticeAt(70, weekly(75))).toEqual({
+        body: 'Weekly limit 75% used · routines pause at 70%',
+        key: 'joined.dot',
+      })
+      expect(await noticeAt(70, weekly(100, 'reached'))).toEqual({
+        body: 'Weekly limit reached',
+        key: 'routines.pausedReachedNoReset',
+      })
     })
   })
 

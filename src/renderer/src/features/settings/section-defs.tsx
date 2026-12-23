@@ -220,6 +220,7 @@ import {
   RememberedSitesList,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
+  RoutinePausePercentChoice,
   RunningSend,
   SendKey,
   ShellPicker,
@@ -1145,6 +1146,10 @@ export function useAgentsSection(): SectionDef {
   const sessionTitles = useSettingsStore(
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
   )
+  // A host from before the setting sends none, and would not follow a change.
+  const setsRoutinePause = useSettingsStore(
+    (s) => s.settings.general.routinePausePercent !== undefined,
+  )
   const agentMetaKey = useAgentsStore((s) =>
     sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map((status) => {
@@ -1356,6 +1361,16 @@ export function useAgentsSection(): SectionDef {
               },
             ] satisfies RowDef[])),
         ...sessionRows,
+        ...(setsRoutinePause
+          ? ([
+              {
+                id: 'routine-pause-percent',
+                setting: 'general.routine-pause-percent',
+                group: sessions,
+                render: () => <RoutinePausePercentChoice />,
+              },
+            ] satisfies RowDef[])
+          : []),
         ...idleRows,
         ...startedRows,
         ...workflowRows,
@@ -1369,6 +1384,7 @@ export function useAgentsSection(): SectionDef {
     t,
     onHost,
     sessionTitles,
+    setsRoutinePause,
     idleRows,
     startedRows,
     workflowRows,

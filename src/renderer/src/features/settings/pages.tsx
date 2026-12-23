@@ -439,7 +439,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         !r.id.startsWith('bots-') &&
         r.id !== 'strict-permissions' &&
         r.id !== 'agent-passwords' &&
-        r.id !== 'continue-after-limit',
+        r.id !== 'continue-after-limit' &&
+        r.id !== 'routine-pause-percent',
     )
     const agentsPage = joined(
       {
@@ -455,7 +456,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
             : [row],
         ),
-        ...under(limits, take(agents, ['continue-after-limit'])),
+        ...under(limits, take(agents, ['continue-after-limit', 'routine-pause-percent'])),
       ],
       [agents],
     )

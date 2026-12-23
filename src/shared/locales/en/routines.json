@@ -26,7 +26,7 @@
       "status": "Status",
       "name": "Name"
     },
-    "footnote": "Routines only run while Kettu is open. A routine pauses when its agent is within 10% of a plan limit.",
+    "footnote": "Routines only run while Kettu is open. A routine pauses when its agent has used {{percent}} of a plan limit.",
     "filterLabel": "Filter routines by owner",
     "filterAll": "All",
     "filterStandalone": "Standalone",
@@ -77,7 +77,7 @@
   "row": {
     "waitingSince": "Waiting since {{time}}",
     "running": "Running · {{duration}}",
-    "pausedNear": "Paused · near plan limit",
+    "pausedNear": "Paused · plan use reached {{percent}}%",
     "pausedReached": "Paused · plan limit reached",
     "failed": "Failed {{ago}}",
     "lastSucceeded": "Last: succeeded",
@@ -139,9 +139,9 @@
   },
   "pause": {
     "title": "{{agent}}'s routines are paused",
-    "used": "{{agent}}'s {{limit}} limit is {{percent}}% used",
+    "used": "{{agent}}'s {{limit}} limit is {{percent}}% used, and routines pause at {{at}}%",
     "reached": "{{agent}}'s {{limit}} limit is reached",
-    "limitUsed": "The {{limit}} limit is {{percent}}% used.",
+    "limitUsed": "The {{limit}} limit is {{percent}}% used, and routines pause at {{at}}%.",
     "limitReached": "The {{limit}} limit is reached.",
     "resumes": "They resume at {{time}}.",
     "resumesDay": "They resume {{day}} at {{time}}.",
@@ -423,7 +423,7 @@
     "cancelled": "Cancelled",
     "interrupted": "Interrupted",
     "skippedOverlap": "Skipped: the last run was still working.",
-    "skippedLimit": "Skipped: near the plan limit.",
+    "skippedLimit": "Skipped: plan use reached {{percent}}%.",
     "botDailyLimit": "Skipped: {{bot}} reached its daily dispatch limit ({{limit}}).",
     "botConcurrentLimit": "Skipped: {{bot}} reached its concurrent session limit ({{limit}}).",
     "hostBotLimit": "Skipped: the host reached its limit of {{limit}} concurrent Bot sessions.",

@@ -76,6 +76,8 @@ import {
   offRoutines,
   onRoutines,
   pauseNotice,
+  pausePercent,
+  pausePercentsText,
   routineProject,
   routineUnseenCount,
   routineUnseenKind,
@@ -379,7 +381,9 @@ export default function RoutinesPage() {
           )}
           {body}
           {loaded && routines.length > 0 && (
-            <p className="ui-sg-hint k-rpage__foot">{t('page.footnote')}</p>
+            <p className="ui-sg-hint k-rpage__foot">
+              {t('page.footnote', { percent: pausePercentsText(routines) })}
+            </p>
           )}
         </AwayContent>
       </div>
@@ -845,7 +849,11 @@ function StatusCell({
   const { t } = useTranslation('routines')
   switch (cell.kind) {
     case 'paused': {
-      const text = t(cell.pause?.usedPercent === null ? 'row.pausedReached' : 'row.pausedNear')
+      const at = pausePercent(routine)
+      const text =
+        cell.pause?.usedPercent === null
+          ? t('row.pausedReached')
+          : t('row.pausedNear', { percent: at })
       return (
         <Tooltip>
           <TooltipTrigger render={<span className="k-rs" data-tone="muted" data-tip="" />}>
@@ -853,13 +861,13 @@ function StatusCell({
             <span className="k-rs__text">{text}</span>
             {cell.pause && (
               <span className="sr-only">
-                {pauseNotice(cell.pause, now, routineHost(routine.id))}
+                {pauseNotice(cell.pause, at, now, routineHost(routine.id))}
               </span>
             )}
           </TooltipTrigger>
           {cell.pause && (
             <TooltipContent className="max-w-80">
-              {pauseNotice(cell.pause, now, routineHost(routine.id))}
+              {pauseNotice(cell.pause, at, now, routineHost(routine.id))}
             </TooltipContent>
           )}
         </Tooltip>

@@ -275,11 +275,12 @@ import {
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
 import type { PortErrorCode } from '@shared/port-rpc'
-import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import { holdingLimit, modelOptionForValue, NEAR_PERCENT } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
+  DEFAULT_ROUTINE_PAUSE_PERCENT,
   DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_TIME_LIMIT,
   isPermissionScope,
@@ -1550,23 +1551,24 @@ function botAuthorizesRemoteHost(
   return false
 }
 
-/** 检查本地 Agent 目标模型所受约束的套餐窗口是否已达 90% 无人值守保护阈值。 */
+/** The agent's plan window that is at `percent` or more and holds `model` back, in words. */
 function highPlanUsage(
   agent: AgentStatus | undefined,
   modelOption: ConfigOption | undefined,
   model: string | null | undefined,
   now: number,
+  percent: number,
 ): string | null {
   if (!agent || agent.limits.length === 0) return null
   const configured = typeof model === 'string' && model.trim() !== '' ? model.trim() : null
   const targetModel = configured ? modelOptionForValue(modelOption, configured) : modelOption
   // 跳过已开启按量付费兜底的窗口；holdingLimit 会按模型池过滤并自动忽略已过重置时间的过期窗口。
   const eligible = agent.limits.filter((limit) => !limit.extraUsage)
-  const held = holdingLimit(eligible, targetModel, now)
+  const held = holdingLimit(eligible, targetModel, now, percent)
   if (!held) return null
   const { limit } = held
-  const percent = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
-  return `${agent.name} (${limit.label}: ${percent}%)`
+  const used = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
+  return `${agent.name} (${limit.label}: ${used}%)`
 }
 
 /** Verifies that the chosen agent is enabled and supports HTTP MCP required by Bots. */
@@ -14716,7 +14718,7 @@ export class BotManager {
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
-    // Step 4: 可选每日防跑飞上限（仅约束无人值守/外部触发，用户当面对话派活永不拦截）与 90% 套餐保护。
+    // Step 4: the optional daily limit and the plan-limit guard, neither of which stops the user.
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
     const isOwnerDirect = fromMain && !this.outsideChatOf(bot, source?.sessionId)
@@ -15619,22 +15621,25 @@ export class BotManager {
     return false
   }
 
-  /** 判断本次派单是否源自用户当面交互（包含用户对话与用户发起的 handoff，不受无人值守 90% 配额保护拦截）。 */
-  private isOwnerTriggeredDispatch(
+  /**
+   * Where a dispatch began: the user in person, in a chat or by a hand-off, whom the plan-limit
+   * guard never stops; one of the user's Routines; or outside.
+   */
+  private dispatchOrigin(
     bot: Bot,
     source: BotRequestSource | undefined,
     fromMain: boolean,
     parent: BotRequest | undefined,
-  ): boolean {
-    if (this.outsideChatOf(bot, source?.sessionId)) return false
+  ): BotWorkOrigin {
+    if (this.outsideChatOf(bot, source?.sessionId)) return 'outside'
     if (parent) {
-      if (this.isRequestFromOutside(parent)) return false
-      if (parent.source.kind === 'routine' || parent.handoffOrigin === 'routine') return false
+      if (this.isRequestFromOutside(parent)) return 'outside'
+      if (parent.source.kind === 'routine' || parent.handoffOrigin === 'routine') return 'routine'
       if (source?.kind === 'handoff') {
         const served = this.handoffOfSource(source)
-        if (served) return served.origin === 'owner'
+        if (served) return served.origin
       }
-      return true
+      return 'owner'
     }
     if (fromMain) {
       if (this.isMainChatSource(bot, source)) {
@@ -15643,25 +15648,24 @@ export class BotManager {
           activeSlot && activeSlot.kind !== 'other'
             ? this.handoffs.get(activeSlot.handoffId)
             : undefined
-        if (activeHandoff?.origin === 'routine') return false
+        if (activeHandoff?.origin === 'routine') return 'routine'
       }
-      return true
+      return 'owner'
     }
-    if (!source || source.kind === 'main') return true
+    if (!source || source.kind === 'main') return 'owner'
     if (source.kind === 'handoff') {
       const served = this.handoffOfSource(source)
-      if (served) return served.origin === 'owner'
-      if (source.sessionId) {
-        return this.handoffTrailOf(source.sessionId).origin === 'owner'
-      }
-      return false
+      if (served) return served.origin
+      if (source.sessionId) return this.handoffTrailOf(source.sessionId).origin
+      return 'outside'
     }
-    return false
+    return source.kind === 'routine' ? 'routine' : 'outside'
   }
 
   /**
-   * 无人值守派单前核验本地 Agent 目标模型所受约束的套餐额度是否达到 90% 保护线；
-   * 命中旧缓存时先尝试静默刷新一次最新配额，避免官方提前重置后仍被过时快照误拦。
+   * Refuses work the user did not start in person while a plan window that holds its model back on
+   * the local agent is nearly used up: for work of the user's Routines from where those pause, else
+   * from `NEAR_PERCENT`. The limits are read again first, since they may have reset early.
    */
   private async assertUnattendedPlanQuota(
     bot: Bot,
@@ -15671,16 +15675,21 @@ export class BotManager {
     fromMain: boolean,
     parent: BotRequest | undefined,
   ): Promise<void> {
-    if (this.isOwnerTriggeredDispatch(bot, source, fromMain, parent)) return
+    const origin = this.dispatchOrigin(bot, source, fromMain, parent)
+    if (origin === 'owner') return
     if ((model && decodeProviderModelChoice(model)) || this.deps.isOfficialDisabled?.(agentId)) {
       return
     }
+    const percent =
+      origin === 'routine'
+        ? (this.deps.settings().routinePausePercent ?? DEFAULT_ROUTINE_PAUSE_PERCENT)
+        : NEAR_PERCENT
     const check = (): string | null => {
       const localAgent = this.deps.agents().find((a) => a.id === agentId)
       const modelOption = this.deps
         .agentOptions?.(agentId)
         ?.config.find((option) => option.category === 'model')
-      return highPlanUsage(localAgent, modelOption, model, this.now())
+      return highPlanUsage(localAgent, modelOption, model, this.now(), percent)
     }
     let high = check()
     if (!high) return
@@ -15696,9 +15705,10 @@ export class BotManager {
       high = check()
       if (!high) return
     }
+    const reached = percent < 100 ? `Plan usage reached ${percent}% or more` : 'Plan limit reached'
     throw new HostError(
       'conflict',
-      `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
+      `${reached} on ${high}. Pause unattended dispatches until it resets.`,
     )
   }
 

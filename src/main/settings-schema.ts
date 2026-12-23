@@ -133,6 +133,7 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { ROUTINE_PAUSE_PERCENTS } from '@shared/routines'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
@@ -849,6 +850,7 @@ const SECTION_FIELDS = {
     sessionTitles: isBoolean,
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
+    routinePausePercent: oneOf(...ROUTINE_PAUSE_PERCENTS),
     autoResumeAfterUpdate: isBoolean,
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
@@ -3976,6 +3978,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,
+    routinePausePercent: settings.general.routinePausePercent,
     sponsoredProviders: settings.general.sponsoredProviders, // yuyu: the host filters its presets
     autoResumeAfterUpdate: settings.general.autoResumeAfterUpdate,
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,

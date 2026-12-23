@@ -23,6 +23,7 @@ import {
 } from './notification-sounds'
 import type { Platform } from './platform'
 import { PLUGIN_SETTING_CHARS } from './plugins'
+import { ROUTINE_PAUSE_PERCENTS } from './routines'
 import {
   APP_ICONS,
   AUTO_EXPAND_DEPTHS,
@@ -688,6 +689,22 @@ const ENTRIES = {
     part: 'host',
     access: 'change',
     ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
+  },
+  'general.routine-pause-percent': {
+    section: 'agents',
+    row: 'routine-pause-percent',
+    group: 'agents.groups.limits',
+    name: 'general.routinePausePercent.name',
+    description: 'general.routinePausePercent.description',
+    keywords: 'general.routinePausePercent.keywords',
+    part: 'host',
+    access: 'change',
+    ...pick(
+      'general',
+      'routinePausePercent',
+      (file) => file.general.routinePausePercent,
+      ROUTINE_PAUSE_PERCENTS.map((n) => ({ value: n, label: { text: `${n}%` } })),
+    ),
   },
   'general.prompt-suggestions': {
     section: 'agents',

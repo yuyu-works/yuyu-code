@@ -137,6 +137,7 @@ import {
   minutesLabel,
   optionValues,
   pauseNotice,
+  pausePercent,
   routineOptions,
   routineState,
   stateText,
@@ -371,7 +372,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         mark={<Icon icon={PauseIcon} size={16} />}
         title={t('pause.title', { agent: agentName(state.pause.agentId, hostId) })}
       >
-        {pauseNotice(state.pause, now, hostId)}
+        {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
       </Notice>,
     )
   }
