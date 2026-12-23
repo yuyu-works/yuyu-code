@@ -300,6 +300,7 @@ export function useBranchNavigatorState(
 interface CachedPlanLookup {
   plan: PlanEntry | null
   ownTurn: boolean
+  gapBefore: string | undefined
 }
 
 const planLookupCache = new WeakMap<ThreadState, CachedPlanLookup>()
@@ -307,7 +308,7 @@ const planLookupCache = new WeakMap<ThreadState, CachedPlanLookup>()
 /** Finds the plan from the thread's end back to `gapBefore`, past which a later one may be missing. */
 function lookupSessionPlan(state: ThreadState, gapBefore?: string): CachedPlanLookup {
   const cached = planLookupCache.get(state)
-  if (cached) return cached
+  if (cached && cached.gapBefore === gapBefore) return cached
   let plan: PlanEntry | null = null
   let ownTurn = false
   let sawUserBeforePlan = false
@@ -322,7 +323,7 @@ function lookupSessionPlan(state: ThreadState, gapBefore?: string): CachedPlanLo
     if (entry.id === gapBefore) break
     if (entry.kind === 'user' && !entry.steered) sawUserBeforePlan = true
   }
-  const result = { plan, ownTurn }
+  const result = { plan, ownTurn, gapBefore }
   planLookupCache.set(state, result)
   return result
 }
