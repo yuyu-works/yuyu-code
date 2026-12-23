@@ -928,6 +928,10 @@ class TeamKeyChangesTest {
         assertTrue(team.tasks.isEmpty())
         assertEquals(first, new.view(team).request!!.id)
         world.isSignInOld = false
+        // Neither does it work with one whose own devices the team took out.
+        world.instead = { path -> TeamWorld.refusal(403, "device_not_allowed").takeIf { "/devices/" in path } }
+        assertEquals(TeamTrouble.SIGN_IN_AGAIN, new.app.replace(team.id, lost))
+        world.instead = { null }
         assertNull(new.app.replace(team.id, lost))
         assertEquals(setOf(laptop.hex, old.gear.hex), team.tasks.map { it.device!!.hex }.toSet())
         val second = new.view(team).request!!

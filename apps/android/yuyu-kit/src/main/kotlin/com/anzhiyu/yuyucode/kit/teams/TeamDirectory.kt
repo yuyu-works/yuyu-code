@@ -455,6 +455,8 @@ class TeamDirectory internal constructor(
             try {
                 api.shutOut(team, device)
             } catch (e: TeamCallException.Refused) {
+                // A sign-in whose own device is out can take out no other one, and a new sign-in can.
+                if (e.code == TeamCallException.DEVICE_NOT_ALLOWED) return@act TeamTrouble.SIGN_IN_AGAIN
                 // It is out already.
                 if (e.status != 404 && e.code != TeamCallException.CONFLICT) throw e
             }
