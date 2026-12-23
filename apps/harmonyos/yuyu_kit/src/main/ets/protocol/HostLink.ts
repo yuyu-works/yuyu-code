@@ -19,6 +19,7 @@ import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import {
   HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
+  RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { CompareTimer, PathPings, PathTimes, rankPaths, shouldMove } from './PathTimes';
@@ -165,6 +166,13 @@ export class HostLink {
   private readonly compares: CompareTimer = new CompareTimer((again: boolean): void => {
     void this.comparePaths(again);
   });
+  /** Somebody picked a relay here, and no comparison has looked at it yet. */
+  private asked: boolean = false;
+  /** A comparison waits until nothing in use would end with a move. */
+  private putOff: boolean = false;
+  /** Leaves the path unless something comes after the ping that went at `putOffPingAt`. */
+  private putOffTimer: ReturnType<typeof setTimeout> | undefined;
+  private putOffPingAt: number = 0;
   private failbackTimer: ReturnType<typeof setTimeout> | undefined;
   private lastMoveAt: number = 0;
   private joinTimer: ReturnType<typeof setTimeout> | undefined;
@@ -568,6 +576,7 @@ export class HostLink {
       call.reject(new Error('offline'));
     }
     binding.calls.clear();
+    this.useEnded();
   }
 
   private retireComputerLive(notify: boolean = true): void {
@@ -588,6 +597,7 @@ export class HostLink {
       void binding.connection.send(buildComputerLiveUnsubscribe(binding.viewerId)).catch((): void => {});
     }
     binding.cancel.abort();
+    this.useEnded();
   }
 
   async send(raw: string, upload?: Uint8Array): Promise<void> {
@@ -707,7 +717,7 @@ export class HostLink {
     this.host.relayPreference = next;
     // User-initiated preference changes bypass automatic failback anti-flap cooldown.
     this.lastMoveAt = 0;
-    this.relayChanged();
+    this.relayChanged(true);
   }
 
   /** Updates offline host relay metadata from account discovery and triggers reconnect. */
@@ -719,7 +729,9 @@ export class HostLink {
     this.retry();
   }
 
-  relayChanged(): void {
+  /** The relays this device may take changed; `picked` when somebody chose one of them here. */
+  relayChanged(picked: boolean = false): void {
+    if (picked) this.asked = true;
     this.checkDesktopRelay();
     const host = this.host;
     const current = this.connection;
@@ -1084,10 +1096,7 @@ export class HostLink {
       onVerificationCode: (): void => {},
       onRoundTrip: (ms: number): void => this.times.sample(link.pathKey, ms),
       onEarlyCompare: (): void => {
-        if (this.connection === link && this.welcomed && !this.stopped) {
-          this.earlyCompareLink = link;
-          this.compareSoon(0);
-        }
+        if (this.connection === link && this.welcomed && !this.stopped) this.compareEarly(link);
       },
       hasLeft: (time: number): boolean => this.left(time),
       onRelayDialUnreachable: (origin: string, sendsToken: boolean): void => {
@@ -1115,6 +1124,7 @@ export class HostLink {
       this.lastMoveAt = this.currentNow();
       clearTimeout(this.failbackTimer);
       this.failbackTimer = undefined;
+      this.clearPutOff();
       this.times.sample(link.pathKey, link.roundTrip);
       this.refusedAccount = undefined;
       const read = link.resumedRequest;
@@ -1155,6 +1165,48 @@ export class HostLink {
       return;
     }
     this.compares.soon(delay);
+  }
+
+  /** Compares the paths as a ping on `link` is late, without waiting for the check it may be. */
+  private compareEarly(link: HostConnection): void {
+    this.earlyCompareLink = link;
+    this.compareSoon(0);
+  }
+
+  /** Whether a move would cut off something in use: a remote desktop, or the view of an agent's window. */
+  private get inUse(): boolean {
+    return this.desktop !== undefined || this.computerLive !== undefined;
+  }
+
+  /**
+   * Has the paths compared once nothing is in use, rather than now. No path is tried meanwhile,
+   * however often a comparison is asked for.
+   */
+  private putOffCompare(link: HostConnection): void {
+    this.putOff = true;
+    const pingAt = link.pendingPingAt;
+    if (pingAt === 0 || pingAt === this.putOffPingAt) return;
+    // As after the network changed: a connection that went is left before its ping is given up.
+    this.putOffPingAt = pingAt;
+    clearTimeout(this.putOffTimer);
+    this.putOffTimer = setTimeout((): void => {
+      if (this.connection === link && link.pendingPingAt === pingAt) this.compareEarly(link);
+    }, this.options.keepaliveTimings?.relayWaitingEarlyCompareMs ?? RELAY_WAITING_EARLY_COMPARE_MS);
+  }
+
+  /** Something in use may have ended: a comparison put off begins, unless more is in use. */
+  private useEnded(): void {
+    if (!this.putOff || this.inUse || this.moving || !this.welcomed || this.connection === null ||
+      this.connection.failure !== null) return;
+    this.clearPutOff();
+    this.compareSoon();
+  }
+
+  private clearPutOff(): void {
+    this.putOff = false;
+    clearTimeout(this.putOffTimer);
+    this.putOffTimer = undefined;
+    this.putOffPingAt = 0;
   }
 
   /** Pings from `since` on were slow on the path `link` takes: another may do better now. */
@@ -1214,7 +1266,11 @@ export class HostLink {
     }
   }
 
-  /** Opens the other paths and moves to a better one; `again` tries only those left in doubt. */
+  /**
+   * Opens the other paths and moves to a better one; `again` tries only those left in doubt. While a
+   * move would cut off something in use, only a failing path is left, or one for the relay somebody
+   * just picked; any other comparison waits.
+   */
   private async comparePaths(again: boolean): Promise<void> {
     const current = this.connection;
     const host = this.host;
@@ -1246,6 +1302,8 @@ export class HostLink {
       : directRoutes.some((route: HostRoute): boolean => route.key === current.pathKey);
     const failing = draining || !allowed;
     const suspect = failing || isEarlyCompare;
+    // One off a failing path takes the best there is, whatever was picked.
+    let picked = false;
     if (!suspect) {
       await current.pathChecked();
       if (superseded() || this.comparePending) {
@@ -1253,6 +1311,13 @@ export class HostLink {
         if (this.sending !== null) this.comparePending = true;
         // One asked for meanwhile may be to leave a failing path, which waits for no check.
         if (this.comparePending) this.compareSoon();
+        return;
+      }
+      picked = this.asked;
+      this.asked = false;
+      if (!picked && this.inUse) {
+        this.comparing = false;
+        this.putOffCompare(current);
         return;
       }
     }
@@ -1365,6 +1430,9 @@ export class HostLink {
           timeoutMs: preferredOnly ? 8000 : 4000,
           preferredOnly,
           preferredOrigin: preferredOnly ? preferredOrigin : undefined,
+          // One that would beat it goes before those that only rank higher, as few are tried. Off a
+          // failing path any will do.
+          beating: suspect || !currentIsRelay ? undefined : this.times.score(this.makePathRef(current)) ?? undefined,
         }));
       }
     }
@@ -1375,6 +1443,7 @@ export class HostLink {
     if (superseded()) {
       for (const link of opened) { this.candidates.delete(link); link.disconnect(); }
       if (this.sending !== null) this.comparePending = true;
+      if (picked) this.asked = true;
       return;
     }
     const effectiveFailing = failing || (isEarlyCompare && current.isPingPending);
@@ -1439,11 +1508,19 @@ export class HostLink {
       });
       target = allowedRef !== undefined ? linkByKey.get(allowedRef.key) : undefined;
     }
+    // The path answered after all, or its use began during the handshakes.
+    const waits = target !== undefined && !effectiveFailing && !picked && this.inUse;
+    if (waits) target = undefined;
     for (const link of opened) {
       if (link === target) continue;
       this.candidates.delete(link);
       link.disconnect();
       if (!again && this.times.doubt(this.makePathRef(link), this.makePathRef(target ?? current))) this.compares.again();
+    }
+    if (waits) {
+      this.putOffCompare(current);
+    } else if (target === undefined && (probes.length > 0 || paths.length > 1)) {
+      this.times.settled(current.pathKey);
     }
     const moved = target !== undefined && await this.move(current, target, target === this.standby);
     if (moved && !failing && effectiveFailing) {
@@ -1454,7 +1531,7 @@ export class HostLink {
       current.disconnect(new Error(draining ? 'Relay region is draining' : 'Path is no longer allowed'));
     }
     this.joinSoon(0);
-    if (this.comparePending) this.compareSoon();
+    if (this.comparePending || this.asked) this.compareSoon();
   }
 
   /** Requests and the old receive cursor stay frozen until a welcome decides ownership. */
@@ -1513,6 +1590,7 @@ export class HostLink {
         if (from.failure !== null) this.dropped(from, from.failure);
         else {
           this.controlGeneration++;
+          this.useEnded();
           void this.flush();
           if (this.welcomed && this.foreground && !this.desktopLocked && !this.stopped) {
             this.callbacks.onComputerLiveReady?.();
@@ -1616,6 +1694,7 @@ export class HostLink {
     this.pathGeneration++;
     this.drainingPath = undefined;
     this.earlyCompareLink = null;
+    this.clearPutOff();
     this.compares.stop();
     clearTimeout(this.failbackTimer);
     clearTimeout(this.joinTimer);

@@ -10945,7 +10945,7 @@ export class AppStore {
           for (const link of this.connections.values()) link.relayChanged();
           void this.refreshDevices();
         } else if (preferenceChanged) {
-          for (const link of this.connections.values()) link.relayChanged();
+          for (const link of this.connections.values()) link.relayChanged(true);
         } else if (listChanged) {
           for (const link of this.connections.values()) link.relayRegionsChanged();
         }

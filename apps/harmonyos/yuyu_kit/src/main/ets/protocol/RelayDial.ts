@@ -45,6 +45,13 @@ export interface RelayEndpoint {
   tier?: number;
   /** True when this endpoint is cooling down after recent failures (deferred in priority mode). */
   coolingDown?: boolean;
+  /**
+   * What a round trip through it to the host takes in milliseconds; absent before both legs are
+   * known, and for a relay being drained.
+   */
+  rttMs?: number;
+  /** Whether the session would leave its path for this one, going by `rttMs`: it is dialed first. */
+  isWorthMoving?: boolean;
 }
 
 /** How one relay's try ended, mirroring iOS RelayAttempt. */
@@ -253,16 +260,18 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
 
     if (mode === 'priority') {
       // Group endpoints by tier; defer any cooling-down endpoint behind all healthy tiers so
-      // healthy lower-priority tiers advance at 0ms without waiting on a broken node.
+      // healthy lower-priority tiers advance at 0ms without waiting on a broken node. One worth
+      // moving to is so with its failures counted, so it need not wait for the others.
       const healthyByTier: Map<number, RelayEndpoint[]> = new Map();
       const coolingByTier: Map<number, RelayEndpoint[]> = new Map();
       for (let i = 0; i < endpoints.length; i++) {
         const ep = endpoints[i];
         const baseTier = ep.tier !== undefined ? ep.tier : i;
-        const cooling = ep.coolingDown === true || options.isCoolingDown?.(ep.origin) === true;
+        const worthMoving = ep.isWorthMoving === true;
+        const cooling = !worthMoving && (ep.coolingDown === true || options.isCoolingDown?.(ep.origin) === true);
         const picked = ep.isPicked === true && !cooling;
-        // Within a tier, try a healthy manual pick first.
-        const tierKey = 2 * baseTier + (picked ? 0 : 1);
+        // Within a tier, try a healthy manual pick first, then what is worth moving to.
+        const tierKey = 3 * baseTier + (picked ? 0 : worthMoving ? 1 : 2);
         const bucket = cooling ? coolingByTier : healthyByTier;
         const existing = bucket.get(tierKey);
         if (existing !== undefined) {

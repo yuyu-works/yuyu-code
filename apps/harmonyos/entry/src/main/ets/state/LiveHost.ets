@@ -421,8 +421,8 @@ export class LiveHost {
     this.link?.relayChanged();
   }
 
-  relayChanged(): void {
-    this.link?.relayChanged();
+  relayChanged(picked: boolean = false): void {
+    this.link?.relayChanged(picked);
   }
 
   relayRegionsChanged(): void {
