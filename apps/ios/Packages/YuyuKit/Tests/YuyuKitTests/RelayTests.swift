@@ -1512,24 +1512,27 @@ private struct MoveSetup: Sendable {
   }
 
   @Test func triesAnotherRelayOnceWhenItsOwnGotSlowerForGood() async throws {
-    pace(regionRelay, .milliseconds(100))
-    pace(mainRelay, .milliseconds(400))
+    pace(regionRelay, .milliseconds(40))
+    pace(mainRelay, .seconds(1))
     var timing = timing
-    // Longer than a round trip takes, so each ping is answered before the next one goes.
-    timing.quiet = .milliseconds(300)
-    timing.answer = .milliseconds(300)
-    timing.slowCompareGap = .milliseconds(300)
+    timing.quiet = .milliseconds(400)
+    timing.answer = .seconds(2)
+    timing.slowCompareGap = .seconds(1)
     let (channel, recorder) = try await connect(timing)
     let sending = keepSending()
     defer { sending.cancel() }
-    try await Task.sleep(for: .milliseconds(700))
+    let initialPings = await setup.base.host.pings
+    try await waitFor(within: .seconds(5)) {
+      await setup.base.host.pings >= initialPings + 2
+    }
     #expect(tries == 0)
 
-    pace(regionRelay, .milliseconds(180))
-    // Three pings have to go before their median shows it.
-    try await Task.sleep(for: .milliseconds(1000))
-    try await waitFor { tries == 1 }
-    try await Task.sleep(for: .milliseconds(1500))
+    pace(regionRelay, .seconds(1))
+    try await waitFor(within: .seconds(8)) { tries == 1 }
+    let pingsAfterComparison = await setup.base.host.pings
+    try await waitFor(within: .seconds(8)) {
+      await setup.base.host.pings >= pingsAfterComparison + 3
+    }
     #expect(tries == 1)
     #expect(recorder.reaches == [Self.here])
     await channel.stop()
