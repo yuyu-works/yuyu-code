@@ -471,21 +471,29 @@ class CompanySession(
             error.status >= 500 && error.code == "idp_unavailable" ->
                 Refusal.Failed(error, Word.UNTAKEN, RenewalTrouble.Unconfirmed, waitMs = askedMs ?: 0L)
             error.status >= 500 -> Refusal.Failed(error, Word.BROKEN, RenewalTrouble.ServerError, waitMs = askedMs ?: 0L)
-            error.code == "refresh_in_progress" ->
-                Refusal.Failed(error, Word.BUSY, waitMs = minOf(askedMs ?: 2_000L, 5_000L))
-            error.code == "unsupported_grant_type" -> Refusal.Off
-            error.code == "group_not_allowed" -> Refusal.Over(SignedOutReason.NO_ACCESS)
-            error.code == "account_disabled" -> Refusal.Over(SignedOutReason.DISABLED)
-            error.code == "invalid_grant" -> Refusal.Over(SignedOutReason.fromServiceReason(error.reason))
-            // Made again already. Only a signature that does not hold says that the key is not this sign-in's.
-            error.code == "invalid_session_proof" && error.reason in listOf("clock_skew", "replayed") ->
-                Refusal.Failed(error, Word.NONE, RenewalTrouble.ServerError)
-            // Every request gets this that does not come the way the server wants, as through a proxy set up wrong.
-            error.code == "forbidden" ->
-                Refusal.Failed(error, Word.NONE, RenewalTrouble.ServerError, waitMs = askedMs ?: 0L)
-            else -> Refusal.Over(SignedOutReason.EXPIRED)
+            else -> when ("${error.status} ${error.code}") {
+                "409 refresh_in_progress" ->
+                    Refusal.Failed(error, Word.BUSY, waitMs = minOf(askedMs ?: 2_000L, 5_000L))
+                "400 unsupported_grant_type" -> Refusal.Off
+                "403 group_not_allowed" -> Refusal.Over(SignedOutReason.NO_ACCESS)
+                "403 account_disabled" -> Refusal.Over(SignedOutReason.DISABLED)
+                // A renewal in the last second of a sign-in is answered with 200.
+                "400 invalid_grant", "200 invalid_grant" ->
+                    Refusal.Over(SignedOutReason.fromServiceReason(error.reason))
+                // The other reasons were tried again already, and say nothing of the key.
+                "400 invalid_session_proof" ->
+                    if (error.reason == "signature") Refusal.Over(SignedOutReason.EXPIRED) else unsaid(error)
+                else -> unsaid(error)
+            }
         }
     }
+
+    /**
+     * An answer that does not say what became of the sign-in, which goes on. A proxy in between can refuse every
+     * request with words of its own.
+     */
+    private fun unsaid(error: AccountServiceException) =
+        Refusal.Failed(error, Word.NONE, RenewalTrouble.ServerError, waitMs = error.retryAfterMs ?: 0L)
 
     /** Saves what the server gave in place of the old token before anything can use it. */
     private fun keep(tokens: SessionTokens, askedAtMs: Long, id: Long) {

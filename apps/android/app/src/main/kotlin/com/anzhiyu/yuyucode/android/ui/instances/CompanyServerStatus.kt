@@ -45,7 +45,9 @@ internal sealed interface ServerCondition {
     data object SettingsOutdated : ServerCondition
     data object DeviceOffline : ServerCondition
     data object Unreachable : ServerCondition
-    data object Failing : ServerCondition
+
+    /** [canSignInAgain] where the server is there and only does not renew the sign-in. */
+    data class Failing(val canSignInAgain: Boolean = false) : ServerCondition
     data object AccountOff : ServerCondition
 
     /** The company lets the account use the server no more. */
@@ -96,11 +98,11 @@ internal fun serverCondition(
         blocks.isNotEmpty() -> ServerCondition.SettingsOutdated
         reach == ServerReach.DeviceOffline -> ServerCondition.DeviceOffline
         reach == ServerReach.Unreachable -> ServerCondition.Unreachable
-        reach == ServerReach.Failing -> ServerCondition.Failing
+        reach == ServerReach.Failing -> ServerCondition.Failing()
         account is AccountStatus.SignedIn -> when (val trouble = renewal.trouble) {
             null -> if (reach == ServerReach.Unknown) ServerCondition.Connecting else ServerCondition.Ready
             RenewalTrouble.Unreachable -> ServerCondition.Unreachable
-            RenewalTrouble.ServerError -> ServerCondition.Failing
+            RenewalTrouble.ServerError -> ServerCondition.Failing(canSignInAgain = true)
             RenewalTrouble.Unconfirmed -> ServerCondition.Unconfirmed
             is RenewalTrouble.UpdateRequired ->
                 ServerCondition.UpdateRequired(trouble.minimum, InstanceManager.effectiveClientVersion())
@@ -168,7 +170,7 @@ internal fun ServerCondition.rowStatus(server: ServerInstance): Pair<String, Boo
             val ago = lastConnected(server)
             (if (ago == null) t("Can’t connect") else YuyuInstanceStrings.tf("Can’t connect · %@", ago)) to true
         }
-        ServerCondition.Failing -> t("Something went wrong") to true
+        is ServerCondition.Failing -> t("Something went wrong") to true
         ServerCondition.CertificateChanged -> t("Certificate changed · Check again") to true
         is ServerCondition.BadCertificate -> t("Certificate problem") to true
         ServerCondition.DifferentServer -> t("Now a different server") to true
@@ -189,7 +191,7 @@ internal val ServerCondition.keepsSignIn: Boolean
         ServerCondition.Connecting,
         ServerCondition.DeviceOffline,
         ServerCondition.Unreachable,
-        ServerCondition.Failing,
+        is ServerCondition.Failing,
         ServerCondition.Unconfirmed,
         -> true
         else -> false
@@ -331,7 +333,12 @@ internal fun serverPage(
             primary = ServerAction.TryAgain,
             secondary = back,
         )
-        ServerCondition.Failing -> failingPage(server.name, back)
+        is ServerCondition.Failing -> if (condition.canSignInAgain) {
+            // The browser helps where the sign-in is over after all.
+            failingPage(server.name, ServerAction.SignInAgain).copy(tertiary = back)
+        } else {
+            failingPage(server.name, back)
+        }
         ServerCondition.DifferentServer -> ServerPage(
             title = YuyuInstanceStrings.tf("%@ is now a different server", server.hostLabel),
             body = t(

@@ -186,6 +186,9 @@ class YuyuAccount(
     private data class CachedAccess(val token: String, val expiresAtMs: Long)
     private class SignedOutMidflightException : Exception()
 
+    /** A company sign-in that is renewed has no access for now, and its session has judged why. */
+    private class NoAccessException(override val cause: Throwable) : Exception(cause)
+
     /** 待同步或已同步到账号服务端的本机客户端元数据快照。 */
     private data class ClientMetadataTarget(
         val generation: Long,
@@ -607,7 +610,9 @@ class YuyuAccount(
             val reading = try {
                 service.me(token, language())
             } catch (e: AccountServiceException) {
-                if (e.code == "invalid_token") {
+                // A proxy in between can call every request unauthorized. Whether a sign-in that is renewed is over is
+                // for the renewal to find out.
+                if (e.code == "invalid_token" || e.code == "unauthorized" && isRenewed()) {
                     token = accessTokenOrThrow(checkingGen, refused = token)
                     service.me(token, language())
                 } else {
@@ -1062,11 +1067,15 @@ class YuyuAccount(
             }
         } catch (_: SignedOutMidflightException) {
             throw AccountNotSignedInException()
+        } catch (e: NoAccessException) {
+            throw e.cause
         } catch (e: Throwable) {
             handleError(e, expectedGen = startGen)
             throw e
         }
     }
+
+    private suspend fun isRenewed(): Boolean = mutex.withLock { renewing != null }
 
     private suspend fun accessTokenOrThrow(expectedGen: Long, refused: String?): String {
         val renewed = mutex.withLock {
@@ -1076,6 +1085,10 @@ class YuyuAccount(
         if (renewed != null && company != null) {
             val token = try {
                 withContext(dispatcher) { company.access(renewed, refused, renewer) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw NoAccessException(e)
             } finally {
                 follow()
             }
@@ -1371,8 +1384,7 @@ class YuyuAccount(
         withStoredLock<Unit> {
             if (expectedGen != generation) return@withStoredLock
             val renewed = company?.takeIf { renewing != null }
-            // This may be why the last renewal failed, which is for the session to judge. Here only the refusal of a
-            // request itself counts.
+            // The session judges what a renewal is told. Here only the refusal of a request itself counts.
             if (renewed != null && serviceErr.status !in 401..403) return@withStoredLock
             val reason = when (serviceErr.code) {
                 "invalid_grant" -> SignedOutReason.fromServiceReason(serviceErr.reason)

@@ -397,7 +397,6 @@ class CompanySessionTest {
             fault(403, "group_not_allowed") to SignedOutReason.NO_ACCESS,
             fault(403, "account_disabled", "account_disabled") to SignedOutReason.DISABLED,
             fault(400, "invalid_session_proof", "signature") to SignedOutReason.EXPIRED,
-            fault(400, "invalid_request") to SignedOutReason.EXPIRED,
         )
         for ((answer, reason) in ends) onPhone { phone ->
             val app = phone.signedIn()
@@ -427,6 +426,16 @@ class CompanySessionTest {
             fault(503, "idp_unavailable", retryAfter = 30) to RenewalTrouble.Unconfirmed,
             fault(400, "invalid_session_proof", "replayed") to RenewalTrouble.ServerError,
             fault(403, "forbidden") to RenewalTrouble.ServerError,
+            // Nothing below says that the sign-in is over: not in words the app knows, or not the way the server does.
+            fault(400, "invalid_request") to RenewalTrouble.ServerError,
+            fault(400, "invalid_session_proof", "something_new") to RenewalTrouble.ServerError,
+            fault(400, "invalid_session_proof") to RenewalTrouble.ServerError,
+            fault(401, "invalid_token") to RenewalTrouble.ServerError,
+            fault(401, "unauthorized") to RenewalTrouble.ServerError,
+            fault(401, "invalid_client") to RenewalTrouble.ServerError,
+            fault(403, "invalid_grant", "expired") to RenewalTrouble.ServerError,
+            fault(400, "account_disabled") to RenewalTrouble.ServerError,
+            fault(404, "something_new") to RenewalTrouble.ServerError,
             Fault.Reply(426, """{"error":"client_upgrade_required","minimumClientVersion":"2.0.0"}""") to
                 RenewalTrouble.UpdateRequired("2.0.0"),
         )
@@ -462,23 +471,33 @@ class CompanySessionTest {
 
     /** As behind a proxy that is set up wrong, where every request gets the same answer. */
     @Test
-    fun `a server that lets nothing through signs nobody out`() = onPhone { phone ->
-        val app = phone.signedIn()
-        val kept = phone.record
-        app.account.setForeground(true)
-        phone.company.blackout = fault(403, "forbidden")
-        phone.pass(890)
-        app.account.check()
-        phone.pass(400)
-        app.account.check()
-        assertEquals(listOf(715L, 745L, 805L, 925L, 1225L), phone.company.renewals.map { it.at })
-        assertEquals("forbidden", (runCatching { app.account.clients() }.exceptionOrNull() as? AccountServiceException)?.code)
-        assertEquals(kept, phone.record)
-        phone.company.blackout = null
-        app.account.wake()
-        app.account.clients()
-        assertEquals(listOf(phone.record?.refreshToken), phone.company.good)
-        assertTrue(app.statuses.isEmpty())
+    fun `a server that lets nothing through signs nobody out`() {
+        val blackouts = listOf(
+            fault(403, "forbidden") to listOf(715L, 745L, 805L, 925L, 1225L),
+            fault(404, "not_found") to listOf(715L, 745L, 805L, 925L, 1225L),
+            // Access that is refused itself is renewed at once.
+            fault(401, "invalid_token") to listOf(715L, 745L, 805L, 890L, 1190L),
+            fault(401, "unauthorized") to listOf(715L, 745L, 805L, 890L, 1190L),
+        )
+        for ((blackout, asks) in blackouts) onPhone { phone ->
+            val app = phone.signedIn()
+            val kept = phone.record
+            app.account.setForeground(true)
+            phone.company.blackout = blackout
+            phone.pass(890)
+            app.account.check()
+            phone.pass(400)
+            app.account.check()
+            assertEquals(asks, phone.company.renewals.map { it.at }) { blackout.body }
+            val refusal = runCatching { app.account.clients() }.exceptionOrNull() as? AccountServiceException
+            assertEquals(blackout.status, refusal?.status) { blackout.body }
+            assertEquals(kept, phone.record) { blackout.body }
+            phone.company.blackout = null
+            app.account.wake()
+            app.account.clients()
+            assertEquals(listOf(phone.record?.refreshToken), phone.company.good) { blackout.body }
+            assertTrue(app.statuses.isEmpty()) { blackout.body }
+        }
     }
 
     /** Those have pages of their own, and nothing went out. */
