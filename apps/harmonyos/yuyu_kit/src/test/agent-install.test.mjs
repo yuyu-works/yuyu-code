@@ -1,4 +1,4 @@
-// Installing and updating an agent from its pages. The ways to install it come from the host's own code, and
+// Installing, updating and managing an agent from its pages. The ways to install it come from the host's own code, and
 // each request goes through the check the host runs on it.
 
 import test from 'node:test';
@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
-import { controls, load, open, textOn } from './ets-page.mjs';
+import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import { parseRichAgentStatus } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
@@ -96,6 +96,13 @@ function paired(agent, error) {
     updateHostAgentCli: (_, id) => ask(wire.updateAgentCli(id)),
     skipHostAgentUpdate: (_, id) => ask(wire.skipAgentUpdate(id)),
     reinstallHostAgent: (_, id) => ask(wire.reinstallAgent(id)),
+    refreshHostAgentAccount: (_, id) => ask(wire.refreshAgentAccount(id)),
+    logoutHostAgent: (_, id) => ask(wire.logoutAgent(id)),
+    clearHostAgentApiKey: (_, id) => ask(wire.clearAgentApiKey(id)),
+    uninstallHostAgent: (_, id) => ask(wire.uninstallAgent(id)),
+    cancelHostAgentTask: (_, id) => ask(wire.cancelAgentTask(id)),
+    reloadHostEnvironment: () => ask(wire.reloadEnvironment()),
+    checkHostAgents: () => ask(wire.checkAgents()),
     async refreshHostAgents() {}, async refreshHostEnvironment() {},
     async fetchHostClaudeSettings() {}, async fetchHostAutoCompact() {},
     hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
@@ -361,4 +368,63 @@ test('a refused retry says why on the log it was pressed on', async () => {
     assert.deepEqual([store.asked.length, told], [1, [REASON]]);
     assert.ok(textOn(log).includes(`No network. ${REASON}`), textOn(log));
   }
+});
+
+test('a request on the agent page that is refused says why and leaves the page as it was', async () => {
+  const status = { ...installed, canLogout: true, canUninstall: true, apiKey: { ...sample.apiKey, set: true } };
+  for (const [method, ...labels] of [
+    ['agents.refreshAccount', 'Refresh'],
+    ['agents.logout', 'Sign out'],
+    ['agents.clearApiKey', 'Clear key'],
+    ['agents.skipUpdate', 'Skip version'],
+    ['agents.uninstall', 'Uninstall', 'Uninstall'],
+  ]) {
+    for (const error of [refusal, undefined]) {
+      const store = paired(status, error);
+      const page = show(HostAgentDetailPage, store);
+      const before = textOn(page);
+      for (const label of labels) await press(page, label);
+      assert.deepEqual([store.asked.map(([asked]) => asked), told], [[method], error ? [REASON] : []], method);
+      assert.equal(textOn(page), before, method);
+    }
+  }
+});
+
+test('a refused cancel says why on the log it was pressed on', async () => {
+  const running = { ...installed, task: { ...sample.task, error: null, progress: ['one'] } };
+  for (const [page, button] of LOGS) {
+    for (const error of [refusal, undefined]) {
+      const store = paired(running, error);
+      const shown = show(page, store);
+      await press(shown, button);
+      textOn(shown);
+      await press(log, 'Cancel task');
+      assert.deepEqual([store.asked.map(([asked]) => asked), told], [['agents.cancelTask'], error ? [REASON] : []]);
+      assert.equal(/Close (.*)$/.exec(textOn(log))[1], `one ${error ? `${REASON} ` : ''}Copy log Cancel task`);
+    }
+  }
+});
+
+test('reloading the shell PATH says why when it is refused', async () => {
+  for (const [error, words] of [[refusal, REASON], [undefined, 'Done']]) {
+    await press(show(HostHarnessesPage, paired(installed, error)), 'Reload shell PATH');
+    assert.deepEqual(told, [words]);
+  }
+});
+
+// The system draws its own close button over the top right corner of a sheet unless it is told not to.
+test('only a sheet that leaves room for it has the close button of the system', () => {
+  const roomy = [
+    'components/ContextSheet.ets McpConnectSheetBuilder',
+    'pages/GlobalSearchPage.ets Detail',
+    // Its card is at the bottom of the sheet, with a close button of its own there.
+    'pages/HostViewPage.ets IconPickerModal',
+    'pages/HostsView.ets HostDetailSheet',
+    'pages/McpServerPage.ets ConnectSheetBuilder',
+    'pages/McpServerPage.ets KeysSheetBuilder',
+    'pages/UsageTabView.ets Reset',
+    'pages/UsageTabView.ets Reset',
+  ];
+  assert.deepEqual(sheetsIn().filter(({ options }) => !/showClose: false\b/.test(options))
+    .map(({ file, content }) => `${file} ${content}`).sort(), roomy);
 });

@@ -328,9 +328,7 @@ export struct HostAgentDetailPage {
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onCancelTask: (): void => {
-          void this.store.cancelHostAgentTask(this.hostId, this.agentId);
-        },
+        onCancelTask: (): Promise<void> => this.store.cancelHostAgentTask(this.hostId, this.agentId),
         onRetry: async (): Promise<void> => {
           const ag = this.agent();
           if (ag !== undefined) await retryAgentTask(this.store, this.hostId, ag);
@@ -507,7 +505,8 @@ export struct HostAgentDetailPage {
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
                       .enabled(this.online() && !this.busy)
-                      .onClick((): void => { void this.store.refreshHostAgentAccount(this.hostId, this.agentId); });
+                      .onClick((): void => toastFailure(
+                        this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
                   }.width('100%');
 
                   if (this.accountEmail().length > 0) {
@@ -565,7 +564,8 @@ export struct HostAgentDetailPage {
                       .width('100%').height(38).borderRadius(10)
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                      .onClick((): void => { void this.store.logoutHostAgent(this.hostId, this.agentId); });
+                      .onClick((): void => toastFailure(
+                        this.store.logoutHostAgent(this.hostId, this.agentId), this.strings.language));
                   }
                 }
                 .padding(14).borderRadius(14).backgroundColor(this.palette.card)
@@ -608,7 +608,8 @@ export struct HostAgentDetailPage {
                       .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                      .onClick((): void => { void this.store.clearHostAgentApiKey(this.hostId, this.agentId); });
+                      .onClick((): void => toastFailure(
+                        this.store.clearHostAgentApiKey(this.hostId, this.agentId), this.strings.language));
                   }
                 }
                 .padding(14).borderRadius(14).backgroundColor(this.palette.card)
@@ -730,7 +731,8 @@ export struct HostAgentDetailPage {
                         .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
                         .fontSize(scaledFont(13, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                        .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId); });
+                        .onClick((): void => toastFailure(
+                          this.store.skipHostAgentUpdate(this.hostId, this.agentId), this.strings.language));
                     }
                   }.width('100%');
                 }
@@ -762,7 +764,7 @@ export struct HostAgentDetailPage {
                       .height(38).borderRadius(10).layoutWeight(1)
                       .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
                       .onClick((): void => {
-                        void this.store.uninstallHostAgent(this.hostId, this.agentId);
+                        toastFailure(this.store.uninstallHostAgent(this.hostId, this.agentId), this.strings.language);
                         this.confirmRemove = false;
                       });
                   }.width('100%');
@@ -787,11 +789,13 @@ export struct HostAgentDetailPage {
       Column().width(0).height(0).bindSheet($$this.showKeySheet, this.KeySheetModal, {
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.showLogSheet, this.LogSheetModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.showCodexSignInSheet, this.CodexSignInSheetModal, {

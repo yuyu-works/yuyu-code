@@ -1156,11 +1156,13 @@ export struct HostViewPage {
       Column().width(0).height(0).bindSheet($$this.showRenameSheet, this.RenameSheet, {
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet($$this.showFolderBrowser, this.FolderBrowserModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
       Column().width(0).height(0).bindSheet(this.iconPickerProject !== null, this.IconPickerModal, {
