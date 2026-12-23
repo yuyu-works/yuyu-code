@@ -1,7 +1,7 @@
 // Providers page building blocks: compact 4-column library table (no "Used in"),
 // one-line discovered-config notice strip, and inline empty catalog matching the Add dialog.
 
-import { Add01Icon, ArrowRight01Icon, File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
@@ -25,6 +25,7 @@ import {
   presetDescription,
   presetDisplayName,
 } from './helpers'
+import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
 
 export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
@@ -39,6 +40,14 @@ export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
       <span className="kmp-st" data-tone="warn" title={label}>
         <i />
         <span>{label}</span>
+      </span>
+    )
+  }
+  if (provider.key.unconfirmed) {
+    return (
+      <span className="kmp-st" data-tone="warn">
+        <i />
+        {t('providers.list.statusKeyUnconfirmed')}
       </span>
     )
   }
@@ -134,7 +143,12 @@ export function ProviderListTable({
   const { t } = useTranslation('settings')
 
   return (
-    <div className="kmp-table" role="table" aria-label={t('sections.providers')}>
+    <div
+      ref={attachProviderTableGlide}
+      className="kmp-table kmp-glide"
+      role="table"
+      aria-label={t('sections.providers')}
+    >
       <div className="kmp-tr kmp-th" role="row">
         <span role="columnheader">{t('providers.list.colProvider')}</span>
         <span role="columnheader">{t('providers.list.colStatus')}</span>
@@ -251,12 +265,12 @@ export function ProviderListTable({
 // yuyu: a component of its own, since it stays under the list once a provider is added
 export function PartnersGroup({
   presets,
-  addedIds,
+  addedCounts,
   onPickPreset,
 }: {
   presets: readonly ProviderPreset[]
-  /** The presets a provider in the list came from. */
-  addedIds?: ReadonlySet<string | null>
+  /** How many providers in the list came from each preset. */
+  addedCounts?: ReadonlyMap<string, number>
   onPickPreset: (preset: ProviderPreset) => void
 }) {
   const { t } = useTranslation('settings')
@@ -291,10 +305,9 @@ export function PartnersGroup({
               <b>{presetDisplayName(preset)}</b>
               {presetDescription(preset) && <small>{presetDescription(preset)}</small>}
             </span>
-            {addedIds?.has(preset.id) && (
-              <span className="kmp-cat-tile__m kmp-cat-tile__m--ok">
-                <Icon icon={Tick02Icon} size={12} />
-                {t('providers.catalog.added')}
+            {addedCounts?.has(preset.id) && (
+              <span className="kmp-cat-tile__m">
+                {t('providers.catalog.addedCount', { count: addedCounts.get(preset.id) })}
               </span>
             )}
           </button>
@@ -319,7 +332,7 @@ export function EmptyProvidersCatalog({
   const common = presets.filter((p) => catalogGroupOf(p) === 'common')
 
   return (
-    <div className="kmp-empty-page">
+    <div ref={attachProviderCatalogGlide} className="kmp-empty-page kmp-glide">
       <PartnersGroup presets={presets} onPickPreset={onPickPreset} />
 
       {common.length > 0 && (

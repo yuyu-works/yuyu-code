@@ -3,6 +3,7 @@ import { Add01Icon, ArrowDown01Icon, Delete02Icon, Layers01Icon } from '@hugeico
 import { useTranslation } from 'react-i18next'
 import {
   addHostWorkspace,
+  createHostWorkspacesUpdater,
   MAX_HOST_WORKSPACE_NAME_CHARS,
   MAX_HOST_WORKSPACES,
   normalizeHostWorkspaceName,
@@ -51,6 +52,12 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { attachWorkspaceHostsGlide } from './settings-glide'
+
+const updateHostWorkspaces = createHostWorkspacesUpdater(
+  () => useSettingsStore.getState().settings.hostWorkspaces,
+  (hostWorkspaces) => useSettingsStore.getState().update({ hostWorkspaces }),
+)
 
 interface PairedWorkspaceHost {
   id: string
@@ -141,7 +148,6 @@ function CreateWorkspaceForm({
   finalFocus: React.RefObject<HTMLButtonElement | null>
 }) {
   const { t } = useTranslation(['settings', 'common'])
-  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const pairedHosts = usePairedWorkspaceHosts()
   const nameId = useId()
   const [name, setName] = useState('')
@@ -163,16 +169,20 @@ function CreateWorkspaceForm({
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (!canCreate) return
-    const next = addHostWorkspace(workspaces, { name: normalizedName, hostIds: selectedIds })
-    if (!next) {
-      setError(t('hosts.workspaces.invalidName'))
-      return
-    }
     setSaving(true)
     setError(null)
     try {
-      await window.kettu.settings.update({ hostWorkspaces: next.workspaces })
-      setWorkspaceExpanded(next.added.id, true)
+      let addedId: string | null = null
+      await updateHostWorkspaces((latest) => {
+        const next = addHostWorkspace(latest, { name: normalizedName, hostIds: selectedIds })
+        addedId = next?.added.id ?? null
+        return next?.workspaces ?? null
+      })
+      if (addedId === null) {
+        setError(t('hosts.workspaces.invalidName'))
+        return
+      }
+      setWorkspaceExpanded(addedId, true)
       onClose()
     } catch (err) {
       setError(errorMessage(err))
@@ -217,6 +227,7 @@ function CreateWorkspaceForm({
             }
           >
             <div
+              ref={attachWorkspaceHostsGlide}
               className="k-ws-checklist"
               role="group"
               aria-label={t('hosts.workspaces.membersLabel')}
@@ -268,19 +279,7 @@ export function HostWorkspacesCard() {
 
   if (workspaces.length === 0) {
     return (
-      <EmptyRow
-        title={t('hosts.workspaces.emptyTitle')}
-        hint={t('hosts.workspaces.emptyHint')}
-        action={
-          <SetButton
-            variant="secondary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setCreateWorkspaceOpen(true)}
-          >
-            {t('hosts.workspaces.newButton')}
-          </SetButton>
-        }
-      />
+      <EmptyRow title={t('hosts.workspaces.emptyTitle')} hint={t('hosts.workspaces.emptyHint')} />
     )
   }
 
@@ -290,7 +289,6 @@ export function HostWorkspacesCard() {
         <WorkspaceRow
           key={workspace.id}
           workspace={workspace}
-          allWorkspaces={workspaces}
           pairedHosts={pairedHosts}
           expanded={expandedIds[workspace.id] === true}
           onToggleExpanded={() => toggleWorkspaceExpanded(workspace.id)}
@@ -302,13 +300,11 @@ export function HostWorkspacesCard() {
 
 function WorkspaceRow({
   workspace,
-  allWorkspaces,
   pairedHosts,
   expanded,
   onToggleExpanded,
 }: {
   workspace: HostWorkspace
-  allWorkspaces: readonly HostWorkspace[]
   pairedHosts: readonly PairedWorkspaceHost[]
   expanded: boolean
   onToggleExpanded: () => void
@@ -333,11 +329,12 @@ function WorkspaceRow({
     pairedMemberCount > 0 ? memberNames.join(memberSep) : t('hosts.workspaces.noPairedMembers')
 
   const saveRename = async (draft: string): Promise<string | null> => {
-    const next = renameHostWorkspace(allWorkspaces, workspace.id, draft)
-    if (!next) return t('hosts.workspaces.invalidName')
-    if (next.every((item, index) => item === allWorkspaces[index])) return null
+    if (!normalizeHostWorkspaceName(draft)) return t('hosts.workspaces.invalidName')
     try {
-      await window.kettu.settings.update({ hostWorkspaces: next })
+      await updateHostWorkspaces((latest) => {
+        const next = renameHostWorkspace(latest, workspace.id, draft)
+        return next?.some((item, index) => item !== latest[index]) ? next : null
+      })
       return null
     } catch (err) {
       return errorMessage(err)
@@ -346,9 +343,14 @@ function WorkspaceRow({
 
   const handleToggleMember = async (hostId: string, included: boolean): Promise<void> => {
     setError(null)
-    const next = toggleHostWorkspaceMember(allWorkspaces, workspace.id, hostId, included)
     try {
-      await window.kettu.settings.update({ hostWorkspaces: next })
+      await updateHostWorkspaces((latest) => {
+        const next = toggleHostWorkspaceMember(latest, workspace.id, hostId, included)
+        // Two quick unchecks can both start before the last member's checkbox locks.
+        const members = next.find((item) => item.id === workspace.id)?.hostIds ?? []
+        if (!included && !pairedHosts.some((host) => members.includes(host.id))) return null
+        return next
+      })
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -358,9 +360,8 @@ function WorkspaceRow({
     setConfirmDelete(false)
     setBusy(true)
     setError(null)
-    const next = removeHostWorkspace(allWorkspaces, workspace.id)
     try {
-      await window.kettu.settings.update({ hostWorkspaces: next })
+      await updateHostWorkspaces((latest) => removeHostWorkspace(latest, workspace.id))
       if (useViewStore.getState().hostFilter === workspaceFilterOf(workspace.id)) {
         useViewStore.setState({ hostFilter: null })
       }
@@ -426,6 +427,7 @@ function WorkspaceRow({
       </div>
       {expanded && (
         <div
+          ref={attachWorkspaceHostsGlide}
           className="k-ws-members"
           role="group"
           aria-label={t('hosts.workspaces.membersGroupLabel', { name: workspace.name })}
@@ -456,7 +458,7 @@ function WorkspaceRow({
           })}
         </div>
       )}
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog protected surface="confirm" open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

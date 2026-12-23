@@ -34,6 +34,8 @@ import {
   type BotSessionRef,
 } from '@shared/bots'
 import { noteStamp, stamped } from '@shared/file-stamp'
+import { isSessionImportTier, type SessionImportInfo } from '@shared/session-import'
+import { isHarnessId } from '@shared/agents'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import type { MessageTemplate } from '@shared/message-templates'
 import {
@@ -95,7 +97,9 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { isVersion } from './versions'
+import { isPathBases, type PathBase } from './workflow/model'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -587,6 +591,11 @@ export interface WorktreeRecord {
   repositories?: WorktreeRepositoryRecord[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
+  /**
+   * True when this worktree was imported from an external CLI session rather than created by Kettu.
+   * External worktrees are strictly read-only to Kettu's lifecycle and must never be auto-cleaned.
+   */
+  externalWorktree?: true
 }
 
 export interface ProjectsFile {
@@ -631,9 +640,13 @@ export interface SessionRecord {
   folders?: string[]
   title: string | null
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
+  /** The naming constraints had their one try at the agent's own title, or the user gave it. */
+  titleConstrained?: true
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
+  /** The user marked it unread, which only opening it, or writing in it, takes back. */
+  manualUnread?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
@@ -651,8 +664,14 @@ export interface SessionRecord {
   permissionPolicy?: TaskPermissionPolicy
   /** Scope-gated Bot work keeps the dispatch boundary even after closing or switching harness. */
   botWorkScope?: PermissionScope
+  /** The user picked the mode of an unranked session with a `permissionPolicy`, which yields to it. */
+  modeChosen?: true
   /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
   stepAllowedPaths?: string[]
+  /** The files before a paired computer's step began here, which its changes are found against. */
+  stepPathBase?: PathBase[]
+  /** Who set off the session's last turn, which the turns that carry it on keep. */
+  turnOrigin?: TurnOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -662,6 +681,8 @@ export interface SessionRecord {
   botContext?: string
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
+  /** When the user last sent that session on, which its home counts as the work starting again. */
+  botResumedAt?: number
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -688,7 +709,6 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
-  settledAt?: number // when the user settled it; folded under its project while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   /** Shown at the top level: the parent it left, which permission checks still count. */
@@ -793,6 +813,10 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** Explicit marker persisted on imported external worktree sessions; never auto-cleaned. */
+  externalWorktree?: true
+  /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
+  importInfo?: SessionImportInfo
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -901,6 +925,7 @@ export interface AgentsFile {
   /**
    * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
    * sign-in method the agent's last answer showed, for one that names it only that way.
+   * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    */
   agents: Partial<
     Record<
@@ -912,6 +937,7 @@ export interface AgentsFile {
         init?: RememberedInit
         apiKey?: true
         signIn?: string
+        acceptedEmail?: string
       }
     >
   >
@@ -1141,6 +1167,8 @@ export interface RunningSessionSnapshot {
   waitingForUser: boolean
   /** True when the session was waiting on background tasks, timers, or subagents. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again. */
+  scheduled?: boolean
   /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
   origin?: SessionRecord['origin']
   /** Parent session id for child sessions or native subagents when present. */
@@ -1615,6 +1643,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
       ? { generatedTitle: value.generatedTitle }
       : {}),
     ...(typeof value.titleLocked === 'boolean' ? { titleLocked: value.titleLocked } : {}),
+    ...(value.outside === true ? { outside: true as const } : {}),
   }
   return { task: ref }
 }
@@ -1939,6 +1968,7 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
   if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
     worktree.defaultWorkspace = defaultWorkspace
   }
+  if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 
@@ -1974,6 +2004,7 @@ function worktreeRepositoriesOf(value: unknown): WorktreeRepositoryRecord[] | nu
 
 function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
   if (value === undefined) return {}
+  const isExternal = isRecord(value) && value.externalWorktree === true
   if (
     !isRecord(value) ||
     !isString(value.path) ||
@@ -1982,7 +2013,8 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
     value.branch === '' ||
     !isString(value.base) ||
     !isString(value.baseOid) ||
-    !OBJECT_ID.test(value.baseOid) ||
+    (!isExternal && !OBJECT_ID.test(value.baseOid)) ||
+    (isExternal && value.baseOid !== '' && !OBJECT_ID.test(value.baseOid)) ||
     (value.cwd !== undefined && (!isString(value.cwd) || value.cwd === '')) ||
     (value.removed !== undefined && value.removed !== 'worktree' && value.removed !== 'branch')
   ) {
@@ -2006,6 +2038,26 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       ...(repositories ? { repositories } : {}),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
+      ...(isExternal ? { externalWorktree: true as const } : {}),
+    },
+  }
+}
+
+function importInfoOf(value: unknown): { importInfo?: SessionImportInfo } {
+  if (!isRecord(value) || !isSessionImportTier(value.tier)) return {}
+  return {
+    importInfo: {
+      tier: value.tier,
+      ...(isHarnessId(value.sourceHarness) ? { sourceHarness: value.sourceHarness } : {}),
+      ...(isString(value.sourceSessionId) && value.sourceSessionId !== ''
+        ? { sourceSessionId: value.sourceSessionId }
+        : {}),
+      ...(value.forked === true ? { forked: true as const } : {}),
+      ...(isString(value.sourceConfigDir) && value.sourceConfigDir !== ''
+        ? { sourceConfigDir: value.sourceConfigDir }
+        : {}),
+      ...(value.historyInOriginalTool === true ? { historyInOriginalTool: true as const } : {}),
+      ...(value.externalWorktree === true ? { externalWorktree: true as const } : {}),
     },
   }
 }
@@ -2144,9 +2196,11 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       item.titleSource === 'given'
         ? { titleSource: item.titleSource }
         : {}),
+      ...(item.titleConstrained === true ? { titleConstrained: true as const } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
+      ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
       parentId: item.parentId,
       origin,
       ...routineRefOf(item.routine),
@@ -2160,9 +2214,12 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
         : {}),
+      ...(item.modeChosen === true ? { modeChosen: true as const } : {}),
       ...(parseStepAllowedPaths(item.stepAllowedPaths)
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
+      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
+      ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
@@ -2172,6 +2229,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),
+      ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
@@ -2194,7 +2252,6 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
-      ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
@@ -2244,6 +2301,8 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
+      ...importInfoOf(item.importInfo),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
@@ -2335,6 +2394,7 @@ function accountOf(value: unknown): AgentAccount | null {
     label: value.label,
     email: isString(value.email) ? value.email : null,
     ...(isString(value.tier) ? { tier: value.tier } : {}),
+    ...(isString(value.id) && value.id ? { id: value.id } : {}),
   }
 }
 
@@ -2423,7 +2483,20 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       typeof entry.signIn === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(entry.signIn)
         ? entry.signIn
         : null
-    if (account || limits.length > 0 || balances.length > 0 || init || apiKey || signIn) {
+    const acceptedEmail =
+      typeof entry.acceptedEmail === 'string' &&
+      /^[^\s@]{1,256}@[^\s@]{1,256}$/.test(entry.acceptedEmail)
+        ? entry.acceptedEmail
+        : null
+    if (
+      account ||
+      limits.length > 0 ||
+      balances.length > 0 ||
+      init ||
+      apiKey ||
+      signIn ||
+      acceptedEmail
+    ) {
       agents[id] = {
         account,
         limits,
@@ -2431,6 +2504,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(init ? { init } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(signIn ? { signIn } : {}),
+        ...(acceptedEmail ? { acceptedEmail } : {}),
       }
     }
   }
@@ -2672,6 +2746,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
   const waitingForUser = value.waitingForUser === true ? true : undefined
   const waitingBackground = value.waitingBackground === true ? true : undefined
+  const scheduled = value.scheduled === true ? true : undefined
   const fromVersion =
     isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
       ? value.fromVersion
@@ -2682,6 +2757,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       reason: value.reason as SessionInterruptedReason,
       ...(waitingForUser ? { waitingForUser } : {}),
       ...(waitingBackground ? { waitingBackground } : {}),
+      ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
     },
   }
@@ -2719,6 +2795,7 @@ export function parseRunningSessionsFile(
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
+      if (item.scheduled === true) existing.scheduled = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
       if (origin && !existing.origin) existing.origin = origin
       if (parentId && !existing.parentId) existing.parentId = parentId
@@ -2728,6 +2805,7 @@ export function parseRunningSessionsFile(
         startedAt,
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled === true ? { scheduled: true } : {}),
         ...(origin ? { origin } : {}),
         ...(parentId ? { parentId } : {}),
       })

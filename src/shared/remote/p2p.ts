@@ -482,6 +482,8 @@ export class P2pBackoff {
  */
 class SharedPeerConnection {
   private readonly transports = new Set<Transport>()
+  /** Channels still opening, which no transport stands for yet. */
+  private opening = 0
   private closed = false
 
   constructor(
@@ -505,9 +507,7 @@ class SharedPeerConnection {
     const transport = dataChannelTransport(channel, {
       onClose: () => {
         this.transports.delete(transport)
-        if (this.transports.size === 0) {
-          this.closePeer()
-        }
+        this.closeIfUnused()
       },
     })
     if (this.closed) {
@@ -516,6 +516,23 @@ class SharedPeerConnection {
     }
     this.transports.add(transport)
     return transport
+  }
+
+  /**
+   * Keeps the connection for a channel that is still opening, so another one closing meanwhile does
+   * not take it along. Call the result once, after the channel is attached or given up.
+   */
+  hold(): () => void {
+    this.opening++
+    return () => {
+      this.opening--
+      this.closeIfUnused()
+    }
+  }
+
+  private closeIfUnused(): void {
+    if (this.closed || this.transports.size > 0 || this.opening > 0) return
+    this.closePeer()
   }
 
   closeAll(): void {
@@ -736,6 +753,7 @@ export class PeerOffer {
         resolve(shared.attach(channel))
         return
       }
+      const release = shared.hold()
       let done = false
       const finish = (fn: () => void): void => {
         if (done) return
@@ -745,6 +763,7 @@ export class PeerOffer {
         channel.onclose = null
         channel.onerror = null
         fn()
+        release()
       }
       const timer = setTimeout(() => {
         finish(() => {

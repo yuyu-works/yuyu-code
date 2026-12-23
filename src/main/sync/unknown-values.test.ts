@@ -1,10 +1,12 @@
 // A vault that another version of Yuyu Code writes to as well: a value this version does not accept
-// stays in the cloud as it is, and a field one side does not know is neither lost nor overwritten.
+// stays in the cloud as it is, a field one side does not know is neither lost nor overwritten, and
+// a value that versions write differently is no change of its user's.
 
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_TEXT_SIZE } from '@shared/settings'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -35,6 +37,7 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
     },
     applyRemoteChanges: async ({ settings, ...batch }) => {
       const rest = structuredClone(settings)
+      const upserts = structuredClone(batch.upserts)
       for (const key of Object.keys(held)) {
         const [section = '', field = ''] = key.split('.')
         const fields = rest[section] as Record<string, unknown> | undefined
@@ -42,12 +45,46 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
         else if (fields && Object.hasOwn(fields, field)) held[key] = fields[field]
         delete rest[key]
         delete fields?.[field]
+        for (const { domain, value } of upserts) {
+          if (domain !== 'client-prefs') continue
+          delete (value as { fields?: Record<string, unknown> }).fields?.[key]
+        }
       }
-      return adapter.applyRemoteChanges({ ...batch, settings: rest })
+      return adapter.applyRemoteChanges({ ...batch, upserts, settings: rest })
     },
     restoreBackupState: (state, context) => adapter.restoreBackupState(state, context),
   }
   return { ...of, adapter: Object.assign(wrapped, { values: held }) as never }
+}
+
+/** How 0.2.6 has the sizes that are in px now: by name, so it cannot hold any other. */
+const NAMED: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  'appearance.textSize': { small: 14, default: 15, large: 16 },
+  'appearance.codeSize': { small: 11, default: 12, large: 13 },
+}
+
+/** The same computer while it still has 0.2.6. */
+function older(of: TestDevice): TestDevice {
+  const { adapter } = of
+  const wrapped: LocalSyncAdapter = {
+    readLocalInput: async () => {
+      const input = structuredClone(await adapter.readLocalInput())
+      const appearance = input.settings!.appearance as unknown as Record<string, unknown>
+      for (const [key, sizes] of Object.entries(NAMED)) {
+        const field = key.replace('appearance.', '')
+        appearance[field] = Object.keys(sizes).find((name) => sizes[name] === appearance[field])
+      }
+      return input
+    },
+    applyRemoteChanges: (batch) => adapter.applyRemoteChanges(batch),
+    restoreBackupState: (state, context) => adapter.restoreBackupState(state, context),
+    settingHere: (key, value) => {
+      const sizes = NAMED[key]
+      if (!sizes) return adapter.settingHere(key, value)
+      return typeof value === 'string' && Object.hasOwn(sizes, value) ? value : undefined
+    },
+  }
+  return { ...of, adapter: wrapped as never }
 }
 
 const valuesOf = (of: TestDevice): Record<string, unknown> =>
@@ -152,7 +189,7 @@ describe('a value of a newer version', () => {
   it('gives way only to a value chosen here afterwards', async () => {
     const { gateway, b, newA, syncA, syncB } = await joined({ 'appearance.textSize': undefined })
     await syncA.sync()
-    b.settings.update({ appearance: { textSize: 'small' } })
+    b.settings.update({ appearance: { textSize: 14 } })
     await syncB.sync()
     await syncA.sync()
     valuesOf(newA)['appearance.textSize'] = 'huge'
@@ -161,17 +198,35 @@ describe('a value of a newer version', () => {
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
     expect(uploads(gateway)).toEqual(uploaded)
 
-    b.settings.update({ appearance: { textSize: 'large' } })
+    b.settings.update({ appearance: { textSize: 16 } })
     await syncB.sync()
     await syncA.sync()
-    expect(valuesOf(newA)['appearance.textSize']).toBe('large')
+    expect(valuesOf(newA)['appearance.textSize']).toBe(16)
+  })
+
+  it('is not cleared by a state from before clears were synced', async () => {
+    const key = 'terminal.fontFamily'
+    const value = ['Fira Code', 'Menlo']
+    const { gateway, a, b, syncA, syncB } = await joined({ [key]: value })
+    await syncA.sync()
+    expect(await syncB.sync()).toMatchObject({ status: 'ok' })
+    const path = join(b.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8')) as { held: Record<string, unknown> }
+    expect(state.held).toHaveProperty([key])
+    state.held[key] = null
+    await writeFile(path, JSON.stringify(state))
+
+    const uploaded = uploads(gateway)
+    expect(await sync(b, gateway, 'dev-b').sync()).toMatchObject({ status: 'ok' })
+    expect(uploads(gateway)).toEqual(uploaded)
+    expect(await inCloud(gateway, a, key)).toEqual(value)
   })
 
   it('is taken once this computer has a version that accepts it', async () => {
     const { gateway, b, syncA, syncB } = await joined({ 'appearance.textSize': 'huge' })
     await syncA.sync()
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
-    const updated = newer(b, { 'appearance.textSize': 'default' })
+    const updated = newer(b, { 'appearance.textSize': DEFAULT_TEXT_SIZE })
     const accepting = { ...updated.adapter, settingHere: (_key: string, value: unknown) => value }
     await sync({ ...updated, adapter: accepting as never }, gateway, 'dev-b').sync()
     expect(valuesOf(updated)['appearance.textSize']).toBe('huge')
@@ -265,5 +320,129 @@ describe('a field an update adds to a section', () => {
     expect(await inCloud(gateway, a, 'bots.later')).toBe('chosen')
     await syncA.sync()
     expect(a.settings.get().bots.maxConcurrent).toBe(6)
+  })
+})
+
+describe('a value that an earlier version writes differently', () => {
+  // The px of its large size, and one that it has no name for.
+  const SIZES = [
+    ['textSize', 16, 18],
+    ['codeSize', 13, 15],
+  ] as const
+  type Field = (typeof SIZES)[number][0]
+  const sizeOf = (of: TestDevice, field: Field): number => of.settings.get().appearance[field]
+
+  /** Two computers with 0.2.6 that both have the large size. */
+  async function bothLarge(field: Field, large: number) {
+    const { gateway, a, b } = await joined()
+    const oldA = sync(older(a), gateway, 'dev-a')
+    const oldB = sync(older(b), gateway, 'dev-b')
+    for (const of of [a, b]) of.settings.update({ appearance: { [field]: large } })
+    for (const each of [oldA, oldB, oldA]) {
+      expect(await each.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    }
+    const update = (of: TestDevice, id: string) =>
+      restarted(of, (file) => {
+        expect(file.appearance![field]).toBe(large)
+        file.appearance![field] = 'large'
+      }).then((updated) => ({ of: updated, sync: sync(updated, gateway, id) }))
+    return { gateway, a, b, oldA, oldB, update }
+  }
+
+  // With 0.2.6 the second computer may have been told of the new size, which it could not hold.
+  it.each(
+    SIZES.flatMap(([field, large, chosen]) => [
+      { field, large, chosen, told: false },
+      { field, large, chosen, told: true },
+    ]),
+  )(
+    'does not replace the $field chosen on a computer updated first (told before: $told)',
+    async ({ field, large, chosen, told }) => {
+      const { a, b, oldB, update } = await bothLarge(field, large)
+      const newA = await update(a, 'dev-a')
+      newA.of.settings.update({ appearance: { [field]: chosen } })
+      await newA.sync.sync()
+      if (told) await oldB.sync()
+      expect(sizeOf(b, field)).toBe(large)
+
+      const newB = await update(b, 'dev-b')
+      expect(sizeOf(newB.of, field)).toBe(large)
+      expect(await newB.sync.sync()).toMatchObject({ status: 'ok', conflicts: [], pushed: 0 })
+      await newA.sync.sync()
+      expect([sizeOf(newA.of, field), sizeOf(newB.of, field)]).toEqual([chosen, chosen])
+
+      // One chosen after the update still goes out.
+      newB.of.settings.update({ appearance: { [field]: large } })
+      await newB.sync.sync()
+      await newA.sync.sync()
+      expect(sizeOf(newA.of, field)).toBe(large)
+    },
+  )
+
+  it.each(SIZES)(
+    'asks nothing about another preference changed just before the update: %s',
+    async (field, large) => {
+      const { a, b, oldA, update } = await bothLarge(field, large)
+      a.settings.update({ appearance: { zoom: 1.1 } })
+      await oldA.sync()
+      const newB = await update(b, 'dev-b')
+      expect(await newB.sync.sync()).toMatchObject({ status: 'ok', conflicts: [], pushed: 0 })
+      expect(newB.of.settings.get().appearance).toMatchObject({ zoom: 1.1, [field]: large })
+    },
+  )
+
+  it.each(SIZES)(
+    'has nothing left to upload after a few rounds between both versions: %s',
+    async (field, large, chosen) => {
+      const { gateway, a, b, oldA, oldB, update } = await bothLarge(field, large)
+      const c = await device()
+      await c.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+      const oldC = sync(older(c), gateway, 'dev-c')
+      const settle = async (...all: ConfigSyncManager[]): Promise<void> => {
+        for (const each of [...all, ...all, ...all]) await each.sync()
+        const uploaded = uploads(gateway)
+        for (const each of [...all, ...all]) {
+          const nothing = { status: 'ok', pulled: 0, pushed: 0, conflicts: [] }
+          expect(await each.sync()).toMatchObject(nothing)
+        }
+        expect(uploads(gateway)).toEqual(uploaded)
+      }
+      await settle(oldA, oldB, oldC)
+      const newA = await update(a, 'dev-a')
+      await settle(newA.sync, oldB, oldC)
+      // The size goes along, by name, with what is changed beside it.
+      c.settings.update({ appearance: { zoom: 1.1 } })
+      await settle(newA.sync, oldB, oldC)
+      newA.of.settings.update({ appearance: { [field]: chosen } })
+      await settle(newA.sync, oldB, oldC)
+      const newB = await update(b, 'dev-b')
+      await settle(newA.sync, newB.sync, oldC)
+      expect([newA.of, newB.of, c].map((of) => sizeOf(of, field))).toEqual([chosen, chosen, large])
+
+      const small = large - 2
+      c.settings.update({ appearance: { [field]: small } })
+      await settle(newA.sync, newB.sync, oldC)
+      c.settings.update({ appearance: { zoom: 1.25 } })
+      await settle(newA.sync, newB.sync, oldC)
+      expect([newA.of, newB.of, c].map((of) => sizeOf(of, field))).toEqual([small, small, small])
+      await settle(newA.sync, newB.sync, sync(c, gateway, 'dev-c'))
+    },
+  )
+
+  it('is no change of a section either, so another field is taken', async () => {
+    const { gateway, a, b, syncA, syncB } = await joined()
+    a.settings.update({ bots: { maxConcurrent: 4 } })
+    await syncA.sync()
+    await syncB.sync()
+    a.settings.update({ bots: { allowAgentHandoff: false } })
+    await syncA.sync()
+
+    // An update of B has 3 where the cloud has 4.
+    b.settings.update({ bots: { maxConcurrent: 3 } })
+    const read = b.adapter.settingHere.bind(b.adapter)
+    b.adapter.settingHere = (key, value) =>
+      key === 'bots.maxConcurrent' && value === 4 ? 3 : read(key, value)
+    expect(await sync(b, gateway, 'dev-b').sync()).toMatchObject({ status: 'ok', pushed: 0 })
+    expect(b.settings.get().bots).toMatchObject({ maxConcurrent: 3, allowAgentHandoff: false })
   })
 })

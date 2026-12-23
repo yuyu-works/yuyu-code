@@ -3,7 +3,7 @@
 
 import { CLI_NAME, DAEMON_FOLDER, DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
 import { useMemo, useState, type ReactNode } from 'react'
-import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -43,16 +43,19 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
-import { dismissSshUpdate, updateSshHost, useHostsStore } from '@renderer/stores/hosts'
+import { dismissSshUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
 import { DangerButton, FindField, SetButton } from './controls'
 import { MachineList, SshAddressFields } from './host-add-ssh'
-import { readHostWork, useHostWork, type HostWork } from './host-work'
+import { openFleetUpdatesSettings } from './host-sections'
+import { useHostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
+import { UninstallWork } from './uninstall-work'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -155,22 +158,9 @@ function failureText(
 const outputOf = (failed: Failed): string[] | null =>
   failed.detail && WITH_OUTPUT.has(failed.reason) ? failed.detail.split('\n') : null
 
-export function WorkList({ items }: { items: string[] }) {
-  return (
-    <ul className="flex flex-col gap-1 rounded-code bg-subtle px-3 py-2.5 text-ui text-primary">
-      {items.map((item, i) => (
-        <li key={i} className="truncate" title={item}>
-          {item}
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 /**
- * The Connection group's Kettu row: its version there, and Update to this computer's when it is
- * older, which names what the restart stops before it goes on; the update's step and how it
- * failed show here.
+ * The Connection group's Kettu row: status-only version display with a light link to
+ * Settings › Updates whenever the host is behind or has an active update.
  */
 export function YuyuRow({
   host,
@@ -179,7 +169,7 @@ export function YuyuRow({
   host: HostStatus & { ssh: SshAddress }
   version: string
 }) {
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation('settings')
   const update = useHostsStore((s) => s.sshUpdates[host.id] ?? null)
   const legacyWaiting = useFleetUpdatesStore((s) => s.legacySshWaiting[host.id] ?? null)
   const remoteStatus = useFleetUpdatesStore((s) => s.remoteStatuses[host.id] ?? null)
@@ -188,8 +178,6 @@ export function YuyuRow({
   const localStatus = useUpdatesStore((s) => s.status)
   const localBetaStatus = useUpdatesStore((s) => s.beta?.status ?? null)
   const localChannelSetting = useSettingsStore((s) => s.settings.updates.channel)
-  const [asking, setAsking] = useState(false)
-  const [confirming, setConfirming] = useState<HostWork | null>(null)
   const localChannel: UpdateChannel =
     localStatus?.channel === 'beta' || localStatus?.channel === 'stable'
       ? localStatus.channel
@@ -230,22 +218,6 @@ export function YuyuRow({
     restartSession?.targetVersion ??
     targetVersionOf(remoteStatus) ??
     version
-  const start = async (): Promise<void> => {
-    dismissSshUpdate(host.id)
-    if (host.connection.state === 'online') {
-      setAsking(true)
-      const work = await readHostWork(t, host.id)
-      setAsking(false)
-      if (
-        work.turns.length > 0 ||
-        work.terminals.length > 0 ||
-        work.backgroundProcesses.length > 0
-      ) {
-        return setConfirming(work)
-      }
-    }
-    void updateSshHost(host.id, version)
-  }
   const description = updating
     ? t('hosts.page.kettu.updating', { version: activeVersion })
     : waitingIdle
@@ -254,76 +226,44 @@ export function YuyuRow({
         ? t('hosts.page.kettu.older', { version: host.version })
         : host.version
   return (
-    <>
-      <RowFrame
-        text={
-          <RowText
-            name={t('hosts.page.kettu.name')}
-            description={<span aria-live="polite">{description}</span>}
-          />
-        }
-      >
-        {updatingRemote && !updatingSsh ? (
-          <TurnDots phase="working" />
-        ) : (
-          (older || updating || waitingIdle) && (
-            <span className="inline-flex items-center gap-2">
-              {waitingIdle && <BackgroundDots />}
-              <SetButton
-                loading={asking || updatingSsh}
-                disabled={asking || updating}
-                onClick={() => void start()}
-              >
-                {t('hosts.page.kettu.update', { version: activeVersion })}
-              </SetButton>
-            </span>
-          )
-        )}
-      </RowFrame>
-      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('hosts.page.kettu.confirmTitle', { name: hostDisplayName(host), version })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host), version })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {confirming && (
-            <>
-              <WorkList
-                items={[
-                  ...confirming.turns,
-                  ...confirming.terminals,
-                  ...confirming.backgroundProcesses,
-                ]}
-              />
-              {(confirming.backgroundProcesses.length > 0 || confirming.systemdCgroupKill) && (
-                <DialogNote tone="warn">
-                  {confirming.systemdCgroupKill
-                    ? t('hosts.page.kettu.confirmCgroupWarning')
-                    : t('hosts.page.kettu.confirmBackgroundWarning')}
-                </DialogNote>
-              )}
-            </>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirming(null)
-                void updateSshHost(host.id, version)
-              }}
+    <RowFrame
+      text={
+        <RowText
+          name={t('hosts.page.kettu.name')}
+          description={<span aria-live="polite">{description}</span>}
+        />
+      }
+    >
+      {updating ? (
+        <TurnDots phase="working" />
+      ) : waitingIdle ? (
+        <span className="inline-flex items-center gap-2">
+          <BackgroundDots />
+          {!isWeb && (
+            <button
+              type="button"
+              className="k-host-update-link"
+              onClick={() => openFleetUpdatesSettings({ hostId: host.id })}
             >
-              {confirming?.backgroundProcesses.length
-                ? t('hosts.page.kettu.confirmTerminate')
-                : t('hosts.page.kettu.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+              <span>{t('hosts.goToUpdates')}</span>
+              <Icon icon={ArrowRight01Icon} size={12} />
+            </button>
+          )}
+        </span>
+      ) : (
+        older &&
+        !isWeb && (
+          <button
+            type="button"
+            className="k-host-update-link"
+            onClick={() => openFleetUpdatesSettings({ hostId: host.id })}
+          >
+            <span>{t('hosts.goToUpdates')}</span>
+            <Icon icon={ArrowRight01Icon} size={12} />
+          </button>
+        )
+      )}
+    </RowFrame>
   )
 }
 
@@ -654,7 +594,7 @@ export function RemoveSshHost({
   const [busy, setBusy] = useState<'remove' | 'uninstall' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState<Failed | null>(null)
-  const work = useHostWork(host, open && uninstall)
+  const work = useHostWork(host.id, open && uninstall)
   const name = hostDisplayName(host)
   const reset = (): void => {
     setUninstall(false)
@@ -703,7 +643,12 @@ export function RemoveSshHost({
       >
         {t('hosts.page.remove.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={(next) => busy === null && setOpen(next)}>
+      <AlertDialog
+        protected
+        surface="confirm"
+        open={open}
+        onOpenChange={(next) => busy === null && setOpen(next)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -758,27 +703,7 @@ export function RemoveSshHost({
               />
             )}
           </DialogOptionGroup>
-          {uninstall &&
-            work &&
-            work.turns.length + work.terminals.length + work.backgroundProcesses.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <p className="text-xs text-secondary">
-                  {work.terminals.length === 0 && work.backgroundProcesses.length === 0
-                    ? work.turns.length === 1
-                      ? t('hosts.page.uninstall.turnsSingle', { name })
-                      : t('hosts.page.uninstall.turns', { name, count: work.turns.length })
-                    : t('hosts.page.uninstall.activeWork', { name })}
-                </p>
-                <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
-                {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
-                  <DialogNote tone="warn">
-                    {work.systemdCgroupKill
-                      ? t('hosts.page.kettu.confirmCgroupWarning')
-                      : t('hosts.page.kettu.confirmBackgroundWarning')}
-                  </DialogNote>
-                )}
-              </div>
-            )}
+          {uninstall && <UninstallWork check={work} name={name} disabled={busy !== null} />}
           {failed && (
             <div className="flex flex-col gap-1.5">
               <DialogNote tone="danger">
@@ -815,7 +740,7 @@ export function RemoveSshHost({
             </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={busy !== null}
+              disabled={busy !== null || (uninstall && work.state === 'checking')}
               onClick={() => void (uninstall ? uninstallThere() : removeHere())}
             >
               {busy === 'uninstall'

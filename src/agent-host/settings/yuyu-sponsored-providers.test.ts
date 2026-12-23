@@ -70,7 +70,7 @@ describe('Show sponsored providers in the settings tools', () => {
 
     setLocale('zh-CN')
     expect(await find(tools, '赞助')).toMatchObject({
-      place: '模型 API',
+      place: '模型服务商',
       name: '显示赞助的服务商',
       englishName: 'Show sponsored providers',
     })

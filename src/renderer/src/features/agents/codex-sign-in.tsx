@@ -21,7 +21,7 @@ export function CodexSignIn({
   onStart,
   onCancel,
 }: {
-  methods: AgentAuthMethod[]
+  methods: readonly AgentAuthMethod[]
   started: StartedSignIn | null
   busy: boolean
   onStart: (method: AgentAuthMethod) => void

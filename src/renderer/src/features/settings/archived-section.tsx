@@ -41,6 +41,7 @@ import {
   createArchivedProjectPagination,
   type ArchivedProjectLoadedState,
 } from '@shared/archived-project-pages'
+import { archivedTasks } from '@shared/archived-tasks'
 import {
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
@@ -49,6 +50,7 @@ import {
   type BotRequest,
 } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
+import type { TaskSummary } from '@shared/workflow'
 import { deleteSession, unarchiveProject, unarchiveSession } from '@renderer/app/actions'
 import { popupOpen } from '@renderer/app/shortcuts'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -70,6 +72,8 @@ import { observeNearView, useNearView } from '@renderer/features/session/media/n
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { RemoveProjectDialog } from '@renderer/features/sidebar/remove-project'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { setTaskArchived } from '@renderer/features/tasks/actions'
+import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
@@ -93,17 +97,19 @@ import { setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { archivedProjects, useProjectsStore } from '@renderer/stores/projects'
+import { archivedProjects, findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import {
   archivedSessions,
   projectGroupSummaries,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import {
   clearArchivedFilter,
   openBot,
   openSearch,
   openSession,
+  openTask,
   useViewStore,
 } from '@renderer/stores/view'
 import {
@@ -133,6 +139,7 @@ import {
 import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
 import { ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
 import { EmptyCard } from './rows'
+import { attachArchivedBotsGlide, attachArchivedGlide } from './settings-glide'
 
 /** Rows drawn in full on first paint; the rest upgrade as they near the viewport or when idle. */
 const ARCHIVED_EAGER = 30
@@ -223,6 +230,7 @@ export function ArchivedSection() {
   const [sessionUnarchiveFlight] = useState(() => createKeyedSingleFlight<string>())
   const [sessionRestoreFlight] = useState(() => createKeyedSingleFlight<string>())
   const [projectRestoreFlight] = useState(() => createKeyedSingleFlight<string>())
+  const [taskRestoreFlight] = useState(() => createKeyedSingleFlight<string>())
   const [lazyPagination] = useState(() => createLazyArchivedPagination(hostId))
   const lazyState = useSyncExternalStore(lazyPagination.subscribe, lazyPagination.getState)
   const [projectPagination] = useState(() =>
@@ -239,6 +247,7 @@ export function ArchivedSection() {
     : EMPTY_LOADED_PROJECTS
 
   const archivedProjectList = useMemo(() => archivedProjects(projects, hostId), [projects, hostId])
+  const taskList = useTasksStore(useShallow((s) => archivedTasks(s.summaries, s.hosts, hostId)))
   const byId = useSessionsStore(
     useShallow((s) => {
       const map: Record<string, SessionSummary> = {}
@@ -793,6 +802,22 @@ export function ArchivedSection() {
       },
     })
 
+  const taskProjectLabel = (task: TaskSummary): string =>
+    findProjectForPath(projects, task.projectPath)?.name ?? basename(hostPath(task.projectPath))
+
+  const restoreTask = (task: TaskSummary): Promise<void> =>
+    runArchivedRestore({
+      key: task.id,
+      restoreFlight: taskRestoreFlight,
+      run: () => setTaskArchived(task.id, false),
+      onRestored: () => {
+        toast(t('archived.restored', { project: taskProjectLabel(task) }))
+      },
+      onError: (error) => {
+        toast(errorMessage(error))
+      },
+    })
+
   const hostItemsCount = sameHostLazy ? lazyState.items.length : 0
   const hostLoaded = sameHostLazy && lazyState.loaded
   const initialLoading =
@@ -801,7 +826,7 @@ export function ArchivedSection() {
     ? totalArchivedCount > 0 || hasFilters || initialLoading || loadError !== null
     : entries.length > 0 || hasFilters
 
-  if (archivedProjectEntries.length === 0 && !showSessionsSection) {
+  if (archivedProjectEntries.length === 0 && taskList.length === 0 && !showSessionsSection) {
     return <EmptyCard title={t('archived.emptyTitle')} hint={t('archived.emptyHint')} />
   }
 
@@ -886,9 +911,31 @@ export function ArchivedSection() {
         </section>
       )}
 
+      {taskList.length > 0 && (
+        <section className="k-ar-proj-sec" aria-label={t('archived.workflowsHeading')}>
+          <div className="k-ar-gh">
+            <h2 className="k-ar-gh__title">{t('archived.workflowsHeading')}</h2>
+            <span className="k-ar-gh__count k-num">{taskList.length}</span>
+          </div>
+          <div ref={attachArchivedGlide} className="k-ar-rows">
+            {taskList.map((task, idx) => (
+              <ArchivedTaskRow
+                key={task.id}
+                task={task}
+                projectLabel={taskProjectLabel(task)}
+                now={now}
+                away={away}
+                eager={idx < ARCHIVED_EAGER}
+                onRestore={() => restoreTask(task)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       {showSessionsSection && (
         <>
-          {archivedProjectEntries.length > 0 && (
+          {(archivedProjectEntries.length > 0 || taskList.length > 0) && (
             <div className="k-ar-gh k-ar-sess-head">
               <h2 className="k-ar-gh__title">{t('archived.sessionsHeading')}</h2>
               <span className="k-ar-gh__count k-num">{totalArchivedCount}</span>
@@ -1072,7 +1119,7 @@ export function ArchivedSection() {
                       </div>
 
                       {!isCollapsed && (
-                        <div className="k-ar-rows">
+                        <div ref={attachArchivedGlide} className="k-ar-rows">
                           {group.entries.map((entry, idx) => (
                             <ArchivedRow
                               key={entry.summary.id}
@@ -1314,7 +1361,7 @@ function ArchivedProjectCard({
     })
 
   return (
-    <div className="k-ar-proj" data-archived-project={project.path}>
+    <div ref={attachArchivedGlide} className="k-ar-proj" data-archived-project={project.path}>
       <div className="k-ar-proj__head">
         <button
           type="button"
@@ -1910,6 +1957,78 @@ function FullArchivedRow({
   )
 }
 
+/** An archived workflow task: a click opens its page, and Restore puts it back in the sidebar. */
+function ArchivedTaskRow({
+  task,
+  projectLabel,
+  now,
+  away,
+  eager,
+  onRestore,
+}: {
+  task: TaskSummary
+  projectLabel: string
+  now: number
+  away: boolean
+  eager: boolean
+  onRestore: ArchivedAsyncAction
+}) {
+  const { t } = useTranslation('settings')
+  const ref = useRef<HTMLDivElement>(null)
+  const near = useNearView(ref, !eager, '.kettu-settings__page')
+  const [idle, setIdle] = useState(false)
+  useEffect(() => (eager ? undefined : drawWhenIdle(() => setIdle(true))), [eager])
+  const [restoreAction] = useState(createArchivedActionGuard)
+  const restoring = useSyncExternalStore(restoreAction.subscribe, restoreAction.isPending)
+  const full = eager || near || idle
+  const archivedAt = task.archivedAt ?? task.updatedAt
+
+  const handleRestore = () =>
+    restoreAction.run(onRestore, {
+      canRun: () => !away,
+      onError: (error) => toast(errorMessage(error)),
+    })
+
+  return (
+    <div ref={ref} className="k-ar-row" data-archived-task={task.id}>
+      {full && (
+        <button
+          type="button"
+          className="k-ar-hit"
+          aria-label={t('archived.openRow', { title: task.title })}
+          onClick={() => openTask(task.id)}
+        />
+      )}
+      <span className="k-ar-lead">
+        <TaskRing task={task} size={16} />
+      </span>
+      <span className="k-ar-title" title={task.title}>
+        {task.title}
+      </span>
+      <span className="k-ar-sp" />
+      <span className="k-ar-pj" title={projectLabel}>
+        {projectLabel}
+      </span>
+      <span className="k-ar-when k-num" title={fullTime(archivedAt)}>
+        {mediumAgo(archivedAt, now)}
+      </span>
+      {full && (
+        <span className="k-ar-acts">
+          <SetButton
+            size="sm"
+            disabled={away}
+            loading={restoring}
+            icon={<Icon icon={Undo02Icon} size={13} />}
+            onClick={() => void handleRestore()}
+          >
+            {t('archived.restore')}
+          </SetButton>
+        </span>
+      )}
+    </div>
+  )
+}
+
 function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['bot']> }) {
   const { t } = useTranslation('bots')
   const live = useBotsStore((s) => s.byId[bot.botId])
@@ -2057,7 +2176,7 @@ function DeleteArchivedDialog({
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -2124,7 +2243,7 @@ function DeleteArchivedDialog({
           </DialogNote>
         )}
         {liveOwningBots.length > 0 && (
-          <div className="k-ar-dlg-bots">
+          <div ref={attachArchivedBotsGlide} className="k-ar-dlg-bots">
             {liveOwningBots.map((item) => (
               <button
                 key={item.botId}

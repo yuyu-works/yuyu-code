@@ -22,6 +22,9 @@ const ERROR_KEYS = [
   'reset_record_failed',
   'reset_leave_failed',
   'write_failed',
+  'sync_rollback_failed',
+  'sync_rollback_partial',
+  'sync_rollback_deferred',
 ] as const
 
 type ErrorKey = (typeof ERROR_KEYS)[number]

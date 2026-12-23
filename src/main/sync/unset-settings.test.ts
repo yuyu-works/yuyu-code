@@ -350,6 +350,32 @@ describe('after the settings file is gone', () => {
     },
   )
 
+  it.each([true, false])('clears no font on the others, with saved choices: %s', async (saved) => {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    const fontOf = (of: TestDevice) => of.settings.get().terminal.fontFamily
+    a.settings.update({ terminal: { fontFamily: 'Fira Code' } })
+    const syncA = sync(a, gateway, 'dev-a')
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    await syncA.sync()
+    await sync(b, gateway, 'dev-b').sync()
+    expect(fontOf(b)).toBe('Fira Code')
+    await b.settings.flush()
+    await lose.missing(b)
+    if (!saved) {
+      const path = join(b.dir, 'sync', 'files.json')
+      const ledger = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      expect(ledger.settings).toBeDefined()
+      delete ledger.settings
+      await writeFile(path, JSON.stringify(ledger))
+    }
+    const fresh = await restarted(b)
+    await sync(fresh, gateway, 'dev-b').sync()
+    await syncA.sync()
+    expect([fontOf(a), fontOf(fresh)]).toEqual(['Fira Code', 'Fira Code'])
+  })
+
   it('syncs a deletion on a new computer whose clock was ahead', async () => {
     const { gateway, a, syncA, b } = await holders(() => Date.now() - DAY_MS)
     b.settings.update({ marketplace: { mcp: [] } })

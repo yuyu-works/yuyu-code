@@ -5,7 +5,9 @@
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
+import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
+import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
 
@@ -67,6 +69,7 @@ export function startUsageService(
   reply: (message: UsageReply) => void,
   now?: () => number,
   reclaimOptions?: UsageReclaimOptions,
+  walFolding?: WalFoldingOptions,
 ): (request: UsageRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -125,6 +128,10 @@ export function startUsageService(
   }
 
   if (db?.open) scheduleReclaim(reclaimStartDelayMs)
+  const opened = db
+  const stopWalFolding = opened?.open
+    ? startWalFolding({ 'usage database': (minBytes) => opened.foldWal(minBytes) }, log, walFolding)
+    : null
 
   function resolveReader(agentId: AgentId): LogReader | null {
     const cached = readerCache.get(agentId)
@@ -144,11 +151,23 @@ export function startUsageService(
     const results: ScanResult[] = []
     let cancelled = false
     try {
+      try {
+        const released = await releasePeerLogs(store, request, resolveReader, {
+          signal: controller.signal,
+          log,
+        })
+        if (released > 0) changed.call()
+      } catch (error) {
+        if (controller.signal.aborted) return { results, cancelled: true }
+        log('warn', `Checking who owns shared logs failed: ${(error as Error).message}`)
+      }
       const ignoreCursors = new Set(request.ignoreCursors ?? [])
       for (const agentId of request.agents) {
         const reader = resolveReader(agentId)
         if (!reader) continue
         const extraPaths = request.extraPaths?.[agentId]
+        const excludePaths = request.excludePaths?.[agentId]
+        const peerPaths = request.peerPaths?.[agentId]
         const ignoreCursor = ignoreCursors.has(agentId)
         const context: ScanContext = {
           env: request.envs[agentId] ?? {},
@@ -156,6 +175,8 @@ export function startUsageService(
           platform: request.platform,
           signal: controller.signal,
           ...(extraPaths && extraPaths.length > 0 ? { extraPaths } : {}),
+          ...(excludePaths && excludePaths.length > 0 ? { excludePaths } : {}),
+          ...(peerPaths && peerPaths.length > 0 ? { peerPaths } : {}),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
           commit: (rows, cursor) => {
             if (store.write(rows, cursor) > 0) changed.call()
@@ -300,6 +321,7 @@ export function startUsageService(
         return
       case 'close':
         closed = true
+        stopWalFolding?.()
         if (reclaimTimer) {
           clearTimeout(reclaimTimer)
           reclaimTimer = null

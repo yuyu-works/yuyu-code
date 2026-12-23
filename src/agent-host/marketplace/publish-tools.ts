@@ -1,22 +1,29 @@
 // The Marketplace tools of Kettu's MCP service: an agent checks a folder, publishes it to the Kettu
 // Marketplace as a new listing or a new version, lists what the user published and unlists one.
-// Every publish and unlisting waits for the user's answer in a card of the session, and nothing is
-// uploaded before Publish; what was put off is kept as a draft.
+// Every publish, unlisting and deletion waits for the user's answer in a card of the session, in
+// Full access too (`gateFor`), and nothing is uploaded before Publish; what was put off is kept as
+// a draft.
 
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { PublishPlan } from '@shared/agent-host'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
+  DEFAULT_PUBLISH_VISIBILITY,
   LISTING_NOTES_CHARS,
+  LISTING_SCREENSHOTS,
+  PUBLISH_VISIBILITIES,
   VERSION,
   nextPatch,
   reviewVersions,
+  isSpentDraft,
   type ListingChange,
+  type ListingTextWrite,
   type MarketAccount,
   type MarketCall,
   type MarketFailure,
   type MarketIcon,
+  type MarketIconType,
   type MarketMine,
   type MarketProblem,
   type MarketPublished,
@@ -35,13 +42,17 @@ import {
   type PublishableKind,
   type VersionFinding,
 } from '@shared/market-publish'
+import { listingTextIssues } from '@shared/listing-locale'
+import type { PublishListingFacts } from '@shared/listing-manifest'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { LISTING_TEXT } from '@shared/yuyu/features'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
+import { checkPreviewImage } from '../plugins/icon'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
@@ -53,12 +64,14 @@ import {
   checkFolder,
   pluginAdds,
   publicationPermissions,
+  listingIssueProblems,
   publishLimitsFor,
   type CheckedFile,
   type FolderCheck,
   type IconNote,
 } from './publish-check'
 import type { NewDraft, PublishedVersion } from './publish-drafts'
+import type { GateAction, GateDecision } from '../permission-gates'
 
 export const MARKET_CHECK = 'marketplace_check'
 export const MARKET_CONVERT = 'marketplace_convert'
@@ -195,7 +208,7 @@ export const MARKET_TOOLS: Tool[] = [
         workflow: WORKFLOW_FIELD,
         visibility: {
           type: 'string',
-          enum: ['public', 'private'],
+          enum: [...PUBLISH_VISIBILITIES],
           description:
             'For a new listing: public lists it for everyone, private only for the user’s own ' +
             'computers. The user can change it in the card. A new version keeps its listing’s.',
@@ -300,7 +313,13 @@ export type MarketAsk = MarketPublishAsk
 
 /** The user's answer to a card, or how it ended without one. */
 export type MarketAnswer =
-  | { decision: 'confirm'; visibility: PublishVisibility | null; notes: string | null }
+  | {
+      decision: 'confirm'
+      visibility: PublishVisibility | null
+      notes: string | null
+      /** The listing's text as the publish page left it, for a first publish. */
+      listing?: PublishListingText | null
+    }
   | { decision: 'later' | 'expired' | 'ended' }
 
 /** A call the main process or the daemon refused, with the service's reason. */
@@ -320,6 +339,16 @@ export interface MarketToolsDeps {
   ): Promise<MarketResults[K]>
   /** Adds the card to the session's thread; null for a session Kettu holds no thread for. */
   ask(sessionId: string, ask: MarketAsk): { entryId: string; answer: Promise<MarketAnswer> } | null
+  /**
+   * Kettu's shared gate for the session right now (`gateFor`), as the host decides it for every
+   * tool: a publish, unlisting or deletion it allows goes ahead without a card.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
+  /**
+   * Adds a record of an action done without asking to the session's thread, settled like a card;
+   * null for a session Kettu holds no thread for.
+   */
+  record?(sessionId: string, ask: MarketAsk): string | null
   /** What became of a card the user answered. */
   settle(sessionId: string, entryId: string, outcome: MarketPublishOutcome): void
   /**
@@ -467,9 +496,9 @@ export function parsePublishInput(input: unknown): Target & {
     'changes',
   ])
   const target = targetOf(o)
-  const visibility = o.visibility ?? null
-  if (visibility !== null && visibility !== 'public' && visibility !== 'private') {
-    throw invalid('visibility must be public or private.')
+  const visibility = (o.visibility ?? null) as PublishVisibility | null
+  if (visibility !== null && !PUBLISH_VISIBILITIES.includes(visibility)) {
+    throw invalid(`visibility must be ${PUBLISH_VISIBILITIES.join(' or ')}.`)
   }
   const version = text(o, 'version', 64, false)
   if (version !== null && !VERSION.test(version)) {
@@ -538,6 +567,18 @@ interface Plan {
   listing: MineListing | null
   version: string | null
   problems: MarketProblem[]
+}
+
+/**
+ * Kettu's gate action behind a card: a publish is public when the listing is or will be public,
+ * a non-public listing made public included.
+ */
+function gateActionOf(ask: MarketAsk, requested: PublishVisibility | null): GateAction {
+  if (ask.action === 'unlist') return 'marketplace.unlist'
+  if (ask.action === 'delete') return 'marketplace.delete'
+  return ask.visibility === 'public' || requested === 'public'
+    ? 'marketplace.publish.public'
+    : 'marketplace.publish'
 }
 
 function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
@@ -633,12 +674,21 @@ export class MarketTools {
   /** Marketplace › Published: what the account published, the drafts and where each came from. */
   async published(): Promise<MarketPublished> {
     const account = this.deps.account()
-    const drafts = this.deps.drafts.list()
+    const all = this.deps.drafts.list()
+    const waiting = (mine: MarketMine | null) => all.filter((draft) => !isSpentDraft(draft, mine))
+    const drafts = waiting(null)
     const origins = this.deps.drafts.origins()
     if (!account) return { account: null, mine: null, error: null, drafts, origins }
     try {
       const mine = await this.deps.call({ kind: 'mine' })
-      return { account, mine, error: null, drafts, origins, icons: await this.iconsOf(mine) }
+      return {
+        account,
+        mine,
+        error: null,
+        drafts: waiting(mine),
+        origins,
+        icons: await this.iconsOf(mine),
+      }
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
       return { account, mine: null, error: userText(error.failure), drafts, origins }
@@ -674,6 +724,7 @@ export class MarketTools {
     return {
       ask,
       ...(plan.check.about ? { about: plan.check.about } : {}),
+      ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
       ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
@@ -696,10 +747,23 @@ export class MarketTools {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
     const plan = await this.plan(target, null, draftVersion(draft), true)
-    if (plan.problems.length > 0 || !plan.check.kind || !plan.version) {
-      throw new HostError('invalid_params', t('marketPublish.notReady'), {
-        problems: plan.problems,
-      })
+    // The name and one line a first publish lists the item with, as the publisher left them.
+    const text = plan.listing ? null : (answer.listing ?? null)
+    const long =
+      plan.listing || !plan.mine
+        ? []
+        : listingIssueProblems(
+            plan.check,
+            listingTextIssues({
+              name: text?.name ?? plan.check.name,
+              description: text?.description ?? plan.check.description,
+              language: text?.language ?? plan.check.language,
+              locales: text?.locales ?? plan.check.locales,
+            }).filter((issue) => issue.problem === 'long'),
+          )
+    const problems = [...plan.problems, ...long]
+    if (problems.length > 0 || !plan.check.kind || !plan.version) {
+      throw new HostError('invalid_params', t('marketPublish.notReady'), { problems })
     }
     if (!plan.mine) {
       throw new HostError('unavailable', plan.mineText ?? t('marketPublish.failure.unreadable'))
@@ -716,7 +780,7 @@ export class MarketTools {
       answer.visibility ?? draft?.manifest.visibility ?? null,
       plan.listing ? notes : null,
       from,
-      plan.listing ? null : (answer.listing ?? null),
+      text,
     )
     try {
       return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
@@ -737,6 +801,22 @@ export class MarketTools {
 
   async updateListing(id: string, change: ListingChange): Promise<MineListing> {
     return this.change(() => this.deps.call({ kind: 'update', id, change }))
+  }
+
+  /** Adds a screenshot to a listing, its bytes checked as an image of the type it says. */
+  async uploadScreenshot(id: string, type: MarketIconType, data: string): Promise<MineListing> {
+    const bytes = Buffer.from(data, 'base64')
+    const checked = checkPreviewImage(bytes, type)
+    if (!checked.ok) throw new HostError('invalid_params', `The screenshot ${checked.reason}.`)
+    if (bytes.length > LISTING_SCREENSHOTS.bytes) {
+      throw new HostError('invalid_params', 'A screenshot may be at most 2 MB.')
+    }
+    return this.change(() => this.deps.call({ kind: 'screenshot', id, type, data }))
+  }
+
+  /** Writes one language's text of a listing, at once and with no new version. */
+  async writeListingText(id: string, locale: string, text: ListingTextWrite): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'text', id, locale, text }))
   }
 
   async withdrawVersion(id: string, version: string): Promise<MineListing> {
@@ -875,6 +955,13 @@ export class MarketTools {
         )
       }
     }
+    // A new version keeps the listing's text, so only a first publish is held to the files'. An
+    // agent can only change the files; the publish page holds the text the publisher edits there.
+    // English is asked for only once the service takes a second language.
+    if (!same && base !== null) {
+      const issues = check.listing?.issues.filter((i) => LISTING_TEXT || i.problem === 'long')
+      problems.push(...listingIssueProblems(check, issues))
+    }
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
@@ -953,6 +1040,14 @@ export class MarketTools {
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
+      if (LISTING_TEXT && !listing && check.listing && check.listing.missingLanguages.length > 0) {
+        lines.push(
+          `Its name and one line are written in ${check.language ?? 'an unknown language'}` +
+            `${check.locales ? ` and ${Object.keys(check.locales).join(', ')}` : ''}. The ` +
+            `Marketplace machine-translates them into ${check.listing.missingLanguages.join(', ')} ` +
+            'after publishing; give your own under locales in .kettu/listing.json to replace them.',
+        )
+      }
       if (listing) {
         lines.push(
           `It would be a new version of ${listingName(listing)}, now at ${listing.current ?? 'no live version'}.`,
@@ -997,6 +1092,13 @@ export class MarketTools {
             }
           : {}),
         ...(check.icon ? { icon: check.icon } : {}),
+        ...(LISTING_TEXT && check.listing
+          ? {
+              language: check.language,
+              locales: check.locales,
+              machineTranslated: check.listing.missingLanguages,
+            }
+          : {}),
         problems: forAgent(problems),
       },
     }
@@ -1056,11 +1158,14 @@ export class MarketTools {
         `Nothing was uploaded: ${plan.mineError ?? `${PRODUCT_NAME} could not read the user’s listings.`}`,
       )
     }
-    const ask = await this.askOf(plan, args.visibility, args.notes, args)
+    const prepared = await this.askOf(plan, args.visibility, args.notes, args)
+    const ask = prepared
+      ? await this.nameWithoutAsking(caller.sessionId, prepared, args.visibility)
+      : null
     // Another call for the same folder may have opened its card while this one checked it.
     const opened = this.jobOf(caller.sessionId, 'publish', ref)
     if (opened) return this.follow(caller.sessionId, opened, deadline)
-    const asked = ask ? this.deps.ask(caller.sessionId, ask) : null
+    const asked = ask ? this.card(caller.sessionId, ask, args.visibility) : null
     if (!asked) throw new Refusal('not_found', 'This session is not open, so it shows no card.')
     const job = this.open(caller.sessionId, 'publish', [ref], check.name, asked.answer, (answer) =>
       this.answered(caller, plan, args, asked.entryId, answer),
@@ -1106,6 +1211,11 @@ export class MarketTools {
     if (answer.notes !== null) manifest.notes = answer.notes
     else delete manifest.notes
     if (!listing && answer.visibility) manifest.visibility = answer.visibility
+    if (!listing && answer.listing) {
+      const text = this.listingText(plan, answer.listing)
+      if (!text.about) delete manifest.about
+      Object.assign(manifest, text)
+    }
     let published: PublishResult
     try {
       published = await this.upload(plan, manifest, caller.sessionId)
@@ -1128,9 +1238,11 @@ export class MarketTools {
     const who =
       published.visibility === 'public'
         ? 'listed for everyone'
-        : published.visibility === 'private'
-          ? 'only for the user’s own computers'
-          : 'unlisted, for the people who have it'
+        : published.visibility === 'link'
+          ? 'for anyone with its link, not listed in search'
+          : published.visibility === 'private'
+            ? 'only for the user’s own computers'
+            : 'unlisted, for the people who have it'
     if (published.held !== undefined) {
       const heldVersion = published.versions.find((v) => v.version === published.held) ?? null
       const holdReason = published.holdReason ?? heldVersion?.holdReason
@@ -1222,12 +1334,13 @@ export class MarketTools {
       version: plan.version,
       previous: listing?.current ?? null,
       installs: listing?.installs.total ?? 0,
-      visibility: listing?.visibility ?? visibility ?? 'public',
+      visibility: listing?.visibility ?? visibility ?? DEFAULT_PUBLISH_VISIBILITY,
       notes,
       adds: check.plugin?.platform ? pluginAdds(check.plugin, 'review') : check.adds,
       runs: check.runs,
       manifest: check.manifest,
       folder: plan.folder,
+      path: plan.target,
       files: check.files.map((file) => ({ path: file.path, size: file.size })),
       bytes: check.bytes,
       changes: listing ? await this.changes(listing, check) : null,
@@ -1294,19 +1407,51 @@ export class MarketTools {
     text: PublishListingText | null = null,
   ): PublishManifest {
     const { check, listing } = plan
-    const about = text?.about === undefined ? check.about : text.about.trim()
     return {
       slug: check.slug!,
-      name: text?.name ?? check.name!,
+      name: check.name!,
       kind: check.kind!,
-      description: text?.description ?? check.description ?? '',
-      ...(about ? { about } : {}),
+      description: check.description ?? '',
+      // The publish page's text decides the about itself, and may leave it out.
+      ...(check.about && !text ? { about: check.about } : {}),
       version: plan.version!,
       ...(notes ? { notes } : {}),
-      ...(listing ? {} : { visibility: visibility ?? 'public' }),
+      ...(listing ? {} : { visibility: visibility ?? DEFAULT_PUBLISH_VISIBILITY }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
+      ...(listing || !LISTING_TEXT ? {} : firstListingText(check)),
+      // What the publisher wrote on the publish page wins over what the folder gave.
+      ...(text ? this.listingText(plan, text) : {}),
       ...from,
+    }
+  }
+
+  /**
+   * The parts of a first publish's manifest the publisher changed on the publish page: its name,
+   * one line, about, categories, other languages, examples, homepage and license; an `about`
+   * left empty leaves it out.
+   */
+  private listingText(plan: Plan, text: PublishListingText): Partial<PublishManifest> {
+    const about = text.about === undefined ? plan.check.about : text.about.trim()
+    const plain = {
+      name: text.name ?? plan.check.name!,
+      description: text.description ?? plan.check.description ?? '',
+      ...(about ? { about } : {}),
+    }
+    if (!LISTING_TEXT) return plain
+    const categories = text.categories ?? (text.category ? [text.category] : undefined)
+    // Examples with no language stated go under `en`, as `.kettu/listing.json` reads them.
+    const language = text.language ?? plan.check.language ?? 'en'
+    return {
+      ...plain,
+      ...(categories && categories.length > 0 ? { category: categories[0], categories } : {}),
+      ...(text.locales !== undefined ? { locales: text.locales } : {}),
+      ...(text.language ? { language: text.language } : {}),
+      ...(text.examples
+        ? { examples: { ...plan.check.listing?.examples, [language]: text.examples } }
+        : {}),
+      ...(text.homepage ? { homepage: text.homepage } : {}),
+      ...(text.license ? { license: text.license } : {}),
     }
   }
 
@@ -1428,7 +1573,7 @@ export class MarketTools {
 
   private async mine(): Promise<CallToolResult> {
     const mine = await this.deps.call({ kind: 'mine' })
-    const drafts = this.deps.drafts.list()
+    const drafts = this.deps.drafts.list().filter((draft) => !isSpentDraft(draft, mine))
     const listings = mine.listings.map((listing) => ({
       id: listing.id,
       listing: listingName(listing),
@@ -1509,7 +1654,7 @@ export class MarketTools {
         `${listingName(listing)} is private, not listed publicly. Use marketplace_delete to delete a private listing.`,
       )
     }
-    const asked = this.deps.ask(caller.sessionId, {
+    const asked = this.card(caller.sessionId, {
       action: 'unlist',
       item: {
         name: listing.name,
@@ -1621,7 +1766,7 @@ export class MarketTools {
         `Only private listings can be deleted with marketplace_delete (${listingName(listing)} is ${listing.visibility}). Use marketplace_unlist to remove a public listing from the catalog, or delete it in Marketplace › Published.`,
       )
     }
-    const asked = this.deps.ask(caller.sessionId, {
+    const asked = this.card(caller.sessionId, {
       action: 'delete',
       item: {
         name: listing.name,
@@ -1710,6 +1855,65 @@ export class MarketTools {
       this.jobs.get(sessionId)?.find((job) => job.action === action && job.refs.includes(ref)) ??
       null
     )
+  }
+
+  /**
+   * Whether the session's agent does `ask` without asking: Kettu's shared gate allows its action
+   * when the tool is called.
+   */
+  private withoutAsking(
+    sessionId: string,
+    ask: MarketAsk,
+    requested: PublishVisibility | null = null,
+  ): boolean {
+    return Boolean(
+      this.deps.record && this.deps.gate?.(sessionId, gateActionOf(ask, requested)) === 'allow',
+    )
+  }
+
+  /**
+   * A first publish the gate lets go ahead without asking sets the suggested publisher name
+   * itself; the record says the name is set for good. A name the service refuses, such as one
+   * taken, leaves the choice to the user's card.
+   */
+  private async nameWithoutAsking(
+    sessionId: string,
+    ask: MarketAsk,
+    requested: PublishVisibility | null,
+  ): Promise<MarketAsk> {
+    if (ask.action !== 'publish' || !ask.publisher) return ask
+    if (!this.withoutAsking(sessionId, ask, requested)) return ask
+    const handle = ask.publisher.suggested
+    try {
+      await this.deps.call({ kind: 'set-publisher', handle })
+    } catch (error) {
+      if (error instanceof MarketCallError) return ask
+      throw error
+    }
+    this.deps.changed()
+    return { ...ask, publisher: { suggested: handle, set: true } }
+  }
+
+  /**
+   * Asks the user in the session's card, or, when Kettu's gate allows the action as the tool is
+   * called, records it and goes ahead as if they confirmed it. A first publish whose publisher
+   * name is still to be chosen asks.
+   */
+  private card(
+    sessionId: string,
+    ask: MarketAsk,
+    requested: PublishVisibility | null = null,
+  ): { entryId: string; answer: Promise<MarketAnswer> } | null {
+    const choosesName = ask.action === 'publish' && ask.publisher !== null && !ask.publisher.set
+    if (this.withoutAsking(sessionId, ask, requested) && !choosesName) {
+      const entryId = this.deps.record!(sessionId, ask)
+      if (entryId === null) return null
+      return {
+        entryId,
+        answer: Promise.resolve({ decision: 'confirm', visibility: null, notes: ask.notes }),
+      }
+    }
+    return this.deps.ask(sessionId, ask)
   }
 
   /** Follows a card past the call that opened it: what comes of its answer waits for a call. */
@@ -1815,10 +2019,10 @@ function stillWaiting(job: CardJob): CallToolResult {
       : 'Call marketplace_unlist again with the same listing'
   const text = job.confirmed
     ? publish
-      ? `The user pressed Publish and ${job.name} is uploading. ${again} for the outcome.`
+      ? `${job.name} is uploading. ${again} for the outcome.`
       : deleting
-        ? `The user confirmed, and ${job.name} is being deleted. ${again} for the outcome.`
-        : `The user confirmed, and ${job.name} is being unlisted. ${again} for the outcome.`
+        ? `${job.name} is being deleted. ${again} for the outcome.`
+        : `${job.name} is being unlisted. ${again} for the outcome.`
     : publish
       ? `The user has not answered the card to publish ${job.name} yet, and nothing was uploaded. ${again} to keep waiting on the same card; it shows no second one.`
       : deleting
@@ -2039,5 +2243,52 @@ function failed(code: string, message: string, problems: MarketProblem[]): CallT
       ...(problems.length > 0 ? { problems: forAgent(problems) } : {}),
     },
     isError: true,
+  }
+}
+
+/** The name and one line by language, as the Marketplace takes them with a version. */
+function manifestLocales(
+  locales: NonNullable<FolderCheck['locales']>,
+): NonNullable<PublishManifest['locales']> {
+  const out: NonNullable<PublishManifest['locales']> = {}
+  for (const [language, entry] of Object.entries(locales)) {
+    const name = (entry.name ?? entry.title)?.trim()
+    const description = entry.description?.trim()
+    if (!name && !description) continue
+    out[language] = { ...(name ? { name } : {}), ...(description ? { description } : {}) }
+  }
+  return out
+}
+
+/**
+ * What a first publish lists the item with besides its name and one line, as its files give it;
+ * a new version keeps the listing's own, so it sends none of this.
+ */
+function firstListingText(check: FolderCheck): Partial<PublishManifest> {
+  const facts = check.listing
+  const homepage = facts?.homepage ?? check.plugin?.homepage ?? null
+  const license = facts?.license ?? check.plugin?.license ?? null
+  const repository = check.plugin?.repository ?? null
+  return {
+    ...(check.category ? { category: check.category } : {}),
+    ...(check.tags.length > 0 ? { tags: check.tags } : {}),
+    ...(check.language ? { language: check.language } : {}),
+    ...(check.locales ? { locales: manifestLocales(check.locales) } : {}),
+    ...(facts?.examples ? { examples: facts.examples } : {}),
+    ...(homepage ? { homepage } : {}),
+    ...(license ? { license } : {}),
+    ...(repository ? { repository } : {}),
+    ...(facts && facts.screenshots.length > 0 ? { screenshots: facts.screenshots } : {}),
+  }
+}
+
+/** A check's listing text as the publish page reads it. */
+function publishListingFacts(check: FolderCheck): PublishListingFacts {
+  return {
+    ...check.listing!,
+    language: check.language,
+    locales: check.locales ? manifestLocales(check.locales) : null,
+    category: check.category,
+    tags: check.tags,
   }
 }
