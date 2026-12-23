@@ -449,11 +449,17 @@ describe('what the owner did to a viewer whose line broke', () => {
 
   function setupOwner() {
     const bridge = new MockPluginBridge()
+    const lockScreen = vi.fn(async () => true)
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
-      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getSettings: () => ({
+        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        enabled: true,
+        autoLockOnDisconnect: true,
+      }),
       getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      lockScreen,
       bridge,
     })
     const rpc = async (params: RemoteDesktopOpenParams = {}, deviceId = PHONE): Promise<Opened> => {
@@ -502,7 +508,7 @@ describe('what the owner did to a viewer whose line broke', () => {
         )
         return ready
       }
-    return { bridge, service, rpc, lane }
+    return { bridge, service, rpc, lane, lockScreen }
   }
 
   const refusal = {
@@ -692,6 +698,152 @@ describe('what the owner did to a viewer whose line broke', () => {
         await service.dispose()
       },
     )
+  })
+
+  /** Opens over a data lane whose line the test cuts before the computer accepts it. */
+  function openAndBreak(
+    t: ReturnType<typeof setupOwner>,
+    viewerId: string,
+    params: RemoteDesktopOpenParams,
+  ): { cut: () => void; ended: Promise<void> } {
+    const { client, host } = createMemoryPortPair()
+    t.service.connectDataLanePort(
+      { deviceId: PHONE, deviceName: 'Viewer', via: 'direct', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId, mode: 'control', ...params },
+      host as never,
+    )
+    const ended = vi.waitFor(() => expect(t.bridge.viewerHandles.get(viewerId)?.closeCalls).toBe(1))
+    return { cut: () => client.close(), ended }
+  }
+
+  it.each(['replaces', 'takeOver'] as const)(
+    'locks the screen when the line breaks while %s hands control over',
+    async (how) => {
+      const t = setupOwner()
+      const dead = await t.lane({ via: 'direct' })()
+      const handle = t.bridge.viewerHandles.get(dead.viewerId)!
+      const send = handle.sendControl
+      let cut = (): void => {}
+      handle.sendControl = async (msg) => {
+        await send(msg)
+        if (msg.type === 'session.setMode') cut()
+      }
+      const back = openAndBreak(
+        t,
+        'rd_broken',
+        how === 'replaces' ? { replaces: dead.viewerId } : { takeOver: true },
+      )
+      cut = back.cut
+      await back.ended
+      await vi.waitFor(() => expect(t.lockScreen).toHaveBeenCalledTimes(1))
+      // The dead line no longer has control, so its own end does not lock again.
+      dead.end()
+      await vi.waitFor(() => expect(handle.closeCalls).toBe(1))
+      await t.service.dispose()
+      expect(t.lockScreen).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('does not lock the screen when nothing was handed over yet', async () => {
+    const t = setupOwner()
+    const dead = await t.lane({ via: 'direct' })()
+    const open = t.bridge.openViewerStreams.bind(t.bridge)
+    let cut = (): void => {}
+    t.bridge.openViewerStreams = async (params) => {
+      const streams = await open(params)
+      cut()
+      return streams
+    }
+    const back = openAndBreak(t, 'rd_broken', { replaces: dead.viewerId })
+    cut = back.cut
+    await back.ended
+    expect(t.service.getStatus().activeController?.viewerId).toBe(dead.viewerId)
+    expect(t.lockScreen).not.toHaveBeenCalled()
+    await t.service.dispose()
+  })
+
+  it('keeps the decision when a viewer asks for control while being disconnected', async () => {
+    const t = setupOwner()
+    const open = t.lane({ via: 'direct' })
+    const first = await open()
+    const handle = t.bridge.viewerHandles.get(first.viewerId)!
+    let closed = (): void => {}
+    handle.close = () =>
+      new Promise<void>((resolve) => {
+        closed = resolve
+      })
+    const { client, host } = createMemoryPortPair()
+    const second = 'rd_second'
+    t.service.connectDataLanePort(
+      { deviceId: OTHER, deviceName: 'Other', via: 'direct', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: second, mode: 'view' },
+      host as never,
+    )
+    await vi.waitFor(() => expect(t.service.getStatus().viewerCount).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const done = t.service.disconnectByOwner()
+    for (const msg of [
+      { type: 'session.takeOver' } as const,
+      { type: 'session.setMode', mode: 'control' } as const,
+    ]) {
+      client.send({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    closed()
+    await done
+
+    expect(t.service.getStatus().activeController).toBeNull()
+    await expect(open({ replaces: second }, OTHER)).rejects.toMatchObject(refusal)
+    expect(await open({}, OTHER)).toMatchObject({ mode: 'control' })
+    await t.service.dispose()
+  })
+
+  describe.each(paths)('with others watching over %s', (_path, pick) => {
+    it.each([
+      ['naming the old viewer', true, false],
+      ['naming none', false, false],
+      ['whose streams break with it', true, true],
+    ])('refuses one still opening when they disconnect, %s', async (_name, names, breaks) => {
+      const t = setupOwner()
+      const open = pick(t)
+      const first = await open()
+      await t.rpc({ mode: 'view' }, OTHER)
+      // This computer has noticed the broken line, so there is no viewer left to record.
+      first.end()
+      await vi.waitFor(() => expect(t.service.getStatus().viewerCount).toBe(1))
+      const openStreams = t.bridge.openViewerStreams.bind(t.bridge)
+      t.bridge.openViewerStreams = async (params) => {
+        t.bridge.openViewerStreams = openStreams
+        const streams = await openStreams(params)
+        await t.service.disconnectByOwner()
+        if (breaks) throw new Error('streams closed')
+        return streams
+      }
+      await expect(open(names ? { replaces: first.viewerId } : {})).rejects.toMatchObject(refusal)
+      expect(t.service.getStatus()).toMatchObject({ viewerCount: 0, activeController: null })
+      // Only what was opening then: a later request is as before.
+      expect(await open()).toMatchObject({ mode: 'control' })
+      await t.service.dispose()
+    })
+  })
+
+  it('refuses one naming no viewer when they disconnect as it takes control', async () => {
+    const { bridge, service, rpc } = setupOwner()
+    const first = await rpc()
+    const handle = bridge.viewerHandles.get(first.viewerId)!
+    const send = handle.sendControl
+    let pressed: Promise<void> | undefined
+    handle.sendControl = async (msg) => {
+      await send(msg)
+      if (msg.type === 'session.setMode') pressed ??= service.disconnectByOwner()
+    }
+    await expect(rpc({ takeOver: true })).rejects.toMatchObject(refusal)
+    expect(pressed).toBeDefined()
+    await pressed
+    await service.dispose()
   })
 
   it('leaves control with another device', async () => {
