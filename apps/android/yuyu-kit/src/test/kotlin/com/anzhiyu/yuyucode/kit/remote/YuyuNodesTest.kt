@@ -320,6 +320,7 @@ class YuyuNodesTest {
     internal fun withProNodes(
         pro: Boolean = true,
         ordinaryMs: Int = 30,
+        sameList: Boolean = false,
         test: suspend (RdTestCatalog, HostRelay) -> Unit,
     ) = runBlocking {
         val fixture = RdTestCatalog("reader").apply {
@@ -330,6 +331,10 @@ class YuyuNodesTest {
             secondRouting = jsonObj("pool" to "sponsor", "pro" to pro)
             val rtts = mapOf(ordinary to 50, secondOrdinary to ordinaryMs, main to 100)
             ping = { rtts[it] }
+            if (sameList) {
+                val signedAt = nowMs()
+                issuedAt = { signedAt }
+            }
         }
         val service = fixture.service
         try {

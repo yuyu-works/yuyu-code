@@ -101,7 +101,7 @@ class RelayPreferenceOrderTest {
     }
 
     @Test
-    fun `a connected computer is told again only once a leg to a sponsor node changes`() = YuyuNodesTest().withProNodes { f, _ ->
+    fun `a connected computer is told again only once a leg to a sponsor node changes`() = YuyuNodesTest().withProNodes(sameList = true) { f, _ ->
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val computer = Computer(f.service, scope)
         val channel = computer.channel()
