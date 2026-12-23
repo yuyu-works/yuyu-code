@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_CLICKS_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAckCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAgentOperator
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
@@ -95,6 +96,8 @@ internal data class RemoteDesktopSessionUiState(
     val localDroppedFrames: Int = 0,
     val sessionStats: RemoteDesktopSessionStats? = null,
     val takingOver: Boolean = false,
+    /** What the computer said it takes for this connection, beyond what every version does. */
+    val capabilities: List<String> = emptyList(),
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -167,6 +170,9 @@ internal data class RemoteDesktopSessionUiState(
 
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
+
+    val takesClicks: Boolean
+        get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
 }
 
 /** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
@@ -665,6 +671,7 @@ internal class RemoteDesktopSessionController(
                 localDroppedFrames = 0,
                 sessionStats = null,
                 takingOver = false,
+                capabilities = emptyList(),
                 cursorIncluded = true,
             )
         }
@@ -901,6 +908,7 @@ internal class RemoteDesktopSessionController(
                         videoHeight = message.height.takeIf { it > 0 } ?: cur.videoHeight,
                         activeController = message.activeController,
                         agentOperator = message.agentOperator,
+                        capabilities = message.capabilities,
                     )
                 }
             }
@@ -1210,6 +1218,7 @@ internal class RemoteDesktopSessionController(
                         videoWidth = opened.width.takeIf { it > 0 } ?: state.videoWidth,
                         videoHeight = opened.height.takeIf { it > 0 } ?: state.videoHeight,
                         activeController = opened.activeController,
+                        capabilities = opened.capabilities,
                     )
                 }
                 if (pausedByLifecycle) {
