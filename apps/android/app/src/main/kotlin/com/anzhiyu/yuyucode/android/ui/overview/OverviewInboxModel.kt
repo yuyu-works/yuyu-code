@@ -1219,6 +1219,7 @@ internal fun computeOverviewSystemAlerts(
         if (state.effectiveLinkVisual(nowMs) != HostLinkVisual.Online) continue
         for (agent in state.agents) {
             if (agent.registered == false || agent.disabled == true) continue
+            if (agent.officialDisabled == true || agent.hasUsableProvider == true) continue
             if (agent.signIn == "required") {
                 signInNeeded.add(host.id to agent)
             }
