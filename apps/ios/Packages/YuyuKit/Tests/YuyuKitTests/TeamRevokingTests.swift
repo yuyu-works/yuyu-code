@@ -349,24 +349,37 @@ struct TeamRevokingTests {
     #expect(try phone.keys == nil)
   }
 
-  @Test(.timeLimit(.minutes(1))) func aSlowServerHoldsNothingUp() async throws {
+  /// Whatever waits for the server then is given up on, a look at the team as well as a new key.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aSlowServerHoldsNothingUp(isMakingKeys: Bool) async throws {
     let setting = try Setting()
     let (world, chen, phone) = (setting.world, setting.chen, setting.phone)
-    let first = await setting.opened()
-    await first.end()
+    await setting.opened().end()
+    let (requests, arrived) = AsyncStream.makeStream(of: Void.self)
     let isSlow = Mutex(false)
+    let unanswered = Mutex(0)
     let api = TeamServer(
       base: TeamWorld.url,
       fetch: { request in
-        if isSlow.withLock({ $0 }) { try await Task.sleep(for: .seconds(3600)) }
-        return try await world.fetch(request)
+        guard isSlow.withLock({ $0 }) else { return try await world.fetch(request) }
+        arrived.yield()
+        try await Task.sleep(for: .seconds(15))
+        unanswered.withLock { $0 += 1 }
+        throw URLError(.timedOut)
       }, access: { _ in .token(chen.id) })
-    let sync = phone.start(api)
+    var time = world.time
+    time.sleep = { [sleep = time.sleep] until in
+      isSlow.withLock { $0 = true }
+      try await sleep(until)
+    }
+    let sync = phone.start(api, time: time)
     await sync.load()
-    isSlow.withLock { $0 = true }
-    async let look = sync.refresh(open: world.id)
+    if isMakingKeys { world.change { $0.wait(for: "wrap_limit") } } else { isSlow.withLock { $0 = true } }
+    let look = Task { await sync.refresh(open: world.id) }
+    for await _ in requests { break }
     await sync.revokeThisPhone()
-    #expect(setting.devices.contains(phone.id))
-    _ = await look
+    #expect(unanswered.withLock { $0 } == 0 && setting.devices.contains(phone.id))
+    _ = await look.value
+    await sync.end()
   }
 }

@@ -320,10 +320,11 @@ public actor TeamSync {
     for team in Array(turns.keys) { await inTurn(team) {} }
   }
 
-  /// Gives up on what is still on its way from the server.
+  /// Gives up on what is still on its way from the server, and on the keys that are being made.
   func stopWaiting() {
     running?.cancel()
     next?.cancel()
+    for work in renewing.values { work.cancel() }
   }
 
   /// Whose teams on a server are saved here: those of the account that was signed in there last.
