@@ -139,7 +139,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
                   () =>
                     void (companySigningIn
                       ? cancelInstanceSignIn(activeCompany.id)
-                      : signInInstance(activeCompany.id)),
+                      : signInInstance(activeCompany.id, { toast: true })),
                 ),
               },
             ]

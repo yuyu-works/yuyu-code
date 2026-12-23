@@ -358,6 +358,15 @@ export type SwitchInstanceResult =
       reason?: PolicyBlockReason | null
     }
 
+export interface StartSignInResult {
+  snapshot: InstancesSnapshot
+  /**
+   * Why the sign-in did not get as far as the browser, unless the user gave it up. The snapshot does
+   * not say while a sign-in from before still holds.
+   */
+  notStarted: InstanceSignInFailure | null
+}
+
 export interface TeamInvitePreview {
   origin: string
   instanceId: string

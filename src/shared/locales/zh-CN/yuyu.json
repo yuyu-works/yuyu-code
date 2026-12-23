@@ -810,6 +810,7 @@
       "unreachableBodyAgo": "上次连上是 {{ago}}。看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。",
       "unreachableBody": "看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。",
       "unreachableAutoRetry": "会自己隔一会儿再试。",
+      "unreachableTryLater": "看看是不是连着公司内网或 VPN，过一会儿再试。",
       "offlineTitle": "这台电脑没联网",
       "offlineBody": "连上网络后，会自动重连{{server}}。",
       "certChangedTitle": "{{server}}的证书变了",

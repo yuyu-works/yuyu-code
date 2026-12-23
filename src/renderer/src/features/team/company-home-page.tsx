@@ -151,14 +151,6 @@ export default function CompanyHomePage() {
 
   // A sign-in the app keeps going has its own pauses between tries.
   const kept = isKeptSignIn(session)
-  // Auto-retry periodically when unreachable (Section 6: "会自己隔一会儿再试").
-  useEffect(() => {
-    if (!instance || kept || session?.failure !== 'network' || offline) return
-    const timer = window.setInterval(() => {
-      void checkInstanceSession(instance.id)
-    }, 30_000)
-    return () => window.clearInterval(timer)
-  }, [instance, kept, offline, session?.failure])
 
   // Refresh probe metadata automatically when certificate changed so "Trust new certificate" has a live probe.
   const isCertChanged = Boolean(
@@ -620,14 +612,18 @@ export default function CompanyHomePage() {
                   })
                 : t('teamInstances.home.unreachableBody')}
             </p>
-            <p className="yy-team-status-hero__sub">
-              {t('teamInstances.home.unreachableAutoRetry')}
-            </p>
+            {kept && (
+              <p className="yy-team-status-hero__sub">
+                {t('teamInstances.home.unreachableAutoRetry')}
+              </p>
+            )}
             <div className="yy-team-buttons">
               <Button
                 size="md"
                 icon={<TeamIcon icon={RefreshIcon} size={14} />}
-                onClick={() => void checkInstanceSession(instance.id)}
+                onClick={() =>
+                  void (kept ? checkInstanceSession(instance.id) : signInInstance(instance.id))
+                }
               >
                 {t('teamInstances.common.retry')}
               </Button>

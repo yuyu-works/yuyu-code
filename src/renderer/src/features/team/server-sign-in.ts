@@ -135,6 +135,32 @@ export function companySignInProblem(
   }
 }
 
+/**
+ * Why a sign-in did not get as far as the browser, for a toast where no page shows it. A server that
+ * was not reached, or is in trouble, is worth another try later.
+ */
+export function signInNotStarted(
+  t: TeamTranslate,
+  instance: Pick<SavedInstanceRecord, 'name' | 'origin'>,
+  session: InstanceAccountSession,
+  clientVersion: string,
+): Pick<SignInProblem, 'title' | 'body'> | null {
+  const server = instance.name
+  if (session.failure === 'network') {
+    return {
+      title: t('teamInstances.home.unreachableTitle', { server }),
+      body: t('teamInstances.home.unreachableTryLater'),
+    }
+  }
+  if (session.failure === 'service') {
+    return {
+      title: t('teamInstances.home.serverErrorTitle', { server }),
+      body: t('teamInstances.home.serverErrorBody'),
+    }
+  }
+  return companySignInProblem(t, instance, session, clientVersion)
+}
+
 /** The same for the user's own account. */
 export function ownSignInProblem(
   t: TeamTranslate,

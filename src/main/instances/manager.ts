@@ -34,6 +34,7 @@ import {
   type NormalizeOriginOptions,
   type SavedInstanceRecord,
   type ServerProbeResult,
+  type StartSignInResult,
   type SwitchInstanceResult,
   type TeamInvitePreview,
   type TrustServerInput,
@@ -82,8 +83,8 @@ import {
 
 /** Local loopback sign-in window. */
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
-/** How long the browser waits for the server to say whether it renews sign-ins. */
-const SERVER_INFO_TIMEOUT_MS = 5_000
+/** How long a sign-in waits for the server to say whether it renews sign-ins. */
+const SERVER_INFO_TIMEOUT_MS = 15_000
 /** How long a check of the session, which a page waits for, gives a renewal. */
 const CHECK_RENEWAL_MS = 10_000
 /** Running tasks move to a new sign-in within 20 seconds. The one before it ends after that. */
@@ -1374,9 +1375,14 @@ export class InstanceManager {
    * Executes the C1 self-hosted OIDC PKCE sign-in flow for `instanceId`:
    * system browser -> loopback callback -> 60s token exchange -> GET /api/v1/me verification.
    */
-  async signIn(instanceId: string): Promise<InstancesSnapshot> {
+  async signIn(instanceId: string): Promise<StartSignInResult> {
+    const notStarted = await this.startSignIn(instanceId)
+    return { snapshot: this.snapshot(), notStarted }
+  }
+
+  private async startSignIn(instanceId: string): Promise<InstanceSignInFailure | null> {
     const instance = this.instances.find((item) => item.id === instanceId)
-    if (!instance) return this.snapshot()
+    if (!instance) return null
 
     const policy = evaluateEffectivePolicy({
       activeInstance: instance,
@@ -1389,11 +1395,11 @@ export class InstanceManager {
       this.setSessionFailure(instanceId, 'upgrade-required', {
         minimumClientVersion: policy.requiredMinimumVersion ?? policy.minimumClientVersion,
       })
-      return this.snapshot()
+      return 'upgrade-required'
     }
     if (policy.blockedReason !== null) {
       this.setSessionFailure(instanceId, 'policy-blocked')
-      return this.snapshot()
+      return 'policy-blocked'
     }
 
     const oidc = instance.identityProviders.find(
@@ -1401,7 +1407,7 @@ export class InstanceManager {
     )
     if (!oidc) {
       this.setSessionFailure(instanceId, 'service')
-      return this.snapshot()
+      return 'service'
     }
 
     // Cancel any previous in-flight sign-in for this instance.
@@ -1432,12 +1438,11 @@ export class InstanceManager {
       })
     } catch (error) {
       this.options.log.warn(`Could not start loopback for instance sign-in: ${String(error)}`)
-      this.failSignIn(pending, { failure: 'local' })
-      return this.snapshot()
+      return this.failSignIn(pending, { failure: 'local' })
     }
     if (!this.isWanted(pending)) {
       loopback.close()
-      return this.snapshot()
+      return null
     }
     pending.loopback = loopback
 
@@ -1445,11 +1450,10 @@ export class InstanceManager {
       this.askServer(instance, pending.cancel.signal),
       this.store.canSave(),
     ])
-    if (!this.isWanted(pending)) return this.snapshot()
+    if (!this.isWanted(pending)) return null
     if ('failure' in server) {
       loopback.close()
-      this.failSignIn(pending, server)
-      return this.snapshot()
+      return this.failSignIn(pending, server)
     }
     // A key of its own for each sign-in, which renewals are signed with.
     const seed = server.renews && canKeep ? newSessionSeed() : null
@@ -1468,7 +1472,7 @@ export class InstanceManager {
       await this.options.openBrowser(startUrl)
     } catch (error) {
       this.options.log.warn(`Could not open browser for instance sign-in: ${String(error)}`)
-      if (!this.isWanted(pending)) return this.snapshot()
+      if (!this.isWanted(pending)) return null
       // Keep the loopback open briefly if user copies the URL manually; expose signInUrl on failure.
       const prev = this.accounts.get(instanceId)
       this.accounts.set(instanceId, {
@@ -1483,7 +1487,7 @@ export class InstanceManager {
     void this.untilClosed(
       this.finishOidcSignIn(instance, pending, loopback, pkce.verifier, seed, server.renews),
     )
-    return this.snapshot()
+    return null
   }
 
   /** Whether a sign-in is still the one the user waits for. Asked again after every wait. */
@@ -1491,9 +1495,15 @@ export class InstanceManager {
     return !pending.cancel.signal.aborted && !this.stopped
   }
 
-  /** Ends a sign-in without a session, or with the one from before, where that still holds. */
-  private failSignIn(pending: PendingOidcSignIn, { failure, ...details }: SignInFailed): void {
-    if (!this.isWanted(pending)) return
+  /**
+   * Ends a sign-in without a session, or with the one from before, where that still holds. Returns
+   * why, unless nobody waits for it any more.
+   */
+  private failSignIn(
+    pending: PendingOidcSignIn,
+    { failure, ...details }: SignInFailed,
+  ): InstanceSignInFailure | null {
+    if (!this.isWanted(pending)) return null
     const { instanceId } = pending
     this.pendingSignIns.delete(instanceId)
     if (this.holdsSignIn(instanceId)) {
@@ -1502,14 +1512,15 @@ export class InstanceManager {
     } else {
       this.setSessionFailure(instanceId, failure, details)
     }
+    return failure
   }
 
-  /** What a server says of itself. Null when this app cannot make sense of it. */
+  /** What a server says of itself, which is null when this app cannot make sense of it. */
   private async askDiscovery(
     origin: string,
     fetcher: InstanceFetch,
     signal: AbortSignal,
-  ): Promise<InstanceDiscoveryDocument | null> {
+  ): Promise<{ status: number; document: InstanceDiscoveryDocument | null }> {
     const response = await fetcher(`${origin}/api/v1/instance`, {
       method: 'GET',
       headers: { accept: 'application/json' },
@@ -1518,31 +1529,37 @@ export class InstanceManager {
     })
     const body = response.ok ? await readJson(response) : null
     const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
-    return parsed.ok ? parsed.document : null
+    return { status: response.status, document: parsed.ok ? parsed.document : null }
   }
 
   /**
    * Asks the server, right before a sign-in, whether it renews sign-ins, which it can start or stop
-   * doing at any time. No answer counts as no: an older server turns away a sign-in with a
-   * parameter it does not know.
+   * doing at any time. An older server turns away a sign-in with a parameter it does not know. Only
+   * a description that this app can read is an answer, and every server has one. Anything else stops
+   * the sign-in: taken as a no, it would trade one that lasts for days for one of 15 minutes.
    */
   private async askServer(
     instance: SavedInstanceRecord,
     signal: AbortSignal,
   ): Promise<{ renews: boolean } | SignInFailed> {
     try {
-      const said = await this.askDiscovery(
+      const { status, document } = await this.askDiscovery(
         instance.origin,
-        this.instanceFetch(instance),
+        this.instanceFetch(instance, SERVER_INFO_TIMEOUT_MS),
         AbortSignal.any([signal, AbortSignal.timeout(SERVER_INFO_TIMEOUT_MS)]),
       )
-      if (said && said.instanceId !== instance.id) return { failure: 'instance-mismatch' }
-      return { renews: said?.session !== undefined }
+      if (!document) {
+        this.options.log.info(`A company server did not say if it renews sign-ins: HTTP ${status}`)
+        return { failure: 'service' }
+      }
+      if (document.instanceId !== instance.id) return { failure: 'instance-mismatch' }
+      return { renews: document.session !== undefined }
     } catch (error) {
       if (error instanceof InstanceCertificateChangedError) {
         return { failure: 'certificate-changed', changedCertificate: error.certificate }
       }
-      return { renews: false }
+      this.options.log.info(`A company server did not say if it renews sign-ins: ${String(error)}`)
+      return { failure: 'network' }
     }
   }
 
@@ -2312,7 +2329,10 @@ export class InstanceManager {
     origin: string,
     fetcher: InstanceFetch,
   ): Promise<InstanceDiscoveryDocument | null> {
-    return this.askDiscovery(origin, fetcher, AbortSignal.timeout(10_000)).catch(() => null)
+    return this.askDiscovery(origin, fetcher, AbortSignal.timeout(10_000)).then(
+      ({ document }) => document,
+      () => null,
+    )
   }
 
   /**

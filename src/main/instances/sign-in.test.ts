@@ -5,7 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CertificateSummary, InstanceAccountSession } from '@shared/instances'
+import type {
+  CertificateSummary,
+  InstanceAccountSession,
+  InstanceSignInFailure,
+} from '@shared/instances'
 import { InstanceManager } from './manager'
 import {
   instanceAccountFilePath,
@@ -54,6 +58,8 @@ let app: InstanceManager
 /** The addresses the browser was opened with. */
 let opened: string[]
 let broughtToFront: number
+/** How long each connection may take, where the app says so. */
+let transportWaits: (number | undefined)[]
 
 async function start(): Promise<void> {
   app = await InstanceManager.load({
@@ -73,7 +79,10 @@ async function start(): Promise<void> {
     log: quietLog,
     managedPolicyPath: path.join(userDataPath, 'no-policy.json'),
     inspectCertificate: async () => certificate,
-    createFetch: (origin) => (origin === moved.origin ? moved : server).fetch,
+    createFetch: (origin, _trust, options) => {
+      transportWaits.push(options?.timeoutMs)
+      return (origin === moved.origin ? moved : server).fetch
+    },
     createProbedFetch: () => moved.fetch,
   })
   await app.flush()
@@ -94,6 +103,11 @@ async function signIn(): Promise<void> {
 
 const session = (): InstanceAccountSession => app.snapshot().accounts[id]!
 
+/** Has the server say this of itself. */
+function answerInfo(response: () => Response): void {
+  server.answer = ({ path }) => (path === INFO_PATH ? response() : null)
+}
+
 beforeEach(async () => {
   server = new FakeCompanyServer()
   moved = new FakeCompanyServer('https://moved.corp.example')
@@ -103,6 +117,7 @@ beforeEach(async () => {
   keychain = fakeKeychain()
   opened = []
   broughtToFront = 0
+  transportWaits = []
   await writeInstanceRegistry(userDataPath, {
     version: 1,
     activeInstanceId: id,
@@ -111,6 +126,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   app.stop()
   await app.flush()
   rmSync(userDataPath, { recursive: true, force: true })
@@ -275,6 +291,49 @@ describe('signing in to a company server', () => {
     const asked = server.seen.length
     await expect(before.fetcher(server.origin + ME_PATH)).rejects.toThrow('Another account')
     expect(server.seen).toHaveLength(asked)
+  })
+
+  it('does not trade a sign-in that renews for one that does not over one missing answer', async () => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    const { sessionEndsAt } = session()
+    expect(sessionEndsAt).toBeGreaterThan(Date.now() + 6 * 24 * 60 * 60_000)
+
+    answerInfo(() => reply(503, { error: 'server_error' }))
+    const { notStarted } = await app.signIn(id)
+    for (const url of opened) await browse(server.signIn(url))
+    await app.flush()
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null, sessionEndsAt })
+    expect(existsSync(file)).toBe(true)
+    expect(server.sessions.map(({ over }) => over)).toEqual([null])
+    // The session says nothing of it, so whoever asked has to be told.
+    expect(notStarted).toBe('service')
+  })
+
+  it.each<[string, () => void, InstanceSignInFailure]>([
+    ['is out of reach', () => (server.offline = true), 'network'],
+    ['answers 503', () => answerInfo(() => reply(503, { error: 'server_error' })), 'service'],
+    ['answers 429', () => answerInfo(() => reply(429, { error: 'rate_limited' })), 'service'],
+    ['answers 403', () => answerInfo(() => reply(403, { error: 'forbidden' })), 'service'],
+    ['answers 404', () => answerInfo(() => reply(404, { error: 'not_found' })), 'service'],
+    ['answers with a web page', () => answerInfo(() => new Response('<h1>Hello</h1>')), 'service'],
+  ])('opens no browser when the server %s', async (_, fail, failure) => {
+    await start()
+    fail()
+    const { notStarted } = await app.signIn(id)
+    expect(opened).toEqual([])
+    expect(session()).toMatchObject({ state: 'signed-out', failure })
+    expect(notStarted).toBe(failure)
+  })
+
+  it('gives a slow server 15 seconds to answer that, on the connection too', async () => {
+    await start()
+    const waits = vi.spyOn(AbortSignal, 'timeout')
+    transportWaits = []
+    await app.signIn(id)
+    expect(server.to(INFO_PATH)).toHaveLength(1)
+    expect(waits.mock.calls).toEqual([[15_000]])
+    expect(transportWaits).toEqual([15_000])
   })
 
   it('opens no browser for another installation at the same address', async () => {

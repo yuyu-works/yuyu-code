@@ -10,6 +10,7 @@ import {
 } from '@shared/instances'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, showToast } from '@renderer/components/ui/toast'
+import { signInNotStarted } from '@renderer/features/team/server-sign-in'
 import { teamText, type TeamTextKey } from '@renderer/features/team/team-i18n'
 
 interface InstancesStore {
@@ -163,12 +164,34 @@ export async function retryInstanceAccess(instanceId: string): Promise<void> {
   if (isWaiting(session)) await checkInstanceSession(instanceId, { quiet: true })
 }
 
-export async function signInInstance(instanceId: string): Promise<void> {
+/**
+ * Opens the browser. When it was not opened, a page says why from the session, which it cannot while
+ * a sign-in from before still holds: a toast does then. `toast`: also otherwise, for a place that
+ * shows nothing of it.
+ */
+export async function signInInstance(
+  instanceId: string,
+  { toast = false }: { toast?: boolean } = {},
+): Promise<void> {
   const api = window.kettu?.instances
   if (!api) return
+  clearFailure()
   try {
-    const snap = await api.signIn(instanceId)
-    applyInstancesSnapshot(snap)
+    const { snapshot, notStarted } = await api.signIn(instanceId)
+    applyInstancesSnapshot(snapshot)
+    const instance = snapshot.instances.find((item) => item.id === instanceId)
+    const session = snapshot.accounts[instanceId]
+    if (!notStarted || !instance || !session) return
+    if (session.failure === notStarted && !toast) return
+    const tried = { ...session, failure: notStarted }
+    const problem = signInNotStarted(teamText, instance, tried, snapshot.clientVersion)
+    if (!problem) return
+    // The user may have waited for the server and looked away.
+    failureToast = showToast(problem.title, undefined, {
+      tone: 'warning',
+      description: problem.body,
+      duration: 8000,
+    })
   } catch (error) {
     console.warn('Could not start server sign-in', error)
   }

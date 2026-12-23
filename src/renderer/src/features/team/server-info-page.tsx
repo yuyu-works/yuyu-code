@@ -224,7 +224,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
               {t('teamInstances.account.signOut')}
             </Button>
           ) : !isWeb ? (
-            <Button size="md" variant="secondary" onClick={() => void signInInstance(instance.id)}>
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => void signInInstance(instance.id, { toast: true })}
+            >
               {t('teamInstances.common.signIn')}
             </Button>
           ) : (

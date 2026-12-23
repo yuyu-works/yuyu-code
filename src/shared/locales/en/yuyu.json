@@ -814,6 +814,7 @@
       "unreachableBodyAgo": "Last connected {{ago}}. Check that you’re on your company’s network or VPN. Yuyu Code won’t switch to the public internet meanwhile.",
       "unreachableBody": "Check that you’re on your company’s network or VPN. Yuyu Code won’t switch to the public internet meanwhile.",
       "unreachableAutoRetry": "Keeps trying on its own.",
+      "unreachableTryLater": "Check that you’re on your company’s network or VPN, then try again in a bit.",
       "offlineTitle": "This computer is offline",
       "offlineBody": "It reconnects to {{server}} once you’re back online.",
       "certChangedTitle": "{{server}}’s certificate changed",
