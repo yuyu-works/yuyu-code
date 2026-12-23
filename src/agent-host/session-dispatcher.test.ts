@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1866,5 +1866,31 @@ describe('SessionDispatcher work still open', () => {
     const open = dispatcher.hasOpenDispatchFrom('origin')
     expect({ unread: dispatcher.unread, open }).toEqual(expected)
     expect(dispatcher.hasOpenDispatchFrom('other')).toBe(false)
+  })
+
+  it('keeps a ledger that did not all read before it is written again', async () => {
+    const { dispatcher, userDataPath, readLedger } = await createDispatcher({
+      bridge: async () => ({ ok: true, data: makeSummary('running', 0) }),
+    })
+    const state = path.join(userDataPath, 'state')
+    const text = `{ "dispatches": [${entry(false)}, { "id": "b" }] }`
+    await mkdir(state)
+    await writeFile(path.join(state, 'dispatches.json'), text)
+    await dispatcher.load()
+    expect(await readdir(state)).toEqual(['dispatches.json'])
+    await dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Run task',
+      report: true,
+    })
+    expect((await readLedger()).map((item) => item.originSessionId)).toEqual(['origin', 'origin'])
+    const copies = (await readdir(state)).filter((name) => name.includes('.corrupt-'))
+    expect(copies).toEqual([expect.stringMatching(/^dispatches\.json\.corrupt-/)])
+    expect(await readFile(path.join(state, copies[0]!), 'utf8')).toBe(text)
   })
 })

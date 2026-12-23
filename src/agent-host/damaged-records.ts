@@ -1,7 +1,7 @@
 // The records the host left out of its files because they did not read. Such a record was not
 // deleted, so whatever cleans up after sessions and Bot work that are gone asks here first.
 
-import { access } from 'node:fs/promises'
+import { access, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { DamagedRecordsNotice } from '@shared/agent-host'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
@@ -9,6 +9,17 @@ import { JsonFile, type DamagedFile, type LogFn } from './storage'
 export type DamagedKind = DamagedRecordsNotice['kind']
 
 const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs']
+
+/** The files that tell which work is still open and what waits for the user. */
+const OPEN_WORK = [
+  'agent-inbox.json',
+  'bots-handoffs.json',
+  'bots-requests.json',
+  'dispatches.json',
+  'returned.json',
+  'threads.db',
+  'workflow-suggestions.json',
+]
 
 interface DamagedEntry {
   kind: DamagedKind
@@ -59,6 +70,8 @@ export class DamagedRecords {
   private readonly state: string
   private readonly file: JsonFile<DamagedRecordsFile>
   private entries: DamagedEntry[] = []
+  /** Whether a copy from an earlier start may hold work that is still open, for any session. */
+  openWork = false
 
   constructor(userDataPath: string, log: LogFn) {
     this.state = path.join(userDataPath, 'state')
@@ -77,6 +90,11 @@ export class DamagedRecords {
   }
 
   async load(): Promise<void> {
+    const names = await readdir(this.state).catch((error: NodeJS.ErrnoException) =>
+      error.code === 'ENOENT' ? [] : null,
+    )
+    const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
+    this.openWork = !names || names.some(mayHold)
     const { files } = await this.file.load()
     const kept = await Promise.all(files.map((entry) => this.isKept(entry)))
     // Whoever removes the copy has no more use for what it holds.
@@ -105,7 +123,8 @@ export class DamagedRecords {
       uses:
         records && kind === 'sessions'
           ? allTold(records, ({ parentId, worktree }) => [
-              parentId ?? [],
+              // Only `null` says that it has none.
+              parentId === null ? [] : parentId,
               isRecord(worktree) ? worktree.path : (worktree ?? []),
             ])
           : [],

@@ -10781,6 +10781,7 @@ export class AgentHost {
    */
   private openWorkUnread(): boolean {
     return (
+      this.damaged.openWork ||
       this.tasksUnread ||
       this.dispatcher.unread ||
       this.bots.workUnread ||

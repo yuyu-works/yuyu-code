@@ -79,8 +79,41 @@ it('knows what the sessions that did not read hang on', async () => {
   // What a list that gave nothing held is older than every session listed now.
   await damaged.note('sessions', { backup, records: null })
   expect(damaged.mayUse('/wt/b')).toBe(false)
-  await damaged.note('sessions', { backup, records: [{ id: 's3', worktree: 7 }] })
-  expect(damaged.mayUse('/wt/b')).toBe(true)
+})
+
+it.each([
+  ['its parent', { id: 's1' }],
+  ['its worktree', { id: 's1', parentId: null, worktree: 7 }],
+])('takes any session for one in use when a record does not tell %s', async (_what, record) => {
+  const damaged = await loaded()
+  await damaged.note('sessions', { backup: await copyOf('sessions.json'), records: [record] })
+  expect(damaged.mayUse('p1')).toBe(true)
+})
+
+it.each([
+  'agent-inbox.json',
+  'bots-handoffs.json',
+  'bots-requests.json',
+  'dispatches.json',
+  'returned.json',
+  'threads.db',
+  'workflow-suggestions.json',
+])('does not know what is still open while a copy of %s is there', async (name) => {
+  await copyOf('sessions.json')
+  expect((await loaded()).openWork).toBe(false)
+  const backup = await copyOf(name)
+  expect((await loaded()).openWork).toBe(true)
+  await rm(backup)
+  expect((await loaded()).openWork).toBe(false)
+})
+
+it('takes a folder that is not there for a first start, not one it cannot list', async () => {
+  await rm(state, { recursive: true })
+  expect((await loaded()).openWork).toBe(false)
+  await writeFile(state, '')
+  const damaged = new DamagedRecords(dir, log)
+  await damaged.load().catch(() => {})
+  expect(damaged.openWork).toBe(true)
 })
 
 it('tells of each copy once, across starts and windows', async () => {

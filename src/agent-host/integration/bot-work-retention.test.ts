@@ -170,7 +170,11 @@ it('keeps jobs tied to a session that did not read', async () => {
     if (session.id === beta.sessionId) return { ...session, leftSubSessions: ['left'] }
     return session
   })
-  const damaged = [{ id: 'starter' }, { id: 'left' }, { id: 'under', parentId: gamma.sessionId }]
+  const damaged = [
+    { id: 'starter', parentId: null },
+    { id: 'left', parentId: null },
+    { id: 'under', parentId: gamma.sessionId },
+  ]
   await writeFile(file, JSON.stringify({ ...saved, sessions: [...sessions, ...damaged] }))
 
   const window = await startToday(dir, { archivedWorkRetentionDays: 30 })

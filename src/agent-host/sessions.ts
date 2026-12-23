@@ -12616,6 +12616,8 @@ export class SessionManager {
   /** yuyu: Takes the session of a workflow step out of the archive along with its task. */
   async restoreStep(sessionId: string): Promise<void> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    // The task keeps the link to one that only did not read.
+    if (!record && this.deps.damaged?.mayBe('sessions', sessionId)) throw this.notListed(sessionId)
     if (record?.origin === 'task') await this.restoreInPlace(record)
   }
 
@@ -48605,6 +48607,7 @@ export class SessionManager {
   /** yuyu: What holds the session of a workflow step, whose task takes it along; see `archiveInactive`. */
   inactiveStepHold(sessionId: string, idleMs: number): IdleArchiveHold | null {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record && this.deps.damaged?.mayBe('sessions', sessionId)) return 'in-use'
     return record?.origin === 'task' ? this.inactiveHold(sessionId, idleMs, true) : 'gone'
   }
 
@@ -48670,6 +48673,8 @@ export class SessionManager {
     if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
       return true
     }
+    // yuyu: A session under it, or a message given back to it, may be among what did not read.
+    if (this.deps.damaged?.mayUse(id) || this.deps.returned.unread) return true
     if (this.deps.sessionInUse?.(id) === true) return true
     const live = this.live.get(id)
     if (!live) return false
