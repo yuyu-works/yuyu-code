@@ -925,33 +925,38 @@ class TeamApprovingTest {
         assertTrue(done.isApproved && done.isByMe && !done.isMine)
         assertEquals("Tang Tang", done.name)
 
-        // Earlier keys are not for them, so what is there now is wrapped with the new one.
+        // Earlier keys are not for them. What the records name is wrapped with the new one, and texts are not.
         follow()
         assertTrue(team.handedOver.isEmpty())
         val wrapped = records.items.values.filter { it.wraps.isNotEmpty() }.map { it.context.type to it.context.version }
-        assertEquals(setOf(3 to 2L, 5 to 1L), wrapped.toSet())
+        assertEquals(setOf(5 to 1L), wrapped.toSet())
         new.app.answer(team.id, isSame = true)
         new.look()
         new.app.confirm(team.id, new.request.facts!!)
         new.app.refresh()
         val theirs = new.view(team)
         assertEquals(TeamStanding.APPROVED to TeamAccess.READY, theirs.standing to theirs.access)
-        assertEquals(listOf("Release checklist"), theirs.resources.map { it.name })
-        assertTrue(theirs.areResourcesRead)
-        assertEquals("Check three times.", new.text(team, theirs.resources.single()))
+        assertTrue(theirs.resources.isEmpty())
+        assertFalse(theirs.areResourcesRead)
         assertEquals(setOf(epoch + 1), new.keys(team)!!.team.keys)
 
         // Once is enough.
         val mark = world.asked.size
         follow()
         assertEquals(0, askedSince(mark, "/wraps") + askedSince(mark, "/versions/"))
+
+        // A text that is put up from then on is for them as well.
+        records.resource(desk, shared, "Release checklist", "Check four times.")
+        new.app.refresh()
+        assertTrue(new.view(team).areResourcesRead)
+        assertEquals("Check four times.", new.text(team, new.view(team).resources.single()))
         assertTrue(world.alarms.isEmpty())
     }
 
     @Test
     fun `what somebody new may read is wrapped later when it does not work at once`() = runTest {
         settle()
-        records.resource(desk, UUID.randomUUID().toString(), "Release checklist", "Check twice.")
+        records.withdraw(desk, Triple(UUID.randomUUID().toString(), true, 1))
         phone.app.refresh()
         team.invite(tang)
         val new = asking(tang)
@@ -974,7 +979,7 @@ class TeamApprovingTest {
     @Test
     fun `what another device has wrapped already is not wrapped again`() = runTest {
         settle()
-        records.resource(desk, UUID.randomUUID().toString(), "Release checklist", "Check twice.")
+        records.withdraw(desk, Triple(UUID.randomUUID().toString(), true, 1))
         phone.app.refresh()
         team.invite(tang)
         val id = team.ask(Gear(tang))

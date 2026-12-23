@@ -889,9 +889,8 @@ internal class TeamSync(
     // For who came later.
 
     /**
-     * Wraps the keys to what is there now with the newest key of [project], or of the team: all that has
-     * to be read to know what counts, the newest version of each skill and prompt, and the versions in
-     * use. Null while this phone does not have that key itself.
+     * Wraps the keys to what the records of [project], or of the team, name now with the newest key there. The
+     * texts of skills and prompts stay as they are. Null while this phone does not have that key itself.
      */
     suspend fun wrapAgain(project: String?): List<SignedRecord>? {
         // Its records may be from before somebody was let in.
@@ -900,7 +899,7 @@ internal class TeamSync(
         val state = ledger.state!!
         val key = session.keys.of(project)[state.epoch] ?: return null
         val wraps = ArrayList<SignedRecord>()
-        for ((name, version) in inUse(project)) {
+        for ((name, version) in named(project)) {
             val type = name.substringBefore('-').toInt()
             val id = TeamIds.textOfHex(name.substringAfter('-'))
             val answer = orNone { api.item(TeamPlace(team, project), type, id, version) } ?: continue
@@ -923,20 +922,15 @@ internal class TeamSync(
         return wraps
     }
 
-    private suspend fun inUse(project: String?): Set<Pair<String, Long>> {
-        val found = LinkedHashSet<Pair<String, Long>>()
+    /** The items that have to be read to know what counts. */
+    private fun named(project: String?): List<Pair<String, Long>> {
         if (project == null) {
-            session.ledger!!.state!!.publications.values.mapTo(found) { TeamChain.objectKey(it.type, it.id) to it.version }
-        } else {
-            val effective = effective(project)
-            for ((name, latest) in effective.latest) {
-                TeamLocal.requiredVersions(effective.versions[name].orEmpty(), latest).mapTo(found) { name to it }
-            }
+            return session.ledger!!.state!!.publications.values.map { TeamChain.objectKey(it.type, it.id) to it.version }
         }
-        val used = view.projects.flatMap { it.resources }.filter { it.project == project }.map { it.id to it.version }
-        val newest = api.resources(TeamPlace(team, project)).map { it.id to it.version }
-        (newest + used).mapTo(found) { (id, version) -> TeamChain.objectKey(RESOURCE, TeamIds.bytes(id)) to version }
-        return found
+        val effective = effective(project)
+        return effective.latest.flatMap { (name, latest) ->
+            TeamLocal.requiredVersions(effective.versions[name].orEmpty(), latest).map { name to it }
+        }
     }
 
     /** Whether a wrap that passes is there for generation [epoch]. */
