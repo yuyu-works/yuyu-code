@@ -62,12 +62,15 @@ interface Ping {
   at: number
   /** The bytes that went before it, all of which have arrived once it is answered. */
   sent: number
+  /** Since when they had gone without a break. */
+  busyFrom: number
 }
 
 interface Answer {
-  /** When its ping went, and after how many bytes. */
+  /** When its ping went, after how many bytes, and since when those had gone without a break. */
   pingedAt: number
   sent: number
+  busyFrom: number
   at: number
   took: number
   /** How much longer it took than the one before, beyond what a queue grows by meanwhile. */
@@ -98,6 +101,8 @@ export class RelayPace implements StreamRateLimiter {
   private held = false
   private nextAt = -Infinity
   private sent = 0
+  /** Since when each piece came before the pace let it go, so that nothing else held them up. */
+  private busyFrom = -Infinity
 
   private readonly pings: Ping[] = []
   private pingedAt = -Infinity
@@ -125,12 +130,14 @@ export class RelayPace implements StreamRateLimiter {
     const { limiter } = this.options
     if (target && isLive(target)) return (await limiter?.acquire(bytes, signal)) ?? bytes
     const go = async (): Promise<number> => {
+      this.lookForBreak()
       await this.turn(signal)
       if (this.closed || signal?.aborted) return 0
       const piece = this.piece(bytes)
       await limiter?.acquire(piece, signal)
-      this.pingWhenDue()
       this.nextAt = Math.max(this.nextAt, performance.now() - CATCH_UP_MS) + piece / this.pace
+      // After that, or it would take a turn that came late for a break.
+      this.pingWhenDue()
       this.sent += piece
       return piece
     }
@@ -147,9 +154,10 @@ export class RelayPace implements StreamRateLimiter {
 
   /** A ping goes now, after everything the pace let through. */
   pinged(): void {
+    this.lookForBreak()
     this.pingedAt = performance.now()
     this.pingedAfter = this.sent
-    this.pings.push({ at: this.pingedAt, sent: this.sent })
+    this.pings.push({ at: this.pingedAt, sent: this.sent, busyFrom: this.busyFrom })
   }
 
   /** The answer to the oldest ping came. */
@@ -163,6 +171,7 @@ export class RelayPace implements StreamRateLimiter {
     this.answers.push({
       pingedAt: ping.at,
       sent: ping.sent,
+      busyFrom: ping.busyFrom,
       at: now,
       took,
       jump: last ? took - last.took - (ping.at - last.pingedAt) / 2 : 0,
@@ -228,6 +237,12 @@ export class RelayPace implements StreamRateLimiter {
     if (this.sent - this.pingedAfter >= every.bytes || waited > PING_MS) this.options.ping()
   }
 
+  /** Notices that a piece could have gone a while ago, but none came. */
+  private lookForBreak(): void {
+    const now = performance.now()
+    if (now - this.nextAt > CATCH_UP_MS) this.busyFrom = now
+  }
+
   /** Counts the pings that are late already, though their answers may take much longer. */
   private lookForLate(): void {
     const now = performance.now()
@@ -252,6 +267,9 @@ export class RelayPace implements StreamRateLimiter {
     const seconds = ms / 1_000
     this.pace += Math.min(this.pace, (STEADY_GROWTH + this.pace * this.growth) * seconds)
     this.growth = Math.min(MAX_GROWTH, this.growth * 2 ** (ms / GROWTH_DOUBLES_MS))
+    // The piece that waits was told how long by the pace before, which may have been far slower.
+    const most = Math.max(PIECE_MS, MIN_PIECE / this.pace)
+    this.nextAt = Math.min(this.nextAt, performance.now() + most)
   }
 
   private late(ping: Ping): void {
@@ -260,6 +278,14 @@ export class RelayPace implements StreamRateLimiter {
     if (ping.at - this.lateFrom < LATE_FOR_MS) return
     const now = performance.now()
     const through = this.gotThrough(now)
+    if (through === null) {
+      // Nothing tells how fast the line is, so a pace above the first one starts over.
+      if (this.pace <= START_PACE) return
+      this.pace = START_PACE
+      this.changedAt = now
+      this.lateFrom = null
+      return
+    }
     const last = this.answers.at(-1)!
     // How long what is on its way still takes, but for the way itself.
     const queued = (this.sent - last.sent) / through - (now - last.at) - this.quickest
@@ -268,19 +294,26 @@ export class RelayPace implements StreamRateLimiter {
     this.growth = Math.max(MIN_GROWTH, this.growth / GROWTH_FALL)
     this.grewAt = now
     this.changedAt = this.nextAt
+    this.busyFrom = this.nextAt
     this.lateFrom = null
     this.everFell = true
     this.falling = true
   }
 
-  /** The best pace lately at which what this side sent arrived, never above its own. */
-  private gotThrough(now: number): number {
+  /**
+   * The best pace lately at which what this side sent arrived, never above its own. Around a break
+   * that only tells how little there was to send, so one below START_PACE counts just within a time
+   * without any. Null if none counts.
+   */
+  private gotThrough(now: number): number | null {
     let best = 0
-    for (const { at, sent } of this.answers) {
+    for (const { at, sent, busyFrom } of this.answers) {
       if (at < now - SPEED_MEMORY_MS) continue
       const from = this.answers.findLast((answer) => at - answer.at >= SPEED_MS)
-      if (from) best = Math.max(best, (sent - from.sent) / (at - from.at))
+      if (!from) continue
+      const speed = (sent - from.sent) / (at - from.at)
+      if (speed > START_PACE || from.pingedAt >= busyFrom) best = Math.max(best, speed)
     }
-    return Math.min(this.pace, best || this.pace / 2)
+    return best ? Math.min(this.pace, best) : null
   }
 }

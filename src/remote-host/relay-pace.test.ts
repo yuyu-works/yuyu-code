@@ -7,7 +7,11 @@ import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/re
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import { PROTOCOL_VERSION } from '@shared/remote/protocol'
-import { TokenBucketRateLimiter, type StreamRateLimiter } from '@shared/remote/stream-mux'
+import {
+  TokenBucketRateLimiter,
+  type MuxIncomingRequest,
+  type StreamRateLimiter,
+} from '@shared/remote/stream-mux'
 import type { Transport } from '@shared/remote/transport'
 import { ClientDataLane, DataLaneRouter, HostDataLane, type DataLaneRouteKind } from './data-lane'
 import { RelayPace } from './relay-pace'
@@ -22,7 +26,7 @@ type Pass = (bytes: number, arrive: () => void) => void
 
 /** One speed for all, first come, first served; of each socket one message at a time waits for it. */
 class Relay {
-  readonly bytesPerMs: number
+  bytesPerMs: number
   private freeAt = -Infinity
 
   constructor(mbps: number) {
@@ -221,6 +225,33 @@ function transfer(relay: Relay, way: 'pull' | 'push', options: ConnectOptions = 
   return file
 }
 
+/** A host that sends files of the size it is asked for, or says so many bytes every so often. */
+function serve({ router }: Connection): void {
+  const answer = (request: MuxIncomingRequest): void => {
+    const { bytes, everyMs } = request.meta as { bytes: number; everyMs?: number }
+    const stream = request.accept({ initWindow: WINDOW })
+    const write = (): Promise<void> => stream.write(new Uint8Array(bytes)).catch(() => {})
+    if (everyMs === undefined) return void write().then(() => stream.end().catch(() => {}))
+    const again = setInterval(() => void write(), everyMs)
+    cleanups.push(() => clearInterval(again))
+  }
+  router.registerCore('file-transfer', answer)
+  router.registerCore('forward', answer)
+}
+
+/** Settles once a file of `bytes` has arrived from that host. */
+async function pull({ client }: Connection, bytes: number): Promise<void> {
+  const stream = await client.openStream(FILE, { bytes }, { initWindow: WINDOW })
+  stream.onData((chunk) => stream.consume(chunk.length))
+  await new Promise<void>((resolve) => stream.onEnd(resolve))
+  await stream.end()
+}
+
+/** One file after another, for as long as the connection lasts. */
+async function pullAll(connection: Connection, bytes: number): Promise<void> {
+  for (;;) await pull(connection, bytes)
+}
+
 const both = (count: number): ('pull' | 'push')[] =>
   Array.from({ length: count }, (_, index) => (index % 2 ? 'push' : 'pull'))
 
@@ -338,6 +369,36 @@ describe('files through a relay that serves all alike', () => {
       }
     })
   }
+
+  it('leave a tap some room while twelve people get small ones one after another', async () => {
+    const relay = new Relay(5)
+    for (let person = 0; person < 12; person++) {
+      const connection = connect(relay)
+      serve(connection)
+      pullAll(connection, 64 * 1024).catch(() => {})
+    }
+    await run(10_000)
+    const waits = taps(relay)
+    await run(20_000)
+    expect(median(waits)).toBeLessThan(250)
+  })
+
+  it('fill a long line on which answers come late now and then', async () => {
+    const relay = new Relay(30)
+    const extraMs = (): number => 70 + (performance.now() % 6_000 < 4_000 ? 0 : 150)
+    const file = transfer(relay, 'pull', { extraMs })
+    await run(12_000)
+    expect(await speed([file], 12_000)).toBeGreaterThan(0.8 * relay.bytesPerMs)
+  })
+
+  it('go on as fast as before once a relay that stood still does', async () => {
+    const relay = new Relay(30)
+    const file = transfer(relay, 'push')
+    await run(10_000)
+    relay.socket()(7_000 * relay.bytesPerMs, () => {})
+    await run(8_000)
+    expect(await speed([file], 2_000)).toBeGreaterThan(0.9 * relay.bytesPerMs)
+  })
 
   it('are not worn down by others who send now and then', async () => {
     const relay = new Relay(5)
@@ -466,5 +527,104 @@ describe('a piece that waits', () => {
     await run(10)
     client.close()
     await expect(written).rejects.toMatchObject({ message: 'Data lane closed' })
+  })
+
+  it('waits until what went before the pace fell has arrived', async () => {
+    const relay = new Relay(5)
+    const file = transfer(relay, 'pull')
+    const { host } = file.connection.handed
+    const onItsWay = (): number => host.bytes - file.arrived
+    await run(10_000)
+    // What is on its way now takes far longer than the longest pause.
+    relay.bytesPerMs /= 20
+    await run(4_000)
+    expect(onItsWay()).toBeGreaterThan(256 * 1024)
+    const { bytes } = host
+    while (host.bytes === bytes) await run(10)
+    expect(onItsWay()).toBeLessThan(64 * 1024)
+  })
+
+  it('goes sooner once the pace has grown', async () => {
+    let waiting = 0
+    const pace: RelayPace = new RelayPace({
+      ping: () => {
+        waiting++
+        pace.pinged()
+      },
+    })
+    cleanups.push(() => pace.close())
+    const answer = (count = waiting): void => {
+      waiting -= count
+      for (; count > 0; count--) pace.answered()
+    }
+    let pieces = 0
+    const send = async (): Promise<void> => {
+      while (await pace.acquire(PART)) pieces++
+    }
+    void send()
+    await run(20)
+    answer()
+    // A line on which two pieces take eight seconds, and then no time.
+    await run(8_000)
+    answer(1)
+    await run(100)
+    answer()
+    while (!waiting) await run(10)
+    await run(20)
+    answer()
+    const before = pieces
+    await run(700)
+    expect(pieces).toBe(before + 1)
+  })
+})
+
+describe('a lane that carried little while answers were late', () => {
+  let slow = false
+  let lane: Connection
+
+  beforeEach(() => {
+    slow = false
+    lane = connect(new Relay(30), { extraMs: () => (slow ? 200 : 0) })
+    serve(lane)
+  })
+
+  /** What a web socket or a slow disk does. */
+  const says = (bytes: number, everyMs: number, service: 'forward' | 'file-transfer') => () =>
+    lane.client.openStream({ kind: 'core', service }, { bytes, everyMs })
+  const files = (bytes: number) => () => pullAll(lane, bytes)
+
+  it.each([
+    ['50 bytes every 1.1 s', says(50, 1_100, 'forward'), 1],
+    ['files of 600 bytes', files(600), 1],
+    ['100 bytes every 0.5 s', says(100, 500, 'forward'), 5],
+    ['20 bytes every 1.5 s', says(20, 1_500, 'forward'), 5],
+    ['files of 16 KiB', files(16 * 1024), 10],
+    ['40 KB of a file every 7 s', says(40_000, 7_000, 'file-transfer'), 10],
+  ])('sends a file at once afterwards: %s', async (_little, start, times) => {
+    start().catch(() => {})
+    await run(10_000)
+    for (let time = 0; time < times; time++) {
+      slow = true
+      await run(5_000)
+      slow = false
+      await run(3_000)
+    }
+    let whole = false
+    void pull(lane, 1_000_000).then(() => (whole = true))
+    await run(1_000)
+    expect(whole).toBe(true)
+  })
+
+  it('sends one that began meanwhile soon afterwards', async () => {
+    void says(50, 1_100, 'forward')()
+    await run(10_000)
+    slow = true
+    await run(3_000)
+    let whole = false
+    void pull(lane, 1_000_000).then(() => (whole = true))
+    await run(1_500)
+    slow = false
+    await run(5_000)
+    expect(whole).toBe(true)
   })
 })
