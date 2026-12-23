@@ -752,6 +752,13 @@ describe('createWorktreeGit', () => {
           return 'landed'
         },
       ],
+      [
+        'another name it was pushed under',
+        (_repo, { path: folder }) => {
+          git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/landed')
+          return 'landed'
+        },
+      ],
     ])('does not take %s for it', async (_name, name) => {
       const repo = await makeRepo()
       const record = await makeWork(repo)
@@ -763,6 +770,17 @@ describe('createWorktreeGit', () => {
         worktrees.remove(repo, record, { ...settled, deliveredInto: into, expected: state }),
       ).rejects.toMatchObject({ code: 'conflict' })
       expect(await isThere(path.join(record.path, 'work.txt'))).toBe(true)
+    })
+
+    it('counts a push straight into the branch once that has a commit after it', async () => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      git(record.path, 'push', '-q', 'origin', 'HEAD:dev')
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBe('unpushed')
+      git(repo, 'switch', '-q', '--detach', 'origin/dev')
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'other work')
+      git(repo, 'push', '-q', 'origin', 'HEAD:dev')
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBeNull()
     })
 
     it.each([

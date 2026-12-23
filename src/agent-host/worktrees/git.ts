@@ -2062,7 +2062,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       deliveredInto === undefined
         ? null
         : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
-    if (delivered !== null && !targets.includes(delivered)) targets.push(delivered)
+    // At the work's own commit the branch only shows that it was pushed there, unmerged. A change
+    // pushed straight into the branch thus counts once that has a commit after it.
+    if (delivered !== null && !tips.includes(delivered) && !targets.includes(delivered)) {
+      targets.push(delivered)
+    }
     // Commits the base already has locally are not lost with the branch either.
     const known = [...new Set([baseOid, ...targets])]
     const count = await git(repoPath, [
