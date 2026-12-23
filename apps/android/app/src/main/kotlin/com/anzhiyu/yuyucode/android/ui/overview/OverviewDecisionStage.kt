@@ -1045,9 +1045,7 @@ private fun BlockingStageBody(
             }
 
             // Command / target preview block
-            val rawDetail = req.tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-                ?: presentation.targetText?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawDetail != null) {
+            permissionDetail(req.tool)?.let { detail ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1057,7 +1055,7 @@ private fun BlockingStageBody(
                         .padding(12.dp),
                 ) {
                     Text(
-                        text = rawDetail.take(1200),
+                        text = detail,
                         style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                         color = colors.ink,
                     )

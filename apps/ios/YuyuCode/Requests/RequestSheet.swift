@@ -41,6 +41,8 @@ struct RequestSheet: View {
       .animation(.smooth(duration: 0.3), value: item?.id)
       .simultaneousGesture(swipe(in: items, from: index), including: items.count > 1 ? .all : .subviews)
     }
+    // A drag over a long command reads on in it, instead of first opening the sheet all the way.
+    .presentationContentInteraction(.scrolls)
     .onChange(of: items.map(\.id), initial: true) { _, ids in
       guard !ids.isEmpty else {
         store.sheet = false

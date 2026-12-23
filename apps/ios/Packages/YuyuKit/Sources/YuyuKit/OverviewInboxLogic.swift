@@ -79,13 +79,11 @@ public enum InboxRequestRowKind: Equatable, Sendable {
 
 /// Pure formatting helpers for single-line Inbox request titles.
 public enum InboxRequestFormatter {
-  /// Returns the first non-empty line of a shell command for single-line mono display.
-  public static func commandTitle(_ raw: String) -> String {
-    for line in raw.split(whereSeparator: \.isNewline) {
-      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty { return trimmed }
-    }
-    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// A shell command for a row: its first line, marked where more follows, or the `whole` of it.
+  public static func commandTitle(_ raw: String, whole: Bool = false) -> String {
+    let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !whole, let end = command.firstIndex(where: \.isNewline) else { return command }
+    return command[..<end].trimmingCharacters(in: .whitespaces) + " …"
   }
 
   /// Extracts a plan's heading from its Markdown, falling back to the first meaningful line.
