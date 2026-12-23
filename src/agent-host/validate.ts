@@ -307,6 +307,7 @@ import {
   validateTeamCheckSupport,
   validateTeamCleanupWorktree,
   validateTeamEmergencyStop,
+  validateTeamHold,
   validateTeamPreviewManifest,
   validateTeamRevoke,
   validateTeamRunId,
@@ -8276,9 +8277,12 @@ export function createValidators(
     'teamIsolation.getRun': validateTeamRunId,
     'teamIsolation.listRuns': none,
     'teamIsolation.answerToolConfirmation': validateTeamAnswerConfirmation,
+    'teamIsolation.hold': validateTeamHold,
     'teamIsolation.emergencyStop': validateTeamEmergencyStop,
     'teamIsolation.revoke': validateTeamRevoke,
     'teamIsolation.inspectWorktree': validateTeamRunId,
+    'teamIsolation.openWorktree': validateTeamRunId,
     'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
+    'teamIsolation.lockWorktree': validateTeamRunId,
   }
 }

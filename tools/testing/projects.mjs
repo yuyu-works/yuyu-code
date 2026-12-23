@@ -42,6 +42,8 @@ export const INTEGRATION_TESTS = [
   'src/main/update-http.test.ts',
   // Spins up local TLS servers to verify direct public HTTPS, proxy blocking, and streaming jobs.
   'src/main/plugin-jobs-network.test.ts',
+  // Runs a task in the real Linux sandbox, behind a whole agent host.
+  'src/main/team-tasks/run-on-host.test.ts',
   // Packages and signs small apps with the system's tools, and stops the script while it runs.
   'src/main/yuyu/mac-sign.test.ts',
   // Rehearses a whole release, which signs and packages small apps too.

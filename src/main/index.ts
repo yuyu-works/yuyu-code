@@ -4,6 +4,7 @@ import {
   CLOUD_SYNC,
   PERSONAL_AGENT_V1,
   TEAM_INSTANCES,
+  TEAM_TASKS,
 } from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
@@ -97,6 +98,7 @@ import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
 import { TeamManager } from './teams'
+import { TeamTaskDesk } from './team-tasks'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -149,6 +151,7 @@ import { broadcast, sendCommand, sendEvent } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
+import { HostPort } from './host-port'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
@@ -161,10 +164,9 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
-import { ISLAND_HOST_EVENTS } from './island/host-feed'
+import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
-import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
 import { mirrorSourcesFromSignedList, type NativePluginFetcher } from './native-plugins/manifest'
@@ -572,6 +574,7 @@ async function start(): Promise<void> {
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
   let teams: TeamManager | null = null
+  let teamTasks: TeamTaskDesk | null = null
   const instances = await InstanceManager.load({
     userDataPath,
     clientVersion: app.getVersion(),
@@ -618,9 +621,25 @@ async function start(): Promise<void> {
       resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
       readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
       listAccounts: () => instances.teamAccounts(),
-      changed: (snapshot) => broadcast('teams:changed', snapshot),
+      changed: (snapshot) => {
+        broadcast('teams:changed', snapshot)
+        teamTasks?.teamsChanged()
+      },
+      wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
+      leftProject: (...left) => teamTasks?.leftProject(...left),
       log: createLogger('teams'),
     })
+    if (TEAM_TASKS) {
+      teamTasks = new TeamTaskDesk({
+        enabled: true,
+        teams,
+        listAccounts: () => instances.teamAccounts(),
+        resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+        connectHost: (events) => agentHost.connectMain(events),
+        tell: broadcast,
+        log: createLogger('team-tasks'),
+      })
+    }
   }
   setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
@@ -1394,7 +1413,7 @@ async function start(): Promise<void> {
     connectLocal: (onEvent, onClose) => {
       const port = agentHost.connectMain(ISLAND_HOST_EVENTS)
       if (!port) return null
-      const client = new IslandHostPort(port, onEvent, onClose)
+      const client = new HostPort(port, ISLAND_HOST_METHODS, onEvent, onClose)
       return {
         request: (method, params) => client.request(method, params),
         close: () => client.close(),
@@ -3131,6 +3150,7 @@ async function start(): Promise<void> {
       clockJump?.stop()
       betaVerificationRef?.stop()
       configSync?.stop()
+      await teamTasks?.quit()
       teams?.stop()
       instances.stop()
       account.stop()
@@ -3669,6 +3689,7 @@ async function start(): Promise<void> {
     account,
     instances,
     ...(teams ? { teams } : {}),
+    ...(teamTasks ? { teamTasks } : {}),
     accountBase,
     accountFetch,
     agentFolders,
@@ -3959,6 +3980,7 @@ async function start(): Promise<void> {
     relayToken.resume()
     remoteHost.resume()
     externalBrowser.probeExtensionsOnResume()
+    teamTasks?.resumed()
   }
   clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)

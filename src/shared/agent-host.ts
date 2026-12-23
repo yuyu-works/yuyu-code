@@ -385,6 +385,7 @@ import type {
   TeamIsolatedRunSnapshot,
   TeamPreviewManifestParams,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamStartRunParams,
   TeamToolConfirmationDecision,
   TeamToolConfirmationRequest,
@@ -417,6 +418,7 @@ export type {
   TeamProjectRole,
   TeamRepoInstructionEntry,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamSandboxBackend,
   TeamStartRunParams,
   TeamTaskScope,
@@ -4979,6 +4981,10 @@ export interface HostContract {
     params: { runId: string; requestId: string; decision: TeamToolConfirmationDecision }
     result: TeamIsolatedRunSnapshot
   }
+  'teamIsolation.hold': {
+    params: { runId: string; hold: TeamRunHold }
+    result: TeamIsolatedRunSnapshot
+  }
   'teamIsolation.emergencyStop': {
     params: { runId: string; reason?: string }
     result: TeamIsolatedRunSnapshot
@@ -4991,10 +4997,14 @@ export interface HostContract {
     params: { runId: string }
     result: TeamWorktreeInspection
   }
+  /** Shows a worktree in this computer's file manager. */
+  'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
     params: { runId: string; confirmed: boolean }
     result: { removed: boolean }
   }
+  /** Makes a worktree read-only, once its member may no longer work on the task. */
+  'teamIsolation.lockWorktree': { params: { runId: string }; result: void }
 }
 
 export type HostMethod = keyof HostContract
@@ -5724,10 +5734,13 @@ export const HOST_METHODS = [
   'teamIsolation.getRun',
   'teamIsolation.listRuns',
   'teamIsolation.answerToolConfirmation',
+  'teamIsolation.hold',
   'teamIsolation.emergencyStop',
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
+  'teamIsolation.openWorktree',
   'teamIsolation.cleanupWorktree',
+  'teamIsolation.lockWorktree',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
