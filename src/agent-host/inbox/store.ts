@@ -300,6 +300,14 @@ export class AgentInboxStore {
       .map(({ id, title }) => ({ id, title }))
   }
 
+  /** Whether something the session posted, or yuyu: something of the task, waits for the user. */
+  hasOpenFor(id: string): boolean {
+    for (const item of this.items.values()) {
+      if ((item.sessionId === id || item.taskId === id) && item.status === 'open') return true
+    }
+    return false
+  }
+
   /** All session blob hashes still referenced by option previews of `sessionId`. */
   blobHashesForSession(sessionId: string): Set<string> {
     const hashes = new Set<string>()

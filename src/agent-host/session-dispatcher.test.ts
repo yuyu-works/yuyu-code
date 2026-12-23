@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1839,5 +1839,32 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
       await vi.waitFor(() => expect(next.reports).toHaveLength(1))
       expect(next.reports[0]!.outside, String(older)).toBe(true)
     }
+  })
+})
+
+// yuyu: Archiving on its own asks this first, and archives nothing while it is not known.
+describe('SessionDispatcher work still open', () => {
+  const entry = (settled: boolean) =>
+    `{ "id": "a", "originSessionId": "origin", "targetHostId": "remote", "targetSessionId": "child", "settled": ${settled} }`
+
+  it.each<[string, string | null, { unread: boolean; open: boolean }]>([
+    ['not there yet', null, { unread: false, open: false }],
+    ['with work under way', `{ "dispatches": [${entry(false)}] }`, { unread: false, open: true }],
+    ['with work that ended', `{ "dispatches": [${entry(true)}] }`, { unread: false, open: false }],
+    ['with an entry that does not parse', '{ "dispatches": [{}] }', { unread: true, open: false }],
+    ['without its list', '{}', { unread: true, open: false }],
+    ['cut off', '{ "dispatches": [', { unread: true, open: false }],
+  ])('tells what its ledger holds: %s', async (_state, text, expected) => {
+    const { dispatcher, userDataPath } = await createDispatcher({
+      bridge: async () => ({ ok: false, code: 'offline', message: 'Offline' }),
+    })
+    if (text !== null) {
+      await mkdir(path.join(userDataPath, 'state'))
+      await writeFile(path.join(userDataPath, 'state', 'dispatches.json'), text)
+    }
+    await dispatcher.load()
+    const open = dispatcher.hasOpenDispatchFrom('origin')
+    expect({ unread: dispatcher.unread, open }).toEqual(expected)
+    expect(dispatcher.hasOpenDispatchFrom('other')).toBe(false)
   })
 })
