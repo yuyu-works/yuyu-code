@@ -69,6 +69,7 @@ import {
   BotChannelTestResult,
   BotChannelView,
   botChatForSessionId,
+  BotChatsOrder,
   BotChatStart,
   BotCheckFolderDenied,
   BotCheckFolderResult,
@@ -1032,6 +1033,9 @@ export class AppStore {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   offlineBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private botChatsOrder: BotChatsOrder = new BotChatsOrder();
+  // Answers taken as they came in, which the calls they answer hand over again.
+  private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
   private notifiedBotRequestIds: Set<string> = new Set();
@@ -4637,7 +4641,14 @@ export class AppStore {
     });
   }
 
-  private upsertBot(bot: BotView): void {
+  /** Takes a Bot from the answer to a call, or from its computer's own `bot.changed` when `pushed`. */
+  private upsertBot(received: BotView, pushed: boolean = false): void {
+    if (!pushed) {
+      // Newer states may have come before the call hands its answer over.
+      if (this.takenBotAnswers.has(received)) return;
+      this.takenBotAnswers.add(received);
+    }
+    const bot = pushed ? this.botChatsOrder.pushed(received) : this.botChatsOrder.answered(received);
     if (hostBotsShowOrigamiSupport([bot])) {
       this.clearLegacyBotAvatarHost(bot.hostId);
     }
@@ -4650,6 +4661,7 @@ export class AppStore {
 
   private removeBotLocal(hostId: string, botId: string): void {
     this.bots = this.bots.filter((b: BotView): boolean => !(b.hostId === hostId && b.id === botId));
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && r.botId === botId));
     if (this.personalBotIdByHost[hostId] === botId) {
       this.personalBotIdByHost = recordSet(this.personalBotIdByHost, hostId, null);
@@ -5142,6 +5154,7 @@ export class AppStore {
       await Promise.all([
         (async (): Promise<void> => {
           try {
+            const askedAt = this.botChatsOrder.taken;
             const update = await client.call(client.wire.listBots());
             if (this.clients.get(id) !== client || update.botList === undefined) return;
             const list = update.botList;
@@ -5149,8 +5162,10 @@ export class AppStore {
               this.clearLegacyBotAvatarHost(id);
             }
             const prevHostBots = this.bots.filter((b: BotView): boolean => b.hostId === id);
-            const normalizedBots = list.bots.map((b: BotView): BotView => this.normalizeVisibleBot(b));
+            const normalizedBots = list.bots.map((b: BotView): BotView =>
+              this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
+            this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
@@ -8463,6 +8478,7 @@ export class AppStore {
     this.taskViews = {};
     this.threads = {};
     this.bots = [];
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = [];
     this.botChannels = [];
     this.botSessions = [];
@@ -8633,7 +8649,7 @@ export class AppStore {
       const qualifiedId = hostId + '/' + update.browserTabsEvent.sessionId;
       this.browserTabsBySession = recordSet(this.browserTabsBySession, qualifiedId, update.browserTabsEvent.tabs);
     }
-    if (update.botChanged !== undefined) this.upsertBot(update.botChanged);
+    if (update.botChanged !== undefined) this.upsertBot(update.botChanged, update.ack === undefined);
     if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
     if (update.botPersonalState !== undefined) this.applyPersonalState(hostId, update.botPersonalState);
     if (update.botOrder !== undefined) this.applyBotOrder(hostId, update.botOrder);
@@ -11427,6 +11443,7 @@ export class AppStore {
     }
     this.taskViews = retainedViews;
     this.bots = this.bots.filter((b: BotView): boolean => b.hostId !== hostId);
+    this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== hostId);
     this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);
     this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
@@ -11635,6 +11652,7 @@ export class AppStore {
     this.hosts = [];
     this.sessions = [];
     this.bots = [];
+    this.botChatsOrder.keepOnly(this.bots);
     this.artifacts = [];
     this.routines = [];
     this.agentInboxState = createEmptyAgentInboxState();
