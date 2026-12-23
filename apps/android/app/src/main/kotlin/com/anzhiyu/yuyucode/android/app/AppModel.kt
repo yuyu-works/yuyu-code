@@ -304,6 +304,9 @@ internal data class CompanySignIn(
     val address: String? = null,
 ) {
     sealed interface Phase {
+        /** The server has to answer before the browser opens. */
+        data object Starting : Phase
+
         /** Without a browser on this device the user has to open the address on their own. */
         data class Waiting(val hasBrowser: Boolean = true) : Phase
         data object TimedOut : Phase
@@ -2594,7 +2597,7 @@ class AppModel(val context: Context) {
         val target = activeScope.takeIf { it.instance.key == instanceKey } ?: instanceManager.createScope(instance)
         val attempt = CompanySignInAttempt(target.account)
         companySignInAttempt = attempt
-        _companySignIn.value = CompanySignIn(instanceKey)
+        _companySignIn.value = CompanySignIn(instanceKey, CompanySignIn.Phase.Starting)
         scope.launch {
             // One that was cancelled a moment ago gives the account up before the next one takes it.
             target.account.cancelSignIn()

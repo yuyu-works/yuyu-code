@@ -83,26 +83,56 @@ internal fun CompanyServerHome(
 ) {
     val ui by app.state.collectAsState()
     val account by app.account.status.collectAsState()
+    val renewal by app.account.renewal.collectAsState()
     val watch by app.companyServerWatch.collectAsState()
     val signIn by app.companySignIn.collectAsState()
     val server = ui.activeInstance
     val ownSignIn = signIn?.takeIf { it.instanceKey == server.key }
-    val condition = ui.activeServerCondition(watch, account)
+    val condition = ui.activeServerCondition(watch, account, renewal)
     val isWell = condition == ServerCondition.Ready || condition == ServerCondition.Connecting
-    if (onlyProblems && ownSignIn == null && isWell) return
+    val endsAtMs = renewal.endsSoonAtMs.takeIf { ownSignIn == null && condition == ServerCondition.Ready }
+    if (onlyProblems && ownSignIn == null && isWell) {
+        if (endsAtMs != null) CompanySignInEnds(app, server, endsAtMs, modifier)
+        return
+    }
     if (ownSignIn == null && condition == ServerCondition.Connecting) {
         ServerPageSkeleton(serverName = server.name, modifier = modifier)
         return
     }
-    ServerActionPage(
-        app = app,
-        server = server,
-        page = ownSignIn?.let { signInPage(it, server, ui.instancePolicy, isInUse = true) }
-            ?: serverPage(condition, server, ui.instancePolicy),
-        onNavigate = onNavigate,
-        modifier = modifier,
-        below = { if (ownSignIn != null) BrowserHelp(server, ownSignIn) },
-    )
+    Column(modifier = modifier) {
+        if (endsAtMs != null) CompanySignInEnds(app, server, endsAtMs)
+        ServerActionPage(
+            app = app,
+            server = server,
+            page = ownSignIn?.let { signInPage(it, server, ui.instancePolicy, isInUse = true) }
+                ?: serverPage(condition, server, ui.instancePolicy),
+            onNavigate = onNavigate,
+            below = { if (ownSignIn != null) BrowserHelp(server, ownSignIn) },
+        )
+    }
+}
+
+/** One quiet line in the last hour before [server] asks for the browser again. */
+@Composable
+private fun CompanySignInEnds(app: AppModel, server: ServerInstance, atMs: Long, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = signInEndsText(server, atMs),
+            style = YuyuType.facts,
+            color = Palette.colors.ink3,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = { app.startCompanySignIn(context, server.key) }) {
+            Text(text = YuyuInstanceStrings.t("Sign in now"), style = YuyuType.facts, color = Palette.colors.control)
+        }
+    }
 }
 
 /** [CompanyServerHome] as a page of its own, for places with only enough room to name a problem. */
@@ -128,12 +158,13 @@ internal fun CompanyServerCard(app: AppModel, onNavigate: (AppRoute) -> Unit) {
     val context = LocalContext.current
     val ui by app.state.collectAsState()
     val account by app.account.status.collectAsState()
+    val renewal by app.account.renewal.collectAsState()
     val watch by app.companyServerWatch.collectAsState()
     val signIn by app.companySignIn.collectAsState()
     val server = ui.activeInstance
     val page = signIn?.takeIf { it.instanceKey == server.key }
         ?.let { signInPage(it, server, ui.instancePolicy, isInUse = true) }
-        ?: serverPage(ui.activeServerCondition(watch, account), server, ui.instancePolicy)
+        ?: serverPage(ui.activeServerCondition(watch, account, renewal), server, ui.instancePolicy)
     val offersSignIn = page.primary == ServerAction.SignIn
     YuyuCard(
         modifier = Modifier
@@ -156,10 +187,11 @@ internal fun CompanyServerCard(app: AppModel, onNavigate: (AppRoute) -> Unit) {
         if (offersSignIn) {
             Spacer(Modifier.height(12.dp))
             YuyuButton(
-                text = ServerAction.SignIn.label,
+                text = if (page.isConnecting) YuyuInstanceStrings.t("Connecting…") else ServerAction.SignIn.label,
                 icon = YuyuIcon.User,
                 onClick = { app.startCompanySignIn(context, server.key) },
                 modifier = Modifier.fillMaxWidth(),
+                loading = page.isConnecting,
             )
         }
     }
@@ -199,7 +231,7 @@ internal fun ServerActionPage(
         updateState = app.updater.state.collectAsState().value,
     ) { action ->
         when (action) {
-            ServerAction.SignIn -> app.startCompanySignIn(context, server.key)
+            ServerAction.SignIn, ServerAction.SignInAgain -> app.startCompanySignIn(context, server.key)
             ServerAction.OpenBrowserAgain -> app.retryCompanySignIn(context)
             ServerAction.TryAgain, ServerAction.CheckAgain ->
                 if (signIn != null) app.retryCompanySignIn(context) else app.recheckActiveCompanyServer()
@@ -329,6 +361,7 @@ private fun ServerPageButtons(
     val offersUpdate = page.primary == ServerAction.CheckForUpdates
     val label = when {
         offersUpdate && updateState is AppUpdateState.Checking -> YuyuInstanceStrings.t("Checking…")
+        page.isConnecting -> YuyuInstanceStrings.t("Connecting…")
         page.primary == ServerAction.TryAgain || page.primary == ServerAction.CheckAgain -> busyLabel
         else -> null
     }
@@ -364,7 +397,7 @@ private fun ServerPageButtons(
                 maxLines = 2,
             )
         }
-        page.secondary?.let { action ->
+        listOfNotNull(page.secondary, page.tertiary).forEach { action ->
             YuyuButton(
                 text = action.label,
                 onClick = { onAction(action) },

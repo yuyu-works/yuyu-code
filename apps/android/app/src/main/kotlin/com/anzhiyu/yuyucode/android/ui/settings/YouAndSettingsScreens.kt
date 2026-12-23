@@ -1137,8 +1137,9 @@ fun YouScreen(
     val signedInAccount = accountStatus.accountOrNull
     val isSigningIn = accountStatus is AccountStatus.SigningIn
     val serverWatch by app.companyServerWatch.collectAsState()
+    val renewal by app.account.renewal.collectAsState()
     // How the company server in use is, or null while the official service is.
-    val serverCondition = ui.activeServerCondition(serverWatch, accountStatus)
+    val serverCondition = ui.activeServerCondition(serverWatch, accountStatus, renewal)
         .takeIf { YuyuBrand.TEAM_INSTANCES && (ui.activeInstance.isSelfHosted || ui.instancePolicy.isLockedDown) }
     val availableUpdate by app.updater.availableRelease.collectAsState()
     val updateState by app.updater.state.collectAsState()

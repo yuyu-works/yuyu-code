@@ -34,6 +34,8 @@ object YuyuInstanceStrings {
         "Certificate problem" to "证书有问题",
         "Now a different server" to "换了一台服务器",
         "Account turned off" to "账号停用了",
+        "No access" to "不能再用了",
+        "Can’t confirm sign-in" to "没法确认登录",
         "Company settings need an update" to "公司的安全设置要更新",
         "Not allowed by your company" to "公司不允许使用",
         "Choose a server" to "选一台服务器",
@@ -231,6 +233,23 @@ object YuyuInstanceStrings {
         "Your %@ account is turned off" to "你在%@的账号停用了",
         "Ask your company’s IT. Your own computers and sessions aren’t affected." to
             "找公司 IT 问问。你自己的电脑和会话不受影响。",
+        "Your company account can’t use %@ anymore" to "你的公司账号不能再用%@了",
+        "Your team or access may have changed. Ask your company’s IT. Your own computers and sessions aren’t affected." to
+            "可能是部门或权限变了，找公司 IT 问问。你自己的电脑和会话不受影响。",
+        "This device was signed out of %@ to stay safe" to "为了安全，这台设备退出了%@",
+        "This usually means the connection dropped at a bad moment. Sign in to pick up where you left off, and tell IT if it keeps happening." to
+            "多半是续登录时网络断了。重新登录就能接着用；老是这样就告诉公司 IT。",
+        "This device was signed out of %@" to "这台设备已经退出%@",
+        "It was done from another of your devices. Sign in to keep using it. If that wasn’t you, tell your company’s IT." to
+            "是从你的另一台设备上退的。要接着用，重新登录。不是你退的，就告诉公司 IT。",
+        "An admin signed you out of %@" to "管理员让你退出了%@",
+        "Sign in to keep using it. Ask your company’s IT if you’re not sure why." to
+            "要接着用，重新登录。不清楚原因就问公司 IT。",
+        "Can’t confirm your sign-in right now" to "暂时没法确认你的登录",
+        "%@ can’t reach your company’s sign-in service. It keeps trying on its own, so you don’t need to sign in again." to
+            "%@连不上公司的登录服务。会自己隔一会儿再试，不用重新登录。",
+        "You’ll need to sign in to %@ again at %@" to "%2$@要重新登录%1$@",
+        "Sign in now" to "现在登录",
         "Your company account isn’t set up for Yuyu Code" to "你的公司账号还没开通${YuyuBrand.CHINESE_NAME}",
         "Ask IT to give your account access, then try again." to "找 IT 给你的账号开通，再试一次。",
         "Sign out of company account" to "退出公司账号",
@@ -323,6 +342,10 @@ object YuyuInstanceStrings {
     /** A list row states what the page of the same English title asks for. */
     val updateFirstStatus: String
         get() = if (YuyuStrings.isChinese()) "要先更新${YuyuBrand.CHINESE_NAME}" else "Update Yuyu Code first"
+
+    /** A button offers what a list row of the same English text only states. */
+    val signInAgainAction: String
+        get() = if (YuyuStrings.isChinese()) "重新登录" else "Sign in again"
 
     fun t(key: String): String =
         if (YuyuStrings.isChinese()) zh[key] ?: key else key

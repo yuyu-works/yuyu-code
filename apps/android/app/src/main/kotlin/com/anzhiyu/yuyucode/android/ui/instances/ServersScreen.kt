@@ -70,6 +70,7 @@ fun ServersScreen(
     val t = YuyuInstanceStrings::t
     val ui by app.state.collectAsState()
     val account by app.account.status.collectAsState()
+    val renewal by app.account.renewal.collectAsState()
     val watch by app.companyServerWatch.collectAsState()
     var removing by remember { mutableStateOf<ServerInstance?>(null) }
 
@@ -77,7 +78,7 @@ fun ServersScreen(
     val official = ui.instances.firstOrNull { it.isOfficial } ?: ServerInstance.official()
     val companyServers = ui.instances.filterNot { it.isOfficial }
     val mayUseOfficial = ui.instancePolicy.allowPersonalOfficialInstance
-    val condition = ui.activeServerCondition(watch, account)
+    val condition = ui.activeServerCondition(watch, account, renewal)
     val stopsEverything = condition == ServerCondition.ServersLost ||
         condition == ServerCondition.NotAllowed || condition is ServerCondition.DeviceSettings
 
@@ -146,7 +147,7 @@ fun ServersScreen(
                     companyServers.forEachIndexed { index, server ->
                         if (index > 0) SettingsRowDivider(startIndent = 16.dp)
                         val (status, isProblem) = ui
-                            .conditionOf(server, app.instanceManager, watch, account)
+                            .conditionOf(server, app.instanceManager, watch, account, renewal)
                             .rowStatus(server)
                         ServerChoiceCardRow(
                             title = server.name,

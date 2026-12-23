@@ -967,6 +967,7 @@ internal fun ComputerPickerSheet(
                 if (YuyuBrand.TEAM_INSTANCES) {
                     val appState by app.state.collectAsState()
                     val accountStatus by app.account.status.collectAsState()
+                    val renewal by app.account.renewal.collectAsState()
                     val serverWatch by app.companyServerWatch.collectAsState()
                     val activeServer = appState.activeInstance
                     val companyServers = remember(appState.instances) {
@@ -1056,7 +1057,7 @@ internal fun ComputerPickerSheet(
                                 }
                                 val isActive = activeServer.key == inst.key
                                 val (statusText, isErr) = appState
-                                    .conditionOf(inst, app.instanceManager, serverWatch, accountStatus)
+                                    .conditionOf(inst, app.instanceManager, serverWatch, accountStatus, renewal)
                                     .rowStatus(inst)
                                 PickerChoiceRow(
                                     selected = isActive,

@@ -12,7 +12,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.marketplace.formatRelativeMillis
 import com.anzhiyu.yuyucode.android.ui.settings.localizedNotice
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.RenewalTrouble
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
+import com.anzhiyu.yuyucode.kit.account.SignInRenewal
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateProblem
@@ -36,14 +38,29 @@ internal sealed interface ServerCondition {
     data object CertificateChanged : ServerCondition
     data class BadCertificate(val certificate: CertificateInfo) : ServerCondition
     data object DifferentServer : ServerCondition
-    data class UpdateRequired(val minimum: String, val current: String) : ServerCondition
+
+    /** [minimum] is null when the server only said that this version is too old. */
+    data class UpdateRequired(val minimum: String?, val current: String) : ServerCondition
     data object MissingFeature : ServerCondition
     data object SettingsOutdated : ServerCondition
     data object DeviceOffline : ServerCondition
     data object Unreachable : ServerCondition
     data object Failing : ServerCondition
     data object AccountOff : ServerCondition
+
+    /** The company lets the account use the server no more. */
+    data object NoAccess : ServerCondition
     data object SignInExpired : ServerCondition
+
+    /** The server ended the sign-in to be safe, as after a connection that broke while it was renewed. */
+    data object SignedOutForSafety : ServerCondition
+
+    /** The user ended the sign-in on another device. */
+    data object SignedOutElsewhere : ServerCondition
+    data object SignedOutByAdmin : ServerCondition
+
+    /** The server cannot reach the company's sign-in service, which has to confirm the sign-in. */
+    data object Unconfirmed : ServerCondition
     data object SignedOut : ServerCondition
 
     /** Signed in, and the server has not answered since the app started. */
@@ -51,13 +68,14 @@ internal sealed interface ServerCondition {
     data object Ready : ServerCondition
 }
 
-/** The condition of [instance]. [reach] and [account] are known for the server in use only. */
+/** The condition of [instance]. [reach], [account] and [renewal] are known for the server in use only. */
 internal fun serverCondition(
     instance: ServerInstance,
     policy: EffectiveInstancePolicy,
     hasNewCertificate: Boolean = false,
     reach: ServerReach = ServerReach.Unknown,
     account: AccountStatus? = null,
+    renewal: SignInRenewal = SignInRenewal(),
 ): ServerCondition {
     val blocks = policy.blocks
     val upgrade = policy.upgradeRequired
@@ -79,24 +97,39 @@ internal fun serverCondition(
         reach == ServerReach.DeviceOffline -> ServerCondition.DeviceOffline
         reach == ServerReach.Unreachable -> ServerCondition.Unreachable
         reach == ServerReach.Failing -> ServerCondition.Failing
-        account is AccountStatus.SignedIn ->
-            if (reach == ServerReach.Unknown) ServerCondition.Connecting else ServerCondition.Ready
-        signedOut?.reason == SignedOutReason.DISABLED -> ServerCondition.AccountOff
-        signedOut?.reason in setOf(SignedOutReason.EXPIRED, SignedOutReason.INVALID, SignedOutReason.REUSED) ->
-            ServerCondition.SignInExpired
-        else -> ServerCondition.SignedOut
+        account is AccountStatus.SignedIn -> when (val trouble = renewal.trouble) {
+            null -> if (reach == ServerReach.Unknown) ServerCondition.Connecting else ServerCondition.Ready
+            RenewalTrouble.Unreachable -> ServerCondition.Unreachable
+            RenewalTrouble.ServerError -> ServerCondition.Failing
+            RenewalTrouble.Unconfirmed -> ServerCondition.Unconfirmed
+            is RenewalTrouble.UpdateRequired ->
+                ServerCondition.UpdateRequired(trouble.minimum, InstanceManager.effectiveClientVersion())
+        }
+        else -> when (signedOut?.reason) {
+            SignedOutReason.DISABLED -> ServerCondition.AccountOff
+            SignedOutReason.NO_ACCESS -> ServerCondition.NoAccess
+            SignedOutReason.EXPIRED, SignedOutReason.INVALID -> ServerCondition.SignInExpired
+            SignedOutReason.REUSED -> ServerCondition.SignedOutForSafety
+            SignedOutReason.ACCOUNT_PAGE -> ServerCondition.SignedOutElsewhere
+            SignedOutReason.ADMIN -> ServerCondition.SignedOutByAdmin
+            null -> ServerCondition.SignedOut
+        }
     }
 }
 
 /** The condition of the server in use. */
-internal fun AppUiState.activeServerCondition(watch: CompanyServerWatch, account: AccountStatus): ServerCondition =
-    serverCondition(
-        instance = activeInstance,
-        policy = instancePolicy,
-        hasNewCertificate = pendingCertificateChange?.instanceKey == activeInstance.key,
-        reach = if (watch.instanceKey == activeInstance.key) watch.reach else ServerReach.Unknown,
-        account = account,
-    )
+internal fun AppUiState.activeServerCondition(
+    watch: CompanyServerWatch,
+    account: AccountStatus,
+    renewal: SignInRenewal,
+): ServerCondition = serverCondition(
+    instance = activeInstance,
+    policy = instancePolicy,
+    hasNewCertificate = pendingCertificateChange?.instanceKey == activeInstance.key,
+    reach = if (watch.instanceKey == activeInstance.key) watch.reach else ServerReach.Unknown,
+    account = account,
+    renewal = renewal,
+)
 
 /** The condition of any saved [server], in use or not. */
 internal fun AppUiState.conditionOf(
@@ -104,8 +137,9 @@ internal fun AppUiState.conditionOf(
     manager: InstanceManager,
     watch: CompanyServerWatch,
     account: AccountStatus,
+    renewal: SignInRenewal,
 ): ServerCondition = if (server.key == activeInstance.key) {
-    activeServerCondition(watch, account)
+    activeServerCondition(watch, account, renewal)
 } else {
     serverCondition(
         instance = server,
@@ -121,8 +155,14 @@ internal fun ServerCondition.rowStatus(server: ServerInstance): Pair<String, Boo
         ServerCondition.Ready -> t("Company server · No teams yet") to false
         ServerCondition.SignedOut -> t("Company server · Not signed in") to false
         ServerCondition.Connecting -> t("Connecting…") to false
-        ServerCondition.SignInExpired -> t("Sign in again") to true
+        ServerCondition.SignInExpired,
+        ServerCondition.SignedOutForSafety,
+        ServerCondition.SignedOutElsewhere,
+        ServerCondition.SignedOutByAdmin,
+        -> t("Sign in again") to true
         ServerCondition.AccountOff -> t("Account turned off") to true
+        ServerCondition.NoAccess -> t("No access") to true
+        ServerCondition.Unconfirmed -> t("Can’t confirm sign-in") to true
         ServerCondition.DeviceOffline -> t("This device is offline") to true
         ServerCondition.Unreachable -> {
             val ago = lastConnected(server)
@@ -150,6 +190,7 @@ internal val ServerCondition.keepsSignIn: Boolean
         ServerCondition.DeviceOffline,
         ServerCondition.Unreachable,
         ServerCondition.Failing,
+        ServerCondition.Unconfirmed,
         -> true
         else -> false
     }
@@ -157,6 +198,7 @@ internal val ServerCondition.keepsSignIn: Boolean
 /** What the user can do about a server's condition. */
 internal enum class ServerAction(private val key: String) {
     SignIn("Sign in"),
+    SignInAgain("Sign in again"),
     TryAgain("Try again"),
     CheckAgain("Check again"),
     CheckForUpdates("Check for updates"),
@@ -174,7 +216,8 @@ internal enum class ServerAction(private val key: String) {
     NotNow("Not now"),
     ;
 
-    val label: String get() = YuyuInstanceStrings.t(key)
+    val label: String
+        get() = if (this == SignInAgain) YuyuInstanceStrings.signInAgainAction else YuyuInstanceStrings.t(key)
 }
 
 /** One thing to say about a server, and what to do next. */
@@ -187,6 +230,9 @@ internal data class ServerPage(
     val isAlarming: Boolean = false,
     val primary: ServerAction? = null,
     val secondary: ServerAction? = null,
+    val tertiary: ServerAction? = null,
+    /** The main button is at work already. */
+    val isConnecting: Boolean = false,
 )
 
 /** What a page says as running text, where there is no room for the page. */
@@ -225,6 +271,47 @@ internal fun serverPage(
             primary = ServerAction.SignIn,
             secondary = back,
         )
+        ServerCondition.SignedOutForSafety -> ServerPage(
+            title = YuyuInstanceStrings.tf("This device was signed out of %@ to stay safe", server.name),
+            body = t(
+                "This usually means the connection dropped at a bad moment. Sign in to pick up where you left off, and tell IT if it keeps happening.",
+            ),
+            primary = ServerAction.SignIn,
+            secondary = back,
+        )
+        ServerCondition.SignedOutElsewhere -> ServerPage(
+            title = YuyuInstanceStrings.tf("This device was signed out of %@", server.name),
+            body = t(
+                "It was done from another of your devices. Sign in to keep using it. If that wasn’t you, tell your company’s IT.",
+            ),
+            primary = ServerAction.SignIn,
+            secondary = back,
+        )
+        ServerCondition.SignedOutByAdmin -> ServerPage(
+            title = YuyuInstanceStrings.tf("An admin signed you out of %@", server.name),
+            body = t("Sign in to keep using it. Ask your company’s IT if you’re not sure why."),
+            primary = ServerAction.SignIn,
+            secondary = back,
+        )
+        ServerCondition.NoAccess -> ServerPage(
+            title = YuyuInstanceStrings.tf("Your company account can’t use %@ anymore", server.name),
+            body = t(
+                "Your team or access may have changed. Ask your company’s IT. Your own computers and sessions aren’t affected.",
+            ),
+            primary = back ?: ServerAction.SignInAgain,
+            secondary = ServerAction.SignInAgain.takeIf { back != null },
+        )
+        ServerCondition.Unconfirmed -> ServerPage(
+            title = t("Can’t confirm your sign-in right now"),
+            body = YuyuInstanceStrings.tf(
+                "%@ can’t reach your company’s sign-in service. It keeps trying on its own, so you don’t need to sign in again.",
+                server.name,
+            ),
+            primary = ServerAction.TryAgain,
+            // The browser helps where the company changed its sign-in service.
+            secondary = ServerAction.SignInAgain,
+            tertiary = back,
+        )
         ServerCondition.AccountOff -> accountOffPage(server.name, back)
         ServerCondition.Unreachable -> ServerPage(
             title = YuyuInstanceStrings.tf("Can’t connect to %@", server.name),
@@ -259,12 +346,16 @@ internal fun serverPage(
         is ServerCondition.BadCertificate -> badCertificatePage(condition.certificate, server.name, server.hostLabel)
         is ServerCondition.UpdateRequired -> updatePage(
             title = t("Update Yuyu Code first"),
-            body = YuyuInstanceStrings.tf(
-                "%@ needs version %@ or later. This device has %@. Your own computers and sessions aren’t affected.",
-                server.name,
-                condition.minimum,
-                condition.current,
-            ),
+            body = if (condition.minimum == null) {
+                t("Update Yuyu Code, then try again.")
+            } else {
+                YuyuInstanceStrings.tf(
+                    "%@ needs version %@ or later. This device has %@. Your own computers and sessions aren’t affected.",
+                    server.name,
+                    condition.minimum,
+                    condition.current,
+                )
+            },
             policy = policy,
             back = back,
         )
@@ -318,6 +409,13 @@ internal fun signInPage(
         secondary = ServerAction.NotNow,
     )
     return when (val phase = signIn.phase) {
+        CompanySignIn.Phase.Starting -> ServerPage(
+            title = YuyuInstanceStrings.tf("Sign in to %@", server.name),
+            body = t("Use your company account, in your browser."),
+            primary = ServerAction.SignIn,
+            secondary = ServerAction.CancelSignIn,
+            isConnecting = true,
+        )
         is CompanySignIn.Phase.Waiting -> if (phase.hasBrowser) {
             ServerPage(
                 title = t("Sign in to your company account in your browser"),
@@ -499,6 +597,13 @@ private fun lastConnected(server: ServerInstance): String? =
 
 internal fun serverDate(epochMs: Long): String =
     DateFormat.getDateInstance(DateFormat.MEDIUM, YuyuStrings.activeLocale()).format(Date(epochMs))
+
+/** Says when the browser is needed again for the sign-in to [server]. */
+internal fun signInEndsText(server: ServerInstance, atMs: Long): String = YuyuInstanceStrings.tf(
+    "You’ll need to sign in to %@ again at %@",
+    server.name,
+    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(atMs)),
+)
 
 /** Joins sentences the way the language in use writes them. */
 internal fun sentences(vararg parts: String?): String =
