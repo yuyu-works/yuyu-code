@@ -987,15 +987,18 @@ class CompanySessionTest {
     }
 
     @Test
-    fun `an answer to another sign-in is refused as ever, wherever it is from`() {
+    fun `an answer to another sign-in is not taken, wherever it is from`() {
         for (named in misnamed + listOf(listOf(FakeCompanyServer.ORIGIN))) for (isRestarted in listOf(false, true)) {
             onPhone { phone ->
                 val case = "$named, restarted: $isRestarted"
                 val (_, outcome) = signIn(phone, isRestarted) {
                     phone.company.approve(it, named).replace("&state=", "&state=x")
                 }
-                assertEquals(AccountStatus.SignedOut(null, SignInFailure.SERVICE), outcome) { case }
-                assertTrue(exchanges(phone).isEmpty() && phone.vault.items.isEmpty() && phone.log.isEmpty()) { case }
+                // Nothing has ended the one that was left in the browser.
+                val refused = AccountStatus.SignedOut(null, SignInFailure.SERVICE)
+                assertEquals(if (isRestarted) null else refused, outcome) { case }
+                assertEquals(if (isRestarted) setOf(AccountStore.PENDING_KEY) else emptySet(), phone.vault.items.keys) { case }
+                assertTrue(exchanges(phone).isEmpty() && phone.log.isEmpty()) { case }
             }
         }
     }

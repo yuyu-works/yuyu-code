@@ -51,7 +51,8 @@ renewals: the app has one for each server's encrypted store, however many parts 
 `SessionKey` signs the requests with a key made for that one sign-in.
 
 Every sign-in checks which server answered: `iss` in the callback has to be the address the sign-in began
-at, which is kept with its `state`. Only the app's own account service may leave it out.
+at, which is kept with its `state`. Only the app's own account service may leave it out. A callback with
+another `state` is the answer to another sign-in: it is passed over, and this one goes on waiting.
 
 `CompanySessionTest` runs the kit against `FakeCompanyServer`, which keeps the real server's rules and
 answers. `SessionKeyTest` compares the signatures with `session-proof.json`, the vectors the server and

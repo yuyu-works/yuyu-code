@@ -498,16 +498,14 @@ class AccountTest {
     }
 
     @Test
-    fun `a callback of another sign-in is refused and ends the kept one`() = runBlocking {
+    fun `a callback of another sign-in does not end the kept one`() = runBlocking {
         val server = FakeAccountServer()
         val secrets = MemorySecretStore()
-        val (left, _) = signInLeftInBrowser(account(server, secrets))
+        val (left, url) = signInLeftInBrowser(account(server, secrets))
         val relaunched = account(server, secrets)
-        assertEquals(
-            AccountStatus.SignedOut(reason = null, failure = SignInFailure.SERVICE),
-            relaunched.completeSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=abc&state=forged"),
-        )
-        assertNull(secrets.read(AccountStore.PENDING_KEY))
+        assertNull(relaunched.completeSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=abc&state=other"))
+        assertEquals(AccountStatus.PlainSignedOut, relaunched.status.value)
+        assertTrue(relaunched.completeSignIn(server.approve(url)) is AccountStatus.SignedIn)
         left.cancel()
     }
 
