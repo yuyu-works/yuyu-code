@@ -107,6 +107,7 @@ fun BotAVProfileHeader(
     compact: Boolean = false,
     isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
+    waitingLabel: String = YuyuStrings.t("Waiting for you"),
 ) {
     val colors = Palette.colors
     val avatarSize = if (compact) 54.dp else 64.dp
@@ -204,7 +205,7 @@ fun BotAVProfileHeader(
                 waitingCount > 0 -> {
                     AttentionDot(size = 7.dp)
                     Text(
-                        text = YuyuStrings.t("Waiting for you"),
+                        text = waitingLabel,
                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.att,
                     )
@@ -348,6 +349,20 @@ internal fun waitingJobSubtitle(request: BotRequest): String = listOfNotNull(
     request.targetHostName.takeIf { it.isNotBlank() },
 ).joinToString(" · ").ifBlank { YuyuStrings.t("Waiting for approval") }
 
+/** What a Bot's page says while something waits for the user: "Interrupted" when a restart left it all to resume. */
+internal fun botWaitingLabel(
+    bot: BotView,
+    own: List<BotRequest>,
+    handedOff: List<BotHandoffView>,
+    requests: List<BotRequest>,
+): String {
+    val asks = !bot.grantAsks.isNullOrEmpty() || !bot.channelReplies.isNullOrEmpty() ||
+        own.any { !it.isInterruptedWaiting } ||
+        handedOff.any { resolveLinkedHandoffRequest(requests, it.id)?.isCutOff != true }
+    val interrupted = !asks && (own.isNotEmpty() || handedOff.isNotEmpty())
+    return if (interrupted) YuyuStrings.t("Interrupted") else YuyuStrings.t("Waiting for you")
+}
+
 /** The same under a job handed to another Bot, which [request] follows. */
 internal fun waitingHandoffSubtitle(handedTo: String, request: BotRequest?): String =
     if (request?.isCutOff == true) "${YuyuStrings.t("Interrupted")} · $handedTo" else handedTo
@@ -446,7 +461,7 @@ internal fun BotAVSegmentPreview(
                             ) {
                                 AttentionDot(size = 7.dp)
                                 Text(
-                                    text = YuyuStrings.t("Waiting for you"),
+                                    text = botWaitingLabel(bot, needsYou, handedOff.needsYou, hostState.botRequests),
                                     style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.att,
                                 )
@@ -1558,6 +1573,7 @@ fun BotColumnSheet(
                 waitingCount = waitingCount,
                 activeCount = activeCount,
                 compact = true,
+                waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
             )
 
             BotAVSegmentedBar(
