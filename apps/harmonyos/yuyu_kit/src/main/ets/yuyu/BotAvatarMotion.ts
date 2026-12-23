@@ -325,6 +325,16 @@ export function resolveAvatarSetId(set: string): BotAvatarSetId {
   return set === 'blob' ? 'blob' : 'geo';
 }
 
+/**
+ * Whether a preset Bot avatar shows the top-left corner state mark at `sizeVp`, matching
+ * desktop `bot-avatar.tsx`: from 28 vp on geometric monsters (which carry no props), and only
+ * 28..30 vp on plush blobs (whose own props show the state from 32 vp up).
+ */
+export function botAvatarShowsCornerMark(set: string, sizeVp: number, quiet: boolean): boolean {
+  if (quiet || sizeVp < 28) return false;
+  return resolveAvatarSetId(set) === 'geo' || sizeVp <= 30;
+}
+
 export function avatarPersonality(set: string): AvatarPersonality {
   return resolveAvatarSetId(set) === 'blob' ? BLOB_PERSONALITY : GEO_PERSONALITY;
 }

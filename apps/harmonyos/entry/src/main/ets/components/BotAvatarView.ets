@@ -25,6 +25,7 @@ import {
   blobFaceForPreset,
   botAvatarDrawnOutfit,
   botAvatarDrawnSet,
+  botAvatarShowsCornerMark,
   botAvatarTileBg,
   botAvatarTileFg,
   botPackPicture,
@@ -1160,9 +1161,9 @@ export struct BotFigureCanvas {
     }
   }
 
-  /** From 32 vp the figure's props say what it is doing, so only 28 and 30 vp avatars need the mark. */
+  /** Geometric monsters show the mark from 28 vp up; plush blobs only at 28..30 vp before their props take over. */
   private marksSize(): boolean {
-    return this.showMarks && !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30;
+    return this.showMarks && botAvatarShowsCornerMark(this.figureSet, this.sizeVp(), this.quiet);
   }
 
   private marksShown(): boolean {
@@ -1683,7 +1684,7 @@ export struct BotAvatarView {
             successColor: this.palette.success,
             foxColor: this.palette.fox,
             mutedInkColor: this.palette.ink3,
-            showMarks: !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30,
+            showMarks: botAvatarShowsCornerMark(botAvatarDrawnSet(this.avatar), this.avatarSize, this.quiet),
             quiet: this.quiet,
             listItem: this.listItem,
             interactive: this.interactive,
