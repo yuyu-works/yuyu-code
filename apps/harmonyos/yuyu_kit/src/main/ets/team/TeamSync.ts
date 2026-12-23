@@ -16,6 +16,8 @@ import type { TeamFarewell, TeamKeys, TeamScopeKeys, TeamSecret, TeamStore } fro
 export interface TeamPause {
   reason: string;
   at: number;
+  /** The user had it checked again since, and it did not pass. */
+  isStillWrong: boolean;
 }
 
 /** A team the way pages show it. */
@@ -61,6 +63,8 @@ interface Entry {
   listing: TeamListing | null;
   connection: TeamConnection;
   isChecking: boolean;
+  /** Since when each scope was paused that did not pass the last time the user had it checked. */
+  checked: Map<string, number>;
   /** What is not saved yet. */
   hasNewRows: boolean;
   hasNewKeys: boolean;
@@ -212,6 +216,10 @@ export class TeamSync {
         const listings = await this.list(api);
         if (listings !== null) {
           await this.bring(teamId, api, listings, true);
+        }
+        if (entry.connection === 'online') {
+          entry.checked = new Map([...entry.work.saved.keys.scopes]
+            .map(([scope, { faultAt }]): [string, number] => [scope, faultAt]));
         }
       } finally {
         entry.isChecking = false;
@@ -414,7 +422,7 @@ export class TeamSync {
     try {
       const work = await this.load(teamId);
       const entry: Entry = {
-        work, listing: null, connection: 'waiting', isChecking: false,
+        work, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
         hasNewRows: false, hasNewKeys: false, savedText: work.content === null ? '' : timeless(work.content),
         savedAt: work.content?.view.savedAt ?? 0,
       };
@@ -461,7 +469,7 @@ export class TeamSync {
     const pauses = new Map<string, TeamPause>();
     saved.keys.scopes.forEach(({ fault, faultAt }: TeamScopeKeys, scope: string): void => {
       if (fault.length > 0) {
-        pauses.set(scope, { reason: fault, at: faultAt });
+        pauses.set(scope, { reason: fault, at: faultAt, isStillWrong: entry.checked.get(scope) === faultAt });
       }
     });
     return {

@@ -4,11 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { AccountError, generateTeamDevice, teamFingerprint } from '../main/ets/index.ts';
 import {
-  AccountError, generateTeamDevice, signTeamEnrollment, teamFingerprint, teamNonceCommit,
-} from '../main/ets/index.ts';
-import {
-  ADMIN, fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
+  ADMIN, askToJoin, fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
 import { reply } from './company-server.mjs';
 import { cut, Phone } from './team-phone.mjs';
@@ -267,11 +265,43 @@ test('a server with fewer commits than before pauses the team and leaves the con
   for (let i = 0; i < 2; i++) await phone.sync.refresh();
   assert.deepEqual([phone.pauses, shown(phone), world.alarms],
     [{ team: 'chain_conflict' }, before, [['chain_conflict', '', seq]]]);
-  assert.deepEqual(phone.team.pauses.get(''), { reason: 'chain_conflict', at: phone.now });
+  const pause = { reason: 'chain_conflict', at: phone.now, isStillWrong: false };
+  assert.deepEqual(phone.team.pauses.get(''), pause);
   await phone.restart();
+  phone.now += 60_000;
   await phone.sync.resync(world.teamId);
-  assert.deepEqual([phone.pauses, phone.team.isChecking, shown(phone)], [{ team: 'chain_conflict' }, false, before]);
+  assert.deepEqual([phone.team.pauses.get(''), phone.team.isChecking, shown(phone)],
+    [{ ...pause, isStillWrong: true }, false, before]);
   assert.equal(world.isMember(chen.id), true);
+});
+
+test('only a check that reached the server says that a pause is still right, and not of the next one', async () => {
+  const { phone, world } = await chensPhone();
+  await world.join(person('何佳'));
+  await phone.sync.refresh();
+  const last = { row: world.team.rows.at(-1), state: world.team.state };
+  const isStillWrong = () => phone.team.pauses.get('')?.isStillWrong;
+  goBack(world, 1);
+  await phone.sync.refresh();
+  // A refresh is not what the user asks for with a check.
+  await phone.sync.refresh();
+  assert.equal(isStillWrong(), false);
+  world.answer = () => { throw new AccountError('network'); };
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual([phone.team.connection, isStillWrong()], ['offline', false]);
+  world.answer = null;
+  await phone.sync.resync(world.teamId);
+  assert.equal(isStillWrong(), true);
+  await phone.sync.refresh();
+  assert.equal(isStillWrong(), true);
+  world.team.rows.push(last.row);
+  world.team.state = last.state;
+  await phone.sync.resync(world.teamId);
+  assert.equal(isStillWrong(), undefined);
+  goBack(world, 1);
+  phone.now += 60_000;
+  await phone.sync.refresh();
+  assert.equal(isStillWrong(), false);
 });
 
 test('another commit in the place of one that was checked pauses the team, also while the server is restored', async () => {
@@ -723,29 +753,12 @@ test('what happened to the owner or to a colleague is told until somebody has re
   assert.equal(world.isMember(chen.id), true);
 });
 
-/** What a device sends to get into the team. */
-async function request(world, who, { kind = PHONE, inviteId, ...names } = {}) {
-  const device = await newDevice(who, kind);
-  const id = '11111111-1111-4111-8111-11111111111' + world.requests.length;
-  const signed = await signTeamEnrollment({
-    instance: idBytes(world.instanceId), team: idBytes(world.teamId), account: idBytes(who.id), sign: device.sign,
-    kem: device.kem, kind, commitment: await teamNonceCommit(new Uint8Array(16)), request: idBytes(id),
-  }, device.seed);
-  const row = {
-    requestId: id, accountId: who.id, deviceId: device.id, kind, displayName: who.name, inviteId,
-    body: Buffer.from(signed.body).toString('base64'), signature: Buffer.from(signed.signature).toString('base64'),
-    expiresAt: new Date(Date.UTC(2026, 11, 25, 1, 10)).toISOString(), ...names,
-  };
-  world.requests.push(row);
-  return row;
-}
-
 test('devices that wait are shown once their request holds', async () => {
   const { world, lin, tang } = await paymentsTeam();
   const phone = new Phone(world, lin);
   await phone.holds(await world.addDevice(lin, world.computer));
-  await request(world, tang, { inviteId: '22222222-2222-4222-8222-222222222222', deviceName: '唐棠的手机' });
-  const row = await request(world, lin, { kind: 1, deviceModel: 'MacBook Pro' });
+  await askToJoin(world, tang, { inviteId: '22222222-2222-4222-8222-222222222222', deviceName: '唐棠的手机' });
+  const row = await askToJoin(world, lin, { kind: 1, deviceModel: 'MacBook Pro' });
   await phone.sync.refresh();
   assert.deepEqual(phone.content.waiting.map(({ name, kind, deviceName, model, isByLink, askedAt }) =>
     [name, kind, deviceName, model, isByLink, new Date(askedAt).toISOString()]), [
@@ -772,7 +785,7 @@ test('a phone shows the devices that its account may approve', async () => {
   const { world, lin, chen, tang, chenComputer } = await paymentsTeam();
   const he = person('何佳');
   const heComputer = await world.join(he, { role: ADMIN });
-  for (const who of [lin, chen, he, tang]) await request(world, who);
+  for (const who of [lin, chen, he, tang]) await askToJoin(world, who);
   // The server is not relied on to leave out what somebody has no say in.
   world.answer = async ({ path }) => path.endsWith('/devices/requests') ? reply(200, { requests: world.requests }) : null;
   const phones = new Map();

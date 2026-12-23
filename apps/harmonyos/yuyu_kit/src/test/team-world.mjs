@@ -6,8 +6,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   applyTeamCommit, cloneTeamState, currentCryptoPrimitives, decodeTeamCbor, deriveTeamRecoveryKeys, encodeBase64,
   encodeHex, encodeTeamCbor, encodeTeamHead, generateTeamDevice, initialTeamState, isActiveTeamMember, rewrapTeamObject,
-  sealTeamEnvelope, sealTeamObject, signTeamBody, TeamCborValue, teamDeviceId, teamDomainMessage, teamKeyCheck,
-  teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, unwrapTeamDek, teamWrapAad,
+  sealTeamEnvelope, sealTeamObject, signTeamBody, signTeamEnrollment, TeamCborValue, teamDeviceId, teamDomainMessage,
+  teamKeyCheck, teamNonceCommit, teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, unwrapTeamDek,
+  teamWrapAad,
 } from '../main/ets/index.ts';
 import { reply } from './company-server.mjs';
 
@@ -587,6 +588,23 @@ export class TeamWorld {
     const row = versions?.[version];
     return row === undefined ? reply(404, { error: 'not_found' }) : reply(200, row);
   }
+}
+
+/** Leaves the request of a new device of `who` with the server. */
+export async function askToJoin(world, who, { kind = PHONE, inviteId, ...names } = {}) {
+  const device = await newDevice(who, kind);
+  const id = '11111111-1111-4111-8111-11111111111' + world.requests.length;
+  const signed = await signTeamEnrollment({
+    instance: idBytes(world.instanceId), team: idBytes(world.teamId), account: idBytes(who.id), sign: device.sign,
+    kem: device.kem, kind, commitment: await teamNonceCommit(new Uint8Array(16)), request: idBytes(id),
+  }, device.seed);
+  const row = {
+    requestId: id, accountId: who.id, deviceId: device.id, kind, displayName: who.name, inviteId,
+    body: Buffer.from(signed.body).toString('base64'), signature: Buffer.from(signed.signature).toString('base64'),
+    expiresAt: new Date(Date.UTC(2026, 11, 25, 1, 10)).toISOString(), ...names,
+  };
+  world.requests.push(row);
+  return row;
 }
 
 /** The team the walkthrough tells about: 林晓 owns it, 陈默 has been in it for long, 唐棠 is new. */

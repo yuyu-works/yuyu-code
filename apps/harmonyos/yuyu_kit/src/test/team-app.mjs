@@ -101,17 +101,20 @@ export class App {
 }
 
 /** 陈默 signed in to 山雀内网, or another server, on a phone that is approved there, with the app in front. */
-export async function chensApp(server = SHANQUE) {
+export const chensApp = (server) => appOf('chen', server);
+
+/** The same for `lin`, who owns the team. */
+export async function appOf(name, server = SHANQUE) {
   const team = await paymentsTeam({ mode: server.isHosted ? 'hosted' : 'self-hosted' });
-  const { world, chen, chenComputer } = team;
+  const { world, [name]: who } = team;
   const app = new App();
   app.worlds.set(server.scope, world);
-  const device = await world.addDevice(chen, chenComputer, { kind: PHONE });
-  const phone = Object.assign(new Phone(world, chen), { files: app.files, safe: app.safe, scope: server.scope });
+  const device = await world.addDevice(who, name === 'lin' ? world.computer : team.chenComputer, { kind: PHONE });
+  const phone = Object.assign(new Phone(world, who), { files: app.files, safe: app.safe, scope: server.scope });
   phone.start();
   await phone.holds(device);
   app.start();
   await app.desk.setInFront(true);
-  await app.use(server, chen);
-  return { ...team, app };
+  await app.use(server, who);
+  return { ...team, who, device, app };
 }
