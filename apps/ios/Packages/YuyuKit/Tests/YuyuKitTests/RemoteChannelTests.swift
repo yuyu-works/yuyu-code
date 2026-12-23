@@ -1022,6 +1022,25 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func stopsTheAnswerToARequestGivenUpBeforeItsHeaderCame() async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let reading = Task { try await channel.request("sessions.snapshot", ["sessionId": "s-1"]) }
+    try await waitFor { await setup.host.requests.count == 1 }
+    reading.cancel()
+    await #expect(throws: CancellationError.self) { try await reading.value }
+    #expect(await setup.host.cancelled.isEmpty)
+
+    // The host had begun to answer before it could hear of that, and would send it whole.
+    try await setup.host.send(["type": "response.stream", "id": 1, "stream": 2, "size": 100_000, "encoding": "deflate"])
+    try await waitFor { await setup.host.cancelled == [2] }
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
   @Test func keepsTheTargetSequenceAndLegacyResync() async throws {
     let setup = await Setup()
     let channel = setup.channel()
