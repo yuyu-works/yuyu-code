@@ -205,6 +205,8 @@ describe('the level of what a turn sends out', () => {
   let online: boolean
   let usedPercent: number
   let reportDebounceMs: number
+  /** The work whose record did not read, as the ledger tells of it. */
+  let unread: string | null
   let manager: BotManager
   let bot: BotView
   let main: string
@@ -252,6 +254,12 @@ describe('the level of what a turn sends out', () => {
         changed: () => {},
         fetch: globalThis.fetch,
       },
+      damaged: {
+        note: async () => true,
+        mayBe: (_kind, id) => id === unread,
+        mayUse: () => false,
+        names: () => false,
+      },
       emit: () => {},
       log: () => {},
       reportDebounceMs,
@@ -266,6 +274,7 @@ describe('the level of what a turn sends out', () => {
     online = true
     usedPercent = 10
     reportDebounceMs = 5
+    unread = null
     await start()
     bot = await manager.create({
       name: 'Dev',
@@ -555,6 +564,16 @@ describe('the level of what a turn sends out', () => {
       return [{ ...kept!, turnCeiling: 'everything' as never }]
     })
     expect(manager.folderDispatchLevel(work.sessionId!)).toBe('read')
+
+    // The same when the work it goes back to did not read, which may have come from anyone.
+    sessions.turn(main)
+    const sender = await send(main, { ...FOLDER, title: 'Sender' })
+    const next = await send(sender.sessionId!, { ...FOLDER, title: 'Next' })
+    hears(next.sessionId!, 'commands')
+    expect(manager.ceilingOf(next.sessionId!)).toBe('commands')
+    unread = sender.id
+    await restartOn((requests) => requests.filter((request) => request.id !== sender.id))
+    expect(manager.ceilingOf(next.sessionId!)).toBe('read')
   })
 
   it('does not raise work that is redone or asked for again', async () => {
