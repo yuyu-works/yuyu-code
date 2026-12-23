@@ -9,7 +9,7 @@ import type { TeamListing, TeamSender } from './TeamHttp';
 import { TeamPass, TeamSigner } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPlace, TeamWork } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
-import { TeamStoreError } from './TeamStore';
+import { isTeamAwaited, TeamStoreError } from './TeamStore';
 import type { TeamFarewell, TeamKeys, TeamScopeKeys, TeamSecret, TeamStore } from './TeamStore';
 
 /** Why nothing new is opened in a team or project, and since when, in milliseconds. */
@@ -34,7 +34,7 @@ export interface TeamSnapshot {
   approval: 'approved' | 'none' | 'lost' | 'unknown';
   /** What the record calls this device, or '' as long as it is not approved. */
   deviceId: string;
-  /** The company brings its server back from a backup. */
+  /** The server is being restored from a backup, or was a short time ago and does not know the team again yet. */
   isRestoring: boolean;
   /** Everything is being checked again from the start. */
   isChecking: boolean;
@@ -422,9 +422,10 @@ export class TeamSync {
     }
     entry.askedIn = this.refreshes;
     this.show();
+    const isServerRestoring = listings.some(({ isRestoring }: TeamListing): boolean => isRestoring);
     for (let look = 1; look <= MOST_LOOKS; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work,
-        { listing, isChecking, isLast: look === MOST_LOOKS, now: this.now() });
+        { listing, isServerRestoring, isChecking, isLast: look === MOST_LOOKS, now: this.now() });
       const end = await pass.run();
       await this.take(entry, end);
       if (!end.isBehind || end.leaves !== null || this.isClosed) {
@@ -540,7 +541,8 @@ export class TeamSync {
       teamId, name: this.nameOf(entry), connection: entry.connection, farewell: saved.farewell,
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
       deviceId: saved.keys.device?.id ?? '',
-      isRestoring: entry.listing?.isRestoring === true, isChecking: entry.isChecking, pauses,
+      isRestoring: entry.listing?.isRestoring ?? isTeamAwaited(saved.rows, this.now()),
+      isChecking: entry.isChecking, pauses,
       content: content === null ? null : upToDate(content.view, this.now()),
     };
   }

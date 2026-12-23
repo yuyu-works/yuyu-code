@@ -118,19 +118,9 @@ test('a member of no project is told how to get into one', async () => {
   has(look(pages, page), '还没有项目', '负责人把你加进项目以后，会出现在这里。', '成员与核准 2 人');
 });
 
-/** Takes the last commit of the team back, as after a restore. */
-function goBack(world) {
-  const last = [world.team.rows.pop(), world.team.state];
-  world.team.state = world.team.states[world.team.rows.length - 1];
-  return () => {
-    world.team.rows.push(last[0]);
-    world.team.state = last[1];
-  };
-}
-
 test('a record that is another one stops everything first, and what is saved can be read after that', async () => {
   const { app, world, pages, page } = await chensHome();
-  const bringBack = goBack(world);
+  const bringBack = await world.replaceLast(world.team);
   await app.desk.refresh();
   const text = look(pages, page);
   has(text, '团队记录对不上，已经停下', '联系公司 IT。');
@@ -166,7 +156,7 @@ test('a record that is another one stops everything first, and what is saved can
   has(textOn(page), '这里没有需要你处理的');
 
   // The next stop is another one.
-  goBack(world);
+  await world.replaceLast(world.team);
   app.now += MINUTE;
   await app.desk.refresh();
   has(look(pages, page), '团队记录对不上，已经停下');
@@ -343,8 +333,7 @@ test('a project that is paused says so in its row, and the team goes on', async 
   const { app, world, pages, page, settlement } = await chensHome();
   await world.addRepository(settlement, 1, 'https://git.example.test/shanque/settlement.git');
   await app.desk.refresh();
-  settlement.rows.pop();
-  settlement.state = settlement.states[settlement.rows.length - 1];
+  await world.replaceLast(settlement);
   await app.desk.refresh();
   has(look(pages, page), '这里没有需要你处理的', '结算服务 已暂停以保安全', '收银台 林晓负责');
   hasNot(textOn(page), '暂停以保护安全', '重新同步');

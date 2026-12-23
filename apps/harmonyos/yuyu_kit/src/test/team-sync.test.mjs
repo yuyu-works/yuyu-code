@@ -157,8 +157,12 @@ test('what stands in front of a server cannot take a team away', async () => {
     page(200, '{}'), page(502, 'bad gateway'),
     // The server refuses all but still lists the team.
     async ({ path }) => (path === '/api/v1/teams' ? null : coded()),
-    // The list comes without the team, and something else answers for its record.
-    async ({ path }) => (path === '/api/v1/teams' ? page(200, '{"teams":[]}')() : page(404, 'gone')()),
+    // The list comes without the team, and something else answers for its record, or the server says something else.
+    ...[[404, 'gone'], [409, '{"error":"team_conflict"}'], [403, '{"error":"reauth_required"}']].map((says) =>
+      async ({ method, path }) => {
+        if (path !== '/api/v1/teams') return page(...says)();
+        return method === 'GET' ? page(200, '{"teams":[]}')() : null;
+      }),
     onlyFor('/api/v1/teams', coded), onlyFor('/members', coded), onlyFor('/projects', coded),
   ];
   for (const answer of answers) {
@@ -301,27 +305,16 @@ test('without the record nobody can say who the owner is, so the keys stay', asy
     [null, { team: 'team_missing' }, 1, 2]);
 });
 
-/** The server as it was `count` commits ago, in the team's own record. */
-function goBack(world, count) {
-  world.team.rows.length -= count;
-  world.team.state = world.team.states[world.team.rows.length - 1];
-}
-
-test('a server with fewer commits than before pauses the team and leaves the content', async () => {
+test('another commit in the place of one that was checked pauses the team and leaves the content', async () => {
   const { phone, world, chen } = await chensPhone();
   await world.join(person('何佳'));
   await phone.sync.refresh();
   const before = structuredClone(shown(phone));
   const { seq } = world.team.state.head;
-  goBack(world, 1);
-  world.isRestoring = true;
-  await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.team.isRestoring, phone.team.connection, shown(phone), world.alarms],
-    [{}, true, 'online', before, []]);
-  world.isRestoring = false;
+  await world.replaceLast(world.team);
   for (let i = 0; i < 2; i++) await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, shown(phone), world.alarms],
-    [{ team: 'chain_conflict' }, before, [['chain_conflict', '', seq]]]);
+  assert.deepEqual([phone.pauses, phone.team.connection, shown(phone), world.alarms],
+    [{ team: 'chain_conflict' }, 'online', before, [['chain_conflict', '', seq]]]);
   const pause = { reason: 'chain_conflict', at: phone.now, isStillWrong: false };
   assert.deepEqual(phone.team.pauses.get(''), pause);
   await phone.restart();
@@ -336,9 +329,8 @@ test('only a check that reached the server says that a pause is still right, and
   const { phone, world } = await chensPhone();
   await world.join(person('何佳'));
   await phone.sync.refresh();
-  const last = { row: world.team.rows.at(-1), state: world.team.state };
   const isStillWrong = () => phone.team.pauses.get('')?.isStillWrong;
-  goBack(world, 1);
+  const bringBack = await world.replaceLast(world.team);
   await phone.sync.refresh();
   // A refresh is not what the user asks for with a check.
   await phone.sync.refresh();
@@ -351,23 +343,21 @@ test('only a check that reached the server says that a pause is still right, and
   assert.equal(isStillWrong(), true);
   await phone.sync.refresh();
   assert.equal(isStillWrong(), true);
-  world.team.rows.push(last.row);
-  world.team.state = last.state;
+  bringBack();
   await phone.sync.resync(world.teamId);
   assert.equal(isStillWrong(), undefined);
-  goBack(world, 1);
+  await world.replaceLast(world.team);
   phone.now += 60_000;
   await phone.sync.refresh();
   assert.equal(isStillWrong(), false);
 });
 
-test('another commit in the place of one that was checked pauses the team, also while the server is restored', async () => {
+test('another commit in the place of one that was checked counts also while the server is restored', async () => {
   const { phone, world } = await chensPhone();
   await world.join(person('何佳'));
   await phone.sync.refresh();
   const before = structuredClone(shown(phone));
-  goBack(world, 1);
-  await world.join(person('王敏'));
+  await world.replaceLast(world.team);
   world.isRestoring = true;
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, shown(phone)], [{ team: 'chain_conflict' }, before]);
@@ -431,9 +421,9 @@ test('a phone that is not approved yet follows a server that starts anew', async
   const phone = new Phone(world, chen);
   await world.join(person('何佳'));
   await phone.sync.refresh();
-  goBack(world, 1);
+  world.goBack(world.team, 1);
   await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.content.people.map(({ name }) => name)], [{}, ['林晓', '陈默']]);
+  assert.deepEqual([phone.pauses, phone.content.people.map(({ name }) => name)], [{}, ['林晓', '陈默', '何佳']]);
   await world.join(person('王敏'));
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, phone.content.people.map(({ name }) => name), world.alarms],
@@ -931,11 +921,16 @@ test('a project that is only off the list stays and is shown', async () => {
   await phone.sync.refresh();
   assert.deepEqual([phone.project('收银台 2')?.keyState, phone.team.connection, await has()], ['open', 'online', true]);
   // Nobody has said that this account is out.
-  const silent = () => { throw new Error('no network'); };
-  for (const chain of [silent, () => ({ status: 404, headers: new Map(), body: 'gone' })]) {
+  const answers = [
+    [() => { throw new Error('no network'); }, 'offline'],
+    [() => ({ status: 404, headers: new Map(), body: 'gone' }), 'offline'],
+    [() => reply(409, { error: 'team_conflict' }), 'online'],
+  ];
+  for (const [chain, connection] of answers) {
     leaveOut(world, chen, checkout.project, chain);
     await phone.sync.refresh();
-    assert.deepEqual([phone.project('收银台 2')?.keyState, phone.team.connection, await has()], ['open', 'offline', true]);
+    assert.deepEqual([phone.project('收银台 2')?.keyState, phone.team.connection, await has()],
+      ['open', connection, true]);
   }
   // Nor does it say much about one project when the whole team is off the list.
   leaveOut(world, chen, checkout.project, missing);

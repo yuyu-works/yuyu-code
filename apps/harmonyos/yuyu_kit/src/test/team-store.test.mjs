@@ -33,6 +33,7 @@ async function savedPhone({ files = new MemoryFiles(), safe = new MemorySafe(), 
   project.fault = 'chain_conflict';
   project.faultAt = 1_764_727_200;
   saved.rows.deviceId = device.id;
+  saved.rows.missedAt = 1_764_727_300_000;
   saved.rows.scopes.set('', record.rows).set(settlement.project, settlement.rows);
   await store.writeRows(teamId, saved.rows);
   await store.writeKeys(teamId, saved.keys);
@@ -49,12 +50,15 @@ const plainKeys = (keys) => ({
 });
 
 test('a saved team opens again as it was', async () => {
-  const { store, teamId, saved } = await savedPhone();
+  const { files, store, teamId, saved, own } = await savedPhone();
   const again = await store.read(teamId);
   assert.deepEqual(again.rows, saved.rows);
   assert.deepEqual(plainKeys(again.keys), plainKeys(saved.keys));
   assert.deepEqual([again.content, again.hasLostKeys, again.farewell], ['{"name":"支付组"}', false, null]);
   assert.deepEqual(await store.teams(), [teamId]);
+  const text = new TextDecoder().decode(files.all.get(`${own}/record.json`));
+  files.all.set(`${own}/record.json`, new TextEncoder().encode(text.replace(/"missedAt":\d+,/, '')));
+  assert.deepEqual((await store.read(teamId)).rows, { ...saved.rows, missedAt: 0 });
 });
 
 test('keys show up in no text, no error and no open file', async () => {

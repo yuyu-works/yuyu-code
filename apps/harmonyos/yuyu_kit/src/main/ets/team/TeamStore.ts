@@ -93,6 +93,8 @@ export interface TeamRows {
   deviceId: string;
   /** The commits of the projects by ID, and those of the team itself as ''. */
   scopes: Map<string, TeamChainRow[]>;
+  /** When the server did not know the account in the team for the last time while it was being restored, or 0. */
+  missedAt: number;
 }
 
 /** The account was taken out of the team, for good or for a while, or only this device was. */
@@ -140,6 +142,8 @@ const CONTENT = 'content';
 const FAREWELL = 'farewell.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
+/** How long after a restore somebody may still bring back what the server lacks. */
+const RESTORE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function emptyTeamScopeKeys(): TeamScopeKeys {
   return {
@@ -164,6 +168,11 @@ function newKeys(): TeamKeys {
     device: null,
     scopes: new Map<string, TeamScopeKeys>(),
   };
+}
+
+/** Whether a restored server that does not know the account in the team may do so again. */
+export function isTeamAwaited({ missedAt }: TeamRows, now: number): boolean {
+  return now - missedAt < RESTORE_MS;
 }
 
 export function teamIdBytes(id: string): Uint8Array {
@@ -298,7 +307,10 @@ function readRecord(text: string): TeamRows {
       scopes.set(id, readRows(projects[id]));
     }
   }
-  return { deviceId: isTeamUuid(file['deviceId']) ? file['deviceId'] : '', scopes };
+  const { deviceId, missedAt } = file;
+  return {
+    deviceId: isTeamUuid(deviceId) ? deviceId : '', scopes, missedAt: typeof missedAt === 'number' ? missedAt : 0,
+  };
 }
 
 /** What this device keeps of the teams of one account on one server. */
@@ -353,7 +365,8 @@ export class TeamStore {
         projects[id] = list;
       }
     });
-    const text = JSON.stringify({ format: FORMAT, deviceId: rows.deviceId, team: rows.scopes.get('') ?? [], projects });
+    const { deviceId, missedAt, scopes } = rows;
+    const text = JSON.stringify({ format: FORMAT, deviceId, missedAt, team: scopes.get('') ?? [], projects });
     await this.files.write(this.path(teamId, RECORD), utf8Encode(text));
   }
 
@@ -539,5 +552,5 @@ export class TeamStore {
 }
 
 function noRows(): TeamRows {
-  return { deviceId: '', scopes: new Map<string, TeamChainRow[]>() };
+  return { deviceId: '', scopes: new Map<string, TeamChainRow[]>(), missedAt: 0 };
 }

@@ -12,6 +12,7 @@ import { openTeamEnvelope } from '../crypto/TeamHpke';
 import type { TeamEnvelopeContext, TeamScope } from '../crypto/TeamHpke';
 import { checkTeamVersion, evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
 import type { TeamEffectiveState, TeamVersionRef } from '../crypto/TeamLocal';
+import type { TeamChainHead } from '../crypto/TeamSuite';
 import type { ServerSigner } from '../protocol/AccountClient';
 import {
   emptyTeamLists, teamDevicesOf, teamHandledDevices, teamHex, teamNoticesOf, teamPeople, teamProjectPeople,
@@ -33,7 +34,7 @@ import { emptyTeamRecord, extendTeamRecord, holdsTeamHead, pullTeamChain, reopen
 import type { TeamRecord, TeamRecordCheck } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
 import type { TeamCheckedRequest } from './TeamRequests';
-import { TeamSecret, teamIdBytes, teamIdText, teamScopeKeys } from './TeamStore';
+import { isTeamAwaited, TeamSecret, teamIdBytes, teamIdText, teamScopeKeys } from './TeamStore';
 import type { TeamFarewellReason, TeamOwnDevice, TeamSaved } from './TeamStore';
 
 /** An account on a server. */
@@ -71,6 +72,8 @@ export interface TeamPassEnd {
 export interface TeamPassOptions {
   /** The team in the account's own list, or null when that was read without it. */
   listing: TeamListing | null;
+  /** Whether that list says that the server is being restored from a backup, whichever team it says it of. */
+  isServerRestoring: boolean;
   /** Checks everything from the start and trusts nothing that was read before, also where the team is paused. */
   isChecking: boolean;
   /** Whatever refers to commits that do not come in this pass either is paused. */
@@ -148,6 +151,7 @@ const BEHIND = 'sync_required';
 const UNTOLD = [MISSING, DEVICE_MISSING, BEHIND];
 /** The reasons in a record for taking out somebody who may come back. */
 const SUSPENSIONS = [2, 3];
+const HOUR_MS = 60 * 60 * 1000;
 
 function resourceKey(projectId: string, resourceId: string, version: number): string {
   return `${projectId}/${resourceId}/${version}`;
@@ -224,6 +228,9 @@ export class TeamPass {
       return this.end(null, null);
     }
     this.instance = teamIdBytes(signer.instanceId);
+    if (this.options.listing !== null) {
+      this.missAt(0);
+    }
     const team = await this.readRecord('', null);
     if (team === null) {
       return this.end(null, await this.isOut() ? 'removed' : null);
@@ -312,7 +319,7 @@ export class TeamPass {
     return teamHex(this.place.accountId);
   }
 
-  /** Whether the company brings the server back from a backup, so that much may still be missing there. */
+  /** Whether the server is being restored from a backup, so that much may still be missing there. */
   private get isRestoring(): boolean {
     return this.options.listing?.isRestoring === true;
   }
@@ -374,23 +381,40 @@ export class TeamPass {
 
   /**
    * Whether this account is no longer in the team: the server itself refused its record, and the account's own list
-   * was read without it. A refusal alone says nothing, since much else can stand in front of a server.
+   * was read without it. A refusal alone says nothing, since much else can stand in front of a server. Nor does a
+   * server that is being restored: whoever came after the backup is only there again once somebody brings that back.
    */
   private async isOut(): Promise<boolean> {
     if (!this.wasRefused || this.options.listing !== null) {
       return false;
     }
-    if (this.work.saved.keys.device === null) {
-      return true;
+    const isRestoring = this.options.isServerRestoring || await this.ask('', () => this.api.isRestoring());
+    if (isRestoring === null) {
+      return false;
     }
+    if (isRestoring) {
+      this.missAt(this.options.now);
+      return false;
+    }
+    const { keys, rows } = this.work.saved;
     const record = await this.knownRecord('', null);
-    if (record !== null && record.state.owner !== this.me) {
-      return true;
+    if (record === null ? keys.device === null : record.state.owner !== this.me) {
+      return !isTeamAwaited(rows, this.options.now);
     }
     // Nobody can remove an owner. The team is gone, or the server went back to before it, and then the keys here may
     // be the last ones.
+    this.missAt(0);
     this.pause('', MISSING);
     return false;
+  }
+
+  /** Remembers when the server did not know the account in the team, to the hour. 0 is for one that does again. */
+  private missAt(time: number): void {
+    const { rows } = this.work.saved;
+    if (Math.abs(time - rows.missedAt) >= HOUR_MS) {
+      rows.missedAt = time;
+      this.haveRowsChanged = true;
+    }
   }
 
   /** The record as this device checked it before, or null when it has none that it could go on from. */
@@ -424,24 +448,23 @@ export class TeamPass {
     const before = known ?? emptyTeamRecord(this.idsOf(scope), this.mode);
     const pull = await this.attempt(() => pullTeamChain(this.api, teamId, scope, before.rows));
     if (pull instanceof TeamRequestError) {
-      if (pull.code === 'not_initialized' && before.rows.length > 0) {
-        return this.differs(scope, team, true);
+      if (pull.code === 'not_initialized' && this.hasRecord(scope)) {
+        return this.waitFor(scope);
       }
       if (pull.code === 'not_initialized' && scope.length === 0) {
         // Somebody is just setting the team up.
         return before;
       }
-      const isRefused = pull.trouble === 'refused';
-      if (isRefused && this.unlisted.has(scope)) {
+      if (pull.isDenial && this.unlisted.has(scope)) {
         this.leave(scope);
         return null;
       }
       this.miss(scope, pull);
-      this.wasRefused = this.wasRefused || (scope.length === 0 && isRefused);
+      this.wasRefused = this.wasRefused || (scope.length === 0 && pull.isDenial);
       return null;
     }
     if (pull.found === 'shorter' || pull.found === 'other') {
-      return this.differs(scope, team, pull.found === 'shorter');
+      return pull.found === 'shorter' ? this.waitFor(scope) : this.differs(scope, team);
     }
     const check = await this.extend(before, pull.rows, team);
     if (check === null) {
@@ -454,8 +477,13 @@ export class TeamPass {
     const keys = teamScopeKeys(saved.keys, scope);
     const { head } = keys;
     const isCut = head !== null && length <= head.seq;
-    if (head !== null && (isCut ? isWhole : !holdsTeamHead(record, head))) {
-      return this.differs(scope, team, isCut);
+    if (head !== null && !isCut && !holdsTeamHead(record, head)) {
+      return this.differs(scope, team);
+    }
+    if (isCut && isWhole) {
+      const last = await this.knownRecord(scope, team);
+      const isSame = last === null || holdsTeamHead(last, record.state.head as TeamChainHead);
+      return isSame ? this.waitFor(scope) : this.differs(scope, team);
     }
     if (!isCut && length > 0) {
       records.set(scope, record);
@@ -470,13 +498,21 @@ export class TeamPass {
       return this.fallBehind(scope);
     }
     if (fault.length > 0) {
-      return fault === 'chain_conflict' ? this.differs(scope, team, false) : this.pause(scope, fault);
+      return fault === 'chain_conflict' ? this.differs(scope, team) : this.pause(scope, fault);
     }
-    if (!isWhole) {
-      this.unread.add(scope);
-      return null;
-    }
-    return record;
+    return isWhole ? record : this.waitFor(scope);
+  }
+
+  /** Whether any commit of a scope was checked before. */
+  private hasRecord(scope: string): boolean {
+    const { keys, rows } = this.work.saved;
+    return (keys.scopes.get(scope)?.head ?? null) !== null || (rows.scopes.get(scope)?.length ?? 0) > 0;
+  }
+
+  /** The server has only a part of a record. The rest may come later, and until then all stays the way it was. */
+  private waitFor(scope: string): null {
+    this.unread.add(scope);
+    return null;
   }
 
   /** Null when the server may have another key by now and cannot be asked for it. */
@@ -496,14 +532,9 @@ export class TeamPass {
     return extendTeamRecord(check.record, rest, next.receiptKeys, team);
   }
 
-  /** The server has fewer commits than it should, or another one in the place of one that was checked. */
-  private async differs(scope: string, team: TeamRecord | null, isCut: boolean): Promise<TeamRecord | null> {
+  /** The server has another commit in the place of one that was checked. */
+  private async differs(scope: string, team: TeamRecord | null): Promise<TeamRecord | null> {
     const { records, saved } = this.work;
-    if (isCut && this.isRestoring) {
-      // The rest comes back while the company restores the server.
-      this.unread.add(scope);
-      return null;
-    }
     if (saved.keys.device === null && saved.rows.scopes.has(scope) && !this.renewed.has(scope)) {
       // Nothing in the team depends on this device yet, so it starts anew.
       this.renewed.add(scope);

@@ -22,12 +22,20 @@ export class TeamRequestError extends Error {
   readonly code: string;
   /** What else came with a refusal. */
   readonly answer: TeamJson;
+  /** The status the server gave, or 0 when it gave none. */
+  readonly status: number;
 
-  constructor(trouble: TeamRequestTrouble, code: string, answer: TeamJson = {}) {
+  constructor(trouble: TeamRequestTrouble, code: string, answer: TeamJson = {}, status: number = 0) {
     super('Team request failed');
     this.trouble = trouble;
     this.code = code;
     this.answer = answer;
+    this.status = status;
+  }
+
+  /** Whether the server says that something is not there, or not for this account. */
+  get isDenial(): boolean {
+    return this.trouble === 'refused' && (this.status === 403 || this.status === 404);
   }
 }
 
@@ -173,11 +181,11 @@ function readRefusal(response: AccountResponse): TeamRequestError {
     return notTheServer();
   }
   if (response.status === 401 || code === 'reauth_required') {
-    return new TeamRequestError('signed-out', code);
+    return new TeamRequestError('signed-out', code, {}, response.status);
   }
   const answer = JSON.parse(response.body) as TeamJson;
   const isPassing = response.status === 429 || response.status >= 500;
-  return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer);
+  return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
 }
 
 function readJson(body: string): TeamJson {
@@ -353,6 +361,28 @@ export class TeamApi {
       id: id(row, 'id'), name: cleanTeamName(text(row, 'name')), role: text(row, 'role'),
       isRestoring: row['restoreReplayMode'] === true,
     }));
+  }
+
+  /**
+   * Whether the server is being restored from a backup. It turns down every change then before it looks at it, and
+   * otherwise a new team that nothing is said about, so that this never makes one.
+   */
+  async isRestoring(): Promise<boolean> {
+    try {
+      await this.ask({ method: 'POST', path: '/api/v1/teams', body: '{}' });
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (failure.trouble !== 'refused') {
+        throw failure;
+      }
+      if (failure.code === 'restore_replay_mode') {
+        return true;
+      }
+      if (failure.status === 400) {
+        return false;
+      }
+    }
+    throw notTheServer();
   }
 
   async members(teamId: string): Promise<TeamPersonRow[]> {
