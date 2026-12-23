@@ -514,7 +514,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
   if (sending.has(sessionId) || suggestionHolds.has(sessionId)) {
     markSupersededFromSnapshot(sessionId, state)
   }
-  if (sending.has(sessionId)) state = settleSnapshot(sessionId, state)
+  if (sending.has(sessionId)) state = settleSending(sessionId, state)
   if (suggestionHolds.has(sessionId)) state = withClearedSuggestion(state)
   if (activity && writingEntryId(state) !== activity.entryId) activity = null
   const writingStalled = setWritingActivity(sessionId, activity, now)
@@ -548,6 +548,8 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     })
   } else if (page) {
     void rereadKept(sessionId, gen, unsure, page)
+    // The host's entry for a message still shown as sending is where the gap starts.
+    if (gap && sending.has(sessionId)) void loadGap(sessionId, 'after', true)
   }
 }
 
@@ -742,7 +744,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         bumpWindowEpoch(batch.sessionId)
         nextOlder = null
         nextGap = null
-        if (hadSending) state = settleSnapshot(batch.sessionId, state)
+        if (hadSending) state = settleSending(batch.sessionId, state)
         if (suggestionHolds.has(batch.sessionId)) state = withClearedSuggestion(state)
       } else {
         if (
@@ -1299,7 +1301,10 @@ export function loadGap(
       ) {
         return false
       }
-      const nextState = insertEntriesBefore(latest.state, gap.beforeEntryId, window.entries)
+      const nextState = settleSending(
+        sessionId,
+        insertEntriesBefore(latest.state, gap.beforeEntryId, window.entries),
+      )
       const nextGap: HistoryGap | null =
         window.newer !== null && window.newer < gap.before
           ? { ...latest.gap, from: window.newer, loading: false, failure: null }
@@ -1324,7 +1329,10 @@ export function loadGap(
       return false
     }
     const firstAdded = page.entries.find((entry) => !(entry.id in latest.state!.byId))?.id
-    const nextState = insertEntriesBefore(latest.state, gap.beforeEntryId, page.entries)
+    const nextState = settleSending(
+      sessionId,
+      insertEntriesBefore(latest.state, gap.beforeEntryId, page.entries),
+    )
     // An entry already held lies before the gap, so the page reaches over all of it.
     const closed = page.entries.some((entry) => entry.id in latest.state!.byId)
     const nextGap: HistoryGap | null =
@@ -2162,14 +2170,16 @@ function echoOf(
   return null
 }
 
-/** After a snapshot: the messages it holds already go, the others stay at its end. */
-function settleSnapshot(sessionId: string, state: ThreadState): ThreadState {
+/** Once more of the thread is read: the messages it holds already go, the others stay at its end. */
+function settleSending(sessionId: string, state: ThreadState): ThreadState {
   const list = sending.get(sessionId) ?? []
   const taken = new Set<string>()
   const kept = list.filter((item) => {
     const echo = echoOf(sessionId, state, item, item.entry.content, taken)
-    if (echo !== null) taken.add(echo)
-    return echo === null
+    if (echo === null) return true
+    taken.add(echo)
+    state = withoutEntry(state, item.entry.id)
+    return false
   })
   if (kept.length === 0) {
     sending.delete(sessionId)

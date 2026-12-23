@@ -7670,6 +7670,22 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a', 'S-b'])
     })
 
+    it('takes a message shown as sending for arrived when the gap holds it', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 1)
+      const content = [{ type: 'text' as const, text: 'go on' }]
+      view.threads.showSending('S', content)
+      expect(view.order().at(-1)).toMatch(/^sending-/)
+
+      host.add('S', [{ kind: 'user', id: 'sent', content, at: Date.now() }, ...texts('new', 0, 90)])
+      await view.reconnect()
+      expect(view.order()).toContain('sent')
+      expect(view.order().filter((id) => id.startsWith('sending-'))).toEqual([])
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
     it('keeps the earlier part a reader jumped to', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 600))
