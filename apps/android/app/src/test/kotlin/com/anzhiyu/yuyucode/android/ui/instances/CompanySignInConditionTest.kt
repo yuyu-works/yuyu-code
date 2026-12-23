@@ -25,9 +25,15 @@ class CompanySignInConditionTest {
         name = "Company",
     )
 
+    private val policy =
+        InstancePolicyEvaluator.evaluate(server, clientVersion = "1.2.0", nowMs = 1_797_897_600_000L, managed = null)
+    private val signedIn = AccountStatus.SignedIn(
+        SignedInAccount(AccountProfile(id = "emp_42", email = ""), subscription = "none", instanceId = ID),
+    )
+
     private fun condition(account: AccountStatus, renewal: SignInRenewal = SignInRenewal()) = serverCondition(
         instance = server,
-        policy = InstancePolicyEvaluator.evaluate(server, clientVersion = "1.2.0", nowMs = 1_797_897_600_000L, managed = null),
+        policy = policy,
         reach = ServerReach.Answered,
         account = account,
         renewal = renewal,
@@ -35,19 +41,28 @@ class CompanySignInConditionTest {
 
     @Test
     fun `a renewal that fails for now does not read like the end of the sign-in`() {
-        val signedIn = AccountStatus.SignedIn(
-            SignedInAccount(AccountProfile(id = "emp_42", email = ""), subscription = "none", instanceId = ID),
-        )
         assertEquals(ServerCondition.Ready, condition(signedIn))
         val troubles = mapOf(
             RenewalTrouble.Unreachable to ServerCondition.Unreachable,
-            RenewalTrouble.ServerError to ServerCondition.Failing,
+            RenewalTrouble.ServerError to ServerCondition.Failing(canSignInAgain = true),
             RenewalTrouble.Unconfirmed to ServerCondition.Unconfirmed,
             RenewalTrouble.UpdateRequired("2.0.0") to
                 ServerCondition.UpdateRequired("2.0.0", InstanceManager.effectiveClientVersion()),
         )
         for ((trouble, told) in troubles) assertEquals(told, condition(signedIn, SignInRenewal(trouble)))
         assertTrue(troubles.filterKeys { it !is RenewalTrouble.UpdateRequired }.values.all { it.keepsSignIn })
+    }
+
+    /** The app goes on trying by itself, and the browser is there in case the sign-in is over after all. */
+    @Test
+    fun `a sign-in the server does not renew can be made anew`() {
+        for (trouble in listOf(RenewalTrouble.ServerError, RenewalTrouble.Unconfirmed)) {
+            val page = serverPage(condition(signedIn, SignInRenewal(trouble)), server, policy)
+            assertEquals(
+                listOf(ServerAction.TryAgain, ServerAction.SignInAgain, ServerAction.BackToMyComputer),
+                listOf(page.primary, page.secondary, page.tertiary),
+            )
+        }
     }
 
     @Test
