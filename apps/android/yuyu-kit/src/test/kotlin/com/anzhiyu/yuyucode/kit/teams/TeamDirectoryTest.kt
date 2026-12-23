@@ -1239,11 +1239,17 @@ class TeamDirectoryTest {
         owner.identify(team)
         team.add(owner.gear, by = desk)
         owner.app.refresh()
-        val seen = owner.view(team).waiting.associateBy { it.request }
-        assertEquals(setOf(request, fromWeb), seen.keys)
-        assertEquals("Zhou Yuan", seen.getValue(fromWeb).name)
-        assertTrue(seen.getValue(fromWeb).isFromWeb)
-        assertFalse(seen.getValue(request).isMine || seen.getValue(request).isFromWeb)
+        // Tang Tang lets the computer in with the phone, so it takes nobody else.
+        val seen = owner.view(team).waiting.single()
+        assertEquals(fromWeb, seen.request)
+        assertEquals("Zhou Yuan", seen.name)
+        assertTrue(seen.isFromWeb)
+
+        team.revoke(phone.gear)
+        owner.app.refresh()
+        val waitingNow = owner.view(team).waiting.associateBy { it.request }
+        assertEquals(setOf(request, fromWeb), waitingNow.keys)
+        assertFalse(waitingNow.getValue(request).isMine || waitingNow.getValue(request).isFromWeb)
     }
 
     @Test

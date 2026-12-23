@@ -382,7 +382,9 @@ internal class TeamSync(
         // Let in between the two answers.
         val device = TeamSuite.deviceId(DeviceKeys(asked.sign, asked.kem))
         if (TeamSuite.hexEncode(device) in state.devices) return@mapNotNull null
-        if (person != me && !canApproveOthers) return@mapNotNull null
+        // Whoever has a device in the team lets the next one in with it.
+        val hasDevice = state.devices.values.any { !it.revoked && it.isPersonal() && it.account == person }
+        if (person != me && (hasDevice || !canApproveOthers)) return@mapNotNull null
         WaitingDevice(
             request = row.requestId,
             account = TeamIds.textOfHex(person),
