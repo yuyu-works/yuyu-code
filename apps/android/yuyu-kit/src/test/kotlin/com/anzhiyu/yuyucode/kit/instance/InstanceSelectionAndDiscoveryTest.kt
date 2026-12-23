@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Base64
 
 class InstanceSelectionAndDiscoveryTest {
 
@@ -278,6 +279,59 @@ class InstanceSelectionAndDiscoveryTest {
         assertNotNull(reloaded.remove(added.key))
         assertTrue(reloaded.activeInstance.isOfficial)
         assertEquals(1, reloaded.state.value.instances.size)
+    }
+
+    @Test
+    fun `a server's receipt keys are read, kept and checked`() {
+        val origin = "https://yuyu.acme.example"
+        // RFC 8032, section 7.1, tests 1 and 2.
+        val now = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+        val before = "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+        fun parsed(keys: String) = InstanceDiscovery.parse(
+            Json.parseToJsonElement(
+                """
+                {
+                  "schemaVersion": 1,
+                  "instanceId": "5a3c0000-0000-4000-8000-000000000001",
+                  "mode": "self-hosted",
+                  "name": "Acme",
+                  "identityProviders": [{"type": "oidc", "issuer": "https://sso.acme.example", "start": "/api/auth/oidc/start"}],
+                  "endpoints": {
+                    "account": "$origin",
+                    "token": "/api/oauth/token",
+                    "revoke": "/api/oauth/revoke",
+                    "me": "/api/v1/me"
+                  },
+                  "minimumClientVersion": "0.1.0",
+                  "modules": ["account"],
+                  "egress": "internal",
+                  "recovery": "members-only"$keys
+                }
+                """.trimIndent(),
+            ),
+            origin,
+        )
+
+        val found = (parsed(""", "receiptPk": "$now", "receiptVerifyKeys": ["$before"]""") as DiscoveryParseResult.Success).discovery
+        assertEquals(listOf(now, before), found.receiptKeys.map { Base64.getEncoder().encodeToString(it) })
+        assertTrue(InstanceDiscovery.isValidPersisted(found, origin))
+        assertFalse(InstanceDiscovery.isValidPersisted(found.copy(receiptPk = "AAAA"), origin))
+
+        // A server without teams has none.
+        assertTrue((parsed("") as DiscoveryParseResult.Success).discovery.receiptKeys.isEmpty())
+
+        val notKeys = listOf(
+            """, "receiptPk": null""",
+            """, "receiptPk": "AAAA"""",
+            """, "receiptPk": "${"A".repeat(43)}="""",
+            """, "receiptPk": "${now.dropLast(1)}"""",
+            """, "receiptPk": "$now", "receiptVerifyKeys": "$before"""",
+            """, "receiptPk": "$now", "receiptVerifyKeys": ["$before", 1]""",
+            """, "receiptPk": "$now", "receiptVerifyKeys": [${List(65) { "\"$before\"" }.joinToString()}]""",
+        )
+        for (keys in notKeys) {
+            assertEquals(DiscoveryParseResult.Failure(DiscoveryError.INVALID_RESPONSE), parsed(keys), keys)
+        }
     }
 
     @Test
