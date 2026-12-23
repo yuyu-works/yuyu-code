@@ -100,13 +100,13 @@ export function ConfirmCard({
     <div className="yy-task-ask">
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <PermissionRequest
-          className="ks-permission"
+          className="ks-permission yy-task-question"
           agent={{
             name: harnessId ? agentName(harnessId as AgentId) : t('run.agent'),
             avatar: harnessId ? <AgentMark agent={harnessId as AgentId} size={14} /> : undefined,
           }}
           action={ts(`permission.card.action.${ACTION_KEY[question.toolKind]}`)}
-          target={command.split('\n')[0]}
+          target={command.trimStart().split('\n')[0]}
           toolIcon={<Icon icon={ComputerTerminal01Icon} size={12} />}
           risk={question.risk}
           reason={riskText(t, question)}

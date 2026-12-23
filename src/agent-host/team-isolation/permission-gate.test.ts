@@ -250,6 +250,36 @@ describe('TeamPermissionGate', () => {
     expect(asked.length).toBe(4)
   })
 
+  it('asks about a command as the shell gets it, with its lines, quotes and spaces', async () => {
+    const gate = new TeamPermissionGate({
+      runId: 'run-6',
+      permissionNonce: NONCE,
+      permissions: intersectTeamPermissions({
+        teamPolicy: policy(),
+        projectRole: 'member',
+        userChoice: 'commands',
+        adapterMaxLevel: 'commands',
+      }),
+      hostWorkspacePath: await tempFolder('team-gate-command-'),
+    })
+    const commands = [
+      'echo one\necho two',
+      'ls # what is here\npwd',
+      'echo "$(pwd)" \'$(pwd)\'',
+      "cat <<'END'\n\ttwo  spaces\nEND\n",
+    ]
+    for (const command of commands) {
+      const decision = await gate.evaluatePayload({
+        nonce: NONCE,
+        toolCallId: 'tc',
+        toolName: 'bash',
+        input: { command },
+        parentToolCallId: null,
+      })
+      expect(decision).toMatchObject({ action: 'confirm', request: { command } })
+    }
+  })
+
   it('decides on a tool that came while the run was held only once it may go on', async () => {
     const root = await tempFolder('team-gate-hold-')
     const workspace = path.join(root, 'workspace')

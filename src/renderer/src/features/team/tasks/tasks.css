@@ -969,6 +969,15 @@
   margin-top: 8px;
 }
 
+/* A command reads as it runs, with every space and line of it. */
+.yy-task-question .ui-prc__sub-text {
+  white-space: pre;
+}
+
+.yy-task-run__pane-body .yy-team-marks code {
+  white-space: pre-wrap;
+}
+
 .yy-task-run__pane-body.kp-body {
   overflow-y: auto;
   padding: 6px 0 14px;

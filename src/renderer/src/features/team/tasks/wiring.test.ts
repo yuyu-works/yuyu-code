@@ -6,6 +6,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import type {
   LocalRepoBindingRecord,
   TeamDetailSnapshot,
@@ -42,14 +43,17 @@ vi.mock(import('react'), async (original) => {
   return { ...react, useEffect: (run: () => unknown) => void run() }
 })
 
+import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { TaskBoard } from './board'
-import { codeNow, type ResultCode } from './model'
+import { ConfirmCard } from './confirm-card'
+import { codeNow, commandText, type ResultCode } from './model'
 import {
   command,
   createTask,
   keepResultDraft,
   putRun,
+  questionOf,
   readOpenTasks,
   readTask,
   useTaskStore,
@@ -579,5 +583,50 @@ describe('a run on this computer', () => {
     putRun(run as TeamTaskRun)
     runChange({ ...run, phase: 'running' } as TeamTaskRun)
     expect(useTaskStore.getState().runs).toEqual([{ ...run, phase: 'running' }])
+  })
+})
+
+describe('a command that a run asks about', () => {
+  // All that a host sent of it before it sent the command itself.
+  const question = {
+    ...{ requestId: 'q1', runId: 'a1', toolCallId: 't1', toolName: 'bash', toolKind: 'execute' },
+    ...{ executable: 'echo', args: ['one', 'echo', 'two words'], targetPaths: [] },
+    ...{ cwd: '/workspace', networkCapability: 'none', changeScope: 'isolated_worktree' },
+    ...{ risk: 'safe', reason: '', createdAt: 1, expiresAt: 1 },
+  } as unknown as TeamToolConfirmationRequest
+  const CHARACTERS = { lt: '<', gt: '>', quot: '"', '#x27': "'", amp: '&' }
+
+  // Off a Mac the card sets its key's name in an effect, and those run at every draw here.
+  beforeEach(() => void vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel'))
+
+  /** The command in full on the card for it. */
+  function onCard(asked: TeamToolConfirmationRequest): string | undefined {
+    const card = createElement(ConfirmCard, {
+      ...{ question: asked, harnessId: 'pi', isHeld: false, more: 0 },
+    })
+    // The card is put into the page only once that is there, unless it is part of another one.
+    const page = draw(
+      createElement(ProtectedPortalContext, { value: {} as HTMLElement, children: card }),
+    )
+    return /<pre><span[^>]*>\$ <\/span>(.*?)<\/pre>/s
+      .exec(page)?.[1]!
+      .replace(/&(.+?);/g, (_, name: keyof typeof CHARACTERS) => CHARACTERS[name])
+  }
+
+  it.each(['echo one\necho "two  words"', "cat <<'END' # as it is\n\t$(pwd) & <b>\nEND\n"])(
+    'reads as it runs, on its card and in the record: %j',
+    (command) => {
+      const asked = { ...question, command }
+      expect(onCard(asked)).toBe(command)
+
+      const run = { ...ids, taskId: 'task', attemptId: 'a1' }
+      putRun({ ...run, run: { pendingConfirmations: [asked] } } as unknown as TeamTaskRun)
+      putRun({ ...run, run: { pendingConfirmations: [] } } as unknown as TeamTaskRun)
+      expect(commandText(questionOf('q1')!)).toBe(command)
+    },
+  )
+
+  it('still reads as its words where the host sends no more than those', () => {
+    expect(commandText(question)).toBe("echo one echo 'two words'")
   })
 })

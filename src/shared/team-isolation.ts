@@ -311,6 +311,11 @@ export interface TeamToolConfirmationRequest {
   toolCallId: string
   toolName: string
   toolKind: ToolKind
+  /**
+   * The command as the shell gets it, to the character. `executable` and `args` are its words without
+   * quotes and line breaks, so they cannot be shown in its place. An older host sends only those.
+   */
+  command?: string
   executable?: string
   args?: string[]
   cwd: string
