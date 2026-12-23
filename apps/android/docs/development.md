@@ -73,7 +73,19 @@ could not be read is told apart from what is not there: a view says so with `isR
 read without its server. The keys are in a store of their own for each server. Neither is part of a backup
 (`CredentialBackupTest`).
 
-`TeamDirectoryTest` runs all of it against `TeamWorld`, a server with made-up people that signs and seals
+What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
+comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
+`TeamTrouble` that stood in its way, and pages then show what the records say rather than what was asked for.
+The phone's own request (`OwnRequest`) is kept with the keys before the server hears of it. `TeamWork` keeps
+what was begun while pages come and go, and goes on once the server answers, the user has signed in or the
+team has its new keys.
+
+In the app, `AppTeams` holds what the user is about to do as a `TeamErrand`, and `TeamErrandPages` shows it over
+everything else. Joining has a route of its own (`JoinPages`), as an invitation can also be opened before
+there is an account. `OpenInvitation` keeps that invitation in memory alone. The code of a device that asks to
+be let in is taken from any camera in the app (`AppModel.openApprovalCode`), and never from pasted text.
+
+The tests run all of it against `TeamWorld`, a server with made-up people and devices that signs and seals
 its content like the real one. Teams are off where company servers are.
 
 ## Regenerating Shared Assets
