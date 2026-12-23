@@ -116,9 +116,9 @@ extension Relay {
       var healthyByTier: [Int: [RelayEndpoint]] = [:]
       var coolingByTier: [Int: [RelayEndpoint]] = [:]
       for (idx, endpoint) in relays.enumerated() {
-        // Within a tier, try a healthy manual pick first and ordinary Pro fallbacks last.
+        // Within a tier, try a healthy manual pick first.
         let picked = endpoint.isPicked && !endpoint.coolingDown
-        let key = 3 * (endpoint.tier ?? idx) + (picked ? 0 : endpoint.isPoolFallback ? 2 : 1)
+        let key = 2 * (endpoint.tier ?? idx) + (picked ? 0 : 1)
         if endpoint.coolingDown {
           coolingByTier[key, default: []].append(endpoint)
         } else {
