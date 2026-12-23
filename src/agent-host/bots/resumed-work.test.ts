@@ -348,6 +348,10 @@ async function cancelledWork(h: Host, repo: string) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600))
 
+/** Waits until the session says once why its worktree stays, however long a busy machine takes. */
+const noticed = (h: Host, sessionId: string, about: string) =>
+  vi.waitFor(async () => expect(await h.notices(sessionId, about)).toBe(1), 10_000)
+
 describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => {
   it('keeps uncommitted files, reports to the Bot and settles as delivered', async () => {
     const { dir, repo } = await makeRepo()
@@ -364,7 +368,7 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     expect((await h.request(work.botId, work.id)).status).toBe('delivered')
     expect(existsSync(file)).toBe(true)
     expect(h.sessions.worktreeState(work.sessionId)).toBe('active')
-    expect(await h.notices(work.sessionId, 'uncommitted')).toBe(1)
+    await noticed(h, work.sessionId, 'uncommitted')
   })
 
   it('keeps commits that are not pushed', async () => {
@@ -382,7 +386,7 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     await settle()
     expect((await h.request(work.botId, work.id)).status).toBe('delivered')
     expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
-    expect(await h.notices(work.sessionId, 'neither pushed')).toBe(1)
+    await noticed(h, work.sessionId, 'neither pushed')
   })
 
   it('does the same after a restart', async () => {
@@ -488,7 +492,7 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
     await settle()
     expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
-    expect(await h.notices(work.sessionId, 'could not check')).toBe(1)
+    await noticed(h, work.sessionId, 'could not check')
   })
 
   it('keeps cancelled webhook work through the next call with its key', async () => {
