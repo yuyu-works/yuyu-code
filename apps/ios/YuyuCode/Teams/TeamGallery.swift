@@ -6,7 +6,8 @@
   // `-KettuGallery you` opens the page `-KettuGalleryPage` names. `teams-home` is the home of a team, `teams-picker`
   // the list of computers and teams, `teams-inbox` and `teams-done` the inbox, and `teams-project`, `teams-members`,
   // `teams-resources`, `teams-text`, `teams-devices` and `teams-device` the pages under a home. The other names are
-  // states of these: `teams-new` is the home on a phone that was not approved, `teams-away` without the server.
+  // states of these: `teams-new` is the home on a phone that was not approved, `teams-away` without the server. The
+  // pages that cover the screen are in TeamFlowGallery.swift.
   extension YouGallery {
     /// The inbox starts at what is done.
     static var startsInDone: Bool { UserDefaults.standard.string(forKey: "KettuGalleryPage") == "teams-done" }
@@ -14,16 +15,30 @@
     /// Opens one of these pages; false for a name that is not here.
     static func stageTeams(_ app: AppModel, page: String) -> Bool {
       guard page.hasPrefix("teams-") else { return false }
-      let sample = SampleTeams()
+      let state = String(page.dropFirst("teams-".count))
+      let sample = SampleTeams(isNew: state.hasPrefix("new-"))
       var team = sample.payments
       var other = sample.membership
       var opened: [TeamRoute.Page] = []
       var trouble: CompanyTrouble?
-      let state = String(page.dropFirst("teams-".count))
+      // What is left of another page would start anew.
+      app.teams.flow = nil
+      app.teams.stage([])
+      let flow = stageFlow(state, in: &team, sample, app)
       switch state {
       // The home
       case "quiet": team.waiting = []
-      case "new": team = sample.unapproved(team)
+      case "new", "new-home": team = sample.unapproved(team)
+      case "new-phone":
+        team = sample.unapproved(team, hasDevices: true)
+        team.wasApproved = true
+      case "new-waiting": team = sample.unapproved(team, joining: sample.joining(.waiting))
+      case "new-same":
+        let checker = sample.checker(sample.lin, .computer)
+        team = sample.unapproved(
+          team, joining: sample.joining(.comparing(checker, sample.digits, isConfirmed: true)))
+      case "new-over": team = sample.unapproved(team, joining: sample.joining(.over(.expired)))
+      case "alone": team = sample.unapproved(team)
       case "away", "away-long":
         trouble = .unreachable
         team.reach = .unreached
@@ -103,6 +118,7 @@
       ) {
         $0.resource == sample.payments.resources[0].id.resource ? sample.text : nil
       }
+      app.teams.flow = flow
       for page in opened { app.open(.team(TeamRoute(team: team.id, page: page))) }
       if isPicker { app.pickingComputer = true }
       if state == "inbox" || state == "done" { app.open(.overview) }
@@ -111,14 +127,17 @@
     }
   }
 
-  /// Two made-up teams of a made-up company, as Lin Xiao sees them, who owns both.
-  private struct SampleTeams {
+  /// Two made-up teams of a made-up company, as Lin Xiao sees them, who owns both, or Tang Tang, who is new.
+  struct SampleTeams {
     private let isChinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
     let lin = Self.id(0)
     let tang = Self.id(1)
+    let chen = Self.id(5)
     private let he = Self.id(2)
     private let zhou = Self.id(3)
-    private let chen = Self.id(5)
+    private let me: String
+
+    init(isNew: Bool) { me = isNew ? tang : lin }
 
     private static func id(_ number: Int) -> String {
       "5b0c1f6e-2a47-4d1b-9e30-" + String(format: "%012d", number)
@@ -138,7 +157,7 @@
 
     var payments: TeamDetail {
       var team = TeamDetail(id: Self.id(10), name: words("支付组", "Payments"))
-      team.role = .owner
+      team.role = me == lin ? .owner : .member
       team.phone = .approved
       team.readAt = .now
       team.names = [
@@ -168,9 +187,9 @@
       team.waiting = [waiting(tang, .phone, minutes: 2, .web), waiting(lin, .computer, minutes: 10)]
       team.handled = [handled(he, .phone, hours: 3), handled(zhou, .computer, hours: 5, by: chen)]
       team.devices = [
-        device(30, .phone, "iPhone", days: 5, isThis: true, "30718 55246 91083 47720 16395 82641"),
+        device(30, .phone, "iPhone 17 Pro", days: 5, isThis: true, ownFingerprint),
         device(31, .computer, "MacBook Pro", days: 20, "71350 22864 09517 63382 48106 95273"),
-        device(32, .computer, "Mac mini", days: 48, "58102 33947 70265 18854 92630 41177"),
+        device(32, .phone, "iPhone 15", days: 48, "58102 33947 70265 18854 92630 41177"),
       ]
       return team
     }
@@ -182,10 +201,13 @@
       return team
     }
 
-    func unapproved(_ team: TeamDetail) -> TeamDetail {
+    /// The team on a phone that was not approved, with the user's other devices in it or without any.
+    func unapproved(_ team: TeamDetail, hasDevices: Bool = false, joining: TeamJoining? = nil) -> TeamDetail {
       var team = team
       team.phone = .unapproved
-      (team.projects, team.resources, team.devices, team.waiting, team.handled) = ([], [], [], [], [])
+      team.joining = joining
+      (team.projects, team.resources, team.waiting, team.handled) = ([], [], [], [])
+      team.devices = hasDevices ? team.devices.filter { !$0.isThis } : []
       return team
     }
 
@@ -193,6 +215,26 @@
       var ended = TeamDetail(id: team.id, name: team.name)
       ended.ending = made(["why": why, "at": time(60)])
       return ended
+    }
+
+    // MARK: A device on its way in
+
+    let digits = TeamDigits("48213 07956 63140")
+    private let ownFingerprint = "30718 55246 91083 47720 16395 82641"
+    private let theirFingerprint = "71350 22864 09517 63382 48106 95273"
+
+    func joining(_ step: TeamJoining.Step, isByInvite: Bool = false) -> TeamJoining {
+      let isOver = if case .over = step { true } else { false }
+      let request = TeamJoining.Request(
+        id: "request", fingerprint: ownFingerprint, expiresAt: .now.addingTimeInterval(47.6 * 3600),
+        isScannable: me == lin, isByInvite: isByInvite)
+      return TeamJoining(step: step, request: isOver ? nil : request, inviter: me == lin ? nil : lin)
+    }
+
+    func checker(_ account: String, _ kind: TeamDeviceKind, minutes: Double = 7.5) -> TeamChecker {
+      TeamChecker(
+        id: "\(account)-\(kind)", account: account, isMine: account == me, kind: kind, fingerprint: theirFingerprint,
+        expiresAt: .now.addingTimeInterval(minutes * 60))
     }
 
     // MARK: What is in them
@@ -250,12 +292,13 @@
     }
 
     func waiting(
-      _ account: String, _ kind: TeamDeviceKind, minutes: Double, _ invite: TeamWaitingDevice.Invite? = nil
+      _ account: String, _ kind: TeamDeviceKind, minutes: Double, _ invite: TeamWaitingDevice.Invite? = nil,
+      isReturning: Bool = false
     ) -> TeamWaitingDevice {
       made([
-        "id": "\(account)-\(minutes)", "account": account, "isMine": account == lin, "kind": kind.rawValue,
-        "invite": invite?.rawValue, "fingerprint": "71350 22864 09517 63382 48106 95273", "askedAt": time(minutes * 60),
-        "expiresAt": time(minutes * 60 - 48 * 3600),
+        "id": "\(account)-\(minutes)", "account": account, "isMine": account == me, "kind": kind.rawValue,
+        "invite": invite?.rawValue, "isReturning": isReturning, "fingerprint": theirFingerprint,
+        "askedAt": time(minutes * 60), "expiresAt": time(minutes * 60 - 48 * 3600),
       ])
     }
 
@@ -272,7 +315,7 @@
       _ account: String, _ role: TeamRole, _ standing: TeamPerson.Standing = .active, devices: Int = 1
     ) -> TeamPerson {
       made([
-        "id": account, "role": role.rawValue, "standing": standing.rawValue, "devices": devices, "isMe": account == lin,
+        "id": account, "role": role.rawValue, "standing": standing.rawValue, "devices": devices, "isMe": account == me,
       ])
     }
 
@@ -282,7 +325,7 @@
       var project = TeamProject(id: Self.id(number))
       project.name = name
       project.members = members.map { member($0, isLead: $0 == lead) }
-      project.isLead = lead == lin
+      project.isLead = lead == me
       project.knowsRepository = true
       project.repository = made(["url": "https://git.shanque.example/pay/settlement.git", "branch": "main"])
       project.uses = uses
@@ -294,7 +337,7 @@
     ) -> TeamOwnDevice {
       made([
         "id": Self.id(number), "kind": kind.rawValue, "model": model, "fingerprint": fingerprint,
-        "approvedAt": time(days * 86_400), "isThis": isThis,
+        "approvedAt": time(days * 86_400), "isThis": isThis, "standing": TeamOwnDevice.Standing.active.rawValue,
       ])
     }
 
