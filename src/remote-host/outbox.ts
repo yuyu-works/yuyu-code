@@ -611,9 +611,9 @@ export class Outbox {
    * what its states say meanwhile is no more urgent than what those of others do.
    */
   private markNews(entry: Entry): void {
-    const { key, lane, message } = entry
-    if (lane !== 'list' || key === null || message.kind !== 'json') return
-    const needed = needsUser((message.value as { event: unknown }).event)
+    const { key, lane } = entry
+    if (lane !== 'list' || key === null) return
+    const needed = needsUser(listed(entry).event)
     entry.news = needed !== this.needUser.has(key)
     if (needed) this.needUser.add(key)
     else this.needUser.delete(key)
@@ -637,25 +637,43 @@ export class Outbox {
    * 遇到 `resync` 屏障即停，不跨屏障修改。
    *
    * News keeps its place while it holds, as on a slow link a state that goes on changing would be
-   * last again before its turn came. The newest waits at the end all the same: a device takes the
-   * revision of a state as how far its list is complete.
+   * last again before its turn came. It says what the newest does, or it would undo an answer that
+   * has that and went first. Behind an answer that may hold an older state it waits at the end too.
    */
   private coalesceQueuedState(incoming: Entry): void {
-    const key = incoming.key
+    const { key, sessionId } = incoming
     if (key === null) return
+    let answered = false
     for (let i = this.queued.length - 1; i >= 0; i--) {
       const waiting = this.queued[i]!
       if (waiting.resync) break
+      answered ||= holdsEvents(waiting) && [null, sessionId].includes(waiting.sessionId)
       if (waiting.key !== key) continue
-      if (waiting.news && !incoming.news) break
+      if (waiting.news && !incoming.news && !answered) {
+        this.renew(waiting, incoming)
+        break
+      }
       this.queued.splice(i, 1)
       this.queuedBytes = Math.max(0, this.queuedBytes - waiting.size)
       if (!waiting.batch) this.queuedOther = Math.max(0, this.queuedOther - 1)
       if (waiting.stream) this.streamBytes = Math.max(0, this.streamBytes - waiting.size)
       incoming.merged += waiting.merged
-      // It is over before the device heard of it.
-      if (waiting.news) incoming.news = false
+      // Over before the device heard of it, or still to be told.
+      if (waiting.news) incoming.news = !incoming.news
     }
+  }
+
+  /**
+   * Has news say what the newest state does. It keeps its revision, as that tells the device how far
+   * its list is complete, and the newest state waits at the end with its own.
+   */
+  private renew(news: Entry, newest: Entry): void {
+    const value = listed(newest)
+    const event = { ...value.event, rev: listed(news).event.rev }
+    this.queuedBytes += newest.size - news.size
+    news.message = { kind: 'json', value: { ...value, event } }
+    news.size = newest.size
+    news.quick = newest.quick
   }
 
   /**
@@ -883,9 +901,7 @@ export class Outbox {
       seen.add(lane)
       if (key !== null) keys.add(key)
       if (batch) patched.add(batch.sessionId)
-      if (entry.isAnswer && (sessionId === null ? !BEHIND.has(lane) : lane !== 'rest')) {
-        answered.add(sessionId)
-      }
+      if (holdsEvents(entry)) answered.add(sessionId)
       if (entry.resync) resync = true
     }
     return ready
@@ -1128,6 +1144,16 @@ function laneFor(
 
 function isQuick(entry: Entry, lane: Lane, size: number, smallMessageBytes: number): boolean {
   return lane === 'front' ? size <= smallMessageBytes : entry.quick
+}
+
+/** Whether the events that come after an entry stay behind it: an answer may say what was before. */
+function holdsEvents({ isAnswer, sessionId, lane }: Entry): boolean {
+  return isAnswer && (sessionId === null ? !BEHIND.has(lane) : lane !== 'rest')
+}
+
+/** What an entry of `list` says. */
+function listed({ message }: Entry): { event: { rev: number } } {
+  return (message as { value: unknown }).value as { event: { rev: number } }
 }
 
 /** How long the least of an entry is that may go: a merged batch goes in parts on a slow link. */

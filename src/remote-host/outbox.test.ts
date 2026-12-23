@@ -1163,6 +1163,36 @@ describe('States waiting for a slow device', () => {
     expect(release()).toEqual(states(3))
   })
 
+  /** What the session list says of a session that waits for approval while its subagents work. */
+  const waits = (rev: number, step = rev) =>
+    json({
+      type: 'event',
+      event: { type: 'session.summary', rev, summary: { id: 's-1', permissionCount: 1, step } },
+    })
+  const opened = json({ type: 'response', id: 2, result: 'r'.repeat(20_000) })
+
+  // An answer may hold what was as it came: nothing newer goes before it, nor older after it.
+  it.each([
+    { about: 'another session', sessionId: 's-2', comes: [waits(1, 3), opened, waits(3)] },
+    { about: 'the session', sessionId: 's-1', comes: [opened, waits(2, 3), waits(3)] },
+    { about: 'all sessions', sessionId: undefined, comes: [opened, waits(2, 3), waits(3)] },
+  ])(
+    'tells first, with its newest state, that a session waits beside an answer about $about',
+    async ({ sessionId, comes }) => {
+      const { outbox, release } = await heldUp()
+      await outbox.push(waits(1))
+      await outbox.push(opened, {
+        kind: 'answer',
+        method: 'sessions.open',
+        sessionId,
+        startedAt: 0,
+      })
+      await outbox.push(waits(2))
+      await outbox.push(waits(3))
+      expect(release()).toEqual(comes)
+    },
+  )
+
   it('keeps word of a moved provider ahead of later provider changes', async () => {
     const { outbox, release } = await heldUp()
     const moved = json({
