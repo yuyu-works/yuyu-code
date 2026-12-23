@@ -385,6 +385,61 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `a request stays while the service that lost it is being put back`() = runTest {
+        settle()
+        val id = ask()
+        look()
+        val keys = kept!!.device
+        team.requests.remove(id)
+        fun assertKept() {
+            assertEquals(id, request.id)
+            assertEquals(RequestStage.WAITING, stage)
+            assertArrayEquals(keys.seed, kept!!.device.seed)
+        }
+        world.isRestoring = true
+        look()
+        assertTrue(view.isRestoring)
+        assertKept()
+        assertEquals(TeamTrouble.RESTORING, phone.app.ask(team.id))
+        assertKept()
+
+        // The team can be back before the rest, and then only the service itself says so.
+        world.isRestoring = false
+        world.toNoName = TeamWorld.refusal(409, "restore_replay_mode")
+        look()
+        assertTrue(view.isRestoring)
+        assertKept()
+        // Any other answer leaves open whether it is over.
+        for (answer in listOf(TeamWorld.foreign(404), TeamWorld.foreign(502), TeamWorld.tooMany())) {
+            world.toNoName = answer
+            look()
+            assertNotEquals(TeamReach.ANSWERED, state.reach)
+            assertKept()
+        }
+        world.toNoName = null
+        look()
+        assertOut(RequestEnd.EXPIRED)
+    }
+
+    @Test
+    fun `an approval counts that a restore brings back without its request`() = runTest {
+        settle()
+        val id = compare()
+        team.approve(id, by = laptop, method = 2)
+        val bringBack = team.records.loseFrom(team.records.rows.size - 1)
+        val asked = team.requests.remove(id)!!
+        world.isRestoring = true
+        answer(isSame = true)
+        assertTrue(view.isRestoring)
+        assertEquals(RequestStage.MATCHED, stage)
+        bringBack()
+        world.isRestoring = false
+        look()
+        team.requests[id] = asked
+        assertIn(id)
+    }
+
+    @Test
     fun `a page that waits asks one thing at a time until there is news`() = runTest {
         settle()
         val id = ask()

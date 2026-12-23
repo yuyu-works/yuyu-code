@@ -358,7 +358,7 @@ private fun ChooseCheckPage(place: ErrandPlace, checks: List<DeviceCheck>, onCho
         title = YuyuTeamStrings.t("Choose who you’re checking with"),
         lead = null,
         secondary = notNow(place.app),
-        note = { StepNotes(place.offlineNote()) },
+        note = { StepNotes(place.blocker ?: place.offlineNote()) },
     ) {
         StepChoices(
             checks.map { check ->
@@ -401,7 +401,7 @@ private fun CheckPage(place: ErrandPlace, request: RequestView, check: DeviceChe
         },
         secondary = notNow(place.app),
         onBack = onBack.takeUnless { isChosen },
-        note = { StepNotes(place.offlineNote(), timeLeft = timeLeft(check.expiresAtMs, now)) },
+        note = { StepNotes(place.blocker ?: place.offlineNote(), timeLeft = timeLeft(check.expiresAtMs, now)) },
     ) {
         StepFacts(
             listOfNotNull(
@@ -438,7 +438,7 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
         },
         secondary = StepAction(t("They don’t match")) { app.teams.answer(place.view.id, isSame = false) },
         onBack = app.teams::leave,
-        note = { StepNotes(place.offlineNote()) },
+        note = { StepNotes(place.blocker ?: place.offlineNote()) },
     ) {
         InStepRoom { room -> DigitRows(place.codes?.digits, room) }
         when {
@@ -824,8 +824,8 @@ private fun RecoveryCodePage(place: ErrandPlace) {
     }
 }
 
-/** The state of a request that goes on by itself while the server is out of reach. */
-private fun ErrandPlace.waitingNote(request: RequestView?): String? = offlineNote()?.let {
+/** What holds up a request that goes on by itself after that. */
+private fun ErrandPlace.waitingNote(request: RequestView?): String? = blocker ?: offlineNote()?.let {
     if (request?.expiresAtMs == null) {
         it
     } else {

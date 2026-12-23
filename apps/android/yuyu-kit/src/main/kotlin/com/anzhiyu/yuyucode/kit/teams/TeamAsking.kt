@@ -236,7 +236,13 @@ internal class TeamAsking(
     }
 
     private suspend fun readAnswer(request: OwnRequest): Look {
-        val answer = answerTo(request) ?: return end(request, RequestEnd.EXPIRED)
+        val answer = answerTo(request)
+        if (answer == null) {
+            // A server that is being put back from a backup may not have it yet, and the records can still bring its approval.
+            if (!view.isRestoring && !api.isRestoring()) return end(request, RequestEnd.EXPIRED)
+            view = view.copy(isRestoring = true)
+            return Look.SAME
+        }
         return when (answer.status) {
             DeviceRequestAnswer.PENDING -> readChecks(request, answer).also { session.answered = answer.mark }
             DeviceRequestAnswer.APPROVED -> Look.READ_ON
