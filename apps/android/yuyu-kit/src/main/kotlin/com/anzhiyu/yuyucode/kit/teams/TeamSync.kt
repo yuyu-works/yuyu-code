@@ -199,7 +199,10 @@ internal class TeamSync(
         val projects = api.projects(team).map { it.id }.distinct()
         view = view.copy(projectCount = projects.size)
         onProgress()
-        if (view.standing == TeamStanding.APPROVED) readContent(state, projects, skipped, onProgress)
+        if (view.standing == TeamStanding.APPROVED) {
+            readContent(state, projects, skipped, onProgress)
+            readTasks()
+        }
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
         return Outcome.Read
     }
@@ -446,8 +449,35 @@ internal class TeamSync(
 
     // Keys.
 
+    /**
+     * Reads which keys have to change, and shows since when. The owner of a team, their devices and the codes on
+     * paper stay in whatever the server says, so one that wants them out is not followed in anything.
+     */
+    suspend fun readTasks(): List<KeyTask> {
+        val tasks = api.keyTasks(team)
+        fun isForbidden(task: KeyTask): Boolean {
+            val state = session.ledger!!.state!!
+            if (task.project != null) return false
+            if (task.reason?.inTeam != null) return task.account?.let(TeamIds::hex) == state.owner
+            if (task.reason != KeyReason.DEVICE_REVOKED) return false
+            val device = task.device?.let { state.devices[TeamIds.hex(it)] } ?: return false
+            return !device.isPersonal() || device.account == state.owner
+        }
+        if (tasks.any(::isForbidden)) {
+            // Somebody else can own the team since its records were read.
+            pull(null)
+            if (tasks.any(::isForbidden)) throw TeamStopException(ProtocolReason.COMMIT_FORBIDDEN.code, head = session.ledger!!.head)
+        }
+        fun since(project: String?) = tasks.filter { it.project == project }.minOfOrNull { it.createdAtMs }
+        view = view.copy(
+            rekeyingSinceMs = since(null),
+            projects = view.projects.map { it.copy(rekeyingSinceMs = since(it.id)) },
+        )
+        return tasks
+    }
+
     /** Fetches the keys this phone lacks. The one in use now decides whether new content opens. */
-    private suspend fun takeKeys(project: String?): TeamAccess {
+    suspend fun takeKeys(project: String?): TeamAccess {
         val ledger = session.ledgerOf(project)!!
         val state = ledger.state!!
         val since = state.members[me]?.epoch ?: return TeamAccess.WAITING
@@ -608,6 +638,8 @@ internal class TeamSync(
             isRepositoryRead = repository != null || !isPublished(REPOSITORY),
             areResourcesRead = active != null || !isPublished(ACTIVATIONS),
             lacksTexts = if (active == null) known?.lacksTexts == true else lacksTexts,
+            // What waits is read once all projects are.
+            rekeyingSinceMs = known?.rekeyingSinceMs,
         )
     }
 

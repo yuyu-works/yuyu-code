@@ -306,6 +306,8 @@ data class TeamProjectView(
     val lacksTexts: Boolean = false,
     /** Why nothing new is taken from this project, while the rest of the team goes on. */
     val stop: TeamStop? = null,
+    /** Since when its key has to change, which holds up all that would be signed there. */
+    val rekeyingSinceMs: Long? = null,
 ) {
     val leads: List<TeamProjectMember> get() = members.filter { it.isLead }
     val isLedByMe: Boolean get() = leads.any { it.isMe }
@@ -365,6 +367,8 @@ data class TeamView(
     val ending: TeamEnding? = null,
     /** The company is putting its server back from a backup. */
     val isRestoring: Boolean = false,
+    /** Since when the key of the team has to change. Nobody is let in or taken out before that. */
+    val rekeyingSinceMs: Long? = null,
     /** Keys to older content are still to come. */
     val isFilling: Boolean = false,
     /** How many requests of devices and texts did not pass and were left out. */
@@ -373,6 +377,9 @@ data class TeamView(
     val savedAtMs: Long? = null,
 ) {
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
+
+    /** Whether a key of the team or of one of its projects has to change. */
+    val isRekeying: Boolean get() = rekeyingSinceMs != null || projects.any { it.rekeyingSinceMs != null }
 
     /** Whether this phone may sign anything for the team as things are. */
     val canSign: Boolean
@@ -427,6 +434,9 @@ enum class TeamTrouble {
 
     /** This phone, or this account, may not do that, or not any more. */
     NOT_ALLOWED,
+
+    /** The user has to sign in once more to show that it is them, though they are signed in. */
+    SIGN_IN_AGAIN,
 
     /** The invitation brings a project, and only somebody who leads it can let the device in. */
     NEEDS_LEAD,

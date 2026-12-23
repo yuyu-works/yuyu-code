@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.Enrollment
 import com.anzhiyu.yuyucode.kit.teamcrypto.EnvelopeContext
 import com.anzhiyu.yuyucode.kit.teamcrypto.GeneratedDevice
 import com.anzhiyu.yuyucode.kit.teamcrypto.ObjectContext
+import com.anzhiyu.yuyucode.kit.teamcrypto.ProjectAnchor
 import com.anzhiyu.yuyucode.kit.teamcrypto.Scope
 import com.anzhiyu.yuyucode.kit.teamcrypto.SealedObject
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
@@ -28,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamEnvelope
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamObject
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -95,6 +97,9 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     var waits: suspend (method: String, path: String) -> Unit = { _, _ -> }
     var isOffline = false
 
+    /** Whether everybody signed in too long ago for what the service wants to have confirmed that way. */
+    var isSignInOld = false
+
     /** The keys its receipts are signed with, the one in use last. */
     private val receiptSeeds = arrayListOf(TeamSuite.randomBytes(32))
 
@@ -114,7 +119,14 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     fun team(name: String, owner: Gear, recovery: Int = 1): WorldTeam =
         WorldTeam(this, UUID.randomUUID().toString(), name, owner, mode, recovery).also { teams[it.id] = it }
 
-    override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
+    override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse = try {
+        serve(request)
+    } catch (e: Exception) {
+        // What goes wrong in here is not to pass for a server out of reach.
+        throw if (e is IOException || e is CancellationException) e else AssertionError("The server in memory failed", e)
+    }
+
+    private suspend fun serve(request: AccountHttpRequest): AccountHttpResponse {
         val path = request.url.removePrefix("$ORIGIN/api/v1")
         check(path != request.url) { "Asked somebody else: ${request.url}" }
         asked.add(path)
@@ -127,14 +139,15 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
         } else {
             val body = request.body?.toString(Charsets.UTF_8)
             body?.let(sent::add)
-            write(person, request.method, path, body?.let { Json.parseToJsonElement(it).jsonObject })
+            write(person, request, path, body?.let { Json.parseToJsonElement(it).jsonObject })
         }
         if (losesAnswer(request.method, path)) throw IOException("The connection was lost")
         return answer
     }
 
     /** What a member writes. */
-    private fun write(person: Person, method: String, path: String, body: JsonObject?): AccountHttpResponse {
+    private fun write(person: Person, request: AccountHttpRequest, path: String, body: JsonObject?): AccountHttpResponse {
+        val method = request.method
         val parts = path.split('/').drop(2)
         if (path.startsWith("/team-invites/")) return invitation(person, parts.single(), body!!)
         val rest = parts.drop(1)
@@ -145,7 +158,10 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 answer { }
             }
             rest.take(2) == listOf("devices", "requests") -> team.write(person, method, rest.drop(2), body)
+            rest.size == 2 && rest[0] == "devices" && method == "DELETE" -> team.shutOut(person, rest[1], request.headers["Yuyu-Confirm"])
             rest.firstOrNull() == "invites" && rest.last() == "confirm" -> team.confirm(person, rest[1], body!!)
+            rest == listOf("chain", "anchors") -> team.readAnchors(person, body!!)
+            rest.last() == "chain" -> team.append(person, rest.projectId(), body!!)
             rest.last() == "envelopes" -> team.takeKeys(person, rest.projectId(), body!!)
             rest.takeLast(2) == listOf("objects", "wraps") -> team.takeWraps(person, rest.projectId(), body!!)
             else -> error("Nothing else is written: $method $path")
@@ -210,6 +226,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 }
             }
             "invites" -> return team.readInvites(person)
+            "rekey" -> return team.readTasks(person)
             else -> {
                 if (rest.startsWith("devices/requests/")) return team.readRequest(person, parts[3])
                 val project = if (parts.getOrNull(1) == "projects") {
@@ -514,8 +531,17 @@ internal class WorldTeam(
     /** Whether it tells and takes from everybody what is only for who manages the team, which it should not. */
     var isOpenToAll = false
 
-    /** Whether the keys have to change before anybody is let in. */
-    var isRekeying = false
+    /** The changes of keys that wait to be signed. Until that is done nobody is let in. */
+    val tasks = ArrayList<WorldTask>()
+
+    /** Whether it goes on asking for what was done, which it should not. */
+    var forgetsWhatIsDone = false
+
+    /** What it says about the last record of a project, when somebody leaves who signed something there. */
+    var anchorsAre: (ProjectAnchor) -> ProjectAnchor = { it }
+
+    /** When a key was changed for no reason that the service knows. */
+    val rotations = ArrayList<Long>()
 
     /** Who does not manage the team any more by the server, which the records do not say yet. */
     val demoted = HashSet<Person>()
@@ -526,6 +552,7 @@ internal class WorldTeam(
 
     /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
     private val paper = List(recovery) { TeamSuite.generateDevice() }
+    val codes: List<Gear> get() = paper.mapIndexed { index, keys -> Gear(Person(null), kind = if (index == 0) 3 else 5, keys = keys) }
 
     init {
         val devices = LinkedHashMap<String, ChainDevice>()

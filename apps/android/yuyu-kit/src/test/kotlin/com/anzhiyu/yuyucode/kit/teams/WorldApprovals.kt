@@ -46,14 +46,14 @@ internal class WorldInvite(
 }
 
 /** A refusal from the middle of a check. */
-private class No(val answer: AccountHttpResponse) : Exception()
+internal class No(val answer: AccountHttpResponse) : Exception()
 
-private fun no(status: Int, code: String): Nothing = throw No(TeamWorld.refusal(status, code))
+internal fun no(status: Int, code: String): Nothing = throw No(TeamWorld.refusal(status, code))
 
 /** What an honest client never sends fails the test there and then. */
-private fun wrong(what: String): Nothing = throw AssertionError("This must not be sent: $what")
+internal fun wrong(what: String): Nothing = throw AssertionError("This must not be sent: $what")
 
-private inline fun checked(block: () -> AccountHttpResponse): AccountHttpResponse = try {
+internal inline fun checked(block: () -> AccountHttpResponse): AccountHttpResponse = try {
     block()
 } catch (e: No) {
     e.answer
@@ -61,10 +61,10 @@ private inline fun checked(block: () -> AccountHttpResponse): AccountHttpRespons
     wrong("a record that nobody takes (${e.reason})")
 }
 
-private fun JsonObject.record(key: String): SignedRecord? = this[key]?.jsonObject?.let { SignedRecord(bytes(it, "body"), bytes(it, "signature")) }
+internal fun JsonObject.record(key: String): SignedRecord? = this[key]?.jsonObject?.let { SignedRecord(bytes(it, "body"), bytes(it, "signature")) }
 
 /** The keys a request brings, by device and for those that have one by generation. */
-private fun JsonObject.keys(key: String): List<Triple<Long?, String, ByteArray>> = this[key]?.jsonArray.orEmpty().map {
+internal fun JsonObject.keys(key: String): List<Triple<Long?, String, ByteArray>> = this[key]?.jsonArray.orEmpty().map {
     val row = it.jsonObject
     Triple(row["epoch"]?.jsonPrimitive?.long, TeamIds.hex(row.getValue("deviceId").jsonPrimitive.content), bytes(row, "envelope"))
 }
@@ -122,7 +122,7 @@ private fun WorldTeam.requireDevice(commit: TeamCommit, person: Person, asking: 
 }
 
 /** Files a record with the keys it brings, sealed for exactly those who get them. */
-private fun WorldTeam.take(scope: WorldRecords, record: SignedRecord, sealed: List<Triple<Long?, String, ByteArray>>) {
+internal fun WorldTeam.take(scope: WorldRecords, record: SignedRecord, sealed: List<Triple<Long?, String, ByteArray>>) {
     val before = scope.state.epoch
     val after = scope.add(record)
     if (after.epoch == before) return if (sealed.isEmpty()) Unit else wrong("keys that no record brings")
@@ -150,7 +150,7 @@ private fun open(scope: WorldRecords, epoch: Long, reader: Gear, sealed: ByteArr
 
 /** Takes the record that lets in a device of somebody who is a member already. */
 internal fun WorldTeam.letIn(person: Person, asking: Asking, body: JsonObject): AccountHttpResponse = checked {
-    if (isRekeying) no(409, "rekey_pending")
+    if (isRekeying()) no(409, "rekey_pending")
     if (asking.status(world.now) != "pending") no(409, "team_conflict")
     if (asking.gear.person.account !in people) no(403, "commit_forbidden")
     val record = body.record("teamCommit")!!
@@ -174,7 +174,7 @@ internal fun WorldTeam.confirm(person: Person, invite: String, body: JsonObject)
     val record = body.record("teamCommit")!!
     val granted = body.record("projectCommit")
     if (project == null && granted != null) no(400, "invalid_request")
-    if (isRekeying) no(409, "rekey_pending")
+    if (isRekeying() || (project != null && isRekeying(project))) no(409, "rekey_pending")
     if (project != null && granted == null) no(400, "invalid_commit")
     val commit = next(records, record, person)
     if (commit.ops.none { it is TeamOperation.MemberAdd } || commit.ops.none { it is TeamOperation.TeamRotate }) no(400, "invalid_commit")
@@ -216,8 +216,8 @@ private fun WorldTeam.keep(scope: WorldRecords, project: String?, person: Person
 
 /** Takes keys that a member hands to another device. */
 internal fun WorldTeam.takeKeys(person: Person, project: String?, body: JsonObject): AccountHttpResponse = checked {
-    if (isRekeying) no(409, "rekey_pending")
     val place = project?.let { id -> projects[id]?.takeIf { person.account in it.people } ?: no(404, "not_found") }
+    if (isRekeying(place)) no(409, "rekey_pending")
     val sealed = body.keys("envelopes")
     if (sealed.isEmpty()) no(400, "invalid_request")
     keep(place?.records ?: records, project, person, TeamIds.hex(body.getValue("senderDeviceId").jsonPrimitive.content), sealed)
@@ -226,8 +226,8 @@ internal fun WorldTeam.takeKeys(person: Person, project: String?, body: JsonObje
 
 /** Takes keys to items that were wrapped again. */
 internal fun WorldTeam.takeWraps(person: Person, project: String?, body: JsonObject): AccountHttpResponse = checked {
-    if (isRekeying) no(409, "rekey_pending")
     val place = project?.let { id -> projects[id]?.takeIf { person.account in it.people } ?: no(404, "not_found") }
+    if (isRekeying(place)) no(409, "rekey_pending")
     val scope = place?.records ?: records
     val teamState = if (place == null) null else records.state
     val rows = body.getValue("wraps").jsonArray.map { row -> SignedRecord(bytes(row.jsonObject, "record"), bytes(row.jsonObject, "signature")) }

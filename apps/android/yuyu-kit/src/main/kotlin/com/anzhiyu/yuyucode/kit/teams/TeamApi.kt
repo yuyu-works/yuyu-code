@@ -5,7 +5,9 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
+import com.anzhiyu.yuyucode.kit.teamcrypto.ProjectAnchor
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
+import com.anzhiyu.yuyucode.kit.teamcrypto.WrittenRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -43,7 +45,12 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
 
     companion object {
         const val DEVICE_NOT_ALLOWED: String = "device_not_allowed"
+
+        /** It takes a sign-in of just now, and not only one that still counts. */
         const val REAUTH_REQUIRED: String = "reauth_required"
+
+        /** Whoever owns a team has another way to take out their devices. */
+        const val OWNER_DEVICE: String = "owner_device"
         const val NOT_INITIALIZED: String = "not_initialized"
 
         /** Something was there first, or is over. */
@@ -68,6 +75,18 @@ internal suspend fun <T> unlessBusy(block: suspend () -> T): T = try {
 }
 
 private const val MAX_MOMENT_MS = 5_000L
+
+/** Runs [block], which signs what follows the last record, and once more when another one came first. */
+internal suspend fun signing(block: suspend () -> Unit) {
+    repeat(2) {
+        try {
+            return block()
+        } catch (e: TeamCallException.Refused) {
+            if (e.code != TeamCallException.CHAIN_CONFLICT) throw e
+        }
+    }
+    throw TeamTroubleException(TeamTrouble.CHANGED)
+}
 
 /** Whose sign-in a request carries. */
 interface TeamSignIn {
@@ -155,6 +174,37 @@ internal class ClaimAnswer(
 
 /** A key sealed for one device, with the generation when it is not the one that a record brings. */
 internal class SealedKey(val deviceId: String, val sealed: ByteArray, val epoch: Long? = null)
+
+internal fun WrittenRecord.sealed(): List<SealedKey> =
+    envelopes.map { (device, sealed) -> SealedKey(TeamIds.textOfHex(device), sealed) }
+
+/** Why the server asks for a new key, and how the records of the team and of a project number that somebody is out for that. */
+internal enum class KeyReason(val code: String, val inTeam: Int? = null, val inProject: Int? = null) {
+    REMOVED("member_removed", inTeam = 1, inProject = 2),
+    SUSPENDED("member_suspended", inTeam = 2, inProject = 2),
+    DISABLED("account_disabled", inTeam = 3, inProject = 3),
+    ERASED("account_erased", inTeam = 4, inProject = 4),
+    REMOVED_FROM_PROJECT("project_member_removed", inProject = 1),
+    DEVICE_REVOKED("device_revoked"),
+    COMPANY_KEY_CHANGED("company_key_rotated"),
+    KEY_WORN_OUT("wrap_limit"),
+    RESTORED("restore"),
+}
+
+/** Something that the server did already, and that a device in the team has yet to sign with a new key. */
+internal class KeyTask(
+    val id: String,
+    /** The project whose key it is, or null for the team's. */
+    val project: String?,
+    /** Null for one that this app does not know. */
+    val reason: KeyReason?,
+    /** Who is out, or whose device is. */
+    val account: String?,
+    val device: String?,
+    /** The last record of each project in which they signed something. */
+    val anchors: List<ProjectAnchor>,
+    val createdAtMs: Long,
+)
 
 /** What an approved device put in to compare digits, or to show that it read a code. */
 internal class CheckRow(
@@ -410,6 +460,50 @@ internal class TeamApi(
         call("${place.path}/envelopes", "POST", body) { }
     }
 
+    /** What waits for a record with a new key, the oldest first. */
+    suspend fun keyTasks(team: String): List<KeyTask> = get("${TeamPlace(team).path}/rekey") { answer ->
+        answer.rows("tasks").map { row ->
+            val reason = row.text("reason")
+            KeyTask(
+                id = row.id("id"),
+                project = row.idOrNull("projectId"),
+                reason = KeyReason.entries.firstOrNull { it.code == reason },
+                account = row.idOrNull("targetAccountId"),
+                device = row.idOrNull("targetDeviceId"),
+                anchors = if ("projectAnchors" in row) row.anchors("projectAnchors") else emptyList(),
+                createdAtMs = row.time("createdAt"),
+            )
+        }
+    }
+
+    /** The last record of each project in which [device] signed something, as the record that takes it out has to name them. */
+    suspend fun anchors(team: String, device: String): List<ProjectAnchor> {
+        val body = buildJsonObject { put("deviceIds", JsonArray(listOf(JsonPrimitive(device)))) }
+        return call("${TeamPlace(team).path}/chain/anchors", "POST", body) { it.anchors("anchors") }
+    }
+
+    private fun JsonObject.anchors(key: String): List<ProjectAnchor> = rows(key).map { row ->
+        ProjectAnchor(TeamIds.bytes(row.id("projectId")), ChainHead(row.number("seq"), row.bytes("hash", 32)))
+    }
+
+    /** Files a record that takes somebody or some device out, or that only changes the key. */
+    suspend fun append(place: TeamPlace, written: WrittenRecord) {
+        val body = buildJsonObject {
+            put("commit", written.record.asJson())
+            put("envelopes", written.sealed().asJson())
+        }
+        call("${place.path}/chain", "POST", body) { }
+    }
+
+    /**
+     * Has the server shut out a device of this account, also when it is the last one. It counts there at once, and
+     * for everybody else when another device in the team has signed it.
+     */
+    suspend fun shutOut(team: String, device: String) {
+        require(TeamIds.isCanonical(device)) { "Not an id of the team service" }
+        call("${TeamPlace(team).path}/devices/$device", "DELETE", null, mapOf("Yuyu-Confirm" to "last_device")) { }
+    }
+
     /** Files keys to what is there already, wrapped again with the newest key of the place. */
     suspend fun wrap(place: TeamPlace, wraps: List<SignedRecord>) {
         val rows = wraps.map { wrap ->
@@ -505,14 +599,20 @@ internal class TeamApi(
         call("${TeamPlace(team).path}/security-alarms", "POST", body) { }
     }
 
-    private suspend fun <T> get(path: String, read: (JsonObject) -> T): T = call(path, "GET", null, read)
+    private suspend fun <T> get(path: String, read: (JsonObject) -> T): T = call(path, "GET", null, read = read)
 
-    private suspend fun <T> call(path: String, method: String, body: JsonObject?, read: (JsonObject) -> T): T {
+    private suspend fun <T> call(
+        path: String,
+        method: String,
+        body: JsonObject?,
+        headers: Map<String, String> = emptyMap(),
+        read: (JsonObject) -> T,
+    ): T {
         var token = signIn.token() ?: throw noToken()
-        var response = send(path, method, body, token)
+        var response = send(path, method, body, headers, token)
         if (response.statusCode == 401) {
             token = signIn.token(refused = token) ?: throw noToken()
-            response = send(path, method, body, token)
+            response = send(path, method, body, headers, token)
         }
         val answer = try {
             Json.parseToJsonElement(response.body.toString(Charsets.UTF_8)) as? JsonObject
@@ -544,22 +644,27 @@ internal class TeamApi(
     private fun noToken(): TeamCallException =
         if (signIn.isSignedIn) TeamCallException.Unreachable() else TeamCallException.SignInNeeded()
 
-    private suspend fun send(path: String, method: String, body: JsonObject?, token: String): AccountHttpResponse =
-        try {
-            fetcher.fetch(
-                AccountHttpRequest(
-                    url = base + path,
-                    method = method,
-                    headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer $token"),
-                    body = body?.toString()?.toByteArray(Charsets.UTF_8),
-                    contentType = body?.let { "application/json" },
-                ),
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            throw TeamCallException.Unreachable(cause = e)
-        }
+    private suspend fun send(
+        path: String,
+        method: String,
+        body: JsonObject?,
+        headers: Map<String, String>,
+        token: String,
+    ): AccountHttpResponse = try {
+        fetcher.fetch(
+            AccountHttpRequest(
+                url = base + path,
+                method = method,
+                headers = headers + mapOf("Accept" to "application/json", "Authorization" to "Bearer $token"),
+                body = body?.toString()?.toByteArray(Charsets.UTF_8),
+                contentType = body?.let { "application/json" },
+            ),
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (e: Exception) {
+        throw TeamCallException.Unreachable(cause = e)
+    }
 
     /** An answer that is not in the form the team service gives. */
     private class NotTheServiceException : Exception()
@@ -578,6 +683,9 @@ internal class TeamApi(
 
     private fun JsonObject.id(key: String): String =
         text(key).takeIf(TeamIds::isCanonical) ?: throw NotTheServiceException()
+
+    /** Null when there is none. */
+    private fun JsonObject.idOrNull(key: String): String? = this[key]?.takeUnless { it is JsonNull }?.let { id(key) }
 
     /** What a person or a device is called, fit to be shown. */
     private fun JsonObject.name(key: String): String? = InstanceDiscovery.sanitizeDisplayName(textOrNull(key))

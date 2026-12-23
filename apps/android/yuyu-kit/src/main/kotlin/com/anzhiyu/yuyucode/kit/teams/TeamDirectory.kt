@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCryptoException
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 /**
  * The teams of one account on one server, as this phone knows them. What was read stays on the phone
@@ -369,6 +371,81 @@ class TeamDirectory internal constructor(
     private fun approving(session: TeamSession) =
         TeamApproving(account, session, api, store, nowMs, digits, readOn = { project -> readOn(session, project) })
 
+    // Taking out devices, and the keys that change with it.
+
+    /**
+     * Signs what the server did already in the teams that this phone is in: somebody or some device is out, and
+     * who stays gets a new key. Any device in a team can do that, so this phone waits a while and leaves alone
+     * what another one did by then.
+     */
+    suspend fun changeKeys() {
+        fun waiting() = current.value.teams.filter { it.canSign && it.isRekeying }.map { it.id }
+        if (waiting().isEmpty()) return
+        delay(Random.nextLong(SHORTEST_WAIT_MS, LONGEST_WAIT_MS))
+        for (team in waiting()) reading {
+            val session = sessions[team] ?: return@reading
+            val trouble = settled {
+                about(session) {
+                    changes(it).run()
+                    null
+                }
+            }
+            if (trouble != null) log("Keys were not changed: $trouble")
+            try {
+                calling("A team was not read after its keys changed") { readRequest(session) }
+            } finally {
+                publish()
+            }
+        }
+    }
+
+    /** Changes the key of a team, or of [project] in it, that came to this phone as something that does not work. */
+    suspend fun renewKey(team: String, project: String? = null): TeamTrouble? = act(team) { session ->
+        changes(session).renew(project)
+        null
+    }
+
+    /** Takes out a device of this account. It can be this phone, which has nothing of the team left after the next look. */
+    suspend fun revoke(team: String, device: String): TeamTrouble? = act(team) { session ->
+        changes(session).revoke(device)
+        null
+    }
+
+    /**
+     * For somebody who has none of their devices at hand: has the server shut out those in [lost], and asks anew
+     * for this phone to be let in. Whoever manages the team can do that once the records have it.
+     */
+    suspend fun replace(team: String, lost: Set<String>): TeamTrouble? = act(team) { session ->
+        if (session.device != null) return@act TeamTrouble.NOT_ALLOWED
+        for (device in lost) {
+            try {
+                api.shutOut(team, device)
+            } catch (e: TeamCallException.Refused) {
+                // It is out already.
+                if (e.status != 404 && e.code != TeamCallException.CONFLICT) throw e
+            }
+        }
+        askAnew(session)
+    }
+
+    /** Takes this phone out of every team it is in, as far as the server answers, before that is forgotten here. */
+    suspend fun leaveAll() = urgently {
+        for (session in sessions.values.filter { it.saved.view.standing == TeamStanding.APPROVED && it.saved.view.ending == null }) {
+            val trouble = settled {
+                about(session) {
+                    it.deviceId?.let { phone -> changes(it).revoke(TeamIds.text(phone)) }
+                    null
+                }
+            }
+            if (trouble == TeamTrouble.UNREACHABLE || trouble == TeamTrouble.SIGN_IN) break
+        }
+    }
+
+    private fun changes(session: TeamSession): TeamKeyChanges {
+        val sync = syncOf(session, isRestoring = false)
+        return TeamKeyChanges(account, session, api, sync, nowMs, log, readOn = { project -> readOn(session, project) })
+    }
+
     /** Takes a team that is over off the list. */
     suspend fun forget(team: String) = urgently {
         val session = sessions[team]?.takeIf { it.saved.view.ending?.isOver == true } ?: return@urgently
@@ -453,27 +530,27 @@ class TeamDirectory internal constructor(
     /** Runs something the user did, and gives what stood in its way. Null when it is done. */
     private suspend fun doing(block: suspend () -> TeamTrouble?): TeamTrouble? {
         var trouble: TeamTrouble? = TeamTrouble.GONE
-        urgently {
-            trouble = try {
-                block()
-            } catch (e: TeamCallException) {
-                log("Something about a team was not done: ${e.message}")
-                if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachOf(e)) }
-                troubleOf(e)
-            } catch (e: TeamStoreException) {
-                log("Something about a team was not kept: ${e.message}")
-                TeamTrouble.STORAGE
-            } catch (e: TeamTroubleException) {
-                e.trouble
-            } catch (e: TeamCryptoException) {
-                // The records do not allow what was about to be signed.
-                log("Something about a team was not signed: ${e.message}")
-                TeamTrouble.FAILED
-            } finally {
-                publish()
-            }
-        }
+        urgently { trouble = settled(block) }
         return trouble
+    }
+
+    private suspend fun settled(block: suspend () -> TeamTrouble?): TeamTrouble? = try {
+        block()
+    } catch (e: TeamCallException) {
+        log("Something about a team was not done: ${e.message}")
+        if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachOf(e)) }
+        troubleOf(e)
+    } catch (e: TeamStoreException) {
+        log("Something about a team was not kept: ${e.message}")
+        TeamTrouble.STORAGE
+    } catch (e: TeamTroubleException) {
+        e.trouble
+    } catch (e: TeamCryptoException) {
+        // The records do not allow what was about to be signed.
+        log("Something about a team was not signed: ${e.message}")
+        TeamTrouble.FAILED
+    } finally {
+        publish()
     }
 
     /** Runs [block], which asks the server, and shows whether that answered. */
@@ -498,6 +575,8 @@ class TeamDirectory internal constructor(
             e.code == TeamCallException.RESTORING -> TeamTrouble.RESTORING
             e.code == TeamCallException.QUOTA_EXCEEDED -> TeamTrouble.TOO_MANY_DEVICES
             e.code == TeamCallException.REKEY_PENDING -> TeamTrouble.REKEYING
+            e.code == TeamCallException.REAUTH_REQUIRED -> TeamTrouble.SIGN_IN_AGAIN
+            e.code == TeamCallException.DEVICE_NOT_ALLOWED || e.code == TeamCallException.OWNER_DEVICE -> TeamTrouble.NOT_ALLOWED
             e.isTooOften -> TeamTrouble.TOO_OFTEN
             e.isNotThere -> TeamTrouble.GONE
             else -> TeamTrouble.FAILED
@@ -656,7 +735,7 @@ class TeamDirectory internal constructor(
         takeIn()
     }
 
-    /** Null when it was not read for want of what is kept, and false when the server refuses it to this account. */
+    /** Null when it was not read for want of what is kept or of a device that counts, and false when the server refuses it to this account. */
     private suspend fun readTeam(session: TeamSession, isRestoring: Boolean, depth: TeamSync.Depth = TeamSync.Depth.ALL): Boolean? {
         if (!finishClearing(session) || session.isStateLost) return null
         if (!guarded(session) { session.open(store, account) }) return null
@@ -664,8 +743,13 @@ class TeamDirectory internal constructor(
         try {
             isRead = guarded(session) { take(session, isRestoring, depth) }.takeIf { it }
         } catch (e: TeamCallException.Refused) {
-            // Taken out of it since the list was made. The next one will not have it.
-            if (!e.isNotThere) throw e
+            if (e.code == TeamCallException.DEVICE_NOT_ALLOWED) {
+                // The server has shut this phone out. It is over here once the records say so.
+                isRead = null
+            } else if (!e.isNotThere) {
+                throw e
+            }
+            // Otherwise it was taken out since the list was made, and the next one will not have the team.
         } finally {
             if (session.isOpen) guardedSave(session)
         }
@@ -864,5 +948,9 @@ class TeamDirectory internal constructor(
 
     companion object {
         const val STATE_DAMAGED: String = "state_damaged"
+
+        // How long a phone leaves it to others to change a key. Computers begin sooner.
+        private const val SHORTEST_WAIT_MS = 8_000L
+        private const val LONGEST_WAIT_MS = 20_000L
     }
 }

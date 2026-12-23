@@ -275,18 +275,6 @@ internal class TeamApproving(
 
     // Signing.
 
-    /** Runs [block], which signs what follows the last record, and once more when another one came first. */
-    private suspend fun signing(block: suspend () -> Unit) {
-        repeat(2) {
-            try {
-                return block()
-            } catch (e: TeamCallException.Refused) {
-                if (e.code != TeamCallException.CHAIN_CONFLICT) throw e
-            }
-        }
-        stuck(TeamTrouble.CHANGED)
-    }
-
     private fun writer(state: ChainState, teamState: ChainState? = null) =
         TeamWriter(state, teamState, session.device!!, timeS = nowMs() / 1000)
 
@@ -365,8 +353,6 @@ internal class TeamApproving(
             throw e.explained(now, TeamTrouble.NEEDS_LEAD)
         }
     }
-
-    private fun WrittenRecord.sealed() = envelopes.map { (device, sealed) -> SealedKey(TeamIds.textOfHex(device), sealed) }
 
     // What is shown.
 

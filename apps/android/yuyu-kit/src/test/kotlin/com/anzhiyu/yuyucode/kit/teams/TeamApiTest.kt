@@ -201,6 +201,20 @@ class TeamApiTest {
         assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), invited.expiresAtMs)
     }
 
+    @Test
+    fun `a device is shut out as the service expects it`() = runTest {
+        suspend fun shutOut(name: String) = sample(name).shutOut(TEAM, samples().getValue(name).text("path").substringAfterLast('/'))
+
+        shutOut("revoke_last_device_confirmed")
+        val wanted = samples().getValue("revoke_last_device_confirmed").getValue("headers").jsonObject.mapValues { it.value.jsonPrimitive.content }
+        assertEquals(wanted, asked.last().headers - setOf("Accept", "Authorization"))
+        assertNull(asked.last().body)
+        val old = refusal { shutOut("revoke_needs_login") }
+        assertEquals(TeamCallException.REAUTH_REQUIRED, old.code)
+        assertFalse(old.isNotThere)
+        assertEquals(TeamCallException.OWNER_DEVICE, refusal { shutOut("revoke_owner_device") }.code)
+    }
+
     /** Answers one sample, as long as what was asked is what the sample asks. */
     private fun sample(name: String) = api { request ->
         val fields = samples().getValue(name)

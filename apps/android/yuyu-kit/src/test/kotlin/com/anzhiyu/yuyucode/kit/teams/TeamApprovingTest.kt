@@ -442,11 +442,11 @@ class TeamApprovingTest {
         team.isRestoring = false
 
         // The keys have to change first, which others do.
-        team.isRekeying = true
+        team.demand("restore")
         val rows = records.rows.size
         assertEquals(TeamTrouble.REKEYING, phone.app.approve(code))
         assertUntouched(rows)
-        team.isRekeying = false
+        team.tasks.clear()
         assertNull(phone.app.approve(code))
         assertUntouched(rows + 1)
     }
@@ -481,10 +481,10 @@ class TeamApprovingTest {
         val device = TeamSuite.hexEncode(new.store.request(lin.account, team.id)!!.deviceId)
 
         // The keys of projects go after that, and wait while the service does not take them.
-        team.isRekeying = true
+        team.demand("restore", project)
         follow()
         assertTrue(team.handedOver.all { it.first == null })
-        team.isRekeying = false
+        team.tasks.clear()
         phone.restart()
         phone.app.refresh()
         val wanted = (1..records.state.epoch).map { Triple(null, it, device) } +

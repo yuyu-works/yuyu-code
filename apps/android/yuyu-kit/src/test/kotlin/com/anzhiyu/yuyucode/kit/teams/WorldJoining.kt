@@ -64,7 +64,7 @@ private fun WorldTeam.isFor(person: Person, invite: WorldInvite): Boolean =
 
 private fun WorldTeam.claim(person: Person, invite: WorldInvite): AccountHttpResponse {
     val isForOne = invite.target != null
-    if (isForOne && isRekeying) return TeamWorld.refusal(409, "rekey_pending")
+    if (isForOne && isRekeying()) return TeamWorld.refusal(409, "rekey_pending")
     invite.claimedBy = person
     if (isForOne) {
         for (other in invites.values) if (other.target == null && other.claimedBy === person) other.isRevoked = true

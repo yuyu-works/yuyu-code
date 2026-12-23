@@ -84,7 +84,7 @@ class TeamWriter(
             teamHead = team?.head,
             events = events.sortedWith(TeamSuite::compareUnsigned),
             time = timeS,
-            anchors = anchors.sortedWith { a, b -> TeamSuite.compareUnsigned(a.project, b.project) },
+            anchors = anchors,
         )
         val record = TeamSuite.signBody("commit", TeamCommitCodec.written(commit), signer.seed)
         val next = TeamChain.apply(state, record, team)

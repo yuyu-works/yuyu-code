@@ -473,6 +473,28 @@ class TeamJoiningTest {
     }
 
     @Test
+    fun `no invitation is over while the server is being put back`() = runTest {
+        settle()
+        val invite = team.send()
+        assertNull(join(invite.webLink()))
+        val id = request.id
+        val other = world.team("Membership", desk)
+        other.people[tang.account] = tang
+        other.isRestoring = true
+        // It has yet to hear of the invitation again.
+        team.invites.remove(invite.id)
+        phone.app.refresh()
+        assertWaiting(id)
+        look()
+        assertWaiting(id)
+        assertNotNull(phone.store.request(tang.account, team.id))
+
+        other.isRestoring = false
+        look()
+        assertEquals(TeamEnding.INVITE_OVER, view.ending)
+    }
+
+    @Test
     fun `an invitation for one person takes the place of one for anybody`() = runTest {
         settle()
         assertNull(join(team.send().webLink()))
@@ -594,11 +616,11 @@ class TeamJoiningTest {
         val invite = team.send(tang)
         val link = team.appLink(invite)
         // The keys have to change first, which others do.
-        team.isRekeying = true
+        team.demand("restore")
         assertEquals(TeamTrouble.REKEYING, join(link))
         assertNull(invite.claimedBy)
         assertNothingKept()
-        team.isRekeying = false
+        team.tasks.clear()
         assertNull(join(link))
         team.approveByLink(request.id, invite)
         look()
@@ -610,13 +632,13 @@ class TeamJoiningTest {
         val before = view
         assertEquals(TeamEnding.REMOVED, before.ending)
         val again = team.appLink(team.send(tang))
-        team.isRekeying = true
+        team.demand("restore")
         assertEquals(TeamTrouble.REKEYING, join(again))
         assertEquals(before, view)
         phone.restart()
         phone.app.load()
         assertEquals(before, view)
-        team.isRekeying = false
+        team.tasks.clear()
         assertNull(join(again))
         assertNull(view.ending)
         assertTrue(request.isByLink)
@@ -637,6 +659,21 @@ class TeamJoiningTest {
         }
         assertEquals(TeamTrouble.DIFFERENT, join(link, seen))
         assertNothingKept()
+    }
+
+    @Test
+    fun `an answer in other words than the service's own takes nobody in`() = runTest {
+        settle()
+        val invite = team.send(tang)
+        world.instead = { path ->
+            TeamWorld.answer {
+                put("teamId", team.id)
+                put("inviteId", invite.id)
+                put("status", "queued")
+            }.takeIf { path.endsWith("/claim") }
+        }
+        assertEquals(TeamTrouble.UNREACHABLE, join(team.appLink(invite)))
+        assertTrue(state.teams.isEmpty())
     }
 
     @Test
