@@ -461,18 +461,25 @@ struct TeamInvitingTests {
   }
 
   /// Nothing brings back what was in no record yet.
-  @Test(arguments: [true, false]) func afterARestoreAnotherInviteIsTaken(isOpen: Bool) async throws {
+  @Test(arguments: [true, false], [true, false])
+  func afterARestoreThePhoneAsksAgain(isOpen: Bool, knowsInvite: Bool) async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
     let sync = try await setting.joined(world.invite(isOpen ? nil : tang).web)
     let first = try #require(try phone.request)
     world.change { state in
-      (state.requests, state.invites, state.claimants, state.standing[tang.id]) = ([], [], [], nil)
-      state.isRestoring = true
+      (state.requests, state.isRestoring) = ([], true)
+      if !knowsInvite { (state.invites, state.claimants, state.standing[tang.id]) = ([], [], nil) }
     }
     #expect(try await phone.look(sync).isRestoring)
     world.change { $0.isRestoring = false }
-    try await setting.take(world.invite(isOpen ? nil : tang).web, sync)
+    if knowsInvite {
+      let team = try await phone.look(sync)
+      #expect(!team.isRestoring && team.joining?.step == .over(.expired))
+      try await sync.ask(world.id)
+    } else {
+      try await setting.take(world.invite(isOpen ? nil : tang).web, sync)
+    }
     let team = try #require(await sync.team)
     #expect(!team.isRestoring && team.joining?.step == .waiting)
     #expect(try setting.request.id != first.id && phone.request?.id == setting.request.id)
