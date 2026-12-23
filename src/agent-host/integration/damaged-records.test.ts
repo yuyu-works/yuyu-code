@@ -85,8 +85,11 @@ it('lists the sessions beside a damaged one and cleans nothing of it up', async 
   // Whoever goes on to it from there is told why it does not open, not that it is gone.
   const window = host.connect()
   const why = { code: 'not_found', message: "The session's record could not be read" }
-  for (const method of ['sessions.summary', 'sessions.open'] as const) {
-    await expect(window.request(method, { sessionId: damaged })).rejects.toMatchObject(why)
+  // Another computer goes by the reason rather than by the text.
+  const data = { reason: 'record_damaged' }
+  for (const method of ['sessions.summary', 'sessions.open', 'sessions.toolInspect'] as const) {
+    const answer = window.request(method, { sessionId: damaged })
+    await expect(answer).rejects.toMatchObject({ ...why, data })
   }
   const gone = await window.request('sessions.summary', { sessionId: 'deleted' })
   expect(gone).toEqual({ summary: null })

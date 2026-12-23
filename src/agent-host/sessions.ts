@@ -54796,6 +54796,8 @@ export class SessionManager {
       this.isTeardownPending(record.id) ||
       this.isWorkSessionActive(record.id) ||
       this.waitingRequestsOf(record, live) > 0 ||
+      // yuyu: A session under it may be among those whose record did not read.
+      this.deps.damaged?.mayUse('sessions', record.id) === true ||
       this.deps.sessionHasOpenWork?.(record.id) === true ||
       this.deps.botWorkHasActiveRequest?.(record.id) === true ||
       hasMoreToCome(record) ||
