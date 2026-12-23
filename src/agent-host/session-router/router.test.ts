@@ -2446,7 +2446,15 @@ describe('bundled session router packaging and module format', () => {
   })
 })
 
-describe('deferred --help probing and transient timeout recovery (#7855)', () => {
+/** Each test starts Node several times, which takes a while on a busy machine. */
+const STARTS_NODE = { timeout: 30_000 }
+
+describe('deferred --help probing and transient timeout recovery (#7855)', STARTS_NODE, () => {
+  // A probe that answers has to start Node within this time, also on a busy machine.
+  const HELP_TIMEOUT_MS = 1_500
+  // Backoff and another start of Node come before a notification.
+  const NOTIFIED = { timeout: 15_000 }
+
   async function startScriptedHelpRouter(options: {
     sessionFlag?: string
     sessionArgs?: readonly string[]
@@ -2577,9 +2585,9 @@ if (process.argv.includes('--help')) {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
       sessionArgs: ['--app-data-dir'],
-      helpTimeoutMs: 120,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 60,
-      initDelayMs: 320,
+      initDelayMs: 2 * HELP_TIMEOUT_MS + 500,
       helpScript: `
         if (attempt === 1) {
           setTimeout(() => process.exit(0), 5_000)
@@ -2604,7 +2612,7 @@ if (process.argv.includes('--help')) {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
       sessionArgs: ['--app-data-dir'],
-      helpTimeoutMs: 120,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 50,
       helpScript: `
         if (attempt === 1) {
@@ -2634,7 +2642,7 @@ if (process.argv.includes('--help')) {
           },
         },
       ])
-    })
+    }, NOTIFIED)
 
     const resumed = await request('session/resume', {
       sessionId: 's-1',
@@ -2648,7 +2656,7 @@ if (process.argv.includes('--help')) {
   it('recovers on demand during session/resume before the background retry timer fires', async () => {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
-      helpTimeoutMs: 120,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 5_000,
       helpScript: `
         if (attempt === 1) {
@@ -2686,7 +2694,7 @@ if (process.argv.includes('--help')) {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
       sessionArgs: ['--app-data-dir'],
-      helpTimeoutMs: 120,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 50,
       helpScript: `
         if (attempt === 1) {
@@ -2712,7 +2720,7 @@ if (process.argv.includes('--help')) {
           },
         },
       ])
-    })
+    }, NOTIFIED)
 
     const refused = await request('session/resume', {
       sessionId: 's-old',
@@ -2726,7 +2734,7 @@ if (process.argv.includes('--help')) {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
       sessionArgs: ['--app-data-dir'],
-      helpTimeoutMs: 120,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 50,
       helpScript: `
         if (attempt === 1) {
@@ -2755,13 +2763,13 @@ if (process.argv.includes('--help')) {
           },
         },
       ])
-    })
+    }, NOTIFIED)
   })
 
   it('drops child-originated _kettu/router_capabilities notifications', async () => {
     const { request, notifications } = await startScriptedHelpRouter({
       sessionFlag: '--dangerously-skip-permissions',
-      helpTimeoutMs: 500,
+      helpTimeoutMs: HELP_TIMEOUT_MS,
       helpRetryDelayMs: 50,
       emitSpoofNotification: true,
       helpScript: `
