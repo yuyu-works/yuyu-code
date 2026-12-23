@@ -465,6 +465,18 @@ export interface PublishedArtifactMark {
   access: 'code' | 'public';
 }
 
+/**
+ * Why the computer refused a sharing request. It says so in an ordinary answer, `{ failed, message }`,
+ * which read as a status would be one with nothing published. Connecting reads its own failure.
+ */
+function refusedSharing(method: string, result: unknown): LiveSessionError | undefined {
+  if (!method.startsWith('sharing.') || method === 'sharing.connect') return undefined;
+  const answer = optionalObject(result);
+  const reason = text(answer?.failed);
+  if (reason.length === 0) return undefined;
+  return { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+}
+
 function publishedMarks(status: unknown): PublishedArtifactMark[] {
   const marks: PublishedArtifactMark[] = [];
   for (const value of array(object(status).published ?? [])) {
@@ -4328,6 +4340,11 @@ export class LiveSessions {
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
+        const refusal = refusedSharing(request.method, raw.result);
+        if (refusal !== undefined) {
+          refusal.requestId = id;
+          return { error: refusal };
+        }
         if (readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
         update.result = raw.result;

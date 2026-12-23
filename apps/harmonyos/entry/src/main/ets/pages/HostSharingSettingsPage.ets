@@ -24,7 +24,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { formatSharingFailure, sharingErrorWords } from '../yuyu/YuyuServerCopy';
@@ -108,6 +108,19 @@ export struct HostSharingSettingsPage {
     }
   }
 
+  /** The request, failing with the words for why sharing refused it. */
+  private async worded(request: Promise<SharingStatus | undefined>): Promise<void> {
+    try {
+      await request;
+    } catch (err) {
+      throw new Error(sharingErrorWords(err, this.strings.language));
+    }
+  }
+
+  private toastSharing(request: Promise<SharingStatus | undefined>): void {
+    toastFailure(this.worded(request), this.strings.language);
+  }
+
   private async copySharedLink(artifactId: string): Promise<void> {
     try {
       const url = await this.store.openHostSharedLink(this.hostId, artifactId);
@@ -115,8 +128,8 @@ export struct HostSharingSettingsPage {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
       await board.setData(data);
       showAppToast(hostAdminStrings(this.strings.language).copied, '', undefined, 'copy');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(sharingErrorWords(err, this.strings.language));
     }
   }
 
@@ -160,7 +173,7 @@ export struct HostSharingSettingsPage {
                   .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                  .onClick((): void => { void this.store.refreshHostSharing(this.hostId); });
+                  .onClick((): void => this.toastSharing(this.store.refreshHostSharing(this.hostId)));
               }.width('100%');
 
               if (this.sharing()!.kettu.storage !== undefined && this.sharing()!.kettu.storage!.limit > 0) {
@@ -195,9 +208,8 @@ export struct HostSharingSettingsPage {
                     palette: this.palette,
                     language: this.strings.language,
                     current: (): boolean => this.sharing()!.auto!.enabled,
-                    change: async (isOn: boolean): Promise<void> => {
-                      await this.store.setHostAutoPublish(this.hostId, isOn);
-                    },
+                    change: (isOn: boolean): Promise<void> =>
+                      this.worded(this.store.setHostAutoPublish(this.hostId, isOn)),
                   });
                 }.width('100%');
               }
@@ -224,7 +236,7 @@ export struct HostSharingSettingsPage {
                       .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                      .onClick((): void => { void this.store.removeHostCloudflare(this.hostId); });
+                      .onClick((): void => this.toastSharing(this.store.removeHostCloudflare(this.hostId)));
                   }.width('100%');
                 } else {
                   TextInput({
@@ -298,7 +310,7 @@ export struct HostSharingSettingsPage {
                             .height(28).padding({ left: 10, right: 10 }).borderRadius(12)
                             .fontSize(scaledFont(12, this.store.textSizeIndex))
                             .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                            .onClick((): void => { void this.store.unpublishHostArtifact(this.hostId, page.id); });
+                            .onClick((): void => this.toastSharing(this.store.unpublishHostArtifact(this.hostId, page.id)));
                         }
                       }
                       .alignItems(HorizontalAlign.Start)
