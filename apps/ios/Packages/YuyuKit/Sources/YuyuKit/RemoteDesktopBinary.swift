@@ -692,6 +692,8 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   /// Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC.
   case fallbackRpc(routeKind: RemoteDesktopRouteKind)
   case error(HostRequestError)
+  /// `transportDropped` says that a connection went rather than that somebody ended the picture: its
+  /// own by `routeKind`, or without one the session's, before the picture had a way.
   case closed(reason: RemoteDesktopCloseReason?, transportDropped: Bool, routeKind: RemoteDesktopRouteKind?)
 }
 
@@ -699,10 +701,26 @@ public enum RemoteDesktopBinaryInbound: Sendable {
 /// `ClientDataLane`, enforcing strict `.noCommunity` policy (Direct/LAN -> P2P -> self-hosted or
 /// paid Official Relay Pro; strictly excluding Community Sponsored Pool and main relay).
 public final class RemoteDesktopBinarySession: Sendable {
+  /// The way a picture came, which one that takes its place tries first.
+  public struct Route: Sendable {
+    fileprivate enum Way: Sendable {
+      case stage(ClientDataLane.DialStage)
+      /// Through this node, as nothing else got through then.
+      case node(RDNode, HostRequestError)
+    }
+    fileprivate let way: Way
+  }
+
   private struct State {
     var closed = false
     var receivedServerClose = false
+    /// Whether the computer's end of the connection through a node went.
+    var hasLeft = false
+    /// Asks whether the computer still answers where the picture was opened, as one that ended the
+    /// picture itself does.
+    var hostAnswers: (@Sendable () async -> Bool)?
     var dialStages: [ClientDataLane.DialStage] = []
+    var route: Route?
     var rdNodeName: String?
     var routeKind: RemoteDesktopRouteKind?
     var lane: ClientDataLane?
@@ -733,6 +751,9 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   public var rdNodeName: String? { state.withLock { $0.rdNodeName } }
 
+  /// The way it got through, once it has.
+  public var route: Route? { state.withLock { $0.route } }
+
   public var routeKind: RemoteDesktopRouteKind? {
     state.withLock { $0.routeKind }
   }
@@ -742,25 +763,32 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   /// Opens a new binary Remote Desktop session against `remote`, strictly enforcing `.noCommunity`.
+  /// `last` is the way of the picture it takes the place of, which is tried before the others.
   public static func open(
     via remote: RemoteChannel,
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
+    after last: Route? = nil,
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil
   ) -> RemoteDesktopBinarySession {
-    open(via: remote, params: params, approvalTimeout: RDViewerBinding.approvalTimeout, approveNode: approveNode)
+    open(
+      via: remote, params: params, after: last, approvalTimeout: RDViewerBinding.approvalTimeout,
+      approveNode: approveNode)
   }
 
   static func open(
     via remote: RemoteChannel,
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
+    after last: Route? = nil,
     approvalTimeout: Duration,
+    keepalive: ClientDataLane.Keepalive = .desktop,
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil
   ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
       await session.runDial(
-        remote: remote, params: params, approvalTimeout: approvalTimeout, approveNode: approveNode)
+        remote: remote, params: params, after: last, approvalTimeout: approvalTimeout, keepalive: keepalive,
+        approveNode: approveNode)
     }
     session.registerTask(task)
     return session
@@ -776,7 +804,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      await session.runAttached(lane: lane, params: params, ownsLane: ownsLane)
+      await session.runAttached(lane: lane, params: params, ownsLane: ownsLane) { session.end(.error($0)) }
     }
     session.registerTask(task)
     return session
@@ -817,12 +845,51 @@ public final class RemoteDesktopBinarySession: Sendable {
   // MARK: - Internal lifecycle
 
   private func runDial(
-    remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams,
-    approvalTimeout: Duration = RDViewerBinding.approvalTimeout,
+    remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams, after last: Route?,
+    approvalTimeout: Duration, keepalive: ClientDataLane.Keepalive,
     approveNode: (@Sendable (RDNode) async -> Bool)?
   ) async {
     let ctx = await remote.dataLaneContext()
     guard !isClosed else { return }
+    state.withLock { $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) } }
+
+    /// Goes through a node: `last` alone, or the best there is now.
+    func openNode(
+      _ last: RDNode? = nil, original: HostRequestError, approve: @escaping @Sendable (RDNode) async -> Bool
+    ) async throws {
+      let (lane, node) = try await ClientDataLane.dialViewer(
+        via: remote, context: ctx, viewerId: viewerId, last: last, original: original, approve: approve,
+        approvalTimeout: approvalTimeout, keepalive: keepalive,
+        onAttempt: { [weak self] in
+          self?.state.withLock { if $0.dialStages.last != .dialingRelay { $0.dialStages.append(.dialingRelay) } }
+          self?.emit(.phase(.connecting, routeKind: nil))
+        },
+        onWithdrawn: { [weak self] in self?.end(.closed(reason: nil, transportDropped: false, routeKind: .rdRelay)) },
+        onClose: { [weak self] failure, ending in
+          switch ending {
+          case .lost: self?.end(.closed(reason: nil, transportDropped: true, routeKind: .rdRelay))
+          // The streams close next, after what the computer said on them before.
+          case .left: self?.state.withLock { $0.hasLeft = true }
+          case .refused: self?.end(.error(failure))
+          }
+        })
+      state.withLock {
+        $0.rdNodeName = node.name
+        $0.route = Route(way: .node(node, original))
+      }
+      await runAttached(lane: lane, params: params, ownsLane: true, fail: fail)
+    }
+
+    /// Ends an attempt that got through nowhere. When the session's connection went under it, that
+    /// is why, and says nothing of any way to the computer.
+    func fail(_ error: HostRequestError) async {
+      let connection = ctx.controlConnection
+      // Where nothing was tried, nothing speaks against the connection either.
+      let holds = await dialStages.isEmpty ? remote.isOn(connection) : remote.answers(on: connection)
+      // One that left the node and still answers ended the picture itself.
+      let hasLeft = state.withLock { $0.hasLeft }
+      end(holds && !hasLeft ? .error(error) : .closed(reason: nil, transportDropped: !holds, routeKind: nil))
+    }
 
     // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked community/main relay.
     if ctx.isConnected, !ctx.supportsDataLane, !ctx.isOnBlockedRdRelay {
@@ -834,19 +901,47 @@ public final class RemoteDesktopBinarySession: Sendable {
         default: .direct
         }
       }()
-      emit(.fallbackRpc(routeKind: route))
-      close()
+      end(.fallbackRpc(routeKind: route))
       return
     }
 
     emit(.phase(.connecting, routeKind: nil))
 
+    // The node of the last picture goes before the ways that failed when it was asked. Once it has
+    // answered for good they are not tried either; any other failure starts from the top.
+    if case .node(let node, let original)? = last?.way, let approveNode {
+      let isDeclined = Mutex(false)
+      do {
+        return try await openNode(node, original: original) { node in
+          let isApproved = await approveNode(node)
+          isDeclined.withLock { $0 = !isApproved }
+          return isApproved
+        }
+      } catch is CancellationError {
+        return close()
+      } catch let failure as HostRequestError
+        where failure.code == "forbidden" || failure.dataLaneFailure?.relay.endsAttempt == true
+      {
+        return await fail(failure)
+      } catch {
+        guard !isDeclined.withLock({ $0 }), state.withLock({ !$0.hasLeft }),
+          await remote.isOn(ctx.controlConnection)
+        else {
+          return await fail(original)
+        }
+      }
+    }
+
+    let first: ClientDataLane.DialStage? = if case .stage(let stage)? = last?.way { stage } else { nil }
     let lane: ClientDataLane
     do {
       lane = try await ClientDataLane.dial(
         via: remote,
+        context: ctx,
         policy: .noCommunity,
+        first: first,
         bypassP2pBackoff: params.bypassP2pBackoff,
+        keepalive: keepalive,
         onStage: { [weak self] stage in
           guard let self else { return }
           self.state.withLock { $0.dialStages.append(stage) }
@@ -867,25 +962,11 @@ public final class RemoteDesktopBinarySession: Sendable {
       if let approveNode, error.isOfficialRelayRestricted, error.dataLaneFailure != nil {
         let original = error
         do {
-          let (dedicated, name) = try await ClientDataLane.dialViewer(
-            via: remote, context: ctx, viewerId: viewerId, original: error, approve: approveNode,
-            approvalTimeout: approvalTimeout,
-            onAttempt: { [weak self] in
-              self?.state.withLock { if $0.dialStages.last != .dialingRelay { $0.dialStages.append(.dialingRelay) } }
-              self?.emit(.phase(.connecting, routeKind: nil))
-            },
-            onClose: { [weak self] failure in
-              self?.emit(.error(failure))
-              self?.close()
-            })
-          state.withLock { $0.rdNodeName = name }
-          await runAttached(lane: dedicated, params: params, ownsLane: true)
+          try await openNode(original: original, approve: approveNode)
         } catch let failure as HostRequestError {
-          emit(.error(failure))
-          close()
+          await fail(failure)
         } catch {
-          if !Task.isCancelled { emit(.error(original)) }
-          close()
+          if Task.isCancelled { close() } else { await fail(original) }
         }
         return
       }
@@ -899,23 +980,23 @@ public final class RemoteDesktopBinarySession: Sendable {
           default: .direct
           }
         }()
-        emit(.fallbackRpc(routeKind: route))
-        close()
+        end(.fallbackRpc(routeKind: route))
         return
       }
-      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
-      close()
+      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
       return
     } catch {
-      emit(.error(HostRequestError(code: "unavailable", message: error.localizedDescription)))
-      close()
+      await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
       return
     }
 
-    await runAttached(lane: lane, params: params, ownsLane: true)
+    await runAttached(lane: lane, params: params, ownsLane: true, fail: fail)
   }
 
-  private func runAttached(lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool) async {
+  private func runAttached(
+    lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
+    fail: (HostRequestError) async -> Void
+  ) async {
     guard !isClosed else {
       if ownsLane { lane.close() }
       return
@@ -924,8 +1005,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     // Defense-in-depth fail-closed check: never stream Remote Desktop over Community Pool or main relay.
     guard lane.routeKind.satisfies(.noCommunity) || (lane.routeKind == .rdRelay && ownsLane && rdNodeName != nil) else {
       if ownsLane { lane.close() }
-      emit(.error(ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported)))
-      close()
+      end(.error(ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported)))
       return
     }
 
@@ -935,6 +1015,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       state.lane = lane
       state.ownsLane = ownsLane
       state.routeKind = viewerRoute
+      if let stage = lane.routeKind.stage { state.route = Route(way: .stage(stage)) }
       return true
     }
     guard attached else { if ownsLane { lane.close() }; return }
@@ -956,12 +1037,10 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
-      close()
+      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
       return
     } catch {
-      emit(.error(HostRequestError(code: "unavailable", message: error.localizedDescription)))
-      close()
+      await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
       return
     }
 
@@ -975,7 +1054,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
     let controlReadTask = Task<Void, Never> { [weak self] in
       guard let self else { return }
-      await self.readControlLoop(controlStream, routeKind: viewerRoute)
+      await self.readControlLoop(controlStream, of: lane)
     }
     let controlWriteTask = Task<Void, Never> { [weak self] in
       guard let self else { return }
@@ -999,12 +1078,10 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
-      close()
+      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
       return
     } catch {
-      emit(.error(HostRequestError(code: "unavailable", message: error.localizedDescription)))
-      close()
+      await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
       return
     }
 
@@ -1023,7 +1100,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     registerTask(videoReadTask)
   }
 
-  private func readControlLoop(_ stream: MuxStream, routeKind: RemoteDesktopRouteKind) async {
+  private func readControlLoop(_ stream: MuxStream, of lane: ClientDataLane) async {
     var decoder = RemoteDesktopControlDecoder()
     for await event in stream.events {
       if isClosed { return }
@@ -1041,12 +1118,20 @@ public final class RemoteDesktopBinarySession: Sendable {
       case .end:
         continue
       case .closed(let error):
-        let hadServerClose = state.withLock { $0.receivedServerClose }
+        let (hadServerClose, hasLeft, hostAnswers) = state.withLock {
+          ($0.receivedServerClose, $0.hasLeft, $0.hostAnswers)
+        }
         if !hadServerClose {
           if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
             emit(.error(error))
           } else {
-            emit(.closed(reason: nil, transportDropped: true, routeKind: routeKind))
+            // The computer may say with its last word that it wants this device no more.
+            var isOver = lane.closingReason.map { $0 == .remoteOff || !$0.reconnects } ?? (error?.code == "forbidden")
+            // That word does not always get through. One that left the node, or closed the picture and
+            // not the connection, ended it if it still answers.
+            if !isOver, hasLeft || !lane.isClosed { isOver = await hostAnswers?() ?? false }
+            let route = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
+            emit(.closed(reason: nil, transportDropped: !isOver, routeKind: route))
           }
         }
         close()
@@ -1093,6 +1178,12 @@ public final class RemoteDesktopBinarySession: Sendable {
   private func emit(_ event: RemoteDesktopBinaryInbound) {
     guard !isClosed else { return }
     eventContinuation.yield(event)
+  }
+
+  /// Says how it ended, and closes.
+  private func end(_ event: RemoteDesktopBinaryInbound) {
+    emit(event)
+    close()
   }
 
   private func registerTask(_ task: Task<Void, Never>) {

@@ -630,6 +630,7 @@ export class TeamPermissionGate {
         request: this.buildConfirmationRequest({
           payload,
           toolKind: 'execute',
+          command: rawCommand,
           executable: parsed.executable,
           args: parsed.args,
           targetPaths: [],
@@ -747,6 +748,7 @@ export class TeamPermissionGate {
   private buildConfirmationRequest(input: {
     payload: PiPermissionGatePayload
     toolKind: ToolKind
+    command?: string
     executable?: string
     args?: string[]
     targetPaths: string[]
@@ -761,6 +763,7 @@ export class TeamPermissionGate {
       toolCallId: input.payload.toolCallId,
       toolName: input.payload.toolName,
       toolKind: input.toolKind,
+      ...(input.command !== undefined ? { command: input.command } : {}),
       ...(input.executable !== undefined ? { executable: input.executable } : {}),
       ...(input.args !== undefined ? { args: input.args } : {}),
       cwd: SANDBOX_WORKSPACE_DIR,

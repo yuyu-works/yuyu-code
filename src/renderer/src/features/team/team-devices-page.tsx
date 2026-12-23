@@ -17,7 +17,9 @@ import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
   TeamDeviceRecord,
+  TeamRestoreReport,
 } from '@shared/teams'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { monthDayTime } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
@@ -37,6 +39,9 @@ import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
 import { formatResyncError, formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { TeamPeopleNotices, TeamWebNotice } from './team-notices'
+import { leavesSomething } from './tasks/left'
+import { RemoveQuestion } from './tasks/remove-question'
+import { RolledBackNotice, TeamRestoreNotice } from './team-restore'
 import {
   deviceKindText,
   emptyText,
@@ -50,6 +55,8 @@ import {
   isYcrsShareInput,
   otherOwnDevices,
   recoveryAnswersMatch,
+  restoreStep,
+  rolledBackItems,
 } from './team-ui-model'
 import {
   Button,
@@ -116,6 +123,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [infoNotice, setInfoNotice] = useState<string | null>(null)
+  const [restored, setRestored] = useState<TeamRestoreReport | null>(null)
+  const [removing, setRemoving] = useState(false)
 
   const { dialog, confirm } = useConfirmDialog()
 
@@ -143,6 +152,42 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     )
   }
 
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key)
+    setError(null)
+    setInfoNotice(null)
+    try {
+      await fn()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** Answers whether it is gone from this computer. */
+  const dismissTeam = async (): Promise<boolean> => {
+    setError(null)
+    const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
+    if (res && !res.ok) {
+      setError(formatTeamError(t, res.code))
+      setRemoving(false)
+      return false
+    }
+    await selectActiveTeam(null)
+    openNewSession(null, null)
+    return true
+  }
+  // The runs of its tasks are forgotten with it, so what they left here is asked about first.
+  const asksFirst = TEAM_TASKS && !isWeb
+  const removeQuestion = (action: string) => (
+    <RemoveQuestion
+      of="team"
+      teams={[teamId]}
+      action={action}
+      onCancel={() => setRemoving(false)}
+      onRemove={dismissTeam}
+    />
+  )
+
   // Frame B7: Full-page removed-from-team state
   if (detail.summary.myDeviceStatus === 'removed' || detail.summary.removedInfo) {
     return (
@@ -159,19 +204,33 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               <h1>{t('teamWorkspace.devices.removedTitle', { team: detail.summary.name })}</h1>
             </div>
             <p className="yy-team-status-hero__body">{t('teamWorkspace.devices.removedBody')}</p>
-            <div className="yy-team-buttons">
-              <Button
-                size="md"
-                onClick={async () => {
-                  await window.kettu?.teams?.dismissRemovedTeam(teamId)
-                  await selectActiveTeam(null)
-                  openNewSession(null, null)
-                }}
-              >
-                {t('teamWorkspace.devices.dismissRemoved')}
-              </Button>
-            </div>
+            {error && (
+              <p role="alert" className="yy-team-inline-error">
+                {error}
+              </p>
+            )}
+            {!removing && (
+              <div className="yy-team-buttons">
+                <Button
+                  size="md"
+                  loading={busy !== null}
+                  onClick={() =>
+                    void runAction('dismiss', async () => {
+                      if (asksFirst && (await leavesSomething([teamId]))) setRemoving(true)
+                      else await dismissTeam()
+                    })
+                  }
+                >
+                  {t('teamWorkspace.devices.dismissRemoved')}
+                </Button>
+              </div>
+            )}
           </div>
+          {removing && (
+            <div className="yy-team-remove-box">
+              {removeQuestion(t('teamWorkspace.devices.dismissRemoved'))}
+            </div>
+          )}
         </TeamCard>
       </TeamPageLayout>
     )
@@ -184,9 +243,19 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
+  // Nothing of the team is left here to check again, and asking once more ends these pauses.
+  const isOtherCode = isLocked && detail.summary.lockState.reasonCode === 'code_mismatch'
+  const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
+  const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
+  // These have a notice of their own, which says what to do about them.
+  const isExplained =
+    (wentBack.length > 0 && detail.summary.lockState.reasonCode === 'content_rolled_back') ||
+    (isMissing && restoreStep(detail.summary) === 'wait')
+  const removeMissingTitle = t('teamWorkspace.devices.removeMissingTitle', {
+    team: detail.summary.name,
+  })
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
-  const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const others = otherOwnDevices(detail)
@@ -200,23 +269,27 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const emptyProjects = detail.projects.filter((p) => p.empty)
   const myTransferAccept = detail.transferAccepts.find((entry) => entry.isMyAcceptance)
 
-  const runAction = async (key: string, fn: () => Promise<void>) => {
-    setBusy(key)
-    setError(null)
-    setInfoNotice(null)
-    try {
-      await fn()
-    } finally {
-      setBusy(null)
-    }
-  }
+  const resync = () =>
+    void runAction('resync', async () => {
+      const res = await window.kettu?.teams?.resyncScope(teamId)
+      if (res && !res.ok) setError(formatResyncError(t, res.code))
+    })
 
-  const dismissTeam = async () => {
-    const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
-    if (res && !res.ok) return setError(formatTeamError(t, res.code))
-    await selectActiveTeam(null)
-    openNewSession(null, null)
-  }
+  const compareRecords = () =>
+    void runAction('replay', async () => {
+      setRestored(null)
+      const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
+      if (!res) return
+      if (res.ok) setRestored(res.data)
+      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res.code))
+      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res.code) }))
+    })
+
+  const goOnWithOlder = () =>
+    void runAction('go-on', async () => {
+      const res = await window.kettu?.teams?.acceptRolledBack(teamId, wentBack)
+      if (res && !res.ok) setError(formatResyncError(t, res.code))
+    })
 
   const requestApproval = () =>
     void runAction('enroll-own', async () => {
@@ -236,6 +309,12 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     })
     return code
   }
+
+  const answerCode = (requestId: string, matches: boolean) =>
+    void runAction('sas-answer', async () => {
+      const res = await window.kettu?.teams?.answerSafetyCode(teamId, requestId, matches)
+      if (res && !res.ok) setError(formatTeamError(t, res.code))
+    })
 
   const askToRevoke = (dev: TeamDeviceRecord, saidLast = false) => {
     const isOwn = dev.accountId === detail.summary.myAccountId
@@ -419,11 +498,33 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             </div>
           )}
           <TeamPeopleNotices detail={detail} />
-          {isLocked && (
+          <TeamRestoreNotice
+            detail={detail}
+            report={restored}
+            disabled={blocked}
+            onCompare={compareRecords}
+          />
+          {wentBack.length > 0 && (
+            <RolledBackNotice
+              detail={detail}
+              items={wentBack}
+              disabled={blocked}
+              confirm={confirm}
+              onGoOn={goOnWithOlder}
+              onResync={resync}
+            />
+          )}
+          {isLocked && !isExplained && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.devices.lockedTitle')}</b>
+                <b>
+                  {isOtherCode
+                    ? t('teamWorkspace.devices.otherCodeTitle')
+                    : isUnconfirmed
+                      ? t('teamWorkspace.devices.unconfirmedTitle')
+                      : t('teamWorkspace.devices.lockedTitle')}
+                </b>
                 <span>
                   {badKey
                     ? canRekey
@@ -431,55 +532,39 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       : t('teamWorkspace.devices.lockedKeyBody')
                     : isMissing
                       ? t('teamWorkspace.devices.lockedMissingBody')
-                      : isAlarm
-                        ? t('teamWorkspace.devices.lockedAlarmBody')
-                        : t('teamWorkspace.devices.lockedBody')}
+                      : isOtherCode
+                        ? t('teamWorkspace.devices.otherCodeBody')
+                        : isUnconfirmed
+                          ? t('teamWorkspace.devices.unconfirmedBody')
+                          : isAlarm
+                            ? t('teamWorkspace.devices.lockedAlarmBody')
+                            : t('teamWorkspace.devices.lockedBody')}
                 </span>
-                {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
               </div>
               <div className="yy-team-buttons">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={blocked}
-                  onClick={() =>
-                    void runAction('resync', async () => {
-                      const res = await window.kettu?.teams?.resyncScope(teamId)
-                      if (res && !res.ok) setError(formatResyncError(t, res.code))
-                    })
-                  }
-                >
-                  {t('teamWorkspace.devices.resyncBtn')}
-                </Button>
-                {canReplay && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={blocked}
-                    onClick={() =>
-                      void runAction('replay', async () => {
-                        const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
-                        if (res && !res.ok) setError(formatTeamError(t, res.code))
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.replayBtn')}
+                {!isOtherCode && !isUnconfirmed && (
+                  <Button size="sm" variant="secondary" disabled={blocked} onClick={resync}>
+                    {t('teamWorkspace.devices.resyncBtn')}
                   </Button>
                 )}
                 {isMissing && (
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={busy !== null}
+                    disabled={busy !== null || removing}
                     onClick={() =>
-                      confirm({
-                        title: t('teamWorkspace.devices.removeMissingTitle', {
-                          team: detail.summary.name,
-                        }),
-                        body: t('teamWorkspace.devices.removeMissingBody'),
-                        action: t('teamWorkspace.devices.removeMissing'),
-                        run: () => void runAction('remove-missing', dismissTeam),
-                      })
+                      asksFirst
+                        ? setRemoving(true)
+                        : confirm({
+                            title: removeMissingTitle,
+                            body: t('teamWorkspace.devices.removeMissingBody'),
+                            action: t('teamWorkspace.devices.removeMissing'),
+                            run: () =>
+                              void runAction(
+                                'remove-missing',
+                                async () => void (await dismissTeam()),
+                              ),
+                          })
                     }
                   >
                     {t('teamWorkspace.devices.removeMissing')}
@@ -506,6 +591,23 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       )}
 
       {dialog}
+
+      {isMissing && !isExplained && removing && (
+        <TeamCard>
+          <div
+            className="yy-team-remove-box"
+            role="alertdialog"
+            aria-labelledby="yy-remove-title"
+            aria-describedby="yy-remove-keys"
+          >
+            <b id="yy-remove-title">{removeMissingTitle}</b>
+            <p id="yy-remove-keys" className="yy-team-remove-box__keys">
+              {t('teamWorkspace.devices.removeMissingBody')}
+            </p>
+            {removeQuestion(t('teamWorkspace.devices.removeMissing'))}
+          </div>
+        </TeamCard>
+      )}
 
       {toConfirm && (
         <ConfirmTeamCard
@@ -535,9 +637,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       {notIn && (
         <OwnDeviceCard
           detail={detail}
+          busy={busy !== null}
           blocked={blocked}
           onRequest={requestApproval}
           onReveal={revealCode}
+          onAnswer={answerCode}
         />
       )}
 

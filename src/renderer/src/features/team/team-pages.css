@@ -34,6 +34,13 @@
   margin: 0 auto;
 }
 
+/* A notice at the top stands as far from the page's edge as a routine's does. */
+.yy-team-page
+  :is(.k-routine__body, .k-routine__body > .yy-team-narrow:first-child)
+  > :is(.yy-team-banner, .yy-task-notices):first-child {
+  margin-top: 12px;
+}
+
 .yy-team-aside {
   display: grid;
   gap: 12px;
@@ -781,9 +788,23 @@
   gap: 4px;
 }
 
+/* Text this long needs the width, so in a narrow window its buttons go below it. */
+.yy-team-banner__content:has(> .yy-team-banner__list) {
+  flex-basis: 340px;
+}
+
 .yy-team-banner__content > b {
   font-weight: var(--weight-medium);
   color: var(--ink);
+}
+
+.yy-team-banner__list {
+  display: grid;
+  gap: 2px;
+  max-height: 160px;
+  padding-left: 16px;
+  overflow-y: auto;
+  list-style: disc;
 }
 
 .yy-team-tabs {

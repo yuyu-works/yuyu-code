@@ -219,6 +219,8 @@ export class SessionDispatcher {
   /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
   private remoteTargetsCache: HostBridgeTarget[] = []
   private loaded = false
+  /** yuyu: The ledger is there but could not all be read, so what is still open is not known. */
+  unread = false
   private eventsNeeded = false
   private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
   private saveChain: Promise<void> = Promise.resolve()
@@ -277,6 +279,14 @@ export class SessionDispatcher {
     }
     if (cached.seq <= minSeq) return
     void this.handleRemoteSessionSummary(hostId, cached.summary, cached.seq)
+  }
+
+  /** Whether work the session started on another computer has not ended yet. */
+  hasOpenDispatchFrom(originSessionId: string): boolean {
+    for (const item of this.dispatches.values()) {
+      if (!item.settled && item.originSessionId === originSessionId) return true
+    }
+    return false
   }
 
   private orderedUnsettledDispatches(hostId: string, sessionId: string): PersistedRemoteDispatch[] {
@@ -399,6 +409,7 @@ export class SessionDispatcher {
     try {
       const raw = await readFile(this.ledgerFile, 'utf8')
       const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
+      this.unread = !Array.isArray(parsed?.dispatches)
       if (parsed && Array.isArray(parsed.dispatches)) {
         for (const item of parsed.dispatches) {
           if (
@@ -409,11 +420,14 @@ export class SessionDispatcher {
             typeof item.targetSessionId === 'string'
           ) {
             this.dispatches.set(item.id, item)
+          } else {
+            this.unread = true
           }
         }
       }
-    } catch {
+    } catch (error) {
       // No ledger yet on first start.
+      this.unread = (error as NodeJS.ErrnoException).code !== 'ENOENT'
     }
     this.syncEventsNeeded()
   }

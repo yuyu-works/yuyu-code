@@ -79,6 +79,28 @@ struct TeamServerTests {
     #expect(!TeamRefusal(status: 409, code: "not_initialized").deniesAccess)
   }
 
+  @Test func itTellsWhetherItIsBeingRestoredWhenAskedToWrite() async throws {
+    func answer(_ status: Int, _ text: String) async -> Bool? {
+      await TestWire(.json(status, text)).server().isRestoring()
+    }
+    #expect(await answer(409, #"{"error":"restore_replay_mode"}"#) == true)
+    #expect(await answer(400, #"{"error":"invalid_request"}"#) == false)
+    for (status, code) in [(409, "team_conflict"), (403, "forbidden"), (429, "rate_limited"), (503, "server_error")] {
+      #expect(await answer(status, #"{"error":"\#(code)"}"#) == nil)
+    }
+    for status in [200, 400, 409, 502] {
+      for page in ["", "{}", "<html>Bad Request</html>"] { #expect(await answer(status, page) == nil) }
+    }
+    #expect(await TestWire(.nothing).server().isRestoring() == nil)
+
+    // Nothing in it could make a team.
+    let wire = TestWire(.json(400, #"{"error":"invalid_request"}"#))
+    _ = await wire.server().isRestoring()
+    let request = try #require(wire.asked.first)
+    #expect(request.httpMethod == "POST" && request.url?.path() == "/api/v1/teams")
+    #expect(request.httpBody == Data("{}".utf8) && wire.asked.count == 1)
+  }
+
   @Test func itSaysHowLongToWait() async {
     let server = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "30"])).server()
     let error = await failure { () async throws(TeamServerError) in try await server.teams() }

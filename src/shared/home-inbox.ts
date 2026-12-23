@@ -58,25 +58,62 @@ export function createEmptyAgentInboxState(): AgentInboxStoreState {
   }
 }
 
-/** Replaces every item belonging to `hostId` with the fresh list returned by `agentInbox.list`. */
-export function applyAgentInboxList(
+/** One host's `agentInbox.list` while it is read in pages. */
+export interface AgentInboxListRead {
+  readonly hostId: string | null
+  /** Every message as it was when the list was asked for: one that differs now changed since. */
+  readonly before: Readonly<Record<string, AgentInboxItem>>
+  /** Messages the pages so far held. */
+  readonly listed: Set<string>
+  /** Messages removed since, among them those no page has held yet. */
+  readonly removed: Set<string>
+  /** Whether the host marked all of them read since. */
+  allRead: boolean
+}
+
+export function startAgentInboxListRead(
   state: AgentInboxStoreState,
   hostId: string | null,
-  items: readonly AgentInboxItem[],
+): AgentInboxListRead {
+  return { hostId, before: state.byId, listed: new Set(), removed: new Set(), allRead: false }
+}
+
+/** Notes what a host says while its list is read, for messages that are in none of its pages yet. */
+export function noteAgentInboxListEvent(
+  read: AgentInboxListRead,
+  event: AgentInboxChangedPayload,
+): void {
+  if (event.allRead) read.allRead = true
+  if (event.removedId) read.removed.add(event.removedId)
+}
+
+/**
+ * Takes in the next page of a host's list, and with the last one drops the host's messages that no
+ * page held. A page can be older than what came before it, so whatever changed since the list was
+ * asked for stays as it is.
+ */
+export function applyAgentInboxListPage(
+  state: AgentInboxStoreState,
+  read: AgentInboxListRead,
+  page: { items: readonly AgentInboxItem[]; nextCursor?: string | null },
 ): AgentInboxStoreState {
-  const byId: Record<string, AgentInboxItem> = {}
-  const hosts: Record<string, string | null> = {}
-  for (const [id, existingHost] of Object.entries(state.hosts)) {
-    if (existingHost === hostId) continue
-    const existing = state.byId[id]
-    if (existing) {
-      byId[id] = existing
-      hosts[id] = existingHost
-    }
-  }
-  for (const item of items) {
-    byId[item.id] = item
+  const { hostId } = read
+  const changed = (id: string): boolean =>
+    state.byId[id] !== read.before[id] || read.removed.has(id)
+  const byId = { ...state.byId }
+  const hosts = { ...state.hosts }
+  for (const item of page.items) {
+    read.listed.add(item.id)
+    if (changed(item.id)) continue
+    byId[item.id] = read.allRead && item.unread ? { ...item, unread: false } : item
     hosts[item.id] = hostId
+  }
+  if (!page.nextCursor) {
+    for (const [id, on] of Object.entries(state.hosts)) {
+      if (on !== hostId || read.listed.has(id) || changed(id)) continue
+      delete byId[id]
+      delete hosts[id]
+    }
   }
   return {
     byId,
@@ -357,16 +394,16 @@ export function countUnreadOpenMessages(byId: Readonly<Record<string, AgentInbox
 }
 
 /**
- * Whether a running workflow task needs the user on its own (person step, review, or blocked)
- * rather than only because one of its step sessions already counts in `permissionCount`.
+ * Whether a running workflow task needs the user on its own (person step, review, blocked, or
+ * stuck) rather than only because one of its step sessions already counts in `permissionCount`.
  */
 export function hasOwnBlockingTaskNeed(
   task: TaskSummary,
   sessionsById?: Readonly<Record<string, SessionSummary>>,
 ): boolean {
-  if (task.archivedAt !== null || task.status !== 'running' || task.error || !task.needsYou) {
-    return false
-  }
+  if (task.archivedAt !== null || task.status !== 'running' || !task.needsYou) return false
+  // No session asks about a step that is stuck.
+  if (task.error) return true
   if (task.needKinds && task.needKinds.length > 0) {
     return task.needKinds.some((kind) => kind !== 'asking')
   }
@@ -645,11 +682,12 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
     if (task.archivedAt !== null || task.status !== 'running') continue
     const done = task.steps.filter((s) => s.state === 'done').length
     const total = task.steps.length
+    // Other steps may still work beside the one that waits or is stuck.
     const front =
-      task.steps.find(
-        (s) => s.state === 'needs_you' || s.state === 'running' || s.state === 'error',
-      ) ?? task.steps.find((s) => s.state !== 'done')
-    const state: RunningNowState = task.error ? 'paused' : task.needsYou ? 'needs-you' : 'running'
+      task.steps.find((s) => s.state === 'needs_you' || s.state === 'error') ??
+      task.steps.find((s) => s.state === 'running') ??
+      task.steps.find((s) => s.state !== 'done')
+    const state: RunningNowState = task.needsYou ? 'needs-you' : task.error ? 'paused' : 'running'
     const step =
       state === 'needs-you'
         ? front?.name || labels.waitingNeedsYou

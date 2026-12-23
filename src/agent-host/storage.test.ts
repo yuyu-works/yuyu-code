@@ -1591,6 +1591,26 @@ describe('the host files', () => {
       'routine 0 is malformed',
     )
 
+    // Keeping all runs, a choice after that and a number still to be agreed to persist.
+    const kept = [
+      { ...routine, keptRunSessions: 200 as const, keepAllRunSessions: true },
+      { ...routine, keptRunSessions: 200 as const, keepAllRunSessions: false },
+      { ...routine, syncedKeptRunSessions: 10 as const },
+    ]
+    store.save({ version: 1, routines: kept })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: kept })
+    // What does not read keeps the file, and never fewer sessions than was chosen.
+    expect(
+      parseRoutinesFile({
+        routines: [
+          { ...routine, keepAllRunSessions: 'all' },
+          { ...routine, keepAllRunSessions: null },
+          { ...routine, syncedKeptRunSessions: 30 },
+        ],
+      }),
+    ).toEqual({ version: 1, routines: [kept[0], kept[0], routine] })
+
     // Optional botId persists when non-empty and is omitted when null or empty.
     const withBot = { ...routine, botId: 'bot-1' }
     store.save({ version: 1, routines: [withBot] })

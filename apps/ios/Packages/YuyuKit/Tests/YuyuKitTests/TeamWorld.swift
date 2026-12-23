@@ -571,8 +571,8 @@ final class TeamWorld: Sendable {
       state.asked.append("\(method) \(path)")
       if let body, state.front == nil { state.sent.append(body) }
       if let front = state.front { return front }
-      // The list of teams has no path of its own to go by.
-      let name = path.isEmpty ? "teams" : path
+      // The list of teams and a new one have no path of their own to go by.
+      let name = !path.isEmpty ? path : method == "GET" ? "teams" : "new team"
       if let other = state.once.first(where: { name.hasSuffix($0.key) }) {
         state.once[other.key] = nil
         return other.value
@@ -882,6 +882,10 @@ extension TeamWorld.State {
     let id = TeamIDs.text(team)
     let isMember = standing[account] == "active"
     if path == "" {
+      // The only one asked for here has no name, and it comes to nothing either way.
+      guard method == "GET" else {
+        return isRestoring ? .refusal(409, "restore_replay_mode") : .refusal(400, "invalid_request")
+      }
       let row: JSONValue = [
         "id": .string(id), "name": .string(name), "role": .string(role(account)),
         "restoreReplayMode": .bool(isRestoring),
@@ -1603,9 +1607,9 @@ final class TestPhone: Sendable {
     try vault.write(TeamVault.Device(device), as: .device, of: place)
   }
 
-  /// The app as it starts, with what the phone has kept.
-  func start(_ api: TeamServer? = nil, time: SessionTime? = nil) -> TeamSync {
-    let (world, person) = (world, person)
+  /// The app as it starts, with what the phone has kept, and with another one signed in if one is given.
+  func start(_ api: TeamServer? = nil, as another: TeamWorld.Person? = nil, time: SessionTime? = nil) -> TeamSync {
+    let (world, person) = (world, another ?? person)
     let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person), isOn: true) {
       world.identify()
     }

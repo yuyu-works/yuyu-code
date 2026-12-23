@@ -58,6 +58,7 @@ import {
 } from '@shared/sidebar-view'
 import { GLOBAL_BOTS_GROUP } from '@shared/sidebar-bots'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
   clearArtifactScrollForPanelArtifact,
@@ -257,6 +258,15 @@ type PageView =
   | { kind: 'team-resources'; teamId: string; projectId?: string | null }
   // Full-page team devices, QR/SAS enrollment, rotation, recovery, and owner transfer.
   | { kind: 'team-devices'; teamId: string }
+  // A project's tasks, one of them, or with `page` a new one, a change of one or its result.
+  | ({ kind: 'team-tasks'; teamId: string } & TeamTasksPlace)
+
+/** Where in a team's tasks. Without a task it is the list, of the project last looked at or `projectId`. */
+export interface TeamTasksPlace {
+  projectId?: string
+  taskId?: string
+  page?: 'new' | 'edit' | 'result'
+}
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -3602,6 +3612,17 @@ export function openTeamDevices(teamId: string): void {
   )
 }
 
+/** Opens a team's tasks. Nothing opens while team tasks are off. */
+export function openTeamTasks(teamId: string, place: TeamTasksPlace = {}): void {
+  if (!TEAM_INSTANCES || !TEAM_TASKS) return
+  const main = { kind: 'team-tasks' as const, teamId, ...place }
+  const before = useViewStore.getState().main
+  guardViewChange(
+    () => useViewStore.setState((s) => ({ main, settings: { ...s.settings, open: false } })),
+    { leavesMain: before.kind !== 'team-tasks' || viewKey(before) !== viewKey(main) },
+  )
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -5815,6 +5836,8 @@ export function viewKey(view: HistoryView): string {
       return `team-resources:${view.teamId}:${view.projectId ?? 'team'}`
     case 'team-devices':
       return `team-devices:${view.teamId}`
+    case 'team-tasks':
+      return `team-tasks:${view.teamId}:${view.projectId ?? ''}:${view.taskId ?? ''}:${view.page ?? ''}`
     default:
       return view.kind
   }

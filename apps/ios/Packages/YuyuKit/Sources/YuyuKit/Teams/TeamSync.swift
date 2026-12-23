@@ -122,6 +122,8 @@ public actor TeamSync {
     let api: TeamServer
     /// The team in the account's list, nil when it is not in there.
     let listed: TeamWire.Team?
+    /// Whether the server says of any team of the account that it is being restored from a backup.
+    let isRestoring: Bool
     /// Checks the records again from their first commit on.
     let isRecheck: Bool
     /// What was still on its way in the looks before this one is not waited for any longer.
@@ -139,9 +141,13 @@ public actor TeamSync {
     var refusedTexts = 0
     var unopened: [String: Held.Unopened] = [:]
 
-    init(api: TeamServer, listed: TeamWire.Team? = nil, isRecheck: Bool = false, isLast: Bool, isBrief: Bool = false) {
+    init(
+      api: TeamServer, listed: TeamWire.Team? = nil, isRestoring: Bool = false, isRecheck: Bool = false, isLast: Bool,
+      isBrief: Bool = false
+    ) {
       self.api = api
       self.listed = listed
+      self.isRestoring = isRestoring
       self.isRecheck = isRecheck
       self.isLast = isLast
       self.isBrief = isBrief
@@ -165,6 +171,10 @@ public actor TeamSync {
   /// How long a team that is not open is not read in full again unless its record moved, and how long something
   /// that cannot be opened here is not asked for again.
   static let slowPace: Duration = .seconds(600)
+
+  /// How long the server's word is not taken for a removal after it was being restored without this account in the
+  /// team. Its teams come back one by one, and some wait days for a computer.
+  private static let restoreTime: TimeInterval = 7 * 86_400
 
   /// All teams, each time something about one of them changed.
   public nonisolated let changes: AsyncStream<[TeamDetail]>
@@ -217,7 +227,7 @@ public actor TeamSync {
       if order == nil {
         indexed = try files.index(account.server)
         // Whoever was signed in before is not the last one from here on, also when the list does not come.
-        try keep(order: indexed?.account == account.id ? indexed?.teams ?? [] : [])
+        try keep(order: indexed?.teams[account.id] ?? [])
       }
     } catch { Logger.teams.error("Could not look up which teams are saved: \(error.localizedDescription)") }
     for id in order ?? [] { _ = try? hold(id) }
@@ -321,7 +331,7 @@ public actor TeamSync {
 
   static func lastAccount(on server: String, files: TeamFiles) -> String? {
     do {
-      guard let index = try files.index(server), !index.teams.isEmpty else { return nil }
+      guard let index = try files.index(server), index.teams[index.account] != nil else { return nil }
       return index.account
     } catch {
       Logger.teams.error("Could not look up whose teams are saved: \(error.localizedDescription)")
@@ -374,9 +384,11 @@ public actor TeamSync {
     _ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false, isBrief: Bool = false
   ) async -> Look {
     let row = listed.first { $0.id == id }
+    let isRestoring = listed.contains { $0.restoreReplayMode == true }
     var turn = 1
     while true {
-      let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
+      let look = Look(
+        api: api, listed: row, isRestoring: isRestoring, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
       if !look.isBehind {
         if let held = teams[id] {
@@ -426,6 +438,7 @@ public actor TeamSync {
       let base = look.isRecheck ? fresh : held.record ?? fresh
       let known = look.isRecheck ? [] : held.commits.team[base.commits.count...]
       let record = try await extend(base, with: known + pulled.commits)
+      try Self.check(record.commits, against: pulled.end)
       if look.isRecheck { try Self.check(record.commits, goOnFrom: held.commits.team, to: pulled.end) }
       held.record = record
       held.commits.team = record.commits
@@ -438,6 +451,7 @@ public actor TeamSync {
     if let listed = look.listed {
       held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
       held.saved.detail.isRestoring = listed.restoreReplayMode ?? false
+      held.saved.missedAt = nil
     }
 
     if let device = held.device {
@@ -478,7 +492,8 @@ public actor TeamSync {
   }
 
   /// The server refuses the record of a team, and the account's list does not have it either. That is a removal,
-  /// except for the owner, whom nobody can remove.
+  /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
+  /// nobody who came after that.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
     let id = held.saved.detail.id
     if held.device == nil,
@@ -507,11 +522,19 @@ public actor TeamSync {
         return show(held, .unreached, look)
       } catch { known = nil }
     }
-    guard let owner = known?.state.owner, owner != account.bytes else {
-      // The team was dissolved, or the server went back to a time before it. The keys here may be the only ones left.
-      held.saved.detail.reach = .current
-      return pause(held, nil, .teamMissing, look)
+    let owner = known?.state.owner
+    let mayBeOut = owner != nil && owner != account.bytes
+    guard let isRestoring = look.isRestoring ? true : await look.api.isRestoring() else {
+      return show(held, .unreached, look)
     }
+    guard !isOver else { return }
+    if isRestoring { held.saved.missedAt = time.date() }
+    let isRecent = held.saved.missedAt.map { time.date().timeIntervalSince($0) < Self.restoreTime } ?? false
+    held.saved.detail.isRestoring = isRestoring || mayBeOut && isRecent
+    held.saved.detail.reach = .current
+    guard !held.saved.detail.isRestoring else { return save(held) }
+    // The team was dissolved, or the server went back to a time before it. The keys here may be the only ones left.
+    guard mayBeOut else { return pause(held, nil, .teamMissing, look) }
     leave(held, .removed)
   }
 
@@ -595,6 +618,12 @@ public actor TeamSync {
     guard commits.count >= known.count, zip(commits, known).allSatisfy({ $0.hash == $1.hash }),
       let last = commits.last, last.seq == end?.seq, last.hash == end?.hash
     else { throw TeamProtocolError(.chainConflict) }
+  }
+
+  /// The server's record may be behind the one here. Up to where it ends, both are the same.
+  static func check(_ commits: [TeamRecord.Commit], against end: TeamWire.Head?) throws {
+    guard let end, commits.indices.contains(end.seq) else { return }
+    guard commits[end.seq].hash == end.hash else { throw TeamProtocolError(.chainConflict) }
   }
 
   func identity() async -> Identity? {
@@ -759,7 +788,10 @@ public actor TeamSync {
   private func keep(order: [String]) throws {
     guard !isOver else { return }
     self.order = order
-    let index = TeamFiles.Index(account: account.id, teams: order)
+    var index = indexed ?? TeamFiles.Index(account: account.id)
+    index.account = account.id
+    // Those of another account stay, for it to learn what it is out of when it comes back.
+    index.teams[account.id] = order.isEmpty ? nil : order
     guard index != indexed, indexed != nil || !order.isEmpty else { return }
     try files.write(index, server: account.server)
     indexed = index
@@ -779,10 +811,10 @@ public actor TeamSync {
     publish()
   }
 
-  /// Shows that a team could not be read, and why.
+  /// Shows that a team could not be read, and why. One that was not asked for any more is not out of reach.
   func show(_ held: Held, _ error: TeamServerError, _ look: Look) {
     look.missed(nil, error)
-    show(held.saved.detail.id, reach: TeamReach(error))
+    show(held.saved.detail.id, reach: look.api.isSpent ? .current : TeamReach(error))
   }
 
   private func publish() {
@@ -909,6 +941,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var detail: TeamDetail
   /// Devices that waited and do not any more, until the record says who let them in or their time is up.
   var gone: [TeamWaitingDevice] = []
+  /// When the server was last being restored and did not have this account in the team.
+  var missedAt: Date?
   /// How many requests, and how many texts, were turned down one by one.
   var refusedRequests = 0
   var refusedTexts = 0

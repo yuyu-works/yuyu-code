@@ -332,14 +332,78 @@ struct TeamSyncTests {
     let sync = phone.start()
     let team = try await phone.look(sync)
     let kept = phone.box.items
-    world.change { $0.standing = [:] }
+    world.change { ($0.standing, $0.isRestoring) = ([:], true) }
+    let early = try await phone.look(sync)
+    #expect(early.isRestoring && early.pause == nil && early.ending == nil && phone.box.items == kept)
+    world.change { $0.isRestoring = false }
     let gone = try await phone.look(sync)
     #expect(gone.ending == nil && gone.pause?.reason == "team_missing" && gone.pause?.isConflict == true)
+    #expect(!gone.isRestoring)
     #expect(gone.projects == team.projects && phone.box.items == kept)
     #expect(await sync.check(again: world.id) == .stillPaused)
     world.change { $0.standing[$0.chains[nil]!.states[0].owner.map(TeamIDs.text)!] = "active" }
     #expect(await sync.check(again: world.id) == .passed)
     #expect(await sync.load().first?.pause == nil)
+  }
+
+  @Test func aServerThatWentBackToABackupTakesNobodyOut() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    let before = try await phone.look(sync)
+    let kept = phone.box.items
+    // The backup is from before this account came. Nothing follows until the server says what is going on.
+    world.change {
+      ($0.standing[tang.id], $0.isRestoring, $0.once["new team"]) = (nil, true, .refusal(429, "rate_limited"))
+    }
+    let unsure = try await phone.look(sync)
+    #expect(unsure.ending == nil && unsure.reach == .unreached && phone.box.items == kept)
+    let waiting = try await phone.look(sync)
+    #expect(waiting.isRestoring && waiting.ending == nil && waiting.pause == nil && waiting.reach == .current)
+    #expect(waiting.projects == before.projects && phone.box.items == kept)
+    // It takes changes again before it has this team's record back, and does not say so then.
+    world.change { $0.isRestoring = false }
+    world.pass(6 * 86_400)
+    let still = try await phone.look(phone.start())
+    #expect(still.isRestoring && still.ending == nil && phone.box.items == kept)
+
+    world.change { $0.standing[tang.id] = "active" }
+    let after = try await phone.look(sync)
+    #expect(!after.isRestoring && after.ending == nil && after.projects == before.projects)
+    world.change { $0.standing[tang.id] = nil }
+    #expect(try await phone.look(sync).ending?.why == .removed)
+  }
+
+  @Test func aWeekAfterARestoreTheServersWordCountsAgain() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    world.change { ($0.standing[tang.id], $0.isRestoring) = (nil, true) }
+    #expect(try await phone.look(sync).isRestoring)
+    world.change { $0.isRestoring = false }
+    world.pass(8 * 86_400)
+    #expect(try await phone.look(sync).ending?.why == .removed)
+    #expect(try phone.keys == nil)
+  }
+
+  @Test func oneTeamThatIsStillBeingRestoredIsEnough() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    let kept = phone.box.items
+    let other: JSONValue = [
+      "id": "5a3c0000-0000-4000-8000-0000000000ff", "name": "会员组", "role": "member", "restoreReplayMode": true,
+    ]
+    world.change { ($0.standing[tang.id], $0.instead["teams"]) = (nil, .json(200, ["teams": [other]])) }
+    await sync.refresh(open: nil)
+    let team = await sync.load().first { $0.id == world.id }
+    #expect(team?.isRestoring == true && team?.ending == nil)
+    #expect(kept.allSatisfy { phone.box.items[$0.key] == $0.value })
   }
 
   @Test(arguments: [(UInt64(1), TeamEnding.Why.removed), (2, .suspended), (3, .suspended)])
@@ -496,19 +560,21 @@ struct TeamSyncTests {
     #expect(after.pause == nil && after.people.count == 3 && after.projects == before.projects)
   }
 
-  @Test func anotherRecordThanBeforePausesTheTeam() async throws {
+  /// The other record is as long as the one here, shorter, and longer.
+  @Test(arguments: [2, 1, 3])
+  func anotherRecordThanBeforePausesTheTeam(_ others: Int) async throws {
     let setting = Setting()
     let (world, tang) = (setting.world, setting.tang)
     let phone = try TestPhone(world, tang)
     let earlier = world.now.chains
-    _ = world.join("何佳")
+    for name in ["何佳", "周一"] { _ = world.join(name) }
     let right = world.now.chains
     let sync = phone.start()
     let before = try await phone.look(sync)
     // The server goes on from an older copy of its own. Without anything new it is only behind.
     world.change { $0.chains = earlier }
     #expect(try await phone.look(sync).pause == nil)
-    for name in ["陈默", "周一"] { _ = world.join(name) }
+    for name in ["陈默", "周二", "周三"].prefix(others) { _ = world.join(name) }
     let team = try await phone.look(sync)
     #expect(team.pause?.reason == "chain_conflict" && team.pause?.isConflict == true)
     #expect(team.people == before.people && team.projects == before.projects)
@@ -517,6 +583,22 @@ struct TeamSyncTests {
     #expect(await sync.load().first?.pause == team.pause)
     world.change { $0.chains = right }
     #expect(await sync.check(again: world.id) == .passed)
+  }
+
+  @Test func anotherRecordOfAProjectPausesTheProject() async throws {
+    let setting = Setting()
+    let (world, project) = (setting.world, setting.project)
+    let phone = try TestPhone(world, setting.tang)
+    let earlier = world.now.chains
+    let about = TeamCBOR.fields([.text("结算服务"), .text("每周的结算")])
+    world.publish(.project, about, in: project)
+    let sync = phone.start()
+    #expect(try await phone.look(sync).projects.first?.pause == nil)
+    world.change { $0.chains = earlier }
+    #expect(try await phone.look(sync).projects.first?.pause == nil)
+    world.publish(.project, about, in: project)
+    let team = try await phone.look(sync)
+    #expect(team.pause == nil && team.projects.first?.pause?.reason == "chain_conflict")
   }
 
   @Test func aCheckTakesAllOfTheRecord() async throws {
@@ -948,6 +1030,67 @@ struct TeamSyncTests {
     #expect(await phone.start().load() == [team])
   }
 
+  // MARK: - Several teams
+
+  /// A server where `person` is in both teams, the first of which comes first in their list.
+  private static func server(_ first: TeamWorld, _ second: TeamWorld, for person: TeamWorld.Person) -> TeamServer {
+    second.change { ($0.people[person.id], $0.standing[person.id]) = (person, "active") }
+    let request = TeamIDs.bytes(TeamWorld.id(99))!
+    second.commit([
+      .memberJoin(account: person.account),
+      .addDevice(account: person.account, keys: person.device.keys, kind: 1, method: 4, request: request),
+    ])
+    let keys = second.receiptKeys
+    first.change { $0.olderReceiptKeys = keys }
+    let fetch: AccountService.Fetch = { request in
+      let path = request.url!.path()
+      guard path.hasSuffix("/teams") else {
+        return try await (path.contains(second.id) ? second : first).fetch(request)
+      }
+      let lists = [try await first.fetch(request), try await second.fetch(request)]
+      var teams: [JSONValue] = []
+      for (list, _) in lists {
+        if case .array(let rows)? = try JSONDecoder().decode(JSONValue.self, from: list)["teams"] { teams += rows }
+      }
+      return (try JSONEncoder().encode(["teams": .array(teams)] as JSONValue), lists[0].1)
+    }
+    return TeamServer(base: TeamWorld.url, fetch: fetch) { _ in .token(person.id) }
+  }
+
+  @Test func aTeamThatIsNotAskedForAnyMoreIsNotOutOfReach() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let sync = phone.start(Self.server(first, second, for: setting.tang))
+    // The texts of the first team take all that is asked for in one go.
+    let rows = (1000..<1100).map { ["id": .string(TeamWorld.id($0)), "kind": 1, "version": 1] as JSONValue }
+    first.change { $0.instead["resources"] = .json(200, ["resources": .array(rows)]) }
+    #expect(await sync.refresh(open: first.id) == .read)
+    let teams = await sync.load()
+    #expect(teams.map(\.reach) == [.current, .current] && teams.last?.readAt == nil)
+    #expect(second.now.asked == ["GET "])
+    first.change { $0.instead = [:] }
+    _ = try await phone.look(sync)
+    #expect(await sync.load().map { $0.readAt != nil } == [true, true])
+  }
+
+  @Test func aTeamThatShutsThisPhoneOutHoldsUpNoOther() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let sync = phone.start(Self.server(first, second, for: setting.tang))
+    await sync.refresh(open: first.id)
+    let before = await sync.load()
+    let keys = try phone.keys
+    // The record does not say so yet.
+    first.change { $0.instead["resources"] = .refusal(403, "device_not_allowed") }
+    _ = second.join("何佳")
+    await sync.refresh(open: first.id)
+    let teams = await sync.load()
+    #expect(teams.first == before.first && teams.last?.people.count == 3)
+    #expect(try keys != nil && phone.keys == keys)
+  }
+
   // MARK: - Signing out and other accounts
 
   /// As the app is built now. Whatever it shows of teams comes from a `TeamAccount`.
@@ -976,10 +1119,7 @@ struct TeamSyncTests {
     let (world, tang) = (setting.world, setting.tang)
     let phone = try TestPhone(world, tang)
     _ = try await phone.look(phone.start())
-    let api = world.server(as: world.owner)
-    let account = TeamAccount(server: "s1", id: world.owner.id, api: api, isOn: true) { world.identify() }
-    let owners = TeamSync(
-      try #require(account), vault: phone.vault, files: phone.files, marks: phone.backup.marks, time: world.time)
+    let owners = phone.start(as: world.owner)
     #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == tang.id)
     // Its own list may still be on its way, or not come at all.
     #expect(await owners.load().isEmpty)
@@ -987,10 +1127,23 @@ struct TeamSyncTests {
     await owners.refresh()
     #expect(await owners.load().map(\.phone) == [.unapproved])
     #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == world.owner.id)
-    // Back in the first one, all is there once the server names the team.
+    // Back in the first one, all is there at once.
     let sync = phone.start()
-    #expect(await sync.load().isEmpty)
+    #expect(await sync.load().map(\.phone) == [.approved])
     #expect(try await phone.look(sync).phone == .approved)
+  }
+
+  @Test func whoeverComesBackLearnsWhatTheyAreOutOf() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    _ = try await phone.look(phone.start())
+    let he = world.join("何佳")
+    await phone.start(as: he).refresh()
+    #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == he.id)
+    world.remove(tang)
+    #expect(try await phone.look(phone.start()).ending?.why == .removed)
+    #expect(try phone.keys == nil && phone.vault.read(.device, of: phone.place, as: TeamVault.Device.self) == nil)
   }
 
   @Test func nothingIsKeptAfterItEnded() async throws {

@@ -15,9 +15,8 @@ struct TeamKeepingTests {
 
   @Test func keysStayInThisPhonesKeychain() throws {
     let store = try #require(TeamVault().store as? KeychainStore)
-    // Items of the service other parts of the app and its extensions share would be theirs to read as well.
+    // Whatever is of the service is forgotten when the app was installed again, so nothing else may be.
     #expect(store.service == "\(YuyuBrand.bundleId).teams")
-    #expect(store.accessGroup == nil && store.sharedAccessGroupSuffix == nil)
     let item = store.attributes(of: Data([1]), account: "a", group: nil)
     let access = item[kSecAttrAccessible] as? String
     #expect(access == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)

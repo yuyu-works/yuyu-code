@@ -17,10 +17,10 @@ struct TeamFiles: Sendable {
     self.root = root
   }
 
-  /// Which account was last signed in to a server, and its teams in the server's order.
+  /// Which account was last signed in to a server, and by account the teams that are saved, in the server's order.
   struct Index: Codable, Equatable, Sendable {
     var account: String
-    var teams: [String]
+    var teams: [String: [String]] = [:]
   }
 
   private func folder(_ server: String) -> URL { root.appending(path: server, directoryHint: .isDirectory) }

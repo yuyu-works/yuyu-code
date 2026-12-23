@@ -80,6 +80,8 @@ const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
   'src/renderer/src/features/settings/pages.test.ts',
+  // What a member may do to a task comes from the main process alone, and is done once.
+  'src/renderer/src/features/team/tasks/wiring.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
@@ -91,6 +93,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
   'src/renderer/src/features/overview/auto-failure-localization.test.ts',
+  'src/renderer/src/features/overview/model.test.ts',
   'src/renderer/src/features/plugin-pages/media-viewer-model.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
@@ -101,6 +104,8 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/settings/providers/turn-on-for-agents.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
+  // Team tasks stay out of reach while their switch is off.
+  'src/renderer/src/features/team/tasks/off.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/workflows/step-inspector.test.ts',
 ])

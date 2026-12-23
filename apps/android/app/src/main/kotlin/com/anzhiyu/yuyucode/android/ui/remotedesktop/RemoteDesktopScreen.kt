@@ -53,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -187,6 +188,7 @@ fun RemoteDesktopScreen(
 
     val prefs = remember(context, isTablet) { RemoteDesktopPrefs(context, isTablet) }
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
+    var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id) { mutableStateOf(prefs.mouseKeysShown) }
     var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
@@ -225,7 +227,9 @@ fun RemoteDesktopScreen(
 
     val latestCanControl = rememberUpdatedState(canControl)
     val latestDesktopSize = rememberUpdatedState(session.videoWidth to session.videoHeight)
-    val input = remember(controller) { RemoteDesktopInput(scope, controller::sendInput) }
+    val input = remember(controller) {
+        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
+    }
 
     LaunchedEffect(controller) {
         controller.start()
@@ -459,6 +463,7 @@ fun RemoteDesktopScreen(
                         input = input,
                         getTouchMode = { touchMode },
                         getCanControl = { latestCanControl.value },
+                        getPointerSpeed = { pointerSpeed },
                         getViewport = { viewport },
                         setViewport = { viewport = it },
                         getVideoRect = { latestVideoRect.value },
@@ -491,9 +496,9 @@ fun RemoteDesktopScreen(
                 RemoteDesktopMouseKeys(
                     layout = layout,
                     floating = floatingKeys,
-                    onDown = { button ->
+                    onDown = { button, time ->
                         haptics.segmentTick()
-                        input.keyDown(button, stickyModifiers.activeModifiers())
+                        input.keyDown(button, stickyModifiers.activeModifiers(), time)
                         stickyModifiers = stickyModifiers.consumeOneShot()
                     },
                     onUp = input::keyUp,
@@ -581,6 +586,7 @@ fun RemoteDesktopScreen(
                     canControl = canControl,
                     viewOnly = localTouchLocked || (session.isActiveSession && session.mode == RemoteDesktopMode.VIEW),
                     touchMode = touchMode,
+                    pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
                     zoomed = zoomed,
                 ),
@@ -620,6 +626,10 @@ fun RemoteDesktopScreen(
                         if (mode != touchMode) haptics.segmentTick()
                         touchMode = mode
                         prefs.touchMode = mode
+                    },
+                    onPointerSpeed = { speed ->
+                        pointerSpeed = speed
+                        prefs.pointerSpeed = speed
                     },
                     onMouseKeysShown = { shown ->
                         haptics.toggle(shown)
@@ -766,6 +776,10 @@ private class RemoteDesktopPrefs(context: Context, private val tablet: Boolean) 
             val name = if (value == RemoteDesktopTouchMode.DIRECT) "touch" else "pointer"
             prefs.edit { putString("mode", name) }
         }
+
+    var pointerSpeed: Float
+        get() = prefs.getFloat("pointer-speed", 1f).takeIf { it in PointerSpeeds } ?: 1f
+        set(value) = prefs.edit { putFloat("pointer-speed", value) }
 
     var mouseKeysShown: Boolean
         get() = prefs.getBoolean("mouse-keys", true)

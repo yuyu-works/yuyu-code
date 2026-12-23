@@ -12,6 +12,11 @@ export function builtinToolTitle(tool: string, locale: string): string {
   return productName(locale) + (locale.startsWith('zh') ? '：' : ': ') + builtinToolName(tool)
 }
 
+/** A server where a list names it: the app for its own, which Codex may hold under a longer name. */
+export function displayServerName(server: string, locale: string): string {
+  return /^kettu(?:-kettu(?:-\d+)?)?$/.test(server) ? productName(locale) : server
+}
+
 export function displayToolTitle(title: string, locale: string): string {
   if (!title.includes(KETTU_SERVER)) return title
   const parts = title.split(',')

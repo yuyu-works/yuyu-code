@@ -84,9 +84,13 @@ public struct TeamServer: Sendable {
   /// Whether the server was given up on. One that was only asked enough for now is still there.
   var hasGivenUp: Bool { patience?.isOver == true }
 
+  /// Whether something was not asked for because this sync has asked enough, although the server answers.
+  var isSpent: Bool { !hasGivenUp && patience?.isSpent == true }
+
   private final class Patience: Sendable {
     private let state = Mutex((left: 100, unanswered: 0, isBusy: false))
     var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
+    var isSpent: Bool { state.withLock { $0.left < 0 } }
     /// Counts one more request, and says whether it may go out.
     func allowsOneMore() -> Bool {
       state.withLock { state in
@@ -191,6 +195,19 @@ extension TeamServer {
   func teams() async throws(TeamServerError) -> [TeamWire.Team] {
     let answer: TeamWire.Teams = try await get("/api/v1/teams")
     return answer.teams
+  }
+
+  /// Whether the server is being restored from a backup. Then it turns down whatever is to be written before it looks
+  /// at it, so it is asked for a team without saying which, and never makes one. Nil when its answer settles nothing.
+  func isRestoring() async -> Bool? {
+    do throws(TeamServerError) {
+      let _: JSONValue = try await post("/api/v1/teams", .object([:]))
+      return nil
+    } catch {
+      guard case .refused(let refusal) = error else { return nil }
+      if refusal.code == "restore_replay_mode" { return true }
+      return refusal.status == 400 ? false : nil
+    }
   }
 
   func members(_ team: String) async throws(TeamServerError) -> [TeamWire.Member] {

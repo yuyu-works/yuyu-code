@@ -1,7 +1,7 @@
 // Shared layout and UI primitives for company server setup, certificate verification,
 // server home/status screens, server info, and team invitations.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -145,8 +145,20 @@ export function TeamPageLayout({
   )
 }
 
-export function TeamCard({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={className ? `ui-sg-card ${className}` : 'ui-sg-card'}>{children}</div>
+export function TeamCard({
+  ref,
+  className,
+  children,
+}: {
+  ref?: Ref<HTMLDivElement>
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <div ref={ref} className={className ? `ui-sg-card ${className}` : 'ui-sg-card'}>
+      {children}
+    </div>
+  )
 }
 
 export function TeamLine({

@@ -15,9 +15,28 @@ enum ViewerPalette {
 
 /// Loading state for one picture inside `MediaViewer`.
 private enum MediaPictureState {
+  /// Its page draws the thumbnail at hand meanwhile, if there is one.
   case loading
-  case ready(LoadedPicture, file: URL)
+  /// Without `file`, the copy of it to save and share is not written yet.
+  case ready(LoadedPicture, file: URL?)
   case failed(MediaFailure?, String)
+}
+
+/// The thumbnails drawn in the place of pictures on their way, each looked for once.
+private final class ViewerThumbnails {
+  private var found: [MediaItem.Source: UIImage?] = [:]
+
+  func thumbnail(of item: MediaItem, host: HostModel) -> UIImage? {
+    guard item.kind != .video else { return nil }
+    if let known = found[item.source] { return known }
+    let thumbnail = MediaLoading.thumbnailAtHand(item, host: host)
+    found.updateValue(thumbnail, forKey: item.source)
+    return thumbnail
+  }
+
+  func keep(only sources: Set<MediaItem.Source>) {
+    found = found.filter { sources.contains($0.key) }
+  }
 }
 
 /// Pictures and videos full screen, a conversation's or a folder's: swipe through them, pinch or
@@ -37,6 +56,7 @@ struct MediaViewer: View {
   /// Whether background availability probing has finished (or had nothing to probe).
   @State private var probeFinished = false
   @State private var pictures: [MediaItem.Source: MediaPictureState] = [:]
+  @State private var thumbnails = ViewerThumbnails()
   @State private var pictureTasks: [MediaItem.Source: PictureLoadTask] = [:]
   @State private var videos: [MediaItem.Source: VideoModel] = [:]
   /// Playback positions remembered when swiping away from a video and restored on return.
@@ -113,6 +133,7 @@ struct MediaViewer: View {
         items: shown,
         current: current,
         pictures: pictures,
+        thumbnail: { thumbnails.thumbnail(of: $0, host: host) },
         videos: videos,
         insets: pageInsets,
         zoomCommand: zoom,
@@ -258,11 +279,13 @@ struct MediaViewer: View {
         .disabled(downloadingVideo)
         .yuyuGlass(in: Circle(), interactive: true, fallback: .darkOverlay)
         .accessibilityLabel("Save or share video")
-      } else if let item, case .ready(let picture, let file) = pictures[item.source] {
+      } else if let item, isDrawn(item) {
+        let savable = savable(item)
         let isSaving = savingPicture == item.source
         let isSaved = savedPicture == item.source
         Button {
-          Task { await saveCurrentPicture(picture, item: item) }
+          guard let savable else { return }
+          Task { await saveCurrentPicture(savable.picture, item: item) }
         } label: {
           Group {
             if isSaving {
@@ -272,16 +295,25 @@ struct MediaViewer: View {
                 .font(Typography.icon(20, .semibold))
                 .foregroundStyle(Palette.online)
             } else {
-              Image(icon: .download).font(Typography.icon(20))
+              Image(icon: .download).font(Typography.icon(20)).opacity(savable == nil ? 0.38 : 1)
             }
           }
           .frame(width: 40, height: 40)
         }
-        .disabled(savingPicture != nil)
+        .disabled(savingPicture != nil || savable == nil)
         .yuyuGlass(in: Circle(), interactive: true, fallback: .darkOverlay)
         .accessibilityLabel(isSaved ? Text("Saved to Photos") : Text("Save to Photos"))
-        ShareLink(item: file) {
-          Image(icon: .share).font(Typography.icon(20)).frame(width: 40, height: 40)
+        Group {
+          let share = Image(icon: .share).font(Typography.icon(20)).frame(width: 40, height: 40)
+          if let file = savable?.file {
+            ShareLink(item: file) { share }
+          } else {
+            Button {
+            } label: {
+              share.opacity(0.38)
+            }
+            .disabled(true)
+          }
         }
         .yuyuGlass(in: Circle(), interactive: true, fallback: .darkOverlay)
         .accessibilityLabel("Share")
@@ -319,7 +351,7 @@ struct MediaViewer: View {
         .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
         .foregroundStyle(ViewerPalette.text)
       }
-      let picture = item.map { if case .ready = pictures[$0.source] { true } else { false } } ?? false
+      let picture = item.map(isDrawn) ?? false
       if shown.count > 1 || picture {
         HStack(spacing: 2) {
           if shown.count > 1 {
@@ -366,10 +398,25 @@ struct MediaViewer: View {
     .accessibilityLabel(label)
   }
 
+  /// Whether the picture is on its page, or its thumbnail for now.
+  private func isDrawn(_ item: MediaItem) -> Bool {
+    switch pictures[item.source] {
+    case .ready: true
+    case .failed: false
+    case .loading, nil: thumbnails.thumbnail(of: item, host: host) != nil
+    }
+  }
+
+  /// The picture and the file of it, once it can be saved and shared.
+  private func savable(_ item: MediaItem) -> (picture: LoadedPicture, file: URL)? {
+    guard case .ready(let picture, let file?) = pictures[item.source] else { return nil }
+    return (picture, file)
+  }
+
   /// "1280 × 800 · 214 KB" for a picture, the size for a video.
   private func details(_ item: MediaItem) -> String? {
     if item.kind == .video { return videos[item.source]?.size.map(FilePreview.bytes) }
-    guard case .ready(let picture, _) = pictures[item.source] else { return nil }
+    guard case .ready(let picture, _) = pictures[item.source], !picture.isThumbnail else { return nil }
     let image = picture.image
     let width = picture.media?.width ?? Int(image.size.width * image.scale)
     let height = picture.media?.height ?? Int(image.size.height * image.scale)
@@ -566,6 +613,7 @@ struct MediaViewer: View {
     for source in Array(pictures.keys) where !keepPicture.contains(source) {
       pictures.removeValue(forKey: source)
     }
+    thumbnails.keep(only: keepPicture)
     for source in Array(pictureTasks.keys) where !keepPicture.contains(source) {
       pictureTasks.removeValue(forKey: source)?.task.cancel()
     }
@@ -690,23 +738,35 @@ struct MediaViewer: View {
     pictures[item.source] = .loading
     do {
       let policy: MediaRevalidationPolicy = (forceRevalidate || item.source == initialSource) ? .force : .standard
-      let picture = try await MediaLoading.picture(item, host: host, revalidation: policy)
-      // Write the shareable temporary file off the main thread so large images never stall UI.
-      let file = try await MediaLoading.shareableAsync(picture, name: item.name)
-      guard !Task.isCancelled else {
-        let folder = file.deletingLastPathComponent()
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
-        return
-      }
-      tempFolders.append(file.deletingLastPathComponent())
-      pictures[item.source] = .ready(picture, file: file)
+      try await MediaViewerPicture.load(
+        kept: MediaLoading.keptBytes(item, host: host),
+        read: { try await MediaLoading.bytes(item, host: host, revalidation: policy) },
+        decode: { try await MediaLoading.picture($0, label: item.label) },
+        file: { try await shareableFile($0, name: item.name) },
+        show: { pictures[item.source] = .ready($0, file: $1) })
     } catch is CancellationError {
       if case .loading = pictures[item.source] {
         pictures[item.source] = nil
       }
     } catch {
-      pictures[item.source] = .failed(error as? MediaFailure, error.localizedDescription)
+      let failure = error as? MediaFailure
+      // Without an answer from the computer, the copy already on the page is as good as before.
+      if failure == nil, case .ready = pictures[item.source] { return }
+      pictures[item.source] = .failed(failure, error.localizedDescription)
     }
+  }
+
+  /// Writes the picture's temporary file off the main thread, so that a large one never stalls the
+  /// screen. It goes when the viewer closes.
+  private func shareableFile(_ picture: LoadedPicture, name: String) async throws -> URL {
+    let file = try await MediaLoading.shareableAsync(picture, name: name)
+    let folder = file.deletingLastPathComponent()
+    guard !Task.isCancelled else {
+      Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+      throw CancellationError()
+    }
+    tempFolders.append(folder)
+    return file
   }
 }
 
@@ -719,6 +779,7 @@ private struct MediaPager: UIViewControllerRepresentable {
   let items: [MediaItem]
   let current: MediaItem.Source?
   let pictures: [MediaItem.Source: MediaPictureState]
+  let thumbnail: (MediaItem) -> UIImage?
   let videos: [MediaItem.Source: VideoModel]
   let insets: UIEdgeInsets
   let zoomCommand: ZoomCommand?
@@ -733,6 +794,7 @@ private struct MediaPager: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ controller: MediaPagerViewController, context: Context) {
+    controller.thumbnail = thumbnail
     controller.onSelect = onSelect
     controller.onReveal = onReveal
     controller.onRetryPicture = onRetryPicture
@@ -776,6 +838,7 @@ private final class MediaPagerViewController: UIViewController, UIScrollViewDele
   private var lastBoundsSize: CGSize = .zero
   private var isProgrammaticScroll = false
 
+  var thumbnail: ((MediaItem) -> UIImage?)?
   var onSelect: ((MediaItem.Source) -> Void)?
   var onReveal: ((MediaItem) -> Void)?
   var onRetryPicture: ((MediaItem) -> Void)?
@@ -1032,6 +1095,7 @@ private final class MediaPagerViewController: UIViewController, UIScrollViewDele
     } else {
       slot.updatePicture(
         pictures[item.source],
+        thumbnail: { [weak self] in self?.thumbnail?(item) },
         animates: !reduceMotion,
         onRetry: { [weak self] in
           self?.onRetryPicture?(item)
@@ -1130,6 +1194,7 @@ private final class MediaPageSlot {
   private var insets: UIEdgeInsets = .zero
 
   private var zoomView: ZoomingScrollView?
+  private var drawsThumbnail = false
   private var spinner: UIActivityIndicatorView?
   private var failureView: MediaFailureView?
 
@@ -1171,25 +1236,12 @@ private final class MediaPageSlot {
     zoomView?.resetZoom(animated: false)
   }
 
-  func updatePicture(_ state: MediaPictureState?, animates: Bool, onRetry: @escaping () -> Void) {
+  func updatePicture(
+    _ state: MediaPictureState?, thumbnail: () -> UIImage?, animates: Bool, onRetry: @escaping () -> Void
+  ) {
     switch state {
     case .ready(let picture, _):
-      hideSpinner()
-      failureView?.isHidden = true
-      let zoom: ZoomingScrollView
-      if let existing = zoomView {
-        zoom = existing
-      } else {
-        let created = ZoomingScrollView()
-        created.frame = contentView.bounds
-        created.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        created.onInteractionEnded = onInteractionEnded
-        contentView.addSubview(created)
-        zoomView = created
-        zoom = created
-      }
-      zoom.animates = animates
-      zoom.show(picture.image, label: item.name)
+      show(picture.image, isThumbnail: picture.isThumbnail, animates: animates)
     case .failed(let failure, let text):
       removeZoomView()
       hideSpinner()
@@ -1207,10 +1259,35 @@ private final class MediaPageSlot {
       view.isHidden = false
       view.configure(message: text, retries: failure?.retries ?? true, onRetry: onRetry)
     case .loading, nil:
-      removeZoomView()
-      failureView?.isHidden = true
-      showSpinner()
+      if let thumbnail = thumbnail() {
+        show(thumbnail, isThumbnail: true, animates: animates)
+      } else {
+        removeZoomView()
+        failureView?.isHidden = true
+        showSpinner()
+      }
     }
+  }
+
+  /// Draws the picture, in its thumbnail's place when that is what the page draws.
+  private func show(_ image: UIImage, isThumbnail: Bool, animates: Bool) {
+    hideSpinner()
+    failureView?.isHidden = true
+    let zoom: ZoomingScrollView
+    if let existing = zoomView {
+      zoom = existing
+    } else {
+      let created = ZoomingScrollView()
+      created.frame = contentView.bounds
+      created.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      created.onInteractionEnded = onInteractionEnded
+      contentView.addSubview(created)
+      zoomView = created
+      zoom = created
+    }
+    zoom.animates = animates
+    zoom.show(image, label: item.name, keepsZoom: drawsThumbnail)
+    drawsThumbnail = isThumbnail
   }
 
   func updateVideo(_ video: VideoModel?, parent: UIViewController, onRetry: @escaping () -> Void) {

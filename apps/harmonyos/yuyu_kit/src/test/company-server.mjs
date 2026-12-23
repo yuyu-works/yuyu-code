@@ -33,12 +33,17 @@ const publicKeyOf = (raw) => createPublicKey({
   key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(raw).toString('base64url') }, format: 'jwk',
 });
 
+/** The private key of every sign-in, in each form it could be written down in. */
+const seeds = [];
+
 // The kit's own primitives answer from another thread, at a time no test can know.
 const syncCrypto = Object.create(currentCryptoPrimitives());
 syncCrypto.sha256 = async (data) => new Uint8Array(sha256(data));
 syncCrypto.generateEd25519KeyPair = async () => {
   const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-  return { seed: new Uint8Array(Buffer.from(d, 'base64url')), publicKey: new Uint8Array(Buffer.from(x, 'base64url')) };
+  const seed = Buffer.from(d, 'base64url');
+  seeds.push(d, seed.toString('base64').replace('=', ''), seed.toString('hex'), seed.join(), JSON.stringify(new Uint8Array(seed)));
+  return { seed: new Uint8Array(seed), publicKey: new Uint8Array(Buffer.from(x, 'base64url')) };
 };
 syncCrypto.ed25519Sign = async (seed, data) => new Uint8Array(sign(null, data,
   createPrivateKey({ key: Buffer.concat([PKCS8, seed]), format: 'der', type: 'pkcs8' })));
@@ -321,6 +326,8 @@ export class Phone {
   /** How many times the app has asked for time in the background and not given it back. */
   leases = 0;
   random = 0.5;
+  /** Every company server it was used with. */
+  servers = new Set();
 
   constructor(server) {
     this.server = server;
@@ -372,6 +379,7 @@ export class Phone {
 
   use(server) {
     this.server = server;
+    this.servers.add(server);
     this.session.reconfigure(this.service(server), this.file(server), this.vault(server));
   }
 
@@ -443,11 +451,21 @@ export class Phone {
 
   /** Tokens, keys and signatures are in the store of secrets and nowhere else. */
   assertSecretsKept() {
-    const elsewhere = JSON.stringify([this.states, this.logged, [...this.files]]);
-    assert.doesNotMatch(elsewhere, /ycr_|seed|Yuyu-Session-Proof/i);
+    // A file is text in here, whose quotes are escaped once more.
+    const plain = (value) => JSON.stringify(value).replaceAll('\\', '');
+    const elsewhere = plain([this.states, this.logged, [...this.files]]);
+    // Random text spells anything in time, so these are whole names, a token's start and the secrets themselves.
+    assert.doesNotMatch(elsewhere, /(?<![\w-])ycr_|"seed":|Yuyu-Session-Proof/i);
+    const servers = [...this.servers];
+    const tokens = servers.flatMap(({ sessions }) => sessions.flatMap(({ refresh }) => [...refresh.keys()]));
+    const proofs = servers.flatMap(({ seen }) => seen.flatMap(({ headers }) =>
+      headers['yuyu-session-proof']?.split('.') ?? []));
+    for (const secret of [...tokens, ...proofs, ...seeds]) {
+      assert.ok(!elsewhere.includes(secret), 'A secret is outside the store of secrets');
+    }
     // Access that cannot be renewed is all there is of a sign-in, so only its own file has that.
     const files = [...this.files.values()].filter((file) => JSON.parse(file).renews);
-    assert.doesNotMatch(JSON.stringify([this.states, this.logged, files]), /yca_/);
+    assert.doesNotMatch(plain([this.states, this.logged, files]), /(?<![\w-])yca_/);
   }
 }
 

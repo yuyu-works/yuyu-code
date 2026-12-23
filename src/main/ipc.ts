@@ -142,6 +142,7 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
@@ -1903,6 +1904,11 @@ export function registerIpcHandlers({
     const approverDeviceId = parseUuidField(rawApproverDeviceId, 'approverDeviceId')
     return onTeam(rawTeamId, (teams, teamId) => teams.lockAndRevealSas(teamId, approverDeviceId))
   })
+  handle('teams:device-sas-answer', 3, (_, rawTeamId, rawRequestId, matches) => {
+    if (typeof matches !== 'boolean') throw new TypeError('matches must be a boolean')
+    const requestId = parseUuidField(rawRequestId, 'requestId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.answerSafetyCode(teamId, requestId, matches))
+  })
   handle('teams:device-approve', 1, (_, rawParams) => {
     const params = parseApproveDeviceInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.approveDeviceRequest(params))
@@ -1960,10 +1966,9 @@ export function registerIpcHandlers({
     const params = parseExecuteOwnerTransferInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.executeOwnerTransfer(params))
   })
-  handle('teams:replay-restore', 2, (_, rawTeamId, rawProjectId) => {
-    const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null
-    return onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId, projectId))
-  })
+  handle('teams:replay-restore', 1, (_, rawTeamId) =>
+    onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId)),
+  )
   handle('teams:project-create', 1, (_, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
@@ -2016,6 +2021,10 @@ export function registerIpcHandlers({
   handle('teams:resource-withdraw', 1, (_, rawInput) => {
     const input = parseWithdrawResourceInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
+  })
+  handle('teams:accept-rolled-back', 2, (_, rawTeamId, rawShown) => {
+    const shown = parseRolledBackItems(rawShown)
+    return onTeam(rawTeamId, (teams, teamId) => teams.acceptRolledBack(teamId, shown))
   })
   handle('teams:resync-scope', 2, (_, rawTeamId, rawProjectId) => {
     const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null

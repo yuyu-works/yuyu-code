@@ -212,8 +212,11 @@ export function fixtureCalls(
         if (!Object.hasOwn(api, name))
           throw new PluginCallError('unknown_function', 'Not available offline')
         const call = api[name]!
-        if (!madeInAction(call, invocation))
-          throw new PluginCallError('permission_denied', 'Only an action on a page may do this')
+        if (!madeInAction(call, invocation, () => images?.pageOpen ?? true))
+          throw new PluginCallError(
+            'permission_denied',
+            'Only an action on an open page may do this',
+          )
         const request = optionalPermission(call.permission, permissions, optional, name, args)
         if (request) {
           const allowed = answers.get(request)

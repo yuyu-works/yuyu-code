@@ -34,12 +34,21 @@ export type TeamErrorCode =
   | 'chain_conflict'
   | 'rekey_pending'
   | 'restore_replay_mode'
+  /** The server is no longer being restored, so it takes no records back. */
+  | 'restore_over'
+  /** A record on the server ends before the one here, so what it has of the rest is no use yet. */
+  | 'records_missing'
+  /** What went back is not what the user was shown. */
+  | 'rolled_back_changed'
+  /** The server went back to an older version of this list and refuses any that follows. */
+  | 'list_rolled_back'
   | 'last_lead'
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
+  | 'check_started'
   | 'request_expired'
   | 'anchor_mismatch'
   | 'preview_mismatch'
@@ -75,11 +84,25 @@ export type TeamActionResult<T = void> =
  */
 export type TeamConnection = 'online' | 'partial' | 'offline' | 'signed-out'
 
+/** Something shared of which the server has only an older version than the newest one known here. */
+export interface TeamRolledBackItem {
+  kind: 'project-info' | 'repo' | 'resource' | 'activations' | 'withdrawals'
+  id: string
+  /** Null for what belongs to the team itself. */
+  projectId: string | null
+  /** The newest version known here. */
+  known: number
+  /** The newest version on the server, 0 when it has none. */
+  found: number
+}
+
 export interface TeamScopeLockState {
   level: 'none' | 'locked' | 'alarm'
   reasonCode?: string
   message?: string
   detectedAt?: number
+  /** With `content_rolled_back`: all that went back in this team or project. */
+  rolledBack?: TeamRolledBackItem[]
 }
 
 export interface Method4PreviewConfirmation {
@@ -117,6 +140,8 @@ export interface TeamSummary {
   rekeyPending: boolean
   rekeyPendingSince: number | null
   restoreReplayMode: boolean
+  /** The restored server does not have this account in the team, and nobody can say yet for good. */
+  missingInRestore?: boolean
   lockState: TeamScopeLockState
   pendingApprovalsCount: number
   deviceResetNotices: TeamDeviceResetNotice[]
@@ -218,6 +243,8 @@ export interface MyPendingEnrollmentView {
   lockedApproverDeviceId: string | null
   revealed: boolean
   safetyCode: string | null
+  /** The user has said that the approver has the same code. */
+  codeConfirmed: boolean
   /** True when the 48-hour enrollment request expired or was withdrawn on the server. */
   expired?: boolean
   /** True when the 10-minute SAS check timed out after locking/revealing. */
@@ -410,6 +437,18 @@ export interface PreparedRecoveryCode {
   draftToken: string
 }
 
+/** What came of comparing this computer's records with a server that is being restored. */
+export interface TeamRestoreReport {
+  /** How many entries the server had lost and took back from here. */
+  applied: number
+  /**
+   * Records that could not be compared, without a project for the team's own. `absent`: the server
+   * does not have it, or not with this account in it. `conflict`: it went on differently there.
+   * `refused`: the server does not take these entries for its own.
+   */
+  left: Array<{ projectId: string | null; reason: 'absent' | 'conflict' | 'refused' }>
+}
+
 export interface CreateTeamInput {
   instanceId: string
   name: string
@@ -524,7 +563,7 @@ export interface TeamsApi {
   startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
-  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>>
+  ): Promise<TeamActionResult<{ requestId: string }>>
   startSasChallenge(
     teamId: string,
     requestId: string,
@@ -533,6 +572,12 @@ export interface TeamsApi {
     teamId: string,
     approverDeviceId: string,
   ): Promise<TeamActionResult<{ safetyCode: string }>>
+  /** Whether the approver of this computer's request has the code that this computer shows. */
+  answerSafetyCode(
+    teamId: string,
+    requestId: string,
+    matches: boolean,
+  ): Promise<TeamActionResult<void>>
   approveDeviceRequest(params: {
     teamId: string
     requestId: string
@@ -590,10 +635,8 @@ export interface TeamsApi {
     newOwnerAccountId: string
     oldRecoveryCode?: string
   }): Promise<TeamActionResult<{ missingHistoryEpochs: number[] }>>
-  replayRestoreHistory(
-    teamId: string,
-    projectId?: string | null,
-  ): Promise<TeamActionResult<{ applied: number }>>
+  /** Compares the team's record and those of its projects, and gives back what the server lost. */
+  replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
   createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
   setProjectMemberRole(params: {
     teamId: string
@@ -639,6 +682,8 @@ export interface TeamsApi {
   }): Promise<TeamActionResult<void>>
   withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>>
   resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
+  /** `shown`: what the user was told went back, which is all that this goes on with. */
+  acceptRolledBack(teamId: string, shown: TeamRolledBackItem[]): Promise<TeamActionResult<void>>
   dismissRemovedTeam(teamId: string): Promise<TeamActionResult<void>>
   onChanged(listener: (snapshot: TeamsSnapshot) => void): () => void
 }

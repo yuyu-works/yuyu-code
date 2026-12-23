@@ -91,6 +91,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.unwatch',
   'host.shortage.watch', // yuyu: ours
   'host.shortage.unwatch', // yuyu: ours
+  'tasks.reportInUse', // yuyu: ours
   'sessions.cancel',
   'sessions.cancelContinue',
   'permissions.respond',

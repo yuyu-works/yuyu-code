@@ -1034,6 +1034,16 @@ export function isWorktreeUnreadable(
   return worktree !== undefined && (worktree.path === '' || worktree.branch === '')
 }
 
+/**
+ * Commits a worktree has checked out that are on no branch, tag or remote branch. Nothing keeps
+ * them once the folder is gone, so the host refuses to remove it until a branch has them.
+ */
+export interface LooseCommits {
+  count: number
+  /** The commit checked out, where a branch for them starts. */
+  head: string
+}
+
 /** Per-repository inspection details for a task-folder worktree. */
 export interface WorktreeRepositoryInspection {
   repo: string
@@ -1045,6 +1055,7 @@ export interface WorktreeRepositoryInspection {
   unpushed: number
   merged: boolean
   unsavedHead?: true
+  loose?: LooseCommits
   unlisted?: true
 }
 
@@ -1070,6 +1081,8 @@ export interface WorktreeInspection {
    * cannot tell; `merged` is false then.
    */
   unsavedHead?: true
+  /** Set when there are such commits; a task folder's repositories each say their own. */
+  loose?: LooseCommits
   /** Set when the folder is there but git no longer lists it, so its files cannot be checked. */
   unlisted?: true
   /** Per-repository inspection entries for a task-folder worktree. */

@@ -63,6 +63,7 @@ import {
   THIS_COMPUTER,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { runningJobs } from './model'
 import { PanoramaBots } from './panorama-bots'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
 
@@ -135,7 +136,7 @@ export function PanoramaView({
   }, [])
 
   // Tick every second only when there are live jobs so elapsed durations advance smoothly.
-  const hasRunningJobs = liveJobs.some((j) => j.state === 'running' || j.state === 'needs-you')
+  const hasRunningJobs = liveJobs.some((j) => j.state !== 'paused')
   useEffect(() => {
     if (!hasRunningJobs) return
     const timer = window.setInterval(() => setTickNow(Date.now()), 1000)
@@ -251,14 +252,15 @@ export function PanoramaView({
   }, [quotaHostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // Live jobs breakdown & filter.
+  const atWork = useMemo(() => runningJobs(liveJobs), [liveJobs])
   const jobCounts = useMemo(() => {
     const counts = { workflow: 0, bot: 0, session: 0, routine: 0 }
-    for (const j of liveJobs) counts[j.kind] += 1
+    for (const j of atWork) counts[j.kind] += 1
     return counts
-  }, [liveJobs])
+  }, [atWork])
 
   const liveBreakdownText = useMemo(() => {
-    if (liveJobs.length === 0) return t('workbench.panorama.pulse.liveIdle')
+    if (atWork.length === 0) return t('workbench.panorama.pulse.liveIdle')
     const parts: string[] = []
     if (jobCounts.workflow > 0)
       parts.push(t('workbench.panorama.pulse.liveWorkflow', { count: jobCounts.workflow }))
@@ -269,7 +271,7 @@ export function PanoramaView({
     if (jobCounts.routine > 0)
       parts.push(t('workbench.panorama.pulse.liveRoutine', { count: jobCounts.routine }))
     return parts.join(t('separator'))
-  }, [liveJobs.length, jobCounts, t])
+  }, [atWork.length, jobCounts, t])
 
   const filteredLiveJobs = useMemo(
     () => (jobFilter === 'all' ? liveJobs : liveJobs.filter((j) => j.kind === jobFilter)),
@@ -616,12 +618,12 @@ export function PanoramaView({
           >
             <div className="k-ov-pulse-card__top">
               <span>{t('workbench.panorama.pulse.live')}</span>
-              {liveJobs.length > 0 && (
+              {atWork.length > 0 && (
                 <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
               )}
             </div>
             <div className="k-ov-pulse-card__val k-ov-num">
-              <span>{liveJobs.length}</span>
+              <span>{atWork.length}</span>
               <span className="k-ov-pulse-card__unit">
                 {t('workbench.panorama.pulse.liveUnit')}
               </span>

@@ -158,6 +158,8 @@ final class TeamsModel {
       choose(nil)
     }
     source = (account, id)
+    // What was open last may come from a backup, which brings neither the sign-in nor the teams.
+    if id == nil { choose(nil) }
     replace(with: id.flatMap(account.teamAccount))
   }
 

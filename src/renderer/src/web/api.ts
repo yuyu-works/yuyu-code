@@ -680,6 +680,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
             lockAndRevealSas: (teamId, approverDeviceId) =>
               teams.lockAndRevealSas(teamId, approverDeviceId),
+            answerSafetyCode: (teamId, requestId, matches) =>
+              teams.answerSafetyCode(teamId, requestId, matches),
             approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
             confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
             changeMemberRole: (teamId, accountId, newRole) =>
@@ -695,8 +697,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
             revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
             executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
-            replayRestoreHistory: (teamId, projectId) =>
-              teams.replayRestoreHistory(teamId, projectId),
+            replayRestoreHistory: (teamId) => teams.replayRestoreHistory(teamId),
             createProject: (input) => teams.createProject(input),
             setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
             removeProjectMember: (teamId, projectId, accountId) =>
@@ -713,6 +714,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             activateProjectResources: (params) => teams.activateProjectResources(params),
             withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
             resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
+            acceptRolledBack: (teamId, shown) => teams.acceptRolledBack(teamId, shown),
             dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
             onChanged: (listener) => teams.onChanged(listener),
           },
