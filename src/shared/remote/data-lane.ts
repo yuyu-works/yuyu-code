@@ -22,8 +22,11 @@ export const MAX_LANE_STREAMS = 128
 /** `lane.open.meta` 序列化后的最大 UTF-8 字节数，防止控制帧滥用。 */
 export const MAX_LANE_META_BYTES = 16 * 1024
 
-/** 接收端累计已消费字节达到接收窗口该比例时，批量下发一次 `lane.credit`。 */
-export const LANE_CREDIT_THRESHOLD = 0.25
+/**
+ * A `lane.credit` gives back what was read once that is this share of the window. Parts of a file
+ * (STREAM_READ_BYTES) end just short of a quarter, which would leave it waiting for the next one.
+ */
+export const LANE_CREDIT_THRESHOLD = 0.24
 
 /** 回落至非 `bulk` 官方中继节点时的默认保守发送速率上限（2 MiB/s）。 */
 export const FALLBACK_RATE_LIMIT_BYTES_PER_SEC = 2 * 1024 * 1024

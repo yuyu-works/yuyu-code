@@ -1,7 +1,7 @@
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
 import { describe, expect, it, vi } from 'vitest'
-import { BYTES_PER_FRAME } from './channel'
+import { BYTES_PER_FRAME, STREAM_READ_BYTES } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   MAX_LANE_META_BYTES,
@@ -511,6 +511,23 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     await vi.waitFor(() => {
       expect(slowClient.sendCredit).toBe(creditBeforeGrant + 2048)
     })
+  })
+
+  it('gives credit back for every two parts of a file', async () => {
+    const { initiator, wire } = createLinkedMuxes({
+      responderOnIncoming: (request) => {
+        const stream = request.accept()
+        stream.onData((chunk) => stream.consume(chunk.length))
+      },
+    })
+    const stream = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+    for (let part = 0; part < 8; part++) await stream.write(new Uint8Array(STREAM_READ_BYTES))
+    await vi.waitFor(() => expect(wire.filter(({ kind }) => kind === 'bytes')).toHaveLength(8))
+    await new Promise((resolve) => setTimeout(resolve))
+    const credits = wire.flatMap(({ message }) =>
+      message?.type === 'lane.credit' ? [message.addBytes] : [],
+    )
+    expect(credits).toEqual(new Array(4).fill(2 * STREAM_READ_BYTES))
   })
 
   it('widens a window to what is asked and no further than a peer accepts', async () => {

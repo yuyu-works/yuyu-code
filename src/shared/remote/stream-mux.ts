@@ -224,7 +224,7 @@ export interface StreamMuxOptions {
   onInvalidMessage?: (value: unknown, info: InvalidDataLaneMessageInfo) => void
   /** 默认单流初始接收窗口（字节），默认 `DEFAULT_STREAM_WINDOW_BYTES`。 */
   defaultWindowBytes?: number
-  /** 触发批量下发 `lane.credit` 的已消费比例阈值，默认 `LANE_CREDIT_THRESHOLD`（0.25）。 */
+  /** 触发批量下发 `lane.credit` 的已消费比例阈值，默认 `LANE_CREDIT_THRESHOLD`。 */
   creditThreshold?: number
   /** 单条连接允许的最大并发活跃流数，默认 `MAX_LANE_STREAMS`。 */
   maxStreams?: number

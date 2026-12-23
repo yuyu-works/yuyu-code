@@ -276,6 +276,8 @@ export interface HostDataLaneOptions {
   computerLive?: boolean
   device: PairedDevice
   via: 'direct' | 'relay'
+  /** The relay that joined it, if one did. */
+  relay?: string | null
   acceptVia?: AcceptVia
   viaOfficialRelay?: boolean
   viaCommunityRelay?: boolean
@@ -348,7 +350,10 @@ export class HostDataLane {
     this.onEnded = options.onEnded
     this.pace =
       givesWay(this.acceptVia) && options.version >= KEEPALIVE_VERSION
-        ? new RelayPace({ ping: () => this.ping() })
+        ? new RelayPace({
+            ping: () => this.ping(),
+            way: options.relay ? `${options.relay} ${this.device.id}` : null,
+          })
         : null
 
     this.mux = new StreamMux({
@@ -585,7 +590,11 @@ export class ClientDataLane {
     const answersPings = options.welcome.protocol >= KEEPALIVE_VERSION
     this.pace =
       givesWay(this.routeKind) && answersPings
-        ? new RelayPace({ ping: () => this.ping(), limiter: options.rateLimiter })
+        ? new RelayPace({
+            ping: () => this.ping(),
+            limiter: options.rateLimiter,
+            way: 'relay' in options.via ? `${options.via.relay} ${this.hostId}` : null,
+          })
         : null
 
     this.mux = new StreamMux({

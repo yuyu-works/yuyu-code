@@ -2,9 +2,19 @@
 // over a simulated relay before 0.2.8, which hands on one message after another whoever sent it, on
 // a clock of the tests' own.
 
+import os from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/remote/channel'
-import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
+import {
+  STREAM_READ_BYTES,
+  streamBytesWithin,
+  type Channel,
+  type ChannelMessage,
+} from '@shared/remote/channel'
+import {
+  DATA_LANE_FEATURE,
+  DEFAULT_STREAM_WINDOW_BYTES,
+  type LaneTarget,
+} from '@shared/remote/data-lane'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import { PROTOCOL_VERSION } from '@shared/remote/protocol'
 import {
@@ -17,15 +27,18 @@ import { ClientDataLane, DataLaneRouter, HostDataLane, type DataLaneRouteKind } 
 import { RelayPace } from './relay-pace'
 
 const HOP_MS = 15
-/** What a sender writes at a time, and what may be on its way before the first of it is read. */
+/** What a sender writes at a time, and what a window has widened to on a long line. */
 const PART = STREAM_READ_BYTES
 const WINDOW = 1024 * 1024
 const FILE: LaneTarget = { kind: 'core', service: 'file-transfer' }
 
 type Pass = (bytes: number, arrive: () => void) => void
 
+let relays = 0
+
 /** One speed for all, first come, first served; of each socket one message at a time waits for it. */
 class Relay {
+  readonly url = `wss://relay-${++relays}.test`
   bytesPerMs: number
   private freeAt = -Infinity
 
@@ -37,18 +50,20 @@ class Relay {
     const queue: { bytes: number; arrive: () => void }[] = []
     let busy = false
     const next = (): void => {
-      const message = queue.shift()
-      busy = message !== undefined
-      if (!message) return
-      const now = performance.now()
-      this.freeAt = Math.max(this.freeAt, now - 250) + message.bytes / this.bytesPerMs
-      setTimeout(
-        () => {
+      for (;;) {
+        const message = queue.shift()
+        busy = message !== undefined
+        if (!message) return
+        const now = performance.now()
+        this.freeAt = Math.max(this.freeAt, now - 250) + message.bytes / this.bytesPerMs
+        const passes = (): void => {
           message.arrive()
           next()
-        },
-        Math.max(0, Math.ceil(this.freeAt - now)),
-      )
+        }
+        const waitMs = Math.ceil(this.freeAt - now)
+        if (waitMs > 0) return void setTimeout(passes, waitMs)
+        message.arrive()
+      }
     }
     return (bytes, arrive) => {
       queue.push({ bytes, arrive })
@@ -81,6 +96,12 @@ const frame = (bytes: number): number =>
 
 interface ConnectOptions {
   route?: DataLaneRouteKind
+  /** Whose device and computer these are. */
+  person?: string
+  /** False if the computer cannot tell which relay it is. */
+  known?: boolean
+  /** What may be on its way before the first of it is read. */
+  window?: number
   /** The protocol of both ends. */
   protocol?: number
   extraMs?: () => number
@@ -91,8 +112,9 @@ interface Connection {
   host: HostDataLane
   client: ClientDataLane
   router: DataLaneRouter
+  window: number
   /** What each end handed over to be sent. */
-  handed: Record<'host' | 'client', { bytes: number; pings: number }>
+  handed: Record<'host' | 'client', { bytes: number; pings: number; pieces: number[] }>
 }
 
 const cleanups: (() => void)[] = []
@@ -104,7 +126,11 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
   const up = line(relay, options.extraMs)
   const down = line(relay, options.extraMs)
   const router = new DataLaneRouter()
-  const handed = { host: { bytes: 0, pings: 0 }, client: { bytes: 0, pings: 0 } }
+  const person = options.person ?? 'somebody'
+  const handed: Connection['handed'] = {
+    host: { bytes: 0, pings: 0, pieces: [] },
+    client: { bytes: 0, pings: 0, pieces: [] },
+  }
   const isPing = (value: unknown): boolean => (value as { type?: unknown }).type === 'ping'
   let onJson: (value: unknown) => void = () => {}
   let onBytes: (stream: number, data: Uint8Array) => void = () => {}
@@ -113,7 +139,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
 
   const host = new HostDataLane({
     device: {
-      id: 'device-1',
+      id: `device-of-${person}`,
       publicKey: 'key-1',
       name: 'Laptop',
       kind: 'desktop',
@@ -124,6 +150,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       account: null,
     },
     via: relayed ? 'relay' : 'direct',
+    relay: relayed && options.known !== false ? relay.url : null,
     acceptVia: route,
     version: protocol,
     channel: {
@@ -131,6 +158,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
         if (message.kind === 'bytes') {
           const data = message.data.slice()
           handed.host.bytes += data.length
+          handed.host.pieces.push(data.length)
           return down(frame(data.length + 7), () => onBytes(message.stream, data))
         }
         if (isPing(message.value)) handed.host.pings++
@@ -144,7 +172,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     onEnded: () => {},
   })
   const client = new ClientDataLane({
-    hostId: 'host-1',
+    hostId: `host-of-${person}`,
     channel: {
       ...idle,
       handshakeHash: new Uint8Array(32),
@@ -160,10 +188,11 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       sendBytes: async (stream, bytes) => {
         const data = bytes.slice()
         handed.client.bytes += data.length
+        handed.client.pieces.push(data.length)
         up(frame(data.length + 7), () => host.receive({ kind: 'bytes', stream, data }))
       },
     } satisfies DeviceChannel,
-    via: relayed ? { relay: 'wss://relay.test' } : { address: { host: '127.0.0.1', port: 47821 } },
+    via: relayed ? { relay: relay.url } : { address: { host: '127.0.0.1', port: 47821 } },
     routeKind: route,
     welcome: {
       type: 'welcome',
@@ -171,7 +200,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       host: { name: 'BuildBox', platform: 'linux', version: '1.0.0-test' },
       features: [DATA_LANE_FEATURE],
       role: 'owner',
-      device: { id: 'device-1', name: 'Laptop' },
+      device: { id: `device-of-${person}`, name: 'Laptop' },
       terminal: false,
       addresses: [],
     },
@@ -181,11 +210,14 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     keepalive: steady,
     onEnded: () => {},
   })
-  cleanups.push(() => {
-    client.close()
-    host.end()
-  })
-  return { host, client, router, handed }
+  const connection = { host, client, router, window: options.window ?? WINDOW, handed }
+  cleanups.push(() => end(connection))
+  return connection
+}
+
+function end({ host, client }: Connection): void {
+  client.close()
+  host.end()
 }
 
 interface Transfer {
@@ -197,7 +229,7 @@ interface Transfer {
 /** A file without end from the host, or to it, each part written once the last one has gone. */
 function transfer(relay: Relay, way: 'pull' | 'push', options: ConnectOptions = {}): Transfer {
   const connection = connect(relay, options)
-  const { client, router } = connection
+  const { client, router, window: initWindow } = connection
   let stopped = false
   const file: Transfer = { arrived: 0, connection, stop: () => (stopped = true) }
   const write = async (stream: { write(data: Uint8Array): Promise<void> }): Promise<void> => {
@@ -214,22 +246,29 @@ function transfer(relay: Relay, way: 'pull' | 'push', options: ConnectOptions = 
     })
   }
   router.registerCore('file-transfer', (request) => {
-    const stream = request.accept({ initWindow: WINDOW })
+    const stream = request.accept({ initWindow })
     if (way === 'pull') void write(stream).catch(() => {})
     else read(stream)
   })
   void client
-    .openStream(FILE, undefined, { initWindow: WINDOW })
+    .openStream(FILE, undefined, { initWindow })
     .then((stream) => (way === 'pull' ? read(stream) : write(stream)))
     .catch(() => {})
   return file
 }
 
-/** A host that sends files of the size it is asked for, or says so many bytes every so often. */
-function serve({ router }: Connection): void {
+/**
+ * A host that sends files of the size it is asked for, or says so many bytes every so often, and
+ * takes those it gets.
+ */
+function serve({ router, window: initWindow }: Connection): void {
   const answer = (request: MuxIncomingRequest): void => {
-    const { bytes, everyMs } = request.meta as { bytes: number; everyMs?: number }
-    const stream = request.accept({ initWindow: WINDOW })
+    const { bytes, everyMs } = (request.meta ?? {}) as { bytes?: number; everyMs?: number }
+    const stream = request.accept({ initWindow })
+    if (bytes === undefined) {
+      stream.onData((chunk) => stream.consume(chunk.length))
+      return void stream.onEnd(() => void stream.end().catch(() => {}))
+    }
     const write = (): Promise<void> => stream.write(new Uint8Array(bytes)).catch(() => {})
     if (everyMs === undefined) return void write().then(() => stream.end().catch(() => {}))
     const again = setInterval(() => void write(), everyMs)
@@ -240,11 +279,20 @@ function serve({ router }: Connection): void {
 }
 
 /** Settles once a file of `bytes` has arrived from that host. */
-async function pull({ client }: Connection, bytes: number): Promise<void> {
-  const stream = await client.openStream(FILE, { bytes }, { initWindow: WINDOW })
+async function pull({ client, window }: Connection, bytes: number): Promise<void> {
+  const stream = await client.openStream(FILE, { bytes }, { initWindow: window })
   stream.onData((chunk) => stream.consume(chunk.length))
   await new Promise<void>((resolve) => stream.onEnd(resolve))
   await stream.end()
+}
+
+/** Settles once a file of `bytes` has arrived at that host, and it said so. */
+async function push({ client, window }: Connection, bytes: number): Promise<void> {
+  const stream = await client.openStream(FILE, undefined, { initWindow: window })
+  const whole = new Promise<void>((resolve) => stream.onEnd(resolve))
+  await stream.write(new Uint8Array(bytes))
+  await stream.end()
+  await whole
 }
 
 /** One file after another, for as long as the connection lasts. */
@@ -308,6 +356,15 @@ async function run(ms: number): Promise<void> {
   }
 }
 
+/** How long that takes. */
+async function took(done: Promise<unknown>): Promise<number> {
+  const from = performance.now()
+  let over = false
+  void done.then(() => (over = true))
+  while (!over) await run(1)
+  return performance.now() - from
+}
+
 /** How many bytes of `files` arrive a millisecond while `ms` pass. */
 async function speed(files: Transfer[], ms: number): Promise<number> {
   const from = performance.now()
@@ -325,6 +382,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('files through a relay that serves all alike', () => {
@@ -447,7 +505,7 @@ describe.each([
     await run(80)
     return connection.handed[way === 'pull' ? 'host' : 'client']
   }
-  const all = { bytes: WINDOW, pings: 0 }
+  const all = expect.objectContaining({ bytes: WINDOW, pings: 0 }) as unknown
 
   it.each(['community-relay', 'own-relay'] as const)('gives way on %s', async (route) => {
     const { bytes, pings } = await handedAtOnce({ route })
@@ -626,5 +684,232 @@ describe('a lane that carried little while answers were late', () => {
     slow = false
     await run(5_000)
     expect(whole).toBe(true)
+  })
+})
+
+describe('a lane that follows another on its way', () => {
+  const MB = 1_000_000
+  const moves = { pull, push }
+  const ends = [
+    ['a computer', 'pull'],
+    ['a device', 'push'],
+  ] as const
+
+  /** How long `use` takes on a lane of its own, which then ends, and in what pieces it goes. */
+  const onLane = async (
+    relay: Relay,
+    use: (lane: Connection) => Promise<unknown>,
+    options?: ConnectOptions,
+  ): Promise<{ ms: number; pieces: number[] }> => {
+    const lane = connect(relay, options)
+    serve(lane)
+    await run(1_000)
+    const ms = await took(use(lane))
+    end(lane)
+    await run(1_000)
+    const { host, client } = lane.handed
+    return { ms, pieces: [...host.pieces, ...client.pieces] }
+  }
+  const file =
+    (bytes: number, way: 'pull' | 'push' = 'pull') =>
+    (lane: Connection) =>
+      moves[way](lane, bytes)
+
+  /** Thirty files of 40 KB, six at a time. */
+  const page = async (lane: Connection): Promise<void> => {
+    let left = 30
+    const next = async (): Promise<void> => {
+      while (left-- > 0) await pull(lane, 40_000)
+    }
+    await Promise.all(Array.from({ length: 6 }, next))
+  }
+
+  describe('is as quick as one without a pace', () => {
+    const compare = async (
+      relay: Relay,
+      use: (lane: Connection) => Promise<void>,
+      extraMs = (): number => 0,
+      befores = [use],
+    ): Promise<void> => {
+      const options = { extraMs, window: DEFAULT_STREAM_WINDOW_BYTES }
+      const unpaced = await onLane(relay, use, { ...options, route: 'main-relay' })
+      for (const before of befores) {
+        await onLane(relay, before, options)
+        expect((await onLane(relay, use, options)).ms).toBeLessThan(1.15 * unpaced.ms)
+      }
+    }
+
+    it.each(ends)('with a file: %s sends', async (_sender, way) => {
+      const befores = [file(MB, way), file(5 * MB, way)]
+      for (const mbps of [5, 30]) await compare(new Relay(mbps), file(MB, way), undefined, befores)
+    })
+
+    it('with a small file', async () => {
+      await compare(new Relay(30), file(40_000))
+    })
+
+    it('with a page far away', async () => {
+      await compare(new Relay(30), page, () => 70)
+    })
+  })
+
+  it.each([200_000, 5 * MB])('waits for an answer soon after a file of %s bytes', async (bytes) => {
+    const relay = new Relay(5)
+    await onLane(relay, file(bytes))
+    const { connection } = transfer(relay, 'pull')
+    await run(80)
+    const ms = connection.handed.host.bytes / relay.bytesPerMs
+    expect(ms).toBeGreaterThan(200)
+    expect(ms).toBeLessThan(400)
+  })
+
+  it('does so but once', async () => {
+    const relay = new Relay(5)
+    await onLane(relay, file(5 * MB))
+    const lane = connect(relay)
+    serve(lane)
+    await took(pull(lane, 200_000))
+    void pull(lane, MB).catch(() => {})
+    await run(80)
+    expect(lane.handed.host.bytes - 200_000).toBeLessThan(3 * PART)
+  })
+
+  it.each([5, 30])('leaves a tap room when twelve start at once, at %s Mbps', async (mbps) => {
+    const relay = new Relay(mbps)
+    const people = both(12).map((way, index) => {
+      return { way, options: { person: `person-${index}`, window: DEFAULT_STREAM_WINDOW_BYTES } }
+    })
+    for (const { way, options } of people) await onLane(relay, file(2 * MB, way), options)
+    const waits = taps(relay)
+    const files = people.map(({ way, options }) => transfer(relay, way, options))
+    const total = await speed(files, 12_000)
+    expect(Math.max(...waits)).toBeLessThan(200)
+    expect(total).toBeGreaterThan(0.95 * relay.bytesPerMs)
+  })
+
+  it.each([5, 30, 100])('begins with pieces for a dozen like it, at %s Mbps', async (mbps) => {
+    const relay = new Relay(mbps)
+    await onLane(relay, file(5 * MB))
+    // Too little to tell how fast the line is.
+    await onLane(relay, async (lane) => {
+      for (let part = 0; part < 3; part++) await pull(lane, 40_000)
+    })
+    const { pieces } = await onLane(relay, file(MB))
+    const ms = (12 * pieces[0]!) / relay.bytesPerMs
+    expect(ms).toBeGreaterThan(15)
+    expect(ms).toBeLessThan(110)
+  })
+
+  it('begins with small ones while nothing tells how fast the line is', async () => {
+    const relay = new Relay(30)
+    await onLane(relay, file(100_000))
+    expect((await onLane(relay, file(MB))).pieces[0]).toBe(streamBytesWithin(4 * 1024))
+  })
+
+  it.each([5, 30, 100])('is not left far behind another, at %s Mbps', async (mbps) => {
+    const relay = new Relay(mbps)
+    await onLane(relay, file(5 * MB))
+    const other = transfer(relay, 'push', { person: 'somebody-else' })
+    await run(10_000)
+    const mine = transfer(relay, 'pull')
+    for (let part = 0; part < 3; part++) {
+      const before = other.arrived
+      const got = await speed([mine], 5_000)
+      expect(got).toBeGreaterThan((0.25 * (other.arrived - before)) / 5_000)
+    }
+  })
+
+  it('goes by what gets through once the relay is slower than it was', async () => {
+    const relay = new Relay(100)
+    await onLane(relay, file(5 * MB))
+    relay.bytesPerMs /= 20
+    const mine = transfer(relay, 'pull')
+    await run(3_000)
+    for (let part = 0; part < 6; part++) {
+      await run(500)
+      expect(mine.connection.handed.host.bytes - mine.arrived).toBeLessThan(WINDOW / 2)
+    }
+  })
+
+  it('is no slower after a crowd than on a relay not used before', async () => {
+    const first = await onLane(new Relay(5), file(MB))
+    const relay = new Relay(5)
+    const files = both(12).map((way, index) =>
+      transfer(relay, way, index ? { person: `person-${index}` } : {}),
+    )
+    await run(10_000)
+    for (const { connection } of files) end(connection)
+    await run(5_000)
+    expect((await onLane(relay, file(MB))).ms).toBeLessThan(1.05 * first.ms)
+  })
+
+  describe.each(ends)('goes by it: %s sends', (_sender, way) => {
+    const network = (
+      ...some: { address: string; internal?: boolean; scopeid?: number }[]
+    ): void => {
+      const en0 = some.map((one) => ({ internal: false, ...one }) as os.NetworkInterfaceInfo)
+      vi.spyOn(os, 'networkInterfaces').mockReturnValue({ en0 })
+    }
+    const before = file(5 * MB, way)
+    let relay: Relay
+
+    /** What the next lane hands over before it hears that any of it arrived. */
+    const atOnce = async (on = relay, options?: ConnectOptions): Promise<number> => {
+      const { connection } = transfer(on, way, options)
+      await run(80)
+      end(connection)
+      return connection.handed[way === 'pull' ? 'host' : 'client'].bytes
+    }
+
+    beforeEach(async () => {
+      network({ address: '192.168.1.5' })
+      relay = new Relay(30)
+      await onLane(relay, before)
+    })
+
+    it('for ten minutes', async () => {
+      await run(9 * 60_000)
+      expect(await atOnce()).toBeGreaterThan(WINDOW / 2)
+      await run(11 * 60_000)
+      expect(await atOnce()).toBeLessThan(PART)
+    })
+
+    it('for ten minutes since one that sent something', async () => {
+      await run(9 * 60_000)
+      await onLane(relay, async () => {})
+      await run(2 * 60_000)
+      expect(await atOnce()).toBeLessThan(PART)
+    })
+
+    it('only on the same relay', async () => {
+      expect(await atOnce(new Relay(30))).toBeLessThan(PART)
+    })
+
+    it('only with the same other end', async () => {
+      expect(await atOnce(relay, { person: 'somebody-else' })).toBeLessThan(PART)
+    })
+
+    it('only on the same network', async () => {
+      const loopback = { address: '127.0.0.1', internal: true }
+      network(loopback, { address: '192.168.1.5' }, { address: 'fe80::1', scopeid: 4 })
+      expect(await atOnce()).toBeGreaterThan(WINDOW / 2)
+      network({ address: '10.0.0.5' })
+      expect(await atOnce()).toBeLessThan(PART)
+    })
+
+    it('only if it can tell the network', async () => {
+      vi.spyOn(os, 'networkInterfaces').mockImplementation(() => {
+        throw new Error('uv_interface_addresses returned Unknown system error 13')
+      })
+      await onLane(relay, before)
+      expect(await atOnce()).toBeLessThan(PART)
+    })
+  })
+
+  it('goes by none if the computer cannot tell the relay', async () => {
+    const relay = new Relay(30)
+    const { ms } = await onLane(relay, file(MB), { known: false })
+    await onLane(relay, file(5 * MB), { known: false })
+    expect((await onLane(relay, file(MB), { known: false })).ms).toBe(ms)
   })
 })
