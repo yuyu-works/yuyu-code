@@ -889,9 +889,9 @@ final class Recorder: Sendable {
     }
   }
 
-  /// Waits until `condition` holds, for up to two seconds.
-  func until(_ condition: @Sendable (Recorder) -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
+  /// Waits until `condition` holds, for up to `limit`.
+  func until(within limit: Duration = .seconds(2), _ condition: @Sendable (Recorder) -> Bool) async throws {
+    let deadline = ContinuousClock.now + limit
     while !condition(self) {
       guard ContinuousClock.now < deadline else {
         Issue.record("Timed out; states \(states), closings \(closings)")
@@ -902,8 +902,8 @@ final class Recorder: Sendable {
   }
 }
 
-func waitFor(_ condition: @Sendable () async -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(2)
+func waitFor(within limit: Duration = .seconds(2), _ condition: @Sendable () async -> Bool) async throws {
+  let deadline = ContinuousClock.now + limit
   while !(await condition()) {
     guard ContinuousClock.now < deadline else {
       Issue.record("Timed out")

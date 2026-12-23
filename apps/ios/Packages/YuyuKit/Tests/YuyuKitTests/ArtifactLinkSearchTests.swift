@@ -23,56 +23,94 @@ private final class SettledClock: Clock, Sendable {
   private struct State {
     var now = Instant()
     var sleepers: [Sleeper] = []
+    var generation = 0
+    var waiters: [CheckedContinuation<Int, Never>] = []
   }
 
   private let state = Mutex(State())
 
   var now: Instant { state.withLock { $0.now } }
+  var generation: Int { state.withLock { $0.generation } }
   let minimumResolution = Duration.zero
 
   func sleep(until deadline: Instant, tolerance: Duration?) async throws {
     let id = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { wake in
-        let isCancelled = state.withLock { state in
-          guard !Task.isCancelled else { return true }
+        let waiters = state.withLock { state -> [CheckedContinuation<Int, Never>]? in
+          guard !Task.isCancelled else { return nil }
           state.sleepers.append(Sleeper(id: id, deadline: deadline, wake: wake))
-          return false
+          state.generation += 1
+          let waiters = state.waiters
+          state.waiters = []
+          return waiters
         }
-        if isCancelled { wake.resume(throwing: CancellationError()) }
+        if let waiters {
+          waiters.forEach { $0.resume(returning: self.generation) }
+        } else {
+          wake.resume(throwing: CancellationError())
+        }
       }
     } onCancel: {
       let sleeper = state.withLock { state in
         state.sleepers.firstIndex { $0.id == id }.map { state.sleepers.remove(at: $0) }
       }
-      sleeper?.wake.resume(throwing: CancellationError())
+      if let sleeper {
+        sleeper.wake.resume(throwing: CancellationError())
+        progressed()
+      }
+    }
+  }
+
+  func progressed() {
+    let waiters = state.withLock { state -> [CheckedContinuation<Int, Never>] in
+      state.generation += 1
+      let waiters = state.waiters
+      state.waiters = []
+      return waiters
+    }
+    waiters.forEach { $0.resume(returning: generation) }
+  }
+
+  private func waitForProgress(after generation: Int) async -> Int {
+    await withCheckedContinuation { finished in
+      let current = state.withLock { state -> Int? in
+        guard state.generation == generation else { return state.generation }
+        state.waiters.append(finished)
+        return nil
+      }
+      if let current { finished.resume(returning: current) }
     }
   }
 
   /// Goes on to the next moment something waits for. False once nothing does.
-  private func advance() -> Bool {
-    let next = state.withLock { state -> Sleeper? in
-      guard let next = state.sleepers.indices.min(by: { state.sleepers[$0].deadline < state.sleepers[$1].deadline })
-      else { return nil }
-      state.now = max(state.now, state.sleepers[next].deadline)
-      return state.sleepers.remove(at: next)
+  private func advance() async -> Bool {
+    let (next, generation) = state.withLock { state -> (Sleeper?, Int) in
+      guard let index = state.sleepers.indices.min(by: { state.sleepers[$0].deadline < state.sleepers[$1].deadline })
+      else { return (nil, state.generation) }
+      state.now = max(state.now, state.sleepers[index].deadline)
+      return (state.sleepers.remove(at: index), state.generation)
     }
-    next?.wake.resume()
-    return next != nil
+    guard let next else { return false }
+    next.wake.resume()
+    _ = await waitForProgress(after: generation)
+    return true
   }
 
   /// Lets time pass until `work` is done.
   @MainActor
   func settle<T: Sendable>(_ work: Task<T, any Error>) async throws -> T {
-    var isDone = false
+    let completed = Mutex(false)
     let waiter = Task {
-      defer { isDone = true }
+      defer {
+        completed.withLock { $0 = true }
+        self.progressed()
+      }
       return try await work.value
     }
-    while true {
-      for _ in 0..<50 where !isDone { await Task.yield() }
-      if isDone { break }
-      try #require(advance(), "nothing left to wait for")
+    var generation = self.generation
+    while !completed.withLock({ $0 }) {
+      if !(await advance()) { generation = await waitForProgress(after: generation) }
     }
     return try await waiter.value
   }
@@ -113,6 +151,7 @@ private final class Link {
     Task {
       try? await clock.sleep(until: .init(offset: .seconds(seconds)), tolerance: nil)
       change()
+      clock.progressed()
     }
   }
 
