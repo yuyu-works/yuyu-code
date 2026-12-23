@@ -22,6 +22,13 @@ describe('the model services that a team allows', () => {
     'https://[::]',
     'https://[fe80::1]',
     'https://[::ffff:7f00:1]',
+    'https://[::7f00:1]',
+    'https://[64:ff9b::1]',
+    'https://[64:ff9b::7f00:1]',
+    'https://[64:ff9b::a9fe:a9fe]',
+    'https://[2002:1::1]',
+    'https://[2002:7f00:1::1]',
+    'https://[2002:a9fe:a9fe::1]',
     'ai.example',
     null,
   ])('never have %s among them', (origin) => {
@@ -33,6 +40,8 @@ describe('the model services that a team allows', () => {
     expect(origins(listed.map((origin) => ({ origin })))).toEqual(listed)
     expect(allowedModelOrigins([{ origin: listed[0]! }])[0]!.cidrs).toEqual([])
     expect(cidrsOf('10.1.0.0/16', 'fd00::/8')).toEqual(['10.1.0.0/16', 'fd00::/8'])
+    const wrapped = ['64:ff9b::a01:0/112', '2002:a01::/32', '64:ff9b::5db8:d822/128']
+    expect(cidrsOf(...wrapped)).toEqual(wrapped)
   })
 
   it.each([
@@ -46,6 +55,13 @@ describe('the model services that a team allows', () => {
     ['fe80::/10'],
     ['fe80::1/128'],
     ['::ffff:127.0.0.1/128'],
+    ['::a00:0/104'],
+    ['64:ff9b::/96'],
+    ['64:ff9b::7f00:1/128'],
+    ['64:ff9b::a9fe:0/112'],
+    ['2002::/16'],
+    ['2002:7f00:1::/48'],
+    ['2002:a9fe:a9fe::/48'],
     ['10.0.0.0'],
     ['10.0.0.0/33'],
     ['10.0.0.0/8/8'],
