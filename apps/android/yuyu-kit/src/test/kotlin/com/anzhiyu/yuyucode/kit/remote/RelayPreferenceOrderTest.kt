@@ -117,8 +117,8 @@ class RelayPreferenceOrderTest {
             delay(100L)
             // The order of the nodes stays as it was.
             f.ping = { mapOf(f.ordinary to 50, f.secondOrdinary to 32, f.main to 101)[it] }
-            f.service.measureAll()
-            withTimeoutOrNull(5_000L) { while (computer.legs(1).size < 2) delay(10L) }
+            // A node that is being timed already is passed over, so ask until the new time is in.
+            withTimeoutOrNull(5_000L) { while (computer.legs(1).size < 2) { f.service.measureAll(); delay(10L) } }
             assertEquals(listOf(legs(50, 30), legs(50, 32)), computer.legs(1))
         } finally {
             channel.stop()

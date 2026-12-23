@@ -389,7 +389,7 @@ class YuyuNodesTest {
     }
 
     @Test
-    fun `a host is told how far each sponsor node is, unless the user chose one`() = withProNodes { f, _ ->
+    fun `a host is told how far each sponsor node is, unless the user chose one`() = withProNodes(sameList = true) { f, _ ->
         val service = f.service
         suspend fun legs() = service.preferSponsorMessage().arr("rtts")?.associate { it.str("id") to (it as JsonObject)["rtt"] }
         fun rtts(first: Int?, second: Int?) = mapOf(f.id to JsonPrimitive(first), f.secondId to JsonPrimitive(second))
@@ -410,7 +410,8 @@ class YuyuNodesTest {
         assertEquals(rtts(50, 30), legs())
 
         f.ping = { if (it == f.ordinary) null else 30 }
-        service.measureAll()
+        // A node that is being timed already is passed over, so ask until the new time is in.
+        withTimeoutOrNull(5_000L) { while (legs() != rtts(null, 30)) { service.measureAll(); delay(10L) } }
         assertEquals(rtts(null, 30), legs())
     }
 
