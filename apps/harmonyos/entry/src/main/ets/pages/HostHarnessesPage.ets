@@ -16,6 +16,7 @@ import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuAgentText } from '../yuyu/YuyuAgentText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostHarnessesPage {
@@ -63,8 +64,8 @@ export struct HostHarnessesPage {
       await this.store.reloadHostEnvironment(this.hostId);
       await this.store.checkHostAgents(this.hostId);
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language));
     } finally {
       this.reloadingEnv = false;
     }
@@ -80,9 +81,7 @@ export struct HostHarnessesPage {
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onCancelTask: (): void => {
-          void this.store.cancelHostAgentTask(this.hostId, this.logAgentId);
-        },
+        onCancelTask: (): Promise<void> => this.store.cancelHostAgentTask(this.hostId, this.logAgentId),
         onRetry: async (): Promise<void> => {
           const ag = this.logAgent();
           if (ag !== undefined) await retryAgentTask(this.store, this.hostId, ag);
@@ -264,6 +263,7 @@ export struct HostHarnessesPage {
     .bindSheet($$this.showLogSheet, this.LogSheetModal, {
       height: SheetSize.LARGE,
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.desk,
     });
   }

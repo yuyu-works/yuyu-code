@@ -1123,6 +1123,7 @@ export struct HostMemoryPage {
         Column().width(0).height(0).bindSheet($$this.providerPickerOpen, this.ProviderPickerModal, {
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
+          showClose: false,
           backgroundColor: this.palette.desk,
         });
       }
@@ -1132,6 +1133,7 @@ export struct HostMemoryPage {
       .bindSheet($$this.showImportSheet, this.ImportModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
       });
     }

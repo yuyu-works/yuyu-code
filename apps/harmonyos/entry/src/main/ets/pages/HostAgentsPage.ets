@@ -197,6 +197,7 @@ export struct HostAgentsPage {
     .bindSheet($$this.showAddSheet, this.AddAgentModal, {
       height: SheetSize.FIT_CONTENT,
       dragBar: true,
+      showClose: false,
       backgroundColor: this.palette.desk,
     });
   }

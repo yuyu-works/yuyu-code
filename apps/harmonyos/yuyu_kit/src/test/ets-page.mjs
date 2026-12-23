@@ -1,7 +1,7 @@
 // Opens an ArkUI page without ArkUI. Its state and methods run as they are; its layout becomes plain calls
 // that note what is on screen, so a test can press what a user could. Sizes and colors mean nothing here.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { blankComments, closing } from './host-contract.mjs';
 
@@ -203,3 +203,12 @@ export function controls(page) {
 const words = ({ name, args, children }) =>
   [name === 'YuyuIcon' ? args[0].icon : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
     .filter(Boolean).join(' ');
+
+/** Every sheet the app opens: the file, the builder that fills it and how it is set up. */
+export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file) => file.endsWith('.ets')).flatMap((file) => {
+  const code = blankComments(readFileSync(new URL(file, ets), 'utf8'));
+  return [...code.matchAll(/\.bindSheet\(/g)].map(({ index }) => {
+    const sheet = code.slice(index, closing(code, index + '.bindSheet'.length) + 1);
+    return { file, content: /,\s*this\.(\w+)/.exec(sheet)[1], options: sheet };
+  });
+});
