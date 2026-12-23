@@ -7,7 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -46,10 +44,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -189,25 +189,28 @@ internal fun stepBlockColor(): Color = Palette.colors.run { if (isDark) card els
 /** How much of a [StepPage] is seen at once above its buttons, in pixels. Zero until that is known. */
 internal val LocalStepWindow = compositionLocalOf { 0 }
 
+/** How far a [StepPage] has moved. */
+private val LocalStepScroll = staticCompositionLocalOf<ScrollState> { error("This is part of a StepPage") }
+
 /**
  * Shows [content], which gets the height that is seen at once from where it begins, or null until that is known.
- * Where it takes more than that, as with large type, the page moves until all of it is seen.
+ * Where it takes more than that, as with large type, the page moves just as far as it takes to see all of it, or to
+ * where it begins.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun InStepRoom(content: @Composable (Dp?) -> Unit) {
     val window = LocalStepWindow.current
-    val requester = remember { BringIntoViewRequester() }
+    val scroll = LocalStepScroll.current
     var top by remember { mutableIntStateOf(0) }
     var height by remember { mutableIntStateOf(0) }
+    // The content may still have the height of before here, so this also takes the page back once it fits.
     LaunchedEffect(window, top, height) {
-        if (window > 0 && top + height > window) requester.bringIntoView()
+        if (window > 0) scroll.scrollTo(minOf(top, top + height - window).coerceAtLeast(0))
     }
     Box(
         modifier = Modifier
             .onPlaced { top = it.positionInParent().y.roundToInt() }
-            .onSizeChanged { height = it.height }
-            .bringIntoViewRequester(requester),
+            .onSizeChanged { height = it.height },
         contentAlignment = Alignment.TopCenter,
     ) {
         content(if (window == 0) null else with(LocalDensity.current) { (window - top).toDp() })
@@ -242,6 +245,8 @@ internal fun StepPage(
             .fillMaxSize()
             .background(colors.app)
             .windowInsetsPadding(WindowInsets.safeDrawing)
+            // Back moves along with the page, but not into the status bar.
+            .clipToBounds()
             .semantics { paneTitle = title },
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -310,7 +315,10 @@ internal fun StepPage(
                     )
                 }
                 Spacer(Modifier.height(if (hasBar) 10.dp else if (isTight) 14.dp else 24.dp))
-                CompositionLocalProvider(LocalStepWindow provides if (isLong) whole else window) { content() }
+                CompositionLocalProvider(
+                    LocalStepWindow provides if (isLong) whole else window,
+                    LocalStepScroll provides scroll,
+                ) { content() }
             }
             Column(
                 modifier = Modifier
