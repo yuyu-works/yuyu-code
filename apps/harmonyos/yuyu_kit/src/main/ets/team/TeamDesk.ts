@@ -110,6 +110,8 @@ export class TeamDesk {
   private isInFront = false;
   private stopTimer: (() => void) | null = null;
   private isTelling = false;
+  /** Whether what was saved for the server in use is open by now, or could not be opened. */
+  private isSettled = false;
 
   constructor(options: TeamDeskOptions) {
     this.options = options;
@@ -130,7 +132,8 @@ export class TeamDesk {
     const isThere = servers.some(({ isInUse, teams }: TeamServerTeams): boolean =>
       isInUse && teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen));
     const mayHaveTeams = this.seat === null || isTeamUuid(this.seat.accountId);
-    const answer = this.shown(scope)?.sync.listAnswer() ?? (mayHaveTeams ? 'waiting' : 'told');
+    const unopened: TeamListAnswer = !mayHaveTeams ? 'told' : this.isSettled ? 'failed' : 'waiting';
+    const answer = this.shown(scope)?.sync.listAnswer() ?? unopened;
     return { servers, openTeam: isThere ? chosen : '', answer };
   }
 
@@ -148,8 +151,9 @@ export class TeamDesk {
     } else if (seat.hasSignedOut && before?.scope === seat.scope && before.accountId.length > 0) {
       this.signedOut.add(seat.scope);
     }
-    this.tell();
     const isSame = before?.scope === seat.scope && before.accountId === seat.accountId;
+    this.isSettled = this.isSettled && isSame;
+    this.tell();
     return this.inOrder('opening', (): Promise<void> => this.settle())
       .then((): Promise<void> => isSame ? Promise.resolve() : this.update(true));
   }
@@ -232,6 +236,8 @@ export class TeamDesk {
       await this.attempt('opening', this.openServer(server));
       this.tell();
     }
+    this.isSettled = true;
+    this.tell();
   }
 
   private async openServer(server: TeamServer): Promise<void> {
@@ -334,12 +340,19 @@ export class TeamDesk {
   private async update(isQuiet: boolean): Promise<void> {
     this.stopTimer?.();
     this.stopTimer = null;
-    const held = this.held.get(this.seat?.scope ?? '');
-    if (held === undefined || !this.isInFront) {
+    if (this.seat === null || !this.isInFront) {
       return;
     }
-    await this.attempt('a refresh', held.sync.refresh(isQuiet));
-    const isWorthAsking = held.sync.teams().length > 0 || held.sync.listAnswer() === 'failed';
+    if (!this.held.has(this.seat.scope)) {
+      // What could not be opened before may open now.
+      await this.inOrder('opening', (): Promise<void> => this.settle());
+    }
+    const held = this.held.get(this.seat.scope);
+    if (held !== undefined) {
+      await this.attempt('a refresh', held.sync.refresh(isQuiet));
+    }
+    const { answer, servers } = this.state();
+    const isWorthAsking = answer === 'failed' || servers.some(({ isInUse }: TeamServerTeams): boolean => isInUse);
     if (isWorthAsking && this.stopTimer === null) {
       this.stopTimer = this.options.after(REFRESH_MS, (): void => {
         void this.update(true);
