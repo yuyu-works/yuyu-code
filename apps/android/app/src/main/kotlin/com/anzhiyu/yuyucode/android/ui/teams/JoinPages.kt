@@ -244,7 +244,7 @@ private fun PastePage(place: JoinPlace) {
 
 @Composable
 private fun UnreadablePage(place: JoinPlace) {
-    val isLink = "://" in place.open.text
+    val isLink = TeamInvitation.isOfLink(place.open.text)
     JoinNotice(
         place = place,
         icon = YuyuIcon.Link,

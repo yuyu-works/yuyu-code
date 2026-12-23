@@ -50,6 +50,14 @@ class TeamInvitation private constructor(val to: InvitedTo, internal val token: 
             Regex("yuyu://team/invite/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})#(.+)")
         private val WEB_PATHS = setOf("/team/invite", "/join")
 
+        /** Whether [text] is a link, or the last part of one alone. */
+        fun isOfLink(text: String): Boolean = "://" in text || try {
+            TeamIdentity.parseInviteCode(text.trim(), directed = false)
+            true
+        } catch (_: TeamCryptoException) {
+            false
+        }
+
         /** Reads what the user pasted, or gives null when it is not all of an invitation. */
         fun of(text: String): TeamInvitation? {
             val whole = text.trim()

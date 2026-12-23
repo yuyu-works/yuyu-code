@@ -80,6 +80,14 @@ class TeamInvitationTest {
     }
 
     @Test
+    fun `a link that was cut short is told from a code`() {
+        val links = listOf(token, " $token\n", appLink, "https://yuyu.example/join")
+        for (text in links) assertTrue(TeamInvitation.isOfLink(text), text)
+        val codes = listOf("", "$token.", parts.take(2).joinToString("."), "$token=", token.dropLast(1), webSafe(secret), "join us")
+        for (text in codes) assertFalse(TeamInvitation.isOfLink(text), text)
+    }
+
+    @Test
     fun `printing an invitation shows nothing of its code`() {
         val printed = "${TeamInvitation.of("$appLink#$code")} ${TeamInvitation.of(code)}"
         for (part in listOf(parts[0], parts[1], parts[3])) assertFalse(part in printed)
