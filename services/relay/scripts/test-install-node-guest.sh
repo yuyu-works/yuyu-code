@@ -1,7 +1,7 @@
 #!/bin/sh
 # What scripts/test-install-node.sh runs inside a container, one part of it:
 #
-#   guest.sh install|update|disk|old
+#   guest.sh install|update|fail|disk|old
 set -u
 cd /
 bad=0
@@ -60,6 +60,10 @@ pin() { api node | sed 's/.*"pin":"\([^"]*\)".*/\1/'; }
 beats() { api node | sed 's/.*"beats":\([0-9]*\).*/\1/'; }
 port() { sed -n 's/^KETTU_RELAY_LISTEN=.*:\([0-9]*\)$/\1/p' $env_file; }
 setting() { sed -n 's/^KETTU_RELAY_AUTO_UPDATE=//p' $env_file; }
+turn() {
+	sed -i "s/^KETTU_RELAY_AUTO_UPDATE=.*/KETTU_RELAY_AUTO_UPDATE=$1/" $env_file
+	systemctl restart yuyu-node
+}
 active() { systemctl is-active --quiet yuyu-node; }
 version_is() { [ "$($bin/yuyu-relay version)" = "$1" ]; }
 launcher_is() { [ "$($bin/yuyu-node-launcher version)" = "$1" ]; }
@@ -70,13 +74,30 @@ same() { [ "$1" = "$2" ]; }
 holds() { [ "$(ls "$1" | tr '\n' ' ')" = "${2:+$2 }" ]; }
 more_beats() { [ "$(beats)" -gt "$1" ]; }
 # What the last heartbeat said: which version runs, and how it is with updates.
-runs() { api node | grep -q "\"version\":\"$1\""; }
+runs() { api node | grep -q "\"version\":\"$1\"}\$"; }
 says() { [ "$(api node | sed 's/.*"updater":\(.*\),"version":.*/\1/')" = "$1" ]; }
 idle='{"launcher":1,"enabled":true}'
 off='{"launcher":1,"enabled":false}'
+# is <what> <command...> is that command, and says which step of a check failed.
+is() {
+	step=$1
+	shift
+	"$@" && return 0
+	echo "        missing: $step" >&3
+	return 1
+}
+passes() {
+	said=$(curl -sS http://127.0.0.1:8080/control/pass 2>&1)
+	[ -z "$said" ] || echo "        $said" >&3
+	[ -z "$said" ]
+}
 # Whether the node is what it was: version $1 runs, with the port and the certificate in $first,
 # says so in its heartbeats, and passes messages between a computer and a device.
-goes_on() { soon 30 more_beats "$(beats)" && runs "$1" && same "$(port) $(pin)" "$first" && answers && api pass; }
+goes_on() {
+	is "heartbeats" soon 30 more_beats "$(beats)" && is "version $1" runs "$1" &&
+		is "its port and certificate" same "$(port) $(pin)" "$first" && is "an answer to clients" answers &&
+		is "messages passed on" passes
+}
 beating() {
 	before=$(beats)
 	systemctl restart yuyu-node
@@ -91,8 +112,7 @@ confined() {
 	grep -q '^NoNewPrivs:.1$' "$status" && grep -q '^CapBnd:.0*$' "$status" && grep -q '^CapEff:.0*$' "$status" && grep -q '^Seccomp:.2$' "$status"
 }
 limited() {
-	share=$(($(systemctl show -p MemoryMax --value yuyu-node) / $(awk '/^MemTotal/ { print $2 * 1024 / 1000 }' /proc/meminfo | cut -d . -f 1)))
-	[ "$share" -ge 595 ] && [ "$share" -le 605 ] &&
+	awk -v most="$(systemctl show -p MemoryMax --value yuyu-node)" '/^MemTotal/ { share = most / $2 / 1024; exit !(share > 0.595 && share < 0.605) }' /proc/meminfo &&
 		[ "$(systemctl show -p TasksMax --value yuyu-node)" = 1024 ] &&
 		[ "$(awk '/^Max open files/ { print $4, $5 }' "/proc/$(program_pid)/limits")" = '65536 65536' ] &&
 		[ "$(cat "/proc/$(program_pid)/oom_score_adj")" = 500 ]
@@ -118,6 +138,12 @@ cut_short() {
 	soon 40 version_is "$1"
 	kill -9 "$upgrading"
 	version_is "$1" && [ -e $bin/yuyu-relay.old ]
+}
+# What an upgrade does before it replaces anything.
+keep() {
+	ln $bin/yuyu-node-launcher $bin/yuyu-node-launcher.old
+	ln $bin/yuyu-relay $bin/yuyu-relay.old
+	cp $unit $bin/yuyu-node.service.old
 }
 
 part_install() {
@@ -203,10 +229,11 @@ part_install() {
 	check "the old one comes back" run 0 "the version from before it is back" upgrade
 	check "and runs" goes_on 0.4.0
 	check "with its launcher" launcher_is 0.4.0
+	# Killed with everything kept and nothing replaced yet.
+	keep
+	check "cut short before the switch" run 0 "the version from before it is back" upgrade
 	# Killed on the way back, with the launcher from before in place and the program not.
-	ln $bin/yuyu-node-launcher $bin/yuyu-node-launcher.old
-	ln $bin/yuyu-relay $bin/yuyu-relay.old
-	cp $unit $bin/yuyu-node.service.old
+	keep
 	cp /test/serve $bin/new && mv $bin/new $bin/yuyu-relay
 	: >$unit
 	check "the way back cut short" run 0 "the version from before it is back" upgrade
@@ -242,11 +269,17 @@ part_install() {
 	check "says so" soon 10 says "$off"
 	check "installing again leaves them off" run 0 "does not update itself" "$(api code)"
 	check "in the settings too" same "$(setting)" off
-	sed -i 's/^KETTU_RELAY_AUTO_UPDATE=.*/KETTU_RELAY_AUTO_UPDATE=on/' $env_file
-	systemctl restart yuyu-node
+	turn on
 	check "their owner turns them on" soon 10 says "$idle"
 	check "and off with an upgrade" run 0 "does not update itself" upgrade --no-auto-update
 	check "which the node follows" soon 10 says "$off"
+	turn on
+	check "on again" soon 10 says "$idle"
+	# systemd takes a setting with spaces around it.
+	sed -i 's/^KETTU_RELAY_AUTO_UPDATE=.*/  KETTU_RELAY_AUTO_UPDATE = off/' $env_file
+	systemctl restart yuyu-node
+	check "and off in another spelling" soon 10 says "$off"
+	check "which installing again leaves off too" run 0 "does not update itself" "$(api code)"
 	check "uninstalls" run 0 "卸载好了" uninstall --yes --lang zh
 }
 
@@ -265,7 +298,8 @@ stays() {
 # switches <version> <version before>
 switches() {
 	order "$1"
-	soon 60 runs "$1" && goes_on "$1" && [ "$(readlink "/proc/$(program_pid)/exe")" = "$data/versions/$1/yuyu-relay" ]
+	is "a switch" soon 60 runs "$1" && goes_on "$1" &&
+		is "the program from there" same "$(readlink "/proc/$(program_pid)/exe")" "$data/versions/$1/yuyu-relay"
 }
 # comes_back <version> <version that fails> <why>: it is tried, given up for the one before, and not
 # tried again, though the node is still told to take it.
@@ -343,6 +377,29 @@ part_update() {
 	check "proves itself" soon 30 says "$idle"
 	api order
 
+	echo " Its owner turns updates off, and upgrades"
+	turn off
+	order 0.7.0
+	sleep 4
+	check "takes no orders" goes_on 0.4.0
+	check "and says so" says "$off"
+	api order
+	publish 0.7.0
+	check "install-node.sh upgrade" run 0 "Upgraded from 0.3.0 to 0.7.0" upgrade
+	check "goes on" goes_on 0.7.0
+	check "with the program beside the launcher" same "$(readlink "/proc/$(program_pid)/exe")" $bin/yuyu-relay
+	check "and no other version left" holds $data/versions ""
+	check "and updates still off" same "$(setting)" off
+}
+
+part_fail() {
+	check "installs" run 0 "updates itself from now on" "$(api code)"
+	first="$(port) $(pin)"
+	offer 0.4.0
+	check "switches by itself" switches 0.4.0
+	check "proves itself" soon 30 says "$idle"
+	api order
+
 	echo " New versions that fail; 0.4.0 is back"
 	offer 0.5.0
 	check "one that ends as it starts" comes_back 0.4.0 0.5.0 exited
@@ -354,6 +411,7 @@ part_update() {
 	check "one whose heartbeats are not taken" comes_back 0.4.0 0.6.0 no_heartbeat
 
 	echo " And on"
+	offer 0.7.0
 	check "switches to one that works" switches 0.7.0
 	for _ in 1 2 3 4; do
 		systemctl restart yuyu-node
@@ -365,19 +423,6 @@ part_update() {
 	check "goes on when the program is killed" killed 0.7.0 program_pid
 	check "and when the launcher is" killed 0.7.0 main_pid
 	check "and gives up no version that worked" says "$idle"
-	sed -i 's/^KETTU_RELAY_AUTO_UPDATE=.*/KETTU_RELAY_AUTO_UPDATE=off/' $env_file
-	systemctl restart yuyu-node
-	order 0.9.0
-	check "takes no orders once turned off" sh -c 'sleep 4'
-	check "and says so" says "$off"
-	check "and goes on" goes_on 0.7.0
-	api order
-	publish 0.7.0
-	check "install-node.sh upgrade" run 0 "Upgraded from 0.3.0 to 0.7.0" upgrade
-	check "goes on" goes_on 0.7.0
-	check "with the program beside the launcher" same "$(readlink "/proc/$(program_pid)/exe")" $bin/yuyu-relay
-	check "and no other version left" holds $data/versions ""
-	check "and updates still off" same "$(setting)" off
 }
 
 # remount <options> changes the file system the node's data is on.
@@ -397,11 +442,9 @@ part_disk() {
 	api 'order?version=0.4.0'
 	check "downloads once there is room" soon 20 says '{"launcher":1,"enabled":true,"ready":"0.4.0"}'
 	# Not a byte is free.
-	remount "size=$(du -sk --apparent-size $data | cut -f 1)k" || remount "size=$(($(df -k --output=used $data | tail -n 1)))k"
-	dd if=/dev/zero of=$data/filler bs=4k 2>/dev/null
+	remount "size=$(($(df -k --output=used $data | tail -n 1)))k"
 	check "for the switch" stays 0.3.0 0.4.0 no_space
 	check "which leaves no half of it" sh -c '[ -z "$(ls -A /var/lib/yuyu-node/versions 2>/dev/null)" ]'
-	rm -f $data/filler
 	remount size=200m
 	check "switches once there is room" switches 0.4.0
 	check "proves itself" soon 30 says "$idle"

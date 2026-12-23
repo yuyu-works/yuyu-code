@@ -37,8 +37,9 @@ const (
 	patience       = 3 * time.Second
 )
 GO
-sed -e 's/max(asked, 10)/max(asked, 1)/' -e 's/{&t.Jitter, 5 \* time.Second}/{\&t.Jitter, 100 * time.Millisecond}/' internal/node/node.go >"$work/node.go"
-[ "$(diff internal/node/node.go "$work/node.go" | grep -c '^>')" = 2 ] || {
+sed -e 's/max(asked, 10)/max(asked, 1)/' -e 's/{&t.Jitter, 5 \* time.Second}/{\&t.Jitter, 100 * time.Millisecond}/' \
+	-e 's/{&t.UpdateRetry, 5 \* time.Minute}/{\&t.UpdateRetry, 5 * time.Second}/' internal/node/node.go >"$work/node.go"
+[ "$(diff internal/node/node.go "$work/node.go" | grep -c '^>')" = 3 ] || {
 	echo "the times in node.go are written in another way now" >&2
 	exit 1
 }
@@ -100,7 +101,7 @@ cp scripts/test-install-node-guest.sh "$t/guest.sh"
 
 # What nodes were set up with before there was a launcher: the script of that time, and the programs
 # as they were published. They are checked like the script checks them, and signed anew.
-parts=${PARTS:-install update disk old}
+parts=${PARTS:-install update fail disk old}
 case $parts in
 *old*)
 	git show 704583395e88892cebedfef1c34bec52938f2cf3:./install-node.sh >"$work/install-old.sh"
@@ -135,6 +136,10 @@ RUN if grep -qs 'VERSION_ID="11"' /etc/os-release; then \
     else \
       $(command -v dnf || command -v microdnf || command -v yum) install -y systemd $(command -v curl >/dev/null || echo curl) openssl tar gzip gawk sed procps-ng util-linux shadow-utils findutils diffutils; \
     fi
+# Of no use here. The first holds up the start until it has the package lists. The others watch files,
+# and fs.inotify.max_user_instances is for all containers together.
+RUN for unit in dnf-makecache.timer getty.target systemd-logind.service systemd-resolved.service systemd-timesyncd.service \
+      systemd-ask-password-console.path systemd-ask-password-wall.path; do ln -sf /dev/null /etc/systemd/system/$unit; done
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKER
@@ -148,12 +153,12 @@ for image in "$@"; do
 		volume=
 		# One part has the nodes' data on the host's file system, the others on the container's layers.
 		[ "$part" != update ] || volume='-v /var/lib'
-		# shellcheck disable=SC2086
 		container=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock $volume "$tag" /sbin/init)
 		echo "$container" >"$work/container.$part"
 		(
 			docker cp -q "$t" "$container:/test"
-			docker exec "$container" sh -c 'for i in $(seq 60); do [ "$(systemctl is-system-running 2>/dev/null)" = starting ] || [ ! -d /run/systemd/system ] || exit 0; sleep 1; done'
+			docker exec "$container" sh -c 'for i in $(seq 60); do case $(systemctl is-system-running 2>/dev/null) in running | degraded) exit 0 ;; esac; sleep 1; done; exit 1' ||
+				{ echo "  FAIL  systemd did not start for $part"; exit; }
 			docker exec "$container" sh /test/guest.sh "$part" && touch "$work/passed.$part"
 		) >"$work/log.$part" 2>&1 &
 	done
