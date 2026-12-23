@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -186,12 +189,27 @@ internal fun stepBlockColor(): Color = Palette.colors.run { if (isDark) card els
 /** How much of a [StepPage] is seen at once above its buttons, in pixels. Zero until that is known. */
 internal val LocalStepWindow = compositionLocalOf { 0 }
 
-/** Shows [content], which gets the height that is seen at once from where it begins, or null until that is known. */
+/**
+ * Shows [content], which gets the height that is seen at once from where it begins, or null until that is known.
+ * Where it takes more than that, as with large type, the page moves until all of it is seen.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun InStepRoom(content: @Composable (Dp?) -> Unit) {
     val window = LocalStepWindow.current
+    val requester = remember { BringIntoViewRequester() }
     var top by remember { mutableIntStateOf(0) }
-    Box(Modifier.onPlaced { top = it.positionInParent().y.roundToInt() }, contentAlignment = Alignment.TopCenter) {
+    var height by remember { mutableIntStateOf(0) }
+    LaunchedEffect(window, top, height) {
+        if (window > 0 && top + height > window) requester.bringIntoView()
+    }
+    Box(
+        modifier = Modifier
+            .onPlaced { top = it.positionInParent().y.roundToInt() }
+            .onSizeChanged { height = it.height }
+            .bringIntoViewRequester(requester),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         content(if (window == 0) null else with(LocalDensity.current) { (window - top).toDp() })
     }
 }
@@ -265,9 +283,11 @@ internal fun StepPage(
                         if (isLong) Modifier else Modifier.weight(1f).onSizeChanged { window = it.height }.verticalScroll(scroll),
                     )
                     .fillMaxWidth()
-                    .padding(start = side, end = side, top = above, bottom = 12.dp),
+                    .padding(start = side, end = side, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // As padding it would be missing from what InStepRoom takes off.
+                Spacer(Modifier.height(above))
                 if (reach != null) ReachMark(reach, marks, nodeSize = if (isTight) 48.dp else 60.dp)
                 if (!hasBar) {
                     Text(
