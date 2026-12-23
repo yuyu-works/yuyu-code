@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -28,7 +29,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -184,15 +187,25 @@ private fun CodePage(place: ErrandPlace, request: RequestView?, onDigits: () -> 
             )
         },
     ) {
+        var below by remember { mutableIntStateOf(0) }
         InStepRoom { room ->
-            // The other phone can only read it when all of it is seen.
             ApprovalCode(
                 code = place.codes?.scan.takeIf { request != null },
-                side = room?.coerceIn(SMALLEST_CODE, LARGEST_CODE) ?: LARGEST_CODE,
+                side = codeSide(room, with(LocalDensity.current) { below.toDp() }),
             )
         }
-        OwnFingerprint(request)
+        Box(Modifier.onSizeChanged { below = it.height }) { OwnFingerprint(request) }
     }
+}
+
+/**
+ * The other phone can only read the code when all of it is seen. What is [below] is seen as well where that
+ * leaves the code large enough to be read with ease.
+ */
+private fun codeSide(room: Dp?, below: Dp): Dp = when {
+    room == null -> LARGEST_CODE
+    room - below >= EASY_CODE -> minOf(room - below, LARGEST_CODE)
+    else -> room.coerceIn(SMALLEST_CODE, LARGEST_CODE)
 }
 
 /** A code on white in every theme, or room for the one that is still to come. */
@@ -836,6 +849,7 @@ internal val TeamView.isOwnedByMe: Boolean get() = role == TeamRole.OWNER
 private const val IN_MS = 520L
 private const val CODE_PIXELS = 720
 private val SMALLEST_CODE = 176.dp
+private val EASY_CODE = 210.dp
 private val LARGEST_CODE = 244.dp
 private const val COMPARING_CLOCK_MS = 5_000L
 private const val RESTORING_PAUSE_MS = 30_000L
