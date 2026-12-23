@@ -23,12 +23,14 @@ PgWguMTJ3bmcGrMSVNnkllj+5CnhN5cj/V5y8xQyJ7Vq9OaUQpti34nSYQ==
 name=yuyu-node
 root=/opt/$name
 program=$root/bin/yuyu-relay
+launcher=$root/bin/yuyu-node-launcher
 unit_old=$root/bin/yuyu-node.service.old
 data=/var/lib/$name
 env_file=/etc/$name.env
 unit=/etc/systemd/system/$name.service
 tmp=
 lang=zh
+updates=on
 
 # Every message is given twice, in Chinese and in English; --lang en picks the second.
 say() {
@@ -45,20 +47,25 @@ usage() {
   sh -s -- uninstall   停掉并删干净
 
 选项：
-  --port 端口   指定监听端口，1024 到 65535；不写就随机挑一个
-  --yes         卸载时不再问
-  --lang en     用英文显示" "Usage:
+  --port 端口        指定监听端口，1024 到 65535；不写就随机挑一个
+  --no-auto-update   不让节点自己更新，要更新就自己运行 upgrade
+  --yes              卸载时不再问
+  --lang en          用英文显示" "Usage:
   sh -s -- yn1_...     install with the code from your install command, or install again
   sh -s -- upgrade     switch to the latest version; the port and the identity stay
   sh -s -- uninstall   stop the node and delete everything it has here
 
 Options:
-  --port PORT   listen on this port, 1024 to 65535; a random free one unless given
-  --yes         do not ask before uninstalling
-  --lang en     show messages in English"
+  --port PORT        listen on this port, 1024 to 65535; a random free one unless given
+  --no-auto-update   keep the node from updating itself; run upgrade to update it
+  --yes              do not ask before uninstalling
+  --lang en          show messages in English"
 }
 
-cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; }
+cleanup() {
+	[ -z "$tmp" ] || rm -rf "$tmp"
+	rm -f "$program.new" "$launcher.new" "$env_file.new"
+}
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -136,7 +143,7 @@ fetch() {
 		die "下载失败：$1。检查这台机器能不能上网，过一会儿再试。" "could not download $1. Check that this machine is online and try again later."
 }
 
-# Leaves the checked program and service file in $tmp/new, and the version in $version.
+# Leaves the checked programs and service file in $tmp/new, and the version in $version.
 download() {
 	case $node_key in
 	*'no key yet'*) die "这份脚本里没有签名公钥，不能用。请从官网重新复制命令。" "this copy of the script has no signing key in it. Copy the command from the website again." ;;
@@ -161,19 +168,20 @@ download() {
 		die "下载的包和签名里的摘要对不上，已经删掉，什么都没有改。再试一次。" "the download does not match its signed checksum. It is deleted and nothing was changed. Try again."
 	tar -xzf "$tmp/$folder.tar.gz" -C "$tmp" --no-same-owner
 	mv "$tmp/$folder" "$tmp/new"
-	if [ ! -f "$tmp/new/yuyu-relay" ] || [ ! -f "$tmp/new/deploy/yuyu-node.service" ]; then
+	if [ ! -f "$tmp/new/yuyu-relay" ] || [ ! -f "$tmp/new/yuyu-node-launcher" ] || [ ! -f "$tmp/new/deploy/yuyu-node-launcher.service" ]; then
 		die "最新版的包不含节点程序。" "the latest release does not hold the node's files."
 	fi
 }
 
-# Puts the new program beside the old one and checks that it runs here.
+# Puts the new programs beside the old ones and checks that they run here.
 stage() {
 	mkdir -p "$root/bin"
 	chmod 0755 "$root" "$root/bin"
 	install -m 0755 "$tmp/new/yuyu-relay" "$program.new"
+	install -m 0755 "$tmp/new/yuyu-node-launcher" "$launcher.new"
 	label "$root"
-	if [ "$("$program.new" version 2>/dev/null)" != "$version" ]; then
-		rm -f "$program.new"
+	if [ "$("$program.new" version 2>/dev/null)" != "$version" ] || [ "$("$launcher.new" version 2>/dev/null)" != "$version" ]; then
+		rm -f "$program.new" "$launcher.new"
 		rmdir "$root/bin" "$root" 2>/dev/null || true
 		die "新程序在这台机器上跑不起来，没有换。" "the new program does not run on this machine; it was not put in place."
 	fi
@@ -184,7 +192,7 @@ label() {
 }
 
 place_unit() {
-	install -m 0644 "$tmp/new/deploy/yuyu-node.service" "$unit"
+	install -m 0644 "$tmp/new/deploy/yuyu-node-launcher.service" "$unit"
 	label "$unit"
 	systemctl daemon-reload
 }
@@ -227,10 +235,44 @@ keep_old_port() {
 	systemctl restart "$name" || true
 }
 
-write_env() {
-	printf 'KETTU_RELAY_NODE=%s\nKETTU_RELAY_LISTEN=0.0.0.0:%s\nKETTU_RELAY_DATA=%s\n' "$account" "$port" "$data" >"$tmp/env"
-	install -m 0600 "$tmp/env" "$env_file"
+# Puts $tmp/env in place in one step: a full disk leaves the settings from before.
+place_env() {
+	install -m 0600 "$tmp/env" "$env_file.new"
+	mv -f "$env_file.new" "$env_file"
 	label "$env_file"
+}
+
+write_env() {
+	printf 'KETTU_RELAY_NODE=%s\nKETTU_RELAY_LISTEN=0.0.0.0:%s\nKETTU_RELAY_DATA=%s\nKETTU_RELAY_AUTO_UPDATE=%s\n' "$account" "$port" "$data" "$updates" >"$tmp/env"
+	place_env
+}
+
+# Leaves in $updates whether the node is to update itself, and in $updated whether it did so far. An
+# owner who turned that off finds it off, whatever is run here.
+choose_updates() {
+	updated=
+	[ ! -f "$env_file" ] || updated=$(sed -n 's/^KETTU_RELAY_AUTO_UPDATE=//p' "$env_file" | tail -n 1)
+	case $updated in
+	'' | on | '"on"' | "'on'") updated=on ;;
+	*) updated=off updates=off ;;
+	esac
+}
+
+# Writes $updates into the settings and leaves the others as they are.
+set_updates() {
+	grep -v '^KETTU_RELAY_AUTO_UPDATE=' "$env_file" >"$tmp/env"
+	printf 'KETTU_RELAY_AUTO_UPDATE=%s\n' "$updates" >>"$tmp/env"
+	place_env
+}
+
+tell_updates() {
+	if [ "$updates" = on ]; then
+		say "以后它会自己更新，只装官方签过名的版本。不想要的话，把 $env_file 里的 KETTU_RELAY_AUTO_UPDATE 改成 off，再运行 systemctl restart $name。" \
+			"It updates itself from now on, only to official versions with our signature. If you do not want that, set KETTU_RELAY_AUTO_UPDATE=off in $env_file and run: systemctl restart $name"
+	else
+		say "它不会自己更新，要更新就再运行 upgrade。想改成自己更新，把 $env_file 里的 KETTU_RELAY_AUTO_UPDATE 改成 on，再运行 systemctl restart $name。" \
+			"It does not update itself; run upgrade to update it. If you want it to, set KETTU_RELAY_AUTO_UPDATE=on in $env_file and run: systemctl restart $name"
+	fi
 }
 
 # Follows what the node reports until it joined or gave up, which it does within its own time.
@@ -295,6 +337,7 @@ install_node() {
 	id "$name" >/dev/null 2>&1 ||
 		useradd --system --user-group --no-create-home --home-dir "$data" --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$name"
 	install -d -m 0700 -o "$name" -g "$name" "$data"
+	choose_updates
 	write_env
 	printf '%s\n' "$code" >"$tmp/code"
 	systemctl stop "$name" 2>/dev/null || true
@@ -302,14 +345,16 @@ install_node() {
 	# -T: the node's user owns that folder, so a link it left there is replaced, never followed.
 	install -T -m 0600 -o "$name" -g "$name" "$tmp/code" "$data/join-code"
 	rm -f "$tmp/code"
+	rm -f "$program.old" "$launcher.old" "$unit_old"
+	mv -f "$launcher.new" "$launcher"
 	mv -f "$program.new" "$program"
-	rm -f "$program.old" "$unit_old"
 	place_unit
 	label "$data"
 	systemctl reset-failed "$name" 2>/dev/null || true
 	systemctl enable "$name" >/dev/null 2>&1
 	systemctl restart "$name" || explain ""
 	say "程序已经装好，正在接入，端口 $port……" "The program is installed; joining on port $port..."
+	tell_updates
 	wait_for_join
 }
 
@@ -330,11 +375,19 @@ healthy() {
 	return 1
 }
 
-# Puts the program and the service file kept before an upgrade back in place.
+# Puts what was kept before an upgrade back in place. It can be cut short and run again: the
+# program, whose copy says that there is something to put back, comes last.
 put_back() {
 	[ ! -f "$unit_old" ] || install -m 0644 "$unit_old" "$unit"
+	if [ -f "$launcher.old" ]; then
+		ln -f "$launcher.old" "$launcher.new"
+		mv -f "$launcher.new" "$launcher"
+	else
+		# The version from before had none.
+		rm -f "$launcher"
+	fi
 	mv -f "$program.old" "$program"
-	rm -f "$unit_old"
+	rm -f "$unit_old" "$launcher.old"
 	label "$root" "$unit"
 	systemctl daemon-reload
 }
@@ -344,7 +397,7 @@ put_back() {
 recover() {
 	[ -f "$program.old" ] || return 0
 	if ! "$program.old" version >/dev/null 2>&1; then
-		rm -f "$program.old" "$unit_old"
+		rm -f "$program.old" "$unit_old" "$launcher.old"
 		return 0
 	fi
 	put_back
@@ -363,30 +416,43 @@ upgrade_node() {
 	recover
 	check_tools
 	download
+	choose_updates
 	old=$("$program" version 2>/dev/null || true)
-	if [ "$old" = "$version" ]; then
+	# A node from before the launcher gets it, whatever version it is.
+	if [ "$old" = "$version" ] && [ "$("$launcher" version 2>/dev/null || true)" = "$version" ]; then
+		if [ "$updates" != "$updated" ]; then
+			set_updates
+			systemctl try-restart "$name"
+		fi
 		say "已经是最新版 $version。" "Version $version is already the latest."
+		tell_updates
 		return 0
 	fi
-	if [ -n "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$version" | sort -V | tail -n 1)" = "$old" ]; then
+	if [ -n "$old" ] && [ "$old" != "$version" ] && [ "$(printf '%s\n%s\n' "$old" "$version" | sort -V | tail -n 1)" = "$old" ]; then
 		die "这台机器上的 $old 比下载到的 $version 还新，没有换。" "the installed $old is newer than the $version offered; nothing was changed."
 	fi
 	stage
+	set_updates
 	running=no
 	if systemctl is-active --quiet "$name"; then running=yes; fi
-	# The link comes last and in one step: while it is there, both files are whole.
 	cp -p "$unit" "$unit_old"
+	rm -f "$launcher.old"
+	[ ! -f "$launcher" ] || ln "$launcher" "$launcher.old"
+	# This link comes last and in one step: while it is there, all that was kept is whole.
 	ln -f "$program" "$program.old"
+	mv -f "$launcher.new" "$launcher"
 	mv -f "$program.new" "$program"
 	place_unit
 	if [ "$running" = no ]; then
-		rm -f "$program.old" "$unit_old"
+		rm -f "$program.old" "$launcher.old" "$unit_old"
 		say "已经换成 $version。节点原来就没在运行，没有启动它。" "Switched to $version. The node was not running before, so it was not started."
+		tell_updates
 		return 0
 	fi
 	if systemctl restart "$name" && healthy; then
-		rm -f "$program.old" "$unit_old"
+		rm -f "$program.old" "$launcher.old" "$unit_old"
 		say "已经从 ${old:-旧版} 升级到 $version，节点在运行。" "Upgraded from ${old:-the old version} to $version; the node is running."
+		tell_updates
 		return 0
 	fi
 	put_back
@@ -448,6 +514,7 @@ main() {
 			lang=$2
 			shift
 			;;
+		--no-auto-update) updates=off ;;
 		--yes) yes=yes ;;
 		-h | --help)
 			usage

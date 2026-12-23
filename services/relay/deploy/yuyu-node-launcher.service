@@ -1,0 +1,52 @@
+# The systemd unit install-node.sh sets up for a Yuyu Code node, as yuyu-node.service. The settings
+# are in /etc/yuyu-node.env, the programs in /opt/yuyu-node, and the data in /var/lib/yuyu-node,
+# with the versions of the program that came later.
+#
+# Only that script changes this file, while the program it starts updates itself. So the limits
+# leave room for later versions, which keep to lower ones of their own.
+[Unit]
+Description=Yuyu Code node
+After=network-online.target
+Wants=network-online.target
+# While something still starts, a later version can put right what is wrong.
+StartLimitIntervalSec=0
+
+[Service]
+User=yuyu-node
+Group=yuyu-node
+EnvironmentFile=/etc/yuyu-node.env
+ExecStart=/opt/yuyu-node/bin/yuyu-node-launcher
+SyslogIdentifier=yuyu-node
+Restart=always
+RestartSec=5
+# The node was refused or taken offline; starting it again would change nothing.
+RestartPreventExitStatus=78
+# The launcher passes a stop on, and counts a program the kernel killed as one that failed.
+KillMode=mixed
+OOMPolicy=continue
+TimeoutStopSec=20
+UMask=0077
+MemoryMax=60%
+# When the server itself runs out of memory, its owner's own programs are the last to go.
+OOMScoreAdjust=500
+TasksMax=1024
+LimitNOFILE=65536
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/yuyu-node
+
+[Install]
+WantedBy=multi-user.target
