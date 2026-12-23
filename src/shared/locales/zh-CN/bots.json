@@ -1268,6 +1268,7 @@
     "archiveNote": "归档对话不会停掉它派出去的活；已归档对话可随时在上方恢复。",
     "emptyTitle": "新对话",
     "emptyBody": "共用 {{name}} 的记忆、工作区和授权，从干净的上下文开始。这里交代的活，进度和审批都回到这个对话。",
+    "starting": "正在新建对话…",
     "starterWork": "看看手上在做什么",
     "starterWeek": "总结这周的改动",
     "placeholderNew": "说说这个对话要做什么…",

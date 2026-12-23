@@ -1,23 +1,3 @@
-import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
-import { closeBotMemoryDoc, setBotRecord } from '@renderer/stores/bot-panel'
-import { useBotsStore } from '@renderer/stores/bots'
-import { guardNavigation } from '@renderer/stores/unsaved-guard'
-import { openBot } from '@renderer/stores/view'
-
-/** 从侧边栏为指定 Bot 创建新对话并直接切入该对话。 */
-export function startNewBotChat(botId: string): void {
-  guardNavigation(['settings', 'main'], () => {
-    closeBotMemoryDoc()
-    setBotRecord(botId, false)
-    openBot(botId)
-    void useBotsStore
-      .getState()
-      .newChat(botId)
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
-  })
-}
-
 /** 侧边栏 Bot 行的菜单项标识。 */
 export type BotMenuItem =
   | 'newChat'
