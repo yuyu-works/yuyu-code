@@ -4,7 +4,6 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hasPendingBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import {
-  DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS,
   isArchivedBotWorkRetentionDays,
   resolveArchivedBotWorkRetentionDays,
   shouldExcludeArchivedBotWorkFromSearch,
@@ -27,6 +26,7 @@ import {
 } from './bot-work-retention'
 
 const NOW = 1_750_000_000_000
+const RETENTION_DAYS = 14
 const dirs: string[] = []
 const stores: ThreadStore[] = []
 
@@ -96,7 +96,7 @@ function baseContext(
     return false
   }
   return {
-    cutoffMs: NOW - DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS * RETENTION_DAY_MS,
+    cutoffMs: NOW - RETENTION_DAYS * RETENTION_DAY_MS,
     hasRecord: (id) => records.has(id),
     isArchived,
     isLive: () => false,
@@ -114,11 +114,17 @@ function entryText(id: string, text: string): ThreadEntry {
 
 describe('bot-work retention policy & search exclusion helpers', () => {
   it('validates and resolves bot retention and search exclusion settings', () => {
-    expect(DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS).toBe(14)
-    expect(resolveArchivedBotWorkRetentionDays(undefined)).toBe(14)
-    expect(resolveArchivedBotWorkRetentionDays({})).toBe(14)
-    expect(resolveArchivedBotWorkRetentionDays({ archivedWorkRetentionDays: 30 })).toBe(30)
+    expect(resolveArchivedBotWorkRetentionDays(undefined)).toBeNull()
+    expect(resolveArchivedBotWorkRetentionDays(null)).toBeNull()
+    expect(resolveArchivedBotWorkRetentionDays({})).toBeNull()
     expect(resolveArchivedBotWorkRetentionDays({ archivedWorkRetentionDays: null })).toBeNull()
+    for (const days of [1, 14, 30, 365]) {
+      expect(resolveArchivedBotWorkRetentionDays({ archivedWorkRetentionDays: days })).toBe(days)
+    }
+    for (const damaged of [0, -5, 366, 14.5, NaN, Infinity, '30', true, {}]) {
+      const bots = { archivedWorkRetentionDays: damaged as number }
+      expect(resolveArchivedBotWorkRetentionDays(bots)).toBeNull()
+    }
     expect(isArchivedBotWorkRetentionDays(null)).toBe(true)
     expect(isArchivedBotWorkRetentionDays(1)).toBe(true)
     expect(isArchivedBotWorkRetentionDays(365)).toBe(true)
@@ -725,6 +731,7 @@ describe('SessionManager FTS exclusion and archived bot_work retention cleanup',
     const prunedCallbacks: string[][] = []
     const sessions = setupManager(dir, {
       store,
+      botsSettings: { archivedWorkRetentionDays: 14 },
       protectedIds: new Set(['bw-bot-protected']),
       onBotWorkPruned: async (ids) => {
         prunedCallbacks.push([...ids])
@@ -739,7 +746,7 @@ describe('SessionManager FTS exclusion and archived bot_work retention cleanup',
     expect(pass30.prunedSessionIds).toEqual([])
     expect(sessions.has('bw-expired')).toBe(true)
 
-    // With default 14-day retention, ONLY bw-expired (+ its subagent) is pruned.
+    // With the 14 days of the settings, ONLY bw-expired (+ its subagent) is pruned.
     const pass14 = await sessions.pruneArchivedBotWork()
     expect(pass14.retentionDays).toBe(14)
     expect(pass14.prunedSessionIds).toEqual(['bw-expired'])
@@ -791,17 +798,25 @@ describe('SessionManager FTS exclusion and archived bot_work retention cleanup',
     })
     await file.flush()
 
-    const sessions = setupManager(dir, { store: failingStore })
+    const sessions = setupManager(dir, {
+      store: failingStore,
+      botsSettings: { archivedWorkRetentionDays: 14 },
+    })
     await sessions.load()
 
     const res = await sessions.pruneArchivedBotWork()
+    expect(failingStore.remove).toHaveBeenCalledTimes(1)
     expect(res.prunedSessionIds).toEqual([])
     expect(sessions.has('bw-atomic')).toBe(true)
     expect((await file.load()).sessions.map((s) => s.id)).toEqual(['bw-atomic'])
     sessions.shutdown()
   })
 
-  it('skips pruning completely when archivedWorkRetentionDays is explicitly null (disabled)', async () => {
+  it.each([
+    { setting: 'not set', botsSettings: {} },
+    { setting: 'null', botsSettings: { archivedWorkRetentionDays: null } },
+    { setting: 'not valid', botsSettings: { archivedWorkRetentionDays: 0 } },
+  ])('never prunes when archivedWorkRetentionDays is $setting', async ({ botsSettings }) => {
     const dir = makeTempDir()
     const store = new ThreadStore({
       file: path.join(dir, 'state', 'threads.db'),
@@ -818,10 +833,7 @@ describe('SessionManager FTS exclusion and archived bot_work retention cleanup',
     })
     await file.flush()
 
-    const sessions = setupManager(dir, {
-      store,
-      botsSettings: { archivedWorkRetentionDays: null },
-    })
+    const sessions = setupManager(dir, { store, botsSettings })
     await sessions.load()
 
     const res = await sessions.pruneArchivedBotWork()

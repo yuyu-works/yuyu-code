@@ -2,12 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,10 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +35,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -50,17 +44,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.kit.model.BotAvatarOutfit
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -126,12 +117,7 @@ fun BotAvatarOutfit.displayLabel(): String =
     BotFigureText.outfits[rawValue]?.shown() ?: rawValue
 
 @Composable
-internal fun botMotionEnabled(): Boolean {
-    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
-    if (motionScale != null) return motionScale.scaleFactor > 0f
-    val context = LocalContext.current
-    return remember(context) { isSystemAnimationEnabled(context) }
-}
+internal fun botMotionEnabled(): Boolean = rememberBotMotionAllowed()
 
 /** What a figure shows the Bot doing, as the desktop names it. */
 internal enum class FigureState(val id: String) {
@@ -143,12 +129,39 @@ internal enum class FigureState(val id: String) {
     UNREAD("unread"),
 }
 
-private enum class FigureMotion { FLOAT, SWAY, HOP, BOUNCE }
+/** Resolves the visual [FigureState] for a Bot status, playing the short `DONE` flourish after work ends. */
+@Composable
+internal fun rememberBotFigureState(
+    identityKey: Any,
+    status: BotStatus?,
+    unread: Boolean,
+): FigureState {
+    var previous by remember(identityKey) { mutableStateOf(status) }
+    var done by remember(identityKey) { mutableStateOf(false) }
+    LaunchedEffect(identityKey, status) {
+        // Only finishing work plays the flourish; an unread result keeps the smile after it.
+        done = previous == BotStatus.RUNNING && status == BotStatus.IDLE
+        previous = status
+        if (done) {
+            delay(1800)
+            done = false
+        }
+    }
+    return when {
+        done -> FigureState.DONE
+        status == BotStatus.RUNNING -> FigureState.WORKING
+        status == BotStatus.NEEDS_YOU -> FigureState.NEEDS
+        status == BotStatus.PAUSED -> FigureState.PAUSED
+        unread -> FigureState.UNREAD
+        else -> FigureState.IDLE
+    }
+}
 
 /**
- * A preset Bot's figure in its set as the desktop draws it, moved the way its state says: it floats
- * while idle, sways at work, hops when it needs you and bounces when work ends. What floats beside
- * it, such as the question or the sleep marks, holds still.
+ * A preset Bot's figure in its set as the desktop draws it, driven by GPU-composited transforms:
+ * per-set state loops and transitions, ambient idle micro-behaviors (>= 38 dp on hero surfaces),
+ * and opt-in tap/triple-tap/hold-pet reactions. Pauses automatically off-screen, in background, or
+ * under system reduced motion.
  */
 @Composable
 internal fun BotFigure(
@@ -161,98 +174,128 @@ internal fun BotFigure(
     status: BotStatus? = null,
     unread: Boolean = false,
     quiet: Boolean = false,
+    mode: BotAvatarMotionMode = if (quiet) BotAvatarMotionMode.STATIC else BotAvatarMotionMode.LIST,
+    interactive: Boolean = false,
+    identityKey: Any = preset,
+    resolvedState: FigureState? = null,
+    externalController: BotFigureMotionController? = null,
 ) {
     val library = rememberBotFigureLibrary()
-    var previous by remember(preset) { mutableStateOf(status) }
-    var done by remember(preset) { mutableStateOf(false) }
-    LaunchedEffect(preset, status) {
-        // Only finishing work plays the flourish; an unread result keeps the smile after it.
-        done = previous == BotStatus.RUNNING && status == BotStatus.IDLE
-        previous = status
-        if (done) {
-            delay(1800)
-            done = false
-        }
-    }
-    val state = when {
-        done -> FigureState.DONE
-        status == BotStatus.RUNNING -> FigureState.WORKING
-        status == BotStatus.NEEDS_YOU -> FigureState.NEEDS
-        status == BotStatus.PAUSED -> FigureState.PAUSED
-        unread -> FigureState.UNREAD
-        else -> FigureState.IDLE
-    }
-    val figure = library?.figure(set, preset, state, outfit, compact = size <= 30.dp)
+    val state = resolvedState ?: rememberBotFigureState(identityKey = identityKey, status = status, unread = unread)
+    val compact = size <= 30.dp
+    val figure = library?.figure(set, preset, state, outfit, compact = compact)
     val felt = if (figure?.felt == true) rememberFelt(preset) else null
-    val motionOn = botMotionEnabled()
-    val motion = if (quiet || size < 20.dp || !motionOn) {
-        null
+
+    val effectiveMode = if (quiet) BotAvatarMotionMode.STATIC else mode
+    val controller: BotFigureMotionController
+    val interactionEnabled: Boolean
+    val burstsAllowed: Boolean
+    var isOnScreen by remember { mutableStateOf(true) }
+    if (externalController != null) {
+        controller = externalController
+        interactionEnabled = false
+        burstsAllowed = false
     } else {
-        when (state) {
-            FigureState.IDLE -> FigureMotion.FLOAT
-            FigureState.WORKING -> FigureMotion.SWAY
-            FigureState.NEEDS -> FigureMotion.HOP
-            FigureState.DONE -> FigureMotion.BOUNCE
-            FigureState.PAUSED, FigureState.UNREAD -> null
-        }
+        val motionAllowed = rememberBotMotionAllowed()
+        val lifecycleResumed = rememberLifecycleResumed()
+        val isVisible = lifecycleResumed && isOnScreen
+        controller = rememberBotFigureMotionController(
+            identityKey = identityKey,
+            set = set,
+            state = state,
+            size = size,
+            mode = effectiveMode,
+            isVisible = isVisible,
+            motionAllowed = motionAllowed,
+        )
+        interactionEnabled = allowsInteraction(interactive, effectiveMode, size.value, motionAllowed) && isVisible
+        burstsAllowed = allowsParticles(effectiveMode, size.value, motionAllowed, isVisible)
     }
-    // Lift is a share of the size, so the motion reads the same on every avatar.
-    val lift = remember { Animatable(0f) }
-    val tilt = remember { Animatable(0f) }
-    val pop = remember { Animatable(1f) }
-    LaunchedEffect(motion) {
-        lift.snapTo(0f)
-        tilt.snapTo(0f)
-        pop.snapTo(1f)
-        when (motion) {
-            FigureMotion.FLOAT -> {
-                // Avatars side by side would otherwise float in step.
-                delay(Random.nextLong(0, 1200))
-                while (isActive) {
-                    lift.animateTo(0.014f, tween(1800, easing = FastOutSlowInEasing))
-                    lift.animateTo(0f, tween(1800, easing = FastOutSlowInEasing))
-                }
-            }
-            FigureMotion.SWAY -> {
-                while (isActive) {
-                    tilt.animateTo(2.5f, tween(550, easing = FastOutSlowInEasing))
-                    tilt.animateTo(-2.5f, tween(550, easing = FastOutSlowInEasing))
-                }
-            }
-            FigureMotion.HOP -> {
-                while (isActive) {
-                    lift.animateTo(0.05f, tween(180, easing = LinearOutSlowInEasing))
-                    lift.animateTo(0f, tween(220, easing = FastOutLinearInEasing))
-                    delay(2420)
-                }
-            }
-            FigureMotion.BOUNCE -> {
-                pop.animateTo(1.1f, spring(dampingRatio = 0.45f, stiffness = 500f))
-                pop.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 300f))
-            }
-            null -> Unit
-        }
-    }
+
     val text = Palette.colors.ink3
-    Box(modifier = modifier.size(size)) {
+    val containerModifier = modifier
+        .size(size)
+        .then(
+            if (externalController == null && effectiveMode != BotAvatarMotionMode.STATIC) {
+                Modifier.onGloballyPositioned { coords ->
+                    val bounds = if (coords.isAttached) coords.boundsInWindow() else null
+                    isOnScreen = bounds != null && !bounds.isEmpty && bounds.width > 0f && bounds.height > 0f
+                }
+            } else {
+                Modifier
+            },
+        )
+        .botAvatarInteractiveGestures(
+            controller = controller,
+            enabled = interactionEnabled,
+            burstsAllowed = burstsAllowed,
+        )
+
+    Box(modifier = containerModifier) {
         if (library != null && figure != null && (!figure.felt || felt != null)) {
             val painter = remember(library, palette, preset, text, felt) {
                 BotFigurePainter(library, palette, text, felt)
             }
-            Canvas(
+            // Read all per-frame motion state inside graphicsLayer / Canvas draw lambdas so
+            // animating avatars never recompose per frame.
+            // A move carries the figure and what floats beside it: the outer layer turns it about its
+            // middle and lifts it, the inner one squashes it from its feet. The state's loop then
+            // moves the figure alone, matching desktop `monster.css`.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        transformOrigin = TransformOrigin(0.5f, 1f)
-                        translationY = -lift.value * this.size.height
-                        rotationZ = tilt.value
-                        scaleX = pop.value
-                        scaleY = pop.value
-                        alpha = figure.fade ?: 1f
+                        val moveTx = if (controller.isMotionActive) controller.moveTransform else FigureTransform.Identity
+                        transformOrigin = TransformOrigin(0.5f, 0.52f)
+                        translationY = moveTx.translationYFraction * this.size.height
+                        rotationZ = moveTx.rotationDeg
+                    }
+                    .graphicsLayer {
+                        val moveTx = if (controller.isMotionActive) controller.moveTransform else FigureTransform.Identity
+                        transformOrigin = TransformOrigin(0.5f, 0.92f)
+                        scaleX = moveTx.scaleX
+                        scaleY = moveTx.scaleY
                     },
-            ) { painter.draw(this, figure, figure.body) }
-            if (figure.beside.isNotEmpty()) {
-                Canvas(modifier = Modifier.fillMaxSize()) { painter.draw(this, figure, figure.beside) }
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val loopTx = if (controller.isMotionActive) controller.loopTransform else FigureTransform.Identity
+                            transformOrigin = TransformOrigin(0.5f, 0.92f)
+                            translationY = loopTx.translationYFraction * this.size.height
+                            scaleX = loopTx.scaleX
+                            scaleY = loopTx.scaleY
+                            alpha = figure.fade ?: 1f
+                        },
+                ) {
+                    val live = controller.isMotionActive
+                    painter.drawBodyWithExpressions(
+                        scope = this,
+                        library = library,
+                        set = set,
+                        preset = preset,
+                        state = state,
+                        outfit = outfit,
+                        compact = compact,
+                        figure = figure,
+                        mood = if (live) controller.moveSnapshot.mood else null,
+                        blinkScaleY = if (live) controller.blinkScaleY else 1f,
+                        gazeX = if (live) controller.gazeX.value else 0f,
+                        gazeY = if (live) controller.gazeY.value else 0f,
+                        gazeLook = if (live) controller.gazeLook.value else 0f,
+                    )
+                }
+                if (figure.beside.isNotEmpty()) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        // A face for a moment takes the place of what says the state.
+                        val mood = if (controller.isMotionActive) controller.moveSnapshot.mood else null
+                        if (mood == null) painter.draw(this, figure, figure.beside)
+                    }
+                }
+            }
+            if (externalController == null && burstsAllowed) {
+                BotParticleBurstOverlay(controller = controller)
             }
         }
     }
@@ -571,11 +614,23 @@ internal class BotFigurePainter(
         }
     }
 
+    internal fun drawClippedOp(scope: DrawScope, op: FigureOp, index: Int) = with(scope) {
+        drawClipped(op, index)
+    }
+
+    internal fun drawUnclippedOp(scope: DrawScope, op: FigureOp) = with(scope) {
+        drawOpDirect(op)
+    }
+
     private fun DrawScope.drawClipped(op: FigureOp, index: Int) {
         if (index < op.clips.size) {
             clipPath(op.clips[index].path, ClipOp.Intersect) { drawClipped(op, index + 1) }
             return
         }
+        drawOpDirect(op)
+    }
+
+    private fun DrawScope.drawOpDirect(op: FigureOp) {
         val kind = op.felt
         if (kind != null) {
             drawFelt(kind, op)

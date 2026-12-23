@@ -3565,6 +3565,8 @@ private fun BotEmptyChatView(
             showStatusDot = true,
             isPrivate = bot.isPrivate,
             offline = !isOnline,
+            motionMode = BotAvatarMotionMode.HERO,
+            interactive = true,
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,

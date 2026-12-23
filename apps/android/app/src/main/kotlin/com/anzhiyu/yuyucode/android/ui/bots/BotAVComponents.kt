@@ -127,6 +127,7 @@ fun BotAVProfileHeader(
                 .shadow(
                     elevation = 4.dp,
                     shape = RoundedCornerShape(percent = 26),
+                    clip = false,
                     ambientColor = Color.Black.copy(alpha = 0.08f),
                     spotColor = Color.Black.copy(alpha = 0.08f),
                 )
@@ -142,6 +143,8 @@ fun BotAVProfileHeader(
                 showStatusDot = false,
                 isPrivate = bot.isPrivate,
                 offline = !online,
+                motionMode = BotAvatarMotionMode.HERO,
+                interactive = true,
             )
         }
 

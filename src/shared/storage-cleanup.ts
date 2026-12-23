@@ -150,7 +150,7 @@ export interface StorageCleanResult {
 }
 
 export interface ArchivedBotWorkPruneOptions {
-  /** Override retention window in days (1-365); omitted uses host setting or default (14 days). */
+  /** Override retention window in days (1-365); omitted uses the host setting, if there is one. */
   retentionDays?: number
 }
 

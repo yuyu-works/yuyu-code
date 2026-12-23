@@ -7,6 +7,7 @@ export * from './yuyu/InstanceProbe';
 export * from './yuyu/InstancePolicy';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
+export * from './yuyu/BotAvatarMotion';
 export * from './yuyu/QueueReorder';
 export * from './yuyu/HostMessage';
 export * from './yuyu/AskedAccess';
