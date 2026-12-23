@@ -760,7 +760,9 @@ struct TeamSyncTests {
     // A new phone that was set up from this one has its files, and none of its keys.
     phone.box.items = [:]
     let sync = phone.start()
-    #expect(await sync.load() == [TeamDetail(id: setting.world.id)])
+    var unknown = TeamDetail(id: setting.world.id)
+    unknown.wasApproved = true
+    #expect(await sync.load() == [unknown])
     let team = try await phone.look(sync)
     #expect(team.phone == .unapproved && team.pause == nil && team.ending == nil && team.projectCount == 1)
   }
@@ -804,11 +806,7 @@ struct TeamSyncTests {
     #expect(try await other.look(other.start()).waiting.map(\.id) == [tangs])
 
     // One that does not prove whose it is counts, and is not shown.
-    world.change { state in
-      var row = state.requests[2].objectValue!
-      row["accountId"] = .string(tang.id)
-      state.requests[2] = .object(row)
-    }
+    world.change { $0.requests[2].account = tang.id }
     let refused = try await phone.look(sync)
     #expect(refused.waiting.map(\.id) == [owners] && refused.unverified == 1 && refused.pause == nil)
     world.pass(48 * 3600)
@@ -832,7 +830,7 @@ struct TeamSyncTests {
     let without = try await phone.look(sync)
     #expect(without.waiting.isEmpty && without.handled.isEmpty)
     world.change { $0.requests = rows }
-    world.letIn(one, of: chen, request: first, by: tang)
+    world.approve(first, by: tang.device, method: 4)
     let team = try await phone.look(sync)
     #expect(team.waiting.map(\.id) == [second] && team.handled.map(\.id) == [first])
     #expect(team.handled[0].isApproved && team.handled[0].by == tang.id && team.handled[0].account == chen.id)
@@ -938,7 +936,8 @@ struct TeamSyncTests {
     _ = try await phone.look(phone.start())
     let api = world.server(as: world.owner)
     let account = TeamAccount(server: "s1", id: world.owner.id, api: api, isOn: true) { world.identify() }
-    let owners = TeamSync(try #require(account), vault: phone.vault, files: phone.files, time: world.time)
+    let owners = TeamSync(
+      try #require(account), vault: phone.vault, files: phone.files, marks: phone.backup.marks, time: world.time)
     #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == tang.id)
     // Its own list may still be on its way, or not come at all.
     #expect(await owners.load().isEmpty)
@@ -972,8 +971,8 @@ struct TeamSyncTests {
     while await !sync.isOver { await Task.yield() }
     gate.open()
     await end.value
-    try TeamSync.forget(server: "s1", vault: phone.vault, files: phone.files)
-    await look.value
+    try TeamSync.forget(server: "s1", vault: phone.vault, files: phone.files, marks: phone.backup.marks)
+    _ = await look.value
     await sync.refresh(open: world.id)
     #expect(phone.box.items.isEmpty)
     #expect(try phone.files.names(of: phone.place).isEmpty && phone.files.index("s1") == nil)
@@ -990,7 +989,7 @@ struct TeamSyncTests {
     world.add(TeamSuite.generateDevice(), of: he, method: 4, by: world.owner.device)
     let team = try await phone.look(sync)
     await sync.end()
-    try TeamSync.forget(server: "s1", vault: phone.vault, files: phone.files)
+    try TeamSync.forget(server: "s1", vault: phone.vault, files: phone.files, marks: phone.backup.marks)
     // A page that is still open.
     await sync.dismiss(try #require(team.notices.first).id, in: world.id)
     for id in [world.id, TeamWorld.id(77)] {

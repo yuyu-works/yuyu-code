@@ -102,6 +102,45 @@ enum TeamWire {
     }
   }
 
+  /// What the server answers to a new request.
+  struct Receipt: Decodable, Sendable {
+    var requestId: String
+    var expiresAt: String
+  }
+
+  /// A device's part of the digits for a request, or its answer to the code of one.
+  struct Challenge: Decodable, Sendable {
+    var approverAccountId: String
+    var approverDeviceId: String
+    var signPk: String
+    var kemPk: String
+    var nonce: String
+    var expiresAt: String
+    /// Missing from servers that leave out what has run out.
+    var expired: Bool?
+    var approverDisplayName: String?
+  }
+
+  /// One request, and what became of it.
+  struct Asked: Decodable, Sendable {
+    var request: Request
+    var status: String
+    var revealedNonce: String?
+    var challenges: [Challenge]
+    var declinedBy: String?
+    var declinedByDisplayName: String?
+    enum CodingKeys: CodingKey { case status, revealedNonce, challenges, declinedBy, declinedByDisplayName }
+    init(from decoder: any Decoder) throws {
+      request = try Request(from: decoder)
+      let answer = try decoder.container(keyedBy: CodingKeys.self)
+      status = try answer.decode(String.self, forKey: .status)
+      revealedNonce = try answer.decodeIfPresent(String.self, forKey: .revealedNonce)
+      challenges = try answer.list(.challenges)
+      declinedBy = try answer.decodeIfPresent(String.self, forKey: .declinedBy)
+      declinedByDisplayName = try answer.decodeIfPresent(String.self, forKey: .declinedByDisplayName)
+    }
+  }
+
   struct Rekey: Decodable, Sendable {
     var id: String
     var projectId: String?

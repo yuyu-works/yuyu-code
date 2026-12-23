@@ -59,8 +59,56 @@ struct TeamVault: Sendable {
     }
   }
 
+  /// A request of this phone to be let into a team. It is kept before it is sent, since the keys are nowhere else, and
+  /// only for as long as somebody may still approve it.
+  struct Request: Codable, Equatable, Sendable {
+    /// The one device that digits are compared with. The digits are only good if there never is a second.
+    struct Check: Codable, Equatable, Sendable {
+      var device: String
+      var account: String
+      var kind: TeamDeviceKind
+      var keys: Device.PublicKeys
+      var nonce: Data
+      var expiresAt: Date
+      /// Whether the server has this phone's part of the digits.
+      var isRevealed = false
+      /// Whether the user said that the other device has the same digits.
+      var isConfirmed = false
+    }
+
+    var id: String
+    /// The phone's own keys once it is approved.
+    var device: Device
+    /// This phone's part of the digits, which nobody gets before the device to compare them with was picked.
+    var nonce: TeamSecret
+    /// Part of the code that another phone of the account scans, and never told to the server. Nil when only digits
+    /// will do.
+    var scan: TeamSecret?
+    var body: Data
+    var signature: Data
+    var model: String?
+    /// Nil until the server said that it has the request.
+    var expiresAt: Date?
+    var check: Check?
+    /// What the user said yes to, when they had to look at what team this is.
+    var reviewed: TeamFacts?
+  }
+
+  /// What the invite that the account came by says of the team.
+  struct Invite: Codable, Equatable, Sendable {
+    /// An entry that the team's record has to have.
+    struct Anchor: Codable, Equatable, Sendable {
+      var seq: UInt64
+      var hash: Data
+    }
+
+    var anchor: Anchor?
+    /// What the user was told before they joined, when nothing of it could be checked.
+    var preview: TeamRecovery?
+  }
+
   enum Item: String, CaseIterable, Sendable {
-    case device, keys
+    case device, keys, request, invite
     /// Opens what is saved of the team on this phone's disk.
     case cache
   }
@@ -85,6 +133,8 @@ struct TeamVault: Sendable {
     try store.write(JSONEncoder().encode(value), account: account(item, place))
   }
 
+  func delete(_ item: Item, of place: TeamPlace) throws { try store.delete(account: account(item, place)) }
+
   /// The key for the team's files, made on first use.
   func cacheKey(of place: TeamPlace) throws -> SymmetricKey {
     if let kept: TeamSecret = try read(.cache, of: place) { return SymmetricKey(data: kept.bytes) }
@@ -95,7 +145,7 @@ struct TeamVault: Sendable {
 
   /// Forgets all keys of a team, and with them all that they open.
   func forget(_ place: TeamPlace) throws {
-    for item in Item.allCases { try store.delete(account: account(item, place)) }
+    for item in Item.allCases { try delete(item, of: place) }
   }
 
   /// Forgets the keys of all teams on a server, whatever account they belong to.

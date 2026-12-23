@@ -263,6 +263,38 @@ extension TeamServer {
   }
 }
 
+// MARK: - A device that asks to be let in
+
+extension TeamServer {
+  private static func path(request: String, in team: String) -> String {
+    "\(path(team))/devices/requests/\(request)"
+  }
+
+  /// - Parameter model: what kind of phone it is, for people to tell it by. It proves nothing.
+  func ask(_ team: String, _ signed: TeamSigned, model: String?) async throws(TeamServerError) -> TeamWire.Receipt {
+    var body: [String: JSONValue] = [
+      "body": .string(signed.body.base64EncodedString()),
+      "signature": .string(signed.signature.base64EncodedString()),
+    ]
+    if let model { body["deviceModel"] = .string(model) }
+    return try await post("\(Self.path(team))/devices/requests", .object(body))
+  }
+
+  func request(_ id: String, in team: String) async throws(TeamServerError) -> TeamWire.Asked {
+    try await get(Self.path(request: id, in: team))
+  }
+
+  func withdraw(_ request: String, in team: String) async throws(TeamServerError) {
+    let _: JSONValue = try await send("DELETE", Self.path(request: request, in: team))
+  }
+
+  /// Gives away the applicant's part of the digits. The server takes it once.
+  func reveal(_ nonce: Data, for request: String, in team: String) async throws(TeamServerError) {
+    let body: JSONValue = ["nonce": .string(nonce.base64EncodedString())]
+    let _: JSONValue = try await post("\(Self.path(request: request, in: team))/reveal", body)
+  }
+}
+
 // MARK: - The signed-in account
 
 extension YuyuAccount {

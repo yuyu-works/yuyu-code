@@ -56,13 +56,29 @@ public actor TeamSync {
     var projects: [String: TeamRecord] = [:]
     var device: TeamVault.Device?
     var keys: TeamVault.Keys
+    /// This phone's request to be let in, while somebody may still approve it.
+    var request: TeamVault.Request?
+    var invite: TeamVault.Invite?
+    /// The devices that are ready to compare digits.
+    var offers: [Offer] = []
+    /// Whether this phone was let in and only the user's word is missing.
+    var awaitsWord = false
+    /// Devices that the record was read again for, whether it has them now or not.
+    var strangers: Set<String> = []
     /// What came and could not be opened for want of a key.
     var unopened: [String: Unopened] = [:]
     /// The projects in the server's list when all of them were last looked at.
     var listed: [String]?
     /// What is on the disk.
     fileprivate var written: (team: SavedTeam?, commits: SavedCommits?)
-    fileprivate var readInFullAt: ContinuousClock.Instant?
+    var readInFullAt: ContinuousClock.Instant?
+
+    /// A device that is ready to compare digits, with its part of them.
+    struct Offer {
+      var checker: TeamChecker
+      var keys: TeamVault.Device.PublicKeys
+      var nonce: Data
+    }
 
     struct Unopened {
       /// How many keys there were then.
@@ -72,7 +88,7 @@ public actor TeamSync {
 
     fileprivate init(
       place: TeamPlace, cacheKey: SymmetricKey, saved: SavedTeam, commits: SavedCommits, device: TeamVault.Device?,
-      keys: TeamVault.Keys
+      keys: TeamVault.Keys, request: TeamVault.Request?, invite: TeamVault.Invite?
     ) {
       self.place = place
       self.cacheKey = cacheKey
@@ -80,6 +96,8 @@ public actor TeamSync {
       self.commits = commits
       self.device = device
       self.keys = keys
+      self.request = request
+      self.invite = invite
     }
 
     /// Whether something here waits to be checked again, so that nothing new is opened or taken over.
@@ -121,6 +139,7 @@ public actor TeamSync {
     }
 
     var isWhole: Bool { gaps.isEmpty && failed.isEmpty && !isBehind }
+    var reach: TeamReach { isSignedOut ? .signInNeeded : api.hasGivenUp ? .unreached : .current }
   }
 
   struct Identity: Sendable {
@@ -140,6 +159,7 @@ public actor TeamSync {
   let account: TeamAccount
   let vault: TeamVault
   let files: TeamFiles
+  let marks: TeamMarks
   let time: SessionTime
 
   private var identity: Identity?
@@ -147,7 +167,7 @@ public actor TeamSync {
   private var order: [String]?
   /// What the disk says of whose teams are saved.
   private var indexed: TeamFiles.Index?
-  private var teams: [String: Held] = [:]
+  private(set) var teams: [String: Held] = [:]
   private var isPrepared = false
   private(set) var isOver = false
   private var opened: String?
@@ -157,13 +177,14 @@ public actor TeamSync {
   private var shown: [TeamDetail] = []
 
   public init(_ account: TeamAccount) {
-    self.init(account, vault: TeamVault(), files: TeamFiles(), time: SessionTime())
+    self.init(account, vault: TeamVault(), files: TeamFiles(), marks: .standard, time: SessionTime())
   }
 
-  init(_ account: TeamAccount, vault: TeamVault, files: TeamFiles, time: SessionTime) {
+  init(_ account: TeamAccount, vault: TeamVault, files: TeamFiles, marks: TeamMarks, time: SessionTime) {
     self.account = account
     self.vault = vault
     self.files = files
+    self.marks = marks
     self.time = time
     (changes, publisher) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
   }
@@ -242,17 +263,20 @@ public actor TeamSync {
   /// Puts it behind that this phone was taken out of a team, so that it can ask to be let in again.
   public func startOver(_ team: String) {
     guard let held = teams[team], held.saved.detail.ending?.why == .revoked else { return }
-    held.saved = SavedTeam(TeamDetail(id: team, name: held.saved.detail.name))
+    held.saved = held.saved.startingOver(name: held.saved.detail.name)
     save(held)
   }
 
-  /// Takes a team this account is out of off the list.
+  /// Takes a team this account is out of, or never got into, off the list.
   public func remove(_ team: String) async {
     await inTurn(team) {
-      guard let held = teams[team], held.saved.detail.ending != nil, !isOver else { return }
+      guard let held = teams[team], !isOver, held.saved.detail.ending != nil || held.saved.end == .inviteGone else {
+        return
+      }
       do {
         try vault.forget(held.place)
         try files.forget(held.place)
+        marks.remove(held.place)
         teams[team] = nil
         try keep(order: (order ?? []).filter { $0 != team })
       } catch { Logger.teams.error("Could not take a team off the list: \(error.localizedDescription)") }
@@ -287,12 +311,13 @@ public actor TeamSync {
 
   /// Forgets all teams of a server on this phone, whatever account they belong to.
   public static func forget(server: String) throws {
-    try forget(server: server, vault: TeamVault(), files: TeamFiles())
+    try forget(server: server, vault: TeamVault(), files: TeamFiles(), marks: .standard)
   }
 
-  static func forget(server: String, vault: TeamVault, files: TeamFiles) throws {
+  static func forget(server: String, vault: TeamVault, files: TeamFiles, marks: TeamMarks) throws {
     try vault.forget(server: server)
     try files.forget(server: server)
+    marks.remove(server: server)
   }
 
   // MARK: - One pass
@@ -325,8 +350,7 @@ public actor TeamSync {
 
   /// Looks at a team until its records agree: a commit made between two requests leaves one of them referring to
   /// more of another than was read.
-  private func visit(_ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false) async -> Look
-  {
+  func visit(_ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false) async -> Look {
     let row = listed.first { $0.id == id }
     var turn = 1
     while true {
@@ -353,7 +377,7 @@ public actor TeamSync {
       // Only this phone was taken out, so the team is still in the list. It says so until somebody has read it.
       if ending.why == .revoked, look.listed == nil { held.saved.detail.ending?.why = .removed }
       guard ending.why != .revoked, let listed = look.listed else { return save(held) }
-      held.saved = SavedTeam(TeamDetail(id: id, name: Self.name(listed.name)))
+      held.saved = held.saved.startingOver(name: Self.name(listed.name))
     }
     guard let identity = await identity() else { return show(held, .unreached, look) }
     let before = look.isRecheck ? 0 : held.commits.team.count
@@ -397,6 +421,14 @@ public actor TeamSync {
       held.saved.detail.reach = .current
       return save(held)
     }
+    await follow(held, record, look)
+    guard !isOver, !look.isBehind, teams[id] === held else { return }
+    guard held.device != nil || look.listed != nil else {
+      // Before an open invite is confirmed there is nothing more to read.
+      if look.isRecheck, !look.gaps.contains(nil) { held.saved[nil].pause = nil }
+      held.saved.detail.reach = look.reach
+      return save(held)
+    }
 
     let isDue = held.readInFullAt.map { time.now() - $0 >= Self.slowPace } ?? true
     let isFull = await read(
@@ -406,7 +438,7 @@ public actor TeamSync {
       held.readInFullAt = look.isWhole ? time.now() : nil
       if look.isWhole { held.saved.detail.readAt = time.date() }
     }
-    held.saved.detail.reach = look.isSignedOut ? .signInNeeded : look.api.hasGivenUp ? .unreached : .current
+    held.saved.detail.reach = look.reach
     save(held)
   }
 
@@ -414,6 +446,10 @@ public actor TeamSync {
   /// except for the owner, whom nobody can remove.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
     let id = held.saved.detail.id
+    if held.device == nil, held.invite != nil {
+      held.saved.detail.reach = .current
+      return finish(held, .inviteGone)
+    }
     if held.device == nil, held.commits.team.isEmpty {
       // This phone never had anything of it.
       do {
@@ -450,8 +486,10 @@ public actor TeamSync {
       // The keys go first, since without them nothing that is left can be opened.
       try vault.forget(held.place)
       try files.forget(held.place)
+      marks.remove(held.place)
       teams[detail.id] = nil
       let held = try hold(detail.id)
+      held.saved.needsDigits = true
       held.saved.detail.name = detail.name
       held.saved.detail.ending = TeamEnding(why: why, at: time.date())
       save(held)
@@ -537,19 +575,30 @@ public actor TeamSync {
       held.saved.detail.projects.append(TeamProject(id: project))
     }
     // Having read too little is nothing the server gave that did not pass.
-    if case .failed(let code) = reason, code != .syncRequired {
-      let last = (project.map { held.commits.projects[$0] ?? [] } ?? held.commits.team).last
-      let alarm = SavedTeam.Alarm(reason: code, seq: last?.seq, hash: last?.hash)
-      if !held.saved[project].told.contains(alarm) { held.saved[project].alarms.insert(alarm) }
-    }
+    if case .failed(let code) = reason, code != .syncRequired { raise(code, held, project) }
     Logger.teams.error(
       "Paused a \(project == nil ? "team" : "project", privacy: .public): \(pause.reason, privacy: .public)")
     save(held)
   }
 
-  /// Tells the server what was turned down, each thing once. It may be the server that is wrong, so nothing depends
-  /// on its answer.
+  /// Notes something that was turned down, for the server to be told.
+  func raise(_ code: TeamErrorReason, _ held: Held, _ project: String?) {
+    let last = (project.map { held.commits.projects[$0] ?? [] } ?? held.commits.team).last
+    let alarm = SavedTeam.Alarm(reason: code, seq: last?.seq, hash: last?.hash)
+    if !held.saved[project].told.contains(alarm) { held.saved[project].alarms.insert(alarm) }
+  }
+
+  /// Tells the server what was turned down, each thing once, and which requests nobody has to see to any more. It may
+  /// be the server that is wrong, so nothing depends on its answer.
   private func report(_ held: Held, _ api: TeamServer) async {
+    for request in held.saved.dropped {
+      guard !isOver else { return }
+      do { try await api.withdraw(request, in: held.saved.detail.id) } catch {
+        guard case .refused(let refusal) = error, refusal.status < 429 else { return }
+      }
+      held.saved.dropped.remove(request)
+      save(held)
+    }
     for (key, scope) in held.saved.scopes {
       let project = key.isEmpty ? nil : key
       for alarm in scope.alarms {
@@ -582,22 +631,34 @@ public actor TeamSync {
     // Without the key that opens them, files say nothing any more.
     if try vault.read(.cache, of: place, as: TeamSecret.self) == nil { try files.forget(place) }
     let key = try vault.cacheKey(of: place)
-    var isDamaged = false
+    var (isDamaged, needsDigits) = (false, false)
     var saved: SavedTeam?
-    // Another version of the app may have written it in its own way. All of it can be read again.
+    // Another version of the app may have written it in its own way. All of it can be read again but this one thing,
+    // which is then taken for the safer of the two.
     do { saved = try files.read("state", of: place, key: key) } catch TeamFiles.Trouble.unfamiliar {
-    } catch TeamFiles.Trouble.damaged { isDamaged = true }
+      needsDigits = true
+    } catch TeamFiles.Trouble.damaged { (isDamaged, needsDigits) = (true, true) }
     var commits: SavedCommits?
     // What was checked once is what tells a server that went back.
     do { commits = try files.read("record", of: place, key: key) } catch is TeamFiles.Trouble { isDamaged = true }
+    let device: TeamVault.Device? = try vault.read(.device, of: place)
+    var request: TeamVault.Request? = try vault.read(.request, of: place)
+    // The app may have been stopped right after the request was approved or given up.
+    if let id = request?.id, device != nil || saved?.closed == id {
+      try vault.delete(.request, of: place)
+      request = nil
+    }
     let held = Held(
       place: place, cacheKey: key, saved: saved ?? SavedTeam(TeamDetail(id: id)), commits: commits ?? SavedCommits(),
-      device: try vault.read(.device, of: place), keys: try vault.read(.keys, of: place) ?? TeamVault.Keys())
+      device: device, keys: try vault.read(.keys, of: place) ?? TeamVault.Keys(),
+      request: request, invite: try vault.read(.invite, of: place))
     held.written = (saved, commits)
     held.saved.detail.reach = .current
-    held.saved.detail.phone = held.device == nil ? .unapproved : .approved
+    held.saved.detail.phone = device == nil ? .unapproved : .approved
+    if device == nil { held.saved.detail.wasApproved = marks.has(place) } else { marks.add(place) }
+    if needsDigits { held.saved.needsDigits = true }
     if isDamaged { held.saved[nil].pause = TeamPause(.damaged, since: time.date()) }
-    held.saved.fillIn()
+    fillIn(held)
     teams[id] = held
     return held
   }
@@ -605,7 +666,7 @@ public actor TeamSync {
   /// Saves what changed and shows it.
   func save(_ held: Held) {
     guard !isOver else { return }
-    held.saved.fillIn()
+    fillIn(held)
     do {
       if held.written.commits != held.commits {
         try files.write(held.commits, as: "record", of: held.place, key: held.cacheKey)
@@ -617,6 +678,11 @@ public actor TeamSync {
       }
     } catch { Logger.teams.error("Could not save a team: \(error.localizedDescription)") }
     publish()
+  }
+
+  private func fillIn(_ held: Held) {
+    held.saved.fillIn()
+    held.saved.detail.joining = joining(held)
   }
 
   private func keep(order: [String]) throws {
@@ -636,14 +702,14 @@ public actor TeamSync {
 
   // MARK: - Showing
 
-  private func show(_ id: String, reach: TeamReach) {
+  func show(_ id: String, reach: TeamReach) {
     guard let held = teams[id] else { return }
     held.saved.detail.reach = reach
     publish()
   }
 
   /// Shows that a team could not be read, and why.
-  private func show(_ held: Held, _ error: TeamServerError, _ look: Look) {
+  func show(_ held: Held, _ error: TeamServerError, _ look: Look) {
     look.missed(nil, error)
     show(held.saved.detail.id, reach: TeamReach(error))
   }
@@ -676,6 +742,14 @@ public actor TeamSync {
       turns[team] = nil
     }
     return result
+  }
+
+  /// The same for work that can fail.
+  func tryInTurn(_ team: String, _ work: () async throws(TeamObstacle) -> Void) async throws(TeamObstacle) {
+    let result = await inTurn(team) { () async -> Result<Void, TeamObstacle> in
+      do throws(TeamObstacle) { return .success(try await work()) } catch { return .failure(error) }
+    }
+    try result.get()
   }
 }
 
@@ -748,8 +822,25 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var refusedTexts = 0
   /// By project, and the team under an empty name.
   var scopes: [String: Scope] = [:]
+  /// This phone is let in by digits only, and shows no code to scan. That goes with the team alone, not with keys.
+  var needsDigits = false
+  /// How this phone's last request ended.
+  var end: TeamJoining.End?
+  /// The last request that is over.
+  var closed: String?
+  /// What the user has to look at before this phone takes its place in the team.
+  var facts: TeamFacts?
+  /// Requests of this phone that were given up here, for the server to be told.
+  var dropped: Set<String> = []
 
   init(_ detail: TeamDetail) { self.detail = detail }
+
+  /// What is left once somebody has read that they, or this phone, were taken out of the team.
+  func startingOver(name: String?) -> SavedTeam {
+    var fresh = SavedTeam(TeamDetail(id: detail.id, name: name))
+    (fresh.needsDigits, fresh.dropped) = (needsDigits, dropped)
+    return fresh
+  }
 
   subscript(project: String?) -> Scope {
     get { scopes[project ?? ""] ?? Scope() }

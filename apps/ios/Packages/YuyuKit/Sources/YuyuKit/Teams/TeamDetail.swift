@@ -9,6 +9,10 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
   /// When all of it was last read.
   public var readAt: Date?
   public var phone: TeamPhone = .unapproved
+  /// This phone, or the one that it took the place of, was approved before, and its keys are gone.
+  public var wasApproved = false
+  /// Nil while this phone has not asked to be let in, and once it is.
+  public var joining: TeamJoining?
   public var projects: [TeamProject] = []
   /// How many projects there are, which is known before their names are.
   public var projectCount = 0
@@ -38,6 +42,12 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
   public init(id: String, name: String? = nil) {
     self.id = id
     self.name = name
+  }
+
+  /// All that is written down: not `joining`, which has digits in it and is put together from the phone's request.
+  private enum CodingKeys: CodingKey {
+    case id, name, role, readAt, phone, wasApproved, projects, projectCount, names, people, waiting, handled, devices
+    case resources, notices, isRestoring, updatingSince, unverified, lacksOlderContent, pause, ending, reach
   }
 }
 
