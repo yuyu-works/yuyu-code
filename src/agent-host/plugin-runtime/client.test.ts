@@ -139,6 +139,7 @@ function setup(
     now?: () => number
     redact?: (pluginId: string, text: string) => string
     askPermission?: (id: string, permission: string) => Promise<boolean | null>
+    pageOpen?: () => boolean
     limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
   },
 ): Setup {
@@ -168,6 +169,7 @@ function setup(
     },
     functions,
     askPermission: options?.askPermission,
+    pageOpen: options?.pageOpen,
     ...(options?.redact ? { redact: options.redact } : {}),
     log: () => {},
     timings: { startMs: 1000, idleStopMs: 50, crashWindowMs: 200 },
@@ -1022,9 +1024,10 @@ describe('the plugin API', () => {
     const answer = Promise.withResolvers<boolean>()
     const askPermission = vi.fn(async () => true).mockReturnValueOnce(answer.promise)
     const run = vi.fn(() => 'chosen')
+    let open = true
     const { client, add } = setup(
       { pick: { permission: 'yuyu.files.pick', requiresPageAction: true, run } },
-      { askPermission },
+      { askPermission, pageOpen: () => open },
     )
     const script = `
       const pick = () => kettu.call('pick').catch((error) => error.code)
@@ -1056,6 +1059,10 @@ describe('the plugin API', () => {
     const undeclared = (id: string) =>
       client.hookReply('bare', 'yuyu.page.action', {}, 'action', id)
     expect(await during('pageAction', undeclared, 'bare')).toEqual(denied)
+    // Nor may an action go on to ask once its page has closed.
+    open = false
+    expect(await during('pageAction', press)).toEqual(denied)
+    open = true
     expect(askPermission).not.toHaveBeenCalled()
 
     // The user allows it once the action is over: too late for a picker to come up.

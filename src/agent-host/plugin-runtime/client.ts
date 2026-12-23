@@ -63,6 +63,8 @@ export interface PluginHostClientOptions {
   functions: Readonly<Record<string, PluginApiCall>>
   /** Asks the user for an optional permission; null when no answer came. */
   askPermission?(pluginId: string, permission: string): Promise<boolean | null>
+  /** Whether the page the user took an action on is still open. */
+  pageOpen?(action: PluginInvocationContext): boolean
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -715,9 +717,9 @@ export class PluginHostClient {
       invocation && invocation.pluginId === pluginId && invocation.generation === generation
         ? invocation
         : undefined
-    // Also after the user allowed the permission below: by then the action may be over.
-    if (!madeInAction(call, verifiedInvocation)) {
-      const refused = `"${name}" answers only an action the user takes on the plugin's page`
+    // Also after the user allowed the permission below: by then the action or its page may be gone.
+    if (!madeInAction(call, verifiedInvocation, this.options.pageOpen)) {
+      const refused = `"${name}" answers only an action the user takes on an open page of the plugin`
       this.recordLog(pluginId, 'error', refused, { source: 'host' })
       fail({ code: 'permission_denied', message: refused })
       return

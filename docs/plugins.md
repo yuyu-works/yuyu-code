@@ -252,9 +252,9 @@ kettu.on('yuyu.page.result', (result) => {
 ```
 
 - **Asking**: `yuyu.files.pick` (`{ accept?, multiple?, maxItems?, source? }`) opens the system's
-  file picker over the page, once for each `yuyu.page.action` and only while that action runs. In a
-  timer, another event or a tool it fails with `permission_denied` before the user is asked for the
-  permission. It fails with the same code once the page has closed, even if its action still runs.
+  file picker over the page, once for each `yuyu.page.action` and only while that action runs and the
+  page is open. In a timer, another event or a tool, or once the page has closed, it fails with
+  `permission_denied` before the user is asked for the permission.
   `accept` lists the types to offer: `image/png`, `image/jpeg` and `image/webp`, all three if left
   out. The user chooses one image, or with `multiple` up to `maxItems`. `source` can only be `system`
   for now.
