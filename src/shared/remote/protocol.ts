@@ -116,6 +116,9 @@ export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 /** The host accepts an explicit botFullAccess choice on Bot routines. */
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
+/** The host accepts `keepAllRunSessions` on routines; an older one refuses changes that name it. */
+export const ROUTINE_KEEP_ALL_RUNS_FEATURE = 'routine-keep-all-runs'
+
 /**
  * The welcome's feature of a host that keeps the chats of a Bot it moves to another computer, in
  * its archive. Older hosts omit it and delete them, which clients say before the move.

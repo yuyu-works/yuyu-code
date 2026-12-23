@@ -86,6 +86,8 @@ class FakeRuns {
   readonly runs = new Map<string, RoutineRun>()
   private readonly gates = new Map<RoutineCallName, Promise<void>>()
   private readonly waits = new Map<RoutineCallName, number>()
+  /** What the next call of fails, as with a damaged database. */
+  failNext: RoutineCallName | null = null
 
   hold(name: RoutineCallName): () => void {
     const gate = deferred()
@@ -111,6 +113,10 @@ class FakeRuns {
       this.waits.set(name, this.waiting(name) - 1)
     } else {
       await Promise.resolve()
+    }
+    if (this.failNext === name) {
+      this.failNext = null
+      throw new Error('database disk image is malformed')
     }
     return this.answer(name, params) as RoutineCalls[K]['result']
   }
@@ -158,8 +164,14 @@ class FakeRuns {
         return null
       }
       case 'active':
-      case 'beyond':
         return []
+      case 'beyond': {
+        const { routineId, keep } = params as RoutineCalls['beyond']['params']
+        const runs = of(routineId).filter((run) => run.sessionId !== null)
+        return runs
+          .slice(0, Math.max(0, runs.length - keep))
+          .map((run) => ({ runId: run.id, sessionId: run.sessionId! }))
+      }
       case 'markSeen':
         return null
     }
@@ -169,6 +181,8 @@ class FakeRuns {
 function setup(overrides?: {
   file?: JsonFile<RoutinesFile>
   threads?: ThreadStore | null
+  /** The sessions there are, as another manager left them. */
+  live?: Set<string>
   initialRoutines?: Routine[]
   now?: number
   timeZone?: () => string
@@ -209,7 +223,9 @@ function setup(overrides?: {
   const runEvents: RoutineRun[] = []
   const attention: string[] = []
   const paused: (NotificationTemplates & { agentId: string; title: string; body: string })[] = []
-  const live = new Set<string>()
+  const live = overrides?.live ?? new Set<string>()
+  const held = new Set<string>()
+  let sessionCount = live.size
   let project: Promise<void> = Promise.resolve()
   let creating: Promise<void> = Promise.resolve()
   let now = overrides?.now ?? NOW
@@ -225,7 +241,7 @@ function setup(overrides?: {
     createRun: async (params) => {
       createdRuns.push(params)
       await creating
-      const id = `s-${live.size + 1}`
+      const id = `s-${++sessionCount}`
       live.add(id)
       manager.hooks.sessionCreated(id, params.routine)
       return overrides?.sessionSummary
@@ -246,6 +262,7 @@ function setup(overrides?: {
       live.delete(sessionId)
       manager.hooks.sessionGone(sessionId)
     },
+    mustStay: async (sessionId) => held.has(sessionId),
     has: (sessionId) => live.has(sessionId),
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
@@ -353,6 +370,7 @@ function setup(overrides?: {
     paused,
     attention,
     live,
+    held,
     createdRuns,
     cancelledSessions,
     addNotice,
@@ -2145,6 +2163,7 @@ describe('RoutinesManager', () => {
         cancel: (sessionId) => sessions.cancel(sessionId),
         delete: (sessionId) => sessions.delete(sessionId),
         has: (sessionId) => sessions.has(sessionId),
+        mustStay: (sessionId) => sessions.mustStay(sessionId),
         summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
       },
       agents: {
@@ -3018,6 +3037,202 @@ describe('RoutinesManager', () => {
         undefined,
         undefined,
       ])
+    })
+  })
+
+  describe('the sessions of older runs (#1004)', () => {
+    const ALL = { keptRunSessions: 200, keepAllRunSessions: true } as const
+    const incoming = {
+      kind: 'routine' as const,
+      id: ID,
+      name: ROUTINE.name,
+      prompt: ROUTINE.prompt,
+      agentId: 'claude-code' as const,
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60 as const,
+      keptRunSessions: 10 as const,
+      enabled: true,
+    }
+    type Harness = ReturnType<typeof setup>
+    const keeping = (keptRunSessions: Routine['keptRunSessions']) =>
+      setup({ initialRoutines: [{ ...ROUTINE, keptRunSessions }] })
+    const stored = (h: Harness) => h.saved.at(-1)!.routines[0]!
+
+    /** Runs the routine to its end `count` times; resolves with the runs' sessions, oldest first. */
+    async function ran(h: Harness, count: number): Promise<string[]> {
+      const sessions: string[] = []
+      for (let i = 0; i < count; i++) {
+        await h.manager.runNow(ID)
+        await settle()
+        const sessionId = [...h.live].at(-1)!
+        h.manager.hooks.turnEnded(sessionId, ENDED)
+        await settle()
+        sessions.push(sessionId)
+      }
+      return sessions
+    }
+
+    it('go beyond the number it keeps, which those that must stay do not count to', async () => {
+      const h = keeping(10)
+      const [oldest, older, newer] = await ran(h, 3)
+      h.held.add(oldest!).add(newer!)
+      await ran(h, 9)
+      expect(h.deletedSessions).toEqual([])
+      // One that still works is not among the ten either.
+      await h.manager.runNow(ID)
+      await settle()
+      expect(h.deletedSessions).toEqual([])
+      h.manager.hooks.turnEnded([...h.live].at(-1)!, ENDED)
+      await settle()
+      expect(h.deletedSessions).toEqual([older])
+    })
+
+    it('all stay once the user keeps all, until the user picks a number again', async () => {
+      const h = keeping(10)
+      await h.manager.update(ID, ALL)
+      const sessions = await ran(h, 205)
+      expect(h.deletedSessions).toEqual([])
+      expect(stored(h)).toMatchObject(ALL)
+      await h.manager.update(ID, { keptRunSessions: 10 })
+      expect(h.deletedSessions).toEqual(sessions.slice(0, 195))
+      expect(stored(h)).toMatchObject({ keptRunSessions: 10 })
+      expect(stored(h)).not.toHaveProperty('keepAllRunSessions')
+    })
+
+    it('stay when the user pins one, or keeps all, while others go', async () => {
+      const changes: ((h: Harness, next: string) => unknown)[] = [
+        (h, next) => h.held.add(next),
+        (h) => h.manager.update(ID, ALL),
+      ]
+      const left = await Promise.all(
+        changes.map(async (change) => {
+          const h: Harness = setup({
+            initialRoutines: [{ ...ROUTINE, keptRunSessions: 25 }],
+            onDeleteSession: async () => {
+              if (h.deletedSessions.length === 1) await change(h, sessions[1]!)
+            },
+          })
+          const sessions = await ran(h, 14)
+          await h.manager.update(ID, { keptRunSessions: 10 })
+          return sessions.filter((id) => !h.deletedSessions.includes(id)).slice(0, 4)
+        }),
+      )
+      expect(left).toEqual([
+        ['s-2', 's-5', 's-6', 's-7'],
+        ['s-2', 's-3', 's-4', 's-5'],
+      ])
+    })
+
+    it('all stay until the user agrees to fewer from another computer, over a restart too', async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-kept-'))
+      try {
+        const seed = routinesFile(dir, () => {})
+        await seed.load()
+        seed.save({ version: 1, routines: [{ ...ROUTINE, keptRunSessions: 25 }] })
+        await seed.flush()
+        const h = setup({ file: routinesFile(dir, () => {}) })
+        const sessions = await ran(h, 12)
+        await h.manager.syncUpsertTemplate({ ...incoming, prompt: 'Changed there' })
+        const asks = { prompt: 'Changed there', keptRunSessions: 25, syncedKeptRunSessions: 10 }
+        expect(h.shown.get(ID)).toMatchObject(asks)
+        sessions.push(...(await ran(h, 1)))
+        expect(h.deletedSessions).toEqual([])
+        await h.manager.shutdown()
+
+        const restarted = setup({
+          file: routinesFile(dir, () => {}),
+          threads: h.store as unknown as ThreadStore,
+          live: h.live,
+        })
+        expect((await restarted.manager.list()).routines).toMatchObject([asks])
+        // The other computer sends it again, as with its next change.
+        await restarted.manager.syncUpsertTemplate({ ...incoming, prompt: 'Changed there' })
+        sessions.push(...(await ran(restarted, 1)))
+        expect(restarted.shown.get(ID)).toMatchObject(asks)
+        expect(restarted.deletedSessions).toEqual([])
+
+        await restarted.manager.update(ID, { keptRunSessions: 10 })
+        expect(restarted.deletedSessions).toEqual(sessions.slice(0, 4))
+        expect(restarted.shown.get(ID)).toMatchObject({ keptRunSessions: 10 })
+        expect(restarted.shown.get(ID)).not.toHaveProperty('syncedKeptRunSessions')
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('stay as before when the user declines, which the other computers get back', async () => {
+      const h = keeping(25)
+      await ran(h, 12)
+      await h.manager.syncUpsertTemplate(incoming)
+      // What it sends meanwhile is what it was sent, so that no computer changes it back.
+      const [waiting] = await h.manager.listRawForSync()
+      expect(waiting).toMatchObject({ keptRunSessions: 10 })
+      expect(waiting).not.toHaveProperty('syncedKeptRunSessions')
+
+      await h.manager.update(ID, { keptRunSessions: 25 })
+      await ran(h, 1)
+      expect(h.deletedSessions).toEqual([])
+      expect(stored(h)).not.toHaveProperty('syncedKeptRunSessions')
+      expect(await h.manager.listRawForSync()).toMatchObject([{ keptRunSessions: 25 }])
+    })
+
+    it.each([
+      ['more', 12, { keptRunSessions: 100 }],
+      ['all', 12, ALL],
+      ['fewer where it has none', 0, { keptRunSessions: 10 }],
+    ] as const)('take %s from another computer without asking', async (_, runs, kept) => {
+      const h = keeping(25)
+      await ran(h, runs)
+      await h.manager.syncUpsertTemplate({ ...incoming, ...kept })
+      expect(stored(h)).toMatchObject(kept)
+      expect(stored(h)).not.toHaveProperty('syncedKeptRunSessions')
+    })
+
+    it('are asked about when they cannot be counted, or the routine was lost here', async () => {
+      for (const routine of [{ ...ROUTINE, keptRunSessions: 25 as const }, null]) {
+        const uncounted = setup({ initialRoutines: routine ? [routine] : [] })
+        await uncounted.manager.load()
+        uncounted.store.failNext = 'stats'
+        await uncounted.manager.syncUpsertTemplate(incoming)
+        const kept = routine ? { keptRunSessions: 25 } : ALL
+        expect(stored(uncounted)).toMatchObject({ ...kept, syncedKeptRunSessions: 10 })
+      }
+
+      const h = keeping(25)
+      await ran(h, 12)
+      const threads = h.store as unknown as ThreadStore
+      const lost = setup({ initialRoutines: [], threads, live: h.live })
+      await lost.manager.syncUpsertTemplate(incoming)
+      expect(stored(lost)).toMatchObject({ ...ALL, syncedKeptRunSessions: 10, enabled: false })
+      await ran(lost, 1)
+      expect(lost.deletedSessions).toEqual([])
+    })
+
+    it('all stay when a version that knows only numbers sends its highest back', async () => {
+      const h = setup({ initialRoutines: [{ ...ROUTINE, ...ALL }] })
+      await h.manager.syncUpsertTemplate({ ...incoming, name: 'There', keptRunSessions: 200 })
+      expect(stored(h)).toMatchObject({ name: 'There', ...ALL })
+      await h.manager.update(ID, { name: 'On a phone', keptRunSessions: 200 })
+      expect(stored(h)).toMatchObject({ name: 'On a phone', ...ALL })
+      // The same number from a version that knows both is the user's choice.
+      const most = { keptRunSessions: 200, keepAllRunSessions: false } as const
+      await h.manager.update(ID, most)
+      expect(stored(h)).toMatchObject(most)
+      expect(await h.manager.listRawForSync()).toMatchObject([most])
+    })
+
+    it('are asked about again when such a version goes from a smaller number to its highest', async () => {
+      const h = setup({ initialRoutines: [{ ...ROUTINE, ...ALL }] })
+      await ran(h, 1)
+      for (const keptRunSessions of [50, 200] as const) {
+        await h.manager.syncUpsertTemplate({ ...incoming, keptRunSessions })
+        expect(stored(h)).toMatchObject({ ...ALL, syncedKeptRunSessions: keptRunSessions })
+        // Sent back as the smaller one, it would have that version remove sessions at once.
+        expect(await h.manager.listRawForSync()).toMatchObject([{ keptRunSessions }])
+      }
     })
   })
 
