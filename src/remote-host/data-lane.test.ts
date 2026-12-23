@@ -33,7 +33,6 @@ import { ClientDataLane, DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
-import { RelayPace } from './relay-pace'
 import { RemoteServer } from './server'
 import { connectDevice } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -639,10 +638,7 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
     hasBulkNodes: boolean
     directReachable?: boolean
     directHeadStartMs?: number
-    /** Puts the nodes in the community group, where both ends ask this which are official. */
-    isOfficialNode?: (url: string) => boolean
   }) {
-    const { isOfficialNode } = options
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-datalane-relay-'))
     const log = () => {}
     const hostDir = path.join(dir, 'host')
@@ -697,13 +693,6 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
       uploads: path.join(hostDir, 'uploads'),
       openAgentPort: async () => null,
       dataLaneRouter: router,
-      regions: {
-        offered: () => false,
-        message: () => null,
-        preferred: () => {},
-        seen: () => {},
-        isOfficialNode,
-      },
       changed: () => {},
       log,
     })
@@ -727,10 +716,9 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
       main: MAIN,
       openSocket: relays.openSocket,
       fetchInfo: relays.fetchInfo,
-      accepted: (socket, relay) => {
-        const via = isOfficialNode ? 'community-relay' : 'official-relay'
+      accepted: (socket) => {
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, via, { relay }),
+          server.accept(transport, 'official-relay'),
         )
       },
       changed: () => {},
@@ -776,7 +764,6 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
         return { regions: [...active, ...draining], fallbackRateLimited: true }
       },
       regionBulk: (url) => allRanked.some((r) => r.url === url && r.bulk === true),
-      isOfficialNode,
       preferMessage: () => null,
       dialed: () => {},
       drained: (url) => {
@@ -934,29 +921,6 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
     await stream.write(new TextEncoder().encode('regular-fallback-ok'))
     await stream.end()
     expect(new TextDecoder().decode(await echo)).toBe('regular-fallback-ok')
-  })
-
-  it.each([
-    ['gives way at both ends on a sponsor node', false],
-    ['gives way at neither end on an official node of the same group', true],
-  ])('%s', async (_name, official) => {
-    const env = await setupRelayCluster({
-      hasBulkNodes: false,
-      isOfficialNode: (url) => official && url === FAST_STD,
-    })
-    const started = vi.spyOn(env.server, 'startedDataLane')
-    const stream = await env.client.openDataStream(env.knownHost.id, {
-      kind: 'core',
-      service: 'forward',
-    })
-    const lane = env.client.dataLane(env.knownHost.id)!
-    const hostLane = started.mock.calls[0]![1]
-    expect(lane.via).toMatchObject({ relay: FAST_STD })
-    expect([lane.routeKind, hostLane.acceptVia]).toEqual(['community-relay', 'community-relay'])
-    const pace = official ? null : expect.any(RelayPace)
-    expect(lane).toHaveProperty('pace', pace)
-    expect(hostLane).toHaveProperty('pace', pace)
-    await stream.end()
   })
 })
 

@@ -77,7 +77,6 @@ const frame = (bytes: number): number =>
 
 interface ConnectOptions {
   route?: DataLaneRouteKind
-  officialNode?: boolean
   /** The protocol of both ends. */
   protocol?: number
   extraMs?: () => number
@@ -122,7 +121,6 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     },
     via: relayed ? 'relay' : 'direct',
     acceptVia: route,
-    officialNode: options.officialNode,
     version: protocol,
     channel: {
       send: async (message: ChannelMessage) => {
@@ -163,7 +161,6 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     } satisfies DeviceChannel,
     via: relayed ? { relay: 'wss://relay.test' } : { address: { host: '127.0.0.1', port: 47821 } },
     routeKind: route,
-    officialNode: options.officialNode,
     welcome: {
       type: 'welcome',
       protocol,
@@ -407,10 +404,6 @@ describe.each([
     'p2p',
   ] as const)('sends all it may at once over %s', async (route) => {
     expect(await handedAtOnce({ route })).toEqual(all)
-  })
-
-  it('sends all it may at once over an official node of the community group', async () => {
-    expect(await handedAtOnce({ route: 'community-relay', officialNode: true })).toEqual(all)
   })
 
   it('sends all it may at once to a version that answers no pings', async () => {

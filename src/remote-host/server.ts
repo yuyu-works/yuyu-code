@@ -274,8 +274,6 @@ export interface ServerRegions {
   sponsorsMessage?(): RelaySponsorsMessage | null
   /** A device's `relay.prefer-sponsor`, checked there. */
   sponsorPreferred?(deviceId: string, value: unknown): void
-  /** Whether `url` is an official node, which may be in the community group too. */
-  isOfficialNode?(url: string): boolean
   /** A device connected, which keeps its preference. */
   seen(deviceId: string): void
 }
@@ -1539,8 +1537,6 @@ class DeviceConnection {
         viaOfficialRelay: this.viaOfficialRelay,
         viaCommunityRelay: this.viaCommunityRelay,
         viaMainRelay: this.viaMainRelay,
-        officialNode:
-          this.relay !== null && this.server.options.regions?.isOfficialNode?.(this.relay) === true,
         version,
         channel: this.channel!,
         transport: this.transport,

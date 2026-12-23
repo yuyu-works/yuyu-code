@@ -264,11 +264,12 @@ function pluginRouteKey(pluginId: string, channel: string): string {
 }
 
 /**
- * Whether what goes this way gives way to others: on a sponsor's node and on the user's own relay.
- * The main relay has no queue to keep short, and official nodes let those who send take turns.
+ * Whether what goes this way gives way to others. The main relay has no queue to keep short, and an
+ * `official-relay` lets those who send take turns. The official nodes of the community group are
+ * `community-relay` like any other there, and give way as well.
  */
-function givesWay(route: AcceptVia | DataLaneRouteKind, officialNode = false): boolean {
-  return route === 'own-relay' || (route === 'community-relay' && !officialNode)
+function givesWay(route: AcceptVia | DataLaneRouteKind): boolean {
+  return route === 'community-relay' || route === 'own-relay'
 }
 
 export interface HostDataLaneOptions {
@@ -279,8 +280,6 @@ export interface HostDataLaneOptions {
   viaOfficialRelay?: boolean
   viaCommunityRelay?: boolean
   viaMainRelay?: boolean
-  /** An official node, which is a `community-relay` as much as a sponsor's. */
-  officialNode?: boolean
   version: number
   channel: Channel
   transport: Transport
@@ -348,7 +347,7 @@ export class HostDataLane {
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onEnded = options.onEnded
     this.pace =
-      givesWay(this.acceptVia, options.officialNode) && options.version >= KEEPALIVE_VERSION
+      givesWay(this.acceptVia) && options.version >= KEEPALIVE_VERSION
         ? new RelayPace({ ping: () => this.ping() })
         : null
 
@@ -519,7 +518,6 @@ export interface ClientDataLaneOptions {
   viaCommunityRelay?: boolean
   viaMainRelay?: boolean
   routeKind?: DataLaneRouteKind
-  officialNode?: boolean
   welcome: Welcome
   rateLimited: boolean
   rateLimiter: StreamRateLimiter | null
@@ -586,7 +584,7 @@ export class ClientDataLane {
     this.onEnded = options.onEnded
     const answersPings = options.welcome.protocol >= KEEPALIVE_VERSION
     this.pace =
-      givesWay(this.routeKind, options.officialNode) && answersPings
+      givesWay(this.routeKind) && answersPings
         ? new RelayPace({ ping: () => this.ping(), limiter: options.rateLimiter })
         : null
 
@@ -796,8 +794,6 @@ export interface DialedDataLane {
   viaMainRelay?: boolean
   /** Effective route classification for viewer telemetry and diagnostics. */
   routeKind?: DataLaneRouteKind
-  /** An official node, which is a `community-relay` as much as a sponsor's. */
-  officialNode?: boolean
   welcome: Welcome
   /** 是否经由非 `bulk` 官方中继节点回落连接；为 true 时自动启用保守发送限速。 */
   rateLimited: boolean
@@ -1060,7 +1056,6 @@ export class ClientDataLanePool {
       viaCommunityRelay,
       viaMainRelay,
       ...(dialed.routeKind ? { routeKind: dialed.routeKind } : {}),
-      officialNode: dialed.officialNode,
       welcome: dialed.welcome,
       rateLimited: dialed.rateLimited,
       rateLimiter,
