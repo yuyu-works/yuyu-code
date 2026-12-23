@@ -643,6 +643,8 @@ export const TEAM_TASK_RUN_PROBLEMS = [
   /** The folder is of another repository, or its server is not allowed; see `binding`. */
   'repository_mismatch',
   'base_commit_missing',
+  /** It has submodules, which a run would not get. The member can still do it by hand. */
+  'repository_submodules',
   /** The project's active skills and prompts could not be read and verified just now. */
   'resources_unverified',
   'resource_withdrawn',

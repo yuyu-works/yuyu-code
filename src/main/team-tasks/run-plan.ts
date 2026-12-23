@@ -33,7 +33,7 @@ import {
   type TeamTaskRunProblem,
 } from '@shared/teams'
 import type { TeamAccount, TeamManager, TeamRunContent, TeamRunResource } from '../teams/manager'
-import { inspectLocalFolderForRepo } from '../teams/repo-binding'
+import { hasSubmodules, inspectLocalFolderForRepo } from '../teams/repo-binding'
 import { fail } from './failures'
 import type { RunHost } from './run'
 import type { FreshTask, TeamTasks } from './service'
@@ -253,7 +253,11 @@ async function boundFolder(
           : status === 'needs-rebind' && !detectedRemoteUrl
             ? 'repository_unbound'
             : 'repository_mismatch'
-  return { binding: { projectId, ...found }, problem }
+  const nested = !problem && (await hasSubmodules(found.localPath, asked.baseCommit))
+  return {
+    binding: { projectId, ...found },
+    problem: nested ? 'repository_submodules' : problem,
+  }
 }
 
 /** What the server allows. It names the models' addresses, by their origin or only their host. */

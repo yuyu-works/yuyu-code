@@ -30,13 +30,27 @@ function cleanGitEnv(): NodeJS.ProcessEnv {
 
 const git = createExec(cleanGitEnv)
 
-async function runGit(exec: Exec, cwd: string, args: string[]): Promise<string | null> {
+async function runGit(
+  exec: Exec,
+  cwd: string,
+  args: string[],
+  maxBuffer = 512 * 1024,
+): Promise<string | null> {
   const { code, stdout } = await exec(
     'git',
     ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never', ...args],
-    { cwd, timeoutMs: GIT_INSPECT_TIMEOUT_MS, maxBuffer: 512 * 1024 },
+    { cwd, timeoutMs: GIT_INSPECT_TIMEOUT_MS, maxBuffer },
   )
   return code === 0 ? stdout.trim() : null
+}
+
+/** Whether a commit has submodules, at any depth. Throws when that cannot be found out. */
+export async function hasSubmodules(repoRoot: string, commit: string): Promise<boolean> {
+  // `-d` leaves the files out. It names folders, and submodules by their own mode.
+  const args = ['ls-tree', '-r', '-d', commit]
+  const folders = await runGit(git.exec, repoRoot, args, 64 * 1024 * 1024)
+  if (folders === null) throw new Error('The folders of a commit could not be listed')
+  return /^160000 /m.test(folders)
 }
 
 interface ParsedRemote {

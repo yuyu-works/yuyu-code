@@ -33,6 +33,8 @@ const repoId = generateUuidV4()
 const canonicalUrl = 'https://git.shanque.example/mobile/app'
 let folder: string
 let baseCommit: string
+/** The same with a submodule. */
+let nestedCommit: string
 
 beforeAll(() => {
   folder = realpathSync(mkdtempSync(join(tmpdir(), 'yuyu-repo-')))
@@ -47,6 +49,10 @@ beforeAll(() => {
   git('commit', '-q', '-m', 'Begin')
   git('remote', 'add', 'origin', `${canonicalUrl}.git`)
   baseCommit = git('rev-parse', 'HEAD')
+  git('update-index', '--add', '--cacheinfo', `160000,${baseCommit},vendor/lib`)
+  git('commit', '-q', '-m', 'Add a library')
+  nestedCommit = git('rev-parse', 'HEAD')
+  git('reset', '-q', '--hard', baseCommit)
 })
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
@@ -236,6 +242,9 @@ describe('a preview', () => {
     const later = [{ repoId, branch: 'main', baseCommit: 'c'.repeat(40) }]
     const ahead = await given('ann', { repositories: later })
     expect(await problems(ahead)).toEqual(['base_commit_missing'])
+    const nested = [{ repoId, branch: 'main', baseCommit: nestedCommit }]
+    const withLibrary = await given('ann', { repositories: nested })
+    expect(await problems(withLibrary)).toEqual(['repository_submodules'])
     ann.state.project = { ...project, localBinding: null }
     expect(await problems()).toEqual(['repository_unbound'])
     const foreign = { repoId, canonicalUrl: 'https://git.shanque.example/other/app', version: 1 }
