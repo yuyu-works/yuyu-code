@@ -204,23 +204,33 @@ function listsWith({ open }: TaskStore, task: TeamTaskSummary): TaskStore['open'
 }
 
 const MOST_DETAILS = 24
-const MOST_TRIES = 3
-/** What each task was at when its detail was last asked for, and whether that worked. */
-const asked = new Map<string, { at: number; tries: number; failed: boolean }>()
+const MOST_MISSES = 3
+/** What each task was at when its detail was last asked for, and how often in a row that failed. */
+const asked = new Map<string, { at: number; misses: number; isOver: boolean }>()
+
+/** Whether a task's detail came from the server, not from what is kept here while that is away. */
+function isFromServer(taskId: string): boolean {
+  const { data, error } = useTaskStore.getState().details[taskId] ?? UNREAD
+  return error === null && data?.connection === 'online'
+}
 
 /**
- * `at`: its revision, or when it last changed where only that is known. A read that failed is
- * tried again when the list next comes from the server, since a row can hide that somebody
- * declined, but not for ever.
+ * `at`: its revision, or when it last changed where only that is known. What did not come from the
+ * server is read again when the list next does, since a row can hide that somebody declined and
+ * offers nothing of what was read offline, but a read that fails is not tried for ever.
  */
 function readOnce(ref: TeamTaskRef, at: number, isOnline: boolean): void {
-  const last = asked.get(ref.taskId)
-  const tries = last?.at === at ? last.tries : 0
-  if (last?.at === at && !(last.failed && isOnline && tries < MOST_TRIES)) return
-  const one = { at, tries: isOnline ? tries + 1 : tries, failed: false }
-  asked.set(ref.taskId, one)
+  const { taskId } = ref
+  const last = asked.get(taskId)
+  const misses = last?.at === at ? last.misses : 0
+  const isDue = last?.isOver && isOnline && misses < MOST_MISSES && !isFromServer(taskId)
+  if (last?.at === at && !isDue) return
+  const one = { at, misses, isOver: false }
+  asked.set(taskId, one)
   void readTask(ref).then(() => {
-    one.failed = !!useTaskStore.getState().details[ref.taskId]?.error
+    one.isOver = true
+    if (isFromServer(taskId)) one.misses = 0
+    else if (isOnline) one.misses += 1
   })
 }
 
@@ -287,7 +297,7 @@ async function readInbox(teamId: string): Promise<void> {
 interface Watched {
   pages: number
   concerns: (change: TeamTasksChange) => boolean
-  /** With the change that made it read again, or none for the first time. */
+  /** With the change of its tasks that made it read again, if one did. */
   read: (change?: TeamTasksChange) => void
 }
 
@@ -299,31 +309,53 @@ function listen(): void {
   if (listening || !client) return
   listening = true
   client.onChanged((change) => {
+    // The project as a whole: what can be done with a task may differ at the revision it had.
+    if (!change.taskIds) asked.clear()
     for (const one of watched.values()) if (one.concerns(change)) one.read(change)
   })
   client.onRunChanged(putRun)
-  noteAccounts()
-  useTeamsStore.subscribe(noteAccounts)
+  noteTeams()
+  useTeamsStore.subscribe(noteTeams)
 }
 
-/** Which account each team was last read with. */
-const accounts = new Map<string, string>()
+/** Each team as it last was: whose account reads it, and what else decides what can be done. */
+const known = new Map<string, { myAccountId: string; standing: string }>()
 
-/** What somebody read or typed here is not for the next one who signs in to the same server. */
-function noteAccounts(): void {
-  const teams = useTeamsStore.getState().snapshot?.teams ?? []
-  const isOther = teams.some(
-    ({ teamId, myAccountId }) => (accounts.get(teamId) ?? myAccountId) !== myAccountId,
-  )
-  for (const { teamId, myAccountId } of teams) accounts.set(teamId, myAccountId)
-  if (!isOther) return
+function accountOf(teamId: string): string | undefined {
+  return known.get(teamId)?.myAccountId
+}
+
+/**
+ * Somebody else who signs in to the same server finds nothing that was read or typed here before.
+ * When a server goes or is back, all that shows is read again at once: the main process asks it
+ * less often the longer it is away, and may only tell of it a minute later. So it is when the
+ * signed records of the team or a project grow, as somebody may have another role by them: that
+ * changes no task, but what can be done with it.
+ */
+function noteTeams(): void {
+  let isOther = false
+  let isTurned = false
+  const { teams = [], byTeamId = {} } = useTeamsStore.getState().snapshot ?? {}
+  for (const { teamId, myAccountId, connection, chainSeq } of teams) {
+    const projects = (byTeamId[teamId]?.projects ?? []).map((p) => `${p.projectId}:${p.chainSeq}`)
+    const standing = [connection, chainSeq, ...projects].join()
+    const last = known.get(teamId)
+    if (last && last.myAccountId !== myAccountId) isOther = true
+    if (last && last.standing !== standing) isTurned = true
+    known.set(teamId, { myAccountId, standing })
+  }
+  if (isOther) forget()
+  if (!isOther && !isTurned) return
+  asked.clear()
+  for (const one of watched.values()) one.read()
+}
+
+function forget(): void {
   // An answer that is still on its way counts as overtaken.
   for (const key of turns.keys()) takeTurn(key)
-  asked.clear()
   questions.clear()
   requestIds.clear()
   useTaskStore.setState(NOTHING)
-  for (const one of watched.values()) one.read()
 }
 
 function watch(key: string, concerns: Watched['concerns'], readAgain: Watched['read']): () => void {
@@ -499,7 +531,7 @@ export function useWaiting(
 function putTask(detail: TeamTaskDetail): void {
   const { task } = detail
   takeTurn(`details:${task.taskId}`)
-  asked.set(task.taskId, { at: task.revision, tries: 0, failed: false })
+  asked.set(task.taskId, { at: task.revision, misses: 0, isOver: true })
   useTaskStore.setState((s) => ({
     details: { ...s.details, [task.taskId]: { data: detail, error: null } },
     open: listsWith(s, task),
@@ -544,14 +576,14 @@ export async function command<C extends Command>(
 ): Promise<TeamTaskResult<CommandData<C>>> {
   const { teamId, projectId, taskId, revision } = task
   const what = JSON.stringify([taskId, revision, method, payload])
-  const account = accounts.get(teamId)
+  const account = accountOf(teamId)
   const result = await once(what, (requestId) =>
     ask((client) => {
       const send = client[method] as (input: unknown) => Promise<TeamTaskResult<CommandData<C>>>
       return send.call(client, { teamId, projectId, taskId, revision, requestId, ...payload })
     }),
   )
-  if (accounts.get(teamId) !== account) return result
+  if (accountOf(teamId) !== account) return result
   if (result.ok && 'task' in (result.data as object)) putTask(result.data as TeamTaskDetail)
   else void readTask(task)
   return result
@@ -560,11 +592,11 @@ export async function command<C extends Command>(
 export async function createTask(
   input: Omit<Parameters<TeamTasksApi['create']>[0], 'requestId'>,
 ): Promise<TeamTaskResult<TeamTaskDetail>> {
-  const account = accounts.get(input.teamId)
+  const account = accountOf(input.teamId)
   const result = await once(JSON.stringify(input), (requestId) =>
     ask((client) => client.create({ ...input, requestId })),
   )
-  if (result.ok && accounts.get(input.teamId) === account) putTask(result.data)
+  if (result.ok && accountOf(input.teamId) === account) putTask(result.data)
   return result
 }
 

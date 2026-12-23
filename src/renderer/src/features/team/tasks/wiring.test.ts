@@ -9,6 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   TeamDetailSnapshot,
   TeamProjectSummary,
+  TeamSummary,
   TeamTaskCommand,
   TeamTaskDetail,
   TeamTaskErrorCode,
@@ -193,6 +194,13 @@ const team = {
   ...{ members: [], projects: [project], devices: [] },
 } as unknown as TeamDetailSnapshot
 
+/** What the window hears of the team, apart from its tasks. */
+function showsTeam(changes: Partial<TeamSummary>, ofProject?: Partial<TeamProjectSummary>): void {
+  const summary = { ...team.summary, ...changes }
+  const byTeamId = { team: { ...team, summary, projects: [{ ...project, ...ofProject }] } }
+  useTeamsStore.setState({ snapshot: { teams: [summary], byTeamId } as unknown as TeamsSnapshot })
+}
+
 const names = { name: () => 'Lin', startName: () => 'Lin' }
 
 function draw(what: 'task' | 'board'): string {
@@ -273,11 +281,19 @@ describe('what a task page offers', () => {
 })
 
 describe('what a row of the list offers', () => {
+  const readsRow = () =>
+    vi.waitFor(() => {
+      const { taskId } = tasks.task.task
+      expect(useTaskStore.getState().details[taskId]?.data).toBe(tasks.task)
+    })
   const row = async (changes: Changes) => {
     tasks.task = detailOf(changes)
     await readOpenTasks('team', 'project')
-    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBeTruthy())
-    return buttons(draw('board'))
+    await readsRow()
+    const page = draw('board')
+    // What the board itself reads as it is drawn is over by then.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return buttons(page)
   }
 
   it('follows what is allowed, not that the member leads the project', async () => {
@@ -297,6 +313,26 @@ describe('what a row of the list offers', () => {
     expect(offline).toMatchObject({ 'row.assign': false, 'board.newLead': false })
     expect(draw('board')).toContain('title="teamTasks.board.offlineAction"')
   })
+
+  it('is there again once the server is, though nobody changed the task', async () => {
+    const task = { taskId: 'row', revision: 5 }
+    await row({ connection: 'offline', allowed: [], task })
+    expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
+  })
+
+  it.each([
+    ['its project may be worked on again', () => change({ ...ids, taskIds: null })],
+    ['somebody has another role there', () => showsTeam({}, { chainSeq: 2 })],
+  ])('is what is allowed now that %s, though nobody changed the task', async (_, tell) => {
+    // No page shows this task, so only the list can have it read again.
+    const task = { taskId: 'row', revision: 6 }
+    showsTeam({}, { chainSeq: 1 })
+    expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
+    tasks.task = detailOf({ allowed: ['assign', 'claim'], task })
+    tell()
+    await readsRow()
+    expect(buttons(draw('board'))).toMatchObject({ 'row.assign': true })
+  })
 })
 
 describe('a task that changes', () => {
@@ -312,6 +348,17 @@ describe('a task that changes', () => {
     change({ ...ids, taskIds: ['task'] })
     await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBe(tasks.task))
     expect(offered(draw('task'))).toEqual(['reject', 'deliver'])
+  })
+
+  it('is read again as soon as the team has its server back', async () => {
+    tasks.task = detailOf({ connection: 'offline' })
+    showsTeam({ connection: 'offline' })
+    draw('task')
+    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBe(tasks.task))
+    tasks.task = detailOf({ allowed: ['claim'] })
+    showsTeam({ connection: 'online' })
+    await vi.waitFor(() => expect(useTaskStore.getState().details.task?.data).toBe(tasks.task))
+    expect(offered(draw('task'))).toEqual(['claim'])
   })
 
   it('is not changed from what a page showed of it before, but shown as it is now', async () => {
@@ -343,10 +390,7 @@ describe('a task that changes', () => {
 })
 
 describe('somebody else who signs in on this computer', () => {
-  const signsIn = (myAccountId: string) => {
-    const teams = [{ ...team.summary, myAccountId }]
-    useTeamsStore.setState({ snapshot: { teams } as unknown as TeamsSnapshot })
-  }
+  const signsIn = (myAccountId: string) => showsTeam({ myAccountId })
 
   it('finds nothing of the one before them, and is offered what they may do', async () => {
     tasks.task = detailOf({ allowed: ['assign', 'claim'] })
