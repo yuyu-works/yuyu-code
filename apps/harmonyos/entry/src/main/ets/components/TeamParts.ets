@@ -37,6 +37,58 @@ export struct TeamGroupTitle {
   }
 }
 
+/** An icon, or somebody's face with a small icon on it. */
+@Component
+export struct TeamMark {
+  @Prop icon: string = '';
+  /** The icon's color, or '' for the usual one. */
+  @Prop tint: string = '';
+  /** Somebody's ID. With one there is a face. */
+  @Prop personId: string = '';
+  @Prop person: string = '';
+  @Prop markSize: number = 38;
+  @Prop palette: ThemePalette;
+
+  private scaled(size: number): number {
+    return Math.round(size * this.markSize / 38);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      if (this.personId.length > 0) {
+        AccountAvatar({
+          accountId: this.personId, name: this.person, url: '', avatarSize: this.markSize - 2,
+        });
+        if (this.icon.length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: this.icon, iconSize: this.scaled(10), tint: this.palette.ink });
+          }
+          .width(this.scaled(17))
+          .height(this.scaled(17))
+          .borderRadius(this.scaled(17) / 2)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
+          .offset({ x: 3, y: 3 });
+        }
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({
+            icon: this.icon, iconSize: this.scaled(18),
+            tint: this.tint.length > 0 ? this.tint : this.palette.iconInk,
+          });
+        }
+        .width(this.markSize)
+        .height(this.markSize)
+        .borderRadius(this.scaled(11))
+        .backgroundColor(this.palette.subtle);
+      }
+    }
+    .width(this.markSize)
+    .height(this.markSize)
+    .accessibilityLevel('no');
+  }
+}
+
 /** One thing in a list, with an icon or somebody's face before it. */
 @Component
 export struct TeamRow {
@@ -65,41 +117,12 @@ export struct TeamRow {
   onOpen: () => void = () => {};
 
   @Builder
-  private Mark() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      if (this.personId.length > 0) {
-        AccountAvatar({ accountId: this.personId, name: this.person, url: '', avatarSize: 36 });
-        if (this.icon.length > 0) {
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: this.icon, iconSize: 10, tint: this.palette.ink });
-          }
-          .width(17)
-          .height(17)
-          .borderRadius(8.5)
-          .backgroundColor(this.palette.card)
-          .border({ width: 0.5, color: this.palette.line })
-          .offset({ x: 3, y: 3 });
-        }
-      } else {
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: this.icon, iconSize: 18, tint: this.tint.length > 0 ? this.tint : this.palette.iconInk });
-        }
-        .width(38)
-        .height(38)
-        .borderRadius(11)
-        .backgroundColor(this.palette.subtle);
-      }
-    }
-    .width(38)
-    .height(38)
-    .accessibilityLevel('no');
-  }
-
-  @Builder
   private Line() {
     Column() {
       Row({ space: 12 }) {
-        this.Mark();
+        TeamMark({
+          icon: this.icon, tint: this.tint, personId: this.personId, person: this.person, palette: this.palette,
+        });
         Column({ space: 2 }) {
           Text(this.title)
             .fontSize(scaledFont(15, this.textSizeIndex))

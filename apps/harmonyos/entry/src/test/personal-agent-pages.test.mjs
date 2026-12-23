@@ -15,6 +15,7 @@ import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
+import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -256,8 +257,8 @@ function phone(mac) {
   const controller = new NotificationController();
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
-    ...system, teamForPage, teamInFront, notificationController: controller, resolveLanguage: () => 'en',
-    deviceCache: () => undefined,
+    ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
+    resolveLanguage: () => 'en', deviceCache: () => undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },
     themeStore: { attachUIContext() {}, initialize() {}, refresh: async () => {} },
     $rawfile: () => '', stringsFor: () => ({ language: 'en' }), $r: () => '',

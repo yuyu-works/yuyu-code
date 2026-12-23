@@ -1122,7 +1122,8 @@ test('a request whose time is up waits no more, also without the server', async 
   await phone.sync.refresh();
   const waits = () => phone.content.waiting.map(({ name }) => name);
   phone.now = early - 1;
-  assert.deepEqual(waits(), ['唐棠', '林晓']);
+  // The latest comes first.
+  assert.deepEqual(waits(), ['林晓', '唐棠']);
   phone.now = early;
   assert.deepEqual(waits(), ['林晓']);
   phone.now = early + 60_000;
@@ -1131,7 +1132,7 @@ test('a request whose time is up waits no more, also without the server', async 
   phone.now = early + 72 * 3600_000;
   world.answer = null;
   await phone.sync.refresh();
-  assert.deepEqual(waits(), ['唐棠', '林晓']);
+  assert.deepEqual(waits(), ['林晓', '唐棠']);
 });
 
 test('a request that nobody saw to is forgotten after its time', async () => {

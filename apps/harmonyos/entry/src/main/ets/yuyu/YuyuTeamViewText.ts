@@ -1,8 +1,8 @@
 // What pages say about teams: the words, and which of them go with the state a team is in.
 
 import type {
-  SavedInstanceRecord, TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamPause, TeamPerson,
-  TeamProject, TeamProjectPerson, TeamResource, TeamServerTeams, TeamSnapshot, TeamWaitingDevice,
+  SavedInstanceRecord, TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamHandledDevice, TeamPause,
+  TeamPerson, TeamProject, TeamProjectPerson, TeamResource, TeamServerTeams, TeamSnapshot, TeamWaitingDevice,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { formatInstanceTemplate, formatRelativeConnectedAgo, yuyuInstanceCopy } from './YuyuInstanceText';
 
@@ -156,6 +156,8 @@ export interface YuyuTeamCopy {
   overviewApprove: string;
   overviewCheck: string;
   overviewScan: string;
+  overviewApproved: string;
+  overviewWasFaster: string;
 }
 
 const ZH: YuyuTeamCopy = {
@@ -308,6 +310,8 @@ const ZH: YuyuTeamCopy = {
   overviewApprove: '核准{device}',
   overviewCheck: '核对 3 组数字',
   overviewScan: '扫码',
+  overviewApproved: '核准了{device}',
+  overviewWasFaster: '{person}已经核准了',
 };
 
 const EN: YuyuTeamCopy = {
@@ -460,6 +464,8 @@ const EN: YuyuTeamCopy = {
   overviewApprove: 'Approve {device}',
   overviewCheck: 'Check 3 groups of digits',
   overviewScan: 'Scan',
+  overviewApproved: 'Approved {device}',
+  overviewWasFaster: '{person} already approved it',
 };
 
 function isChinese(language: string): boolean {
@@ -682,7 +688,9 @@ function startOfSentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function deviceText(device: TeamWaitingDevice, me: string, isStart: boolean, language: string): string {
+function deviceText(
+  device: TeamWaitingDevice | TeamHandledDevice, me: string, isStart: boolean, language: string,
+): string {
   const words = yuyuTeamCopy(language);
   const isPhone = device.kind === 'phone';
   if (device.accountId === me) {
@@ -1156,7 +1164,7 @@ export interface TeamOverviewRow {
   askedAt: number;
 }
 
-/** The devices that can be approved now in the teams on the server in use, the oldest request first. */
+/** The devices that can be approved now in the teams on the server in use, the latest request first. */
 export function teamOverviewRows(state: TeamDeskState | null, language: string): TeamOverviewRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamOverviewRow[] = [];
@@ -1176,5 +1184,45 @@ export function teamOverviewRows(state: TeamDeskState | null, language: string):
       }
     }
   }
-  return rows.sort((a: TeamOverviewRow, b: TeamOverviewRow): number => a.askedAt - b.askedAt);
+  return rows.sort((a: TeamOverviewRow, b: TeamOverviewRow): number => b.askedAt - a.askedAt);
+}
+
+/** What became of a device that waited here, for the overview. */
+export interface TeamHandledRow {
+  teamId: string;
+  requestId: string;
+  kind: 'computer' | 'phone';
+  person: string;
+  isMine: boolean;
+  title: string;
+  detail: string;
+  at: number;
+}
+
+/** The devices that waited here and were let into the teams on the server in use since, the latest first. */
+export function teamHandledRows(state: TeamDeskState | null, language: string): TeamHandledRow[] {
+  const words = yuyuTeamCopy(language);
+  const rows: TeamHandledRow[] = [];
+  for (const { isInUse, accountId, teams } of state?.servers ?? []) {
+    for (const team of isInUse ? teams : []) {
+      const { approval, content } = team;
+      if (approval !== 'approved' || content === null) {
+        continue;
+      }
+      const name = teamTitle(team, language);
+      for (const device of content.handled) {
+        const { by } = device;
+        const wasFaster = by.length > 0 && by !== accountId;
+        const title = wasFaster ?
+          formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language)) :
+          formatInstanceTemplate(words.overviewApproved, 'device', deviceText(device, accountId, false, language));
+        rows.push({
+          teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name,
+          isMine: device.accountId === accountId, title: startOfSentence(title),
+          detail: wasFaster ? `${name} · ${deviceText(device, accountId, true, language)}` : name, at: device.at,
+        });
+      }
+    }
+  }
+  return rows.sort((a: TeamHandledRow, b: TeamHandledRow): number => b.at - a.at);
 }

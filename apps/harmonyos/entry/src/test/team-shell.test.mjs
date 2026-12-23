@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
 
 const PHONE = { windowWidthVp: 390, windowHeightVp: 840 };
@@ -169,6 +170,36 @@ test('a link to a section about computers leaves the team, and the way home from
   await soon();
   assert.equal(count('HdsTabs'), 1);
   assert.equal(page.currentTab, 3);
+});
+
+test('the inbox counts the devices that wait with everything else, wherever its button is', async () => {
+  const between = { windowWidthVp: 700, windowHeightVp: 900 };
+  for (const [screen, name] of [[PHONE, 'HdsTabs'], [between, 'HomeSessionsTab'], [TABLET, 'HomeSessionsTab']]) {
+    let overview;
+    const { app, world, chen, page, says, count, pick, store, teamId } = await mainPage({
+      screen, before: ({ pages }) => { pages.parts.OverviewPage = (props) => { overview = props; }; },
+    });
+    const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
+    assert.equal(inbox(), '');
+    await askToJoin(world, chen, { kind: COMPUTER });
+    await app.desk.refresh();
+    assert.equal(inbox(), ' 1');
+    store.needs = [{ id: 'one' }, { id: 'two' }];
+    assert.equal(inbox(), ' 3');
+    await pick('全部电脑');
+    assert.equal(count(name), 1);
+    assert.equal(inbox(), ' 3');
+    // A device leads to the people of its team, and back is the inbox, with the computers in front all the while.
+    press(page, 'overview');
+    says();
+    overview.onOpenTeam(teamId);
+    has(says(), '你的新电脑', '邀请、改角色、停用和移出');
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview', 'team_page']);
+    assert.equal(page.onBackPress(), true);
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(count(name), 1);
+  }
 });
 
 test('whoever picks a team sees it, whatever was open beside the list of sessions', async () => {

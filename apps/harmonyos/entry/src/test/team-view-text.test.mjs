@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   areTeamKeysFresh, isTeamStopped, isTeamStillComing, teamActiveRows, teamCards, teamCount, teamDay, teamDeviceRows,
-  teamLines, teamNamesLater, teamOverviewRows, teamPauseCard, teamPauseDetails, teamPersonRows, teamPickerRows,
+  teamHandledRows, teamLines, teamNamesLater, teamOverviewRows, teamPauseCard, teamPauseDetails, teamPersonRows, teamPickerRows,
   teamProjectLines, teamProjectPersonRows, teamProjectRows, teamProjectSubtitle, teamRepositoryName, teamResourceLines,
   teamResourceRows, teamResourcesText, teamRowDot, teamRowLine, teamSentence, teamServerLook, teamSpokenDigits,
   teamTitle, teamWaitingRows, yuyuTeamCopy,
@@ -510,17 +510,58 @@ test('the overview has the devices that wait on the server in use', () => {
       { serverId: 'official', isInUse: false, accountId: LIN, teams: [payments] },
     ],
   };
+  // The latest request comes first, whichever team it is for.
   assert.deepEqual(both((language) => teamOverviewRows(state, language).map(({ title, detail }) => [title, detail])), [
-    [['核准唐棠的手机', '会员组 · 核对 3 组数字'], ['核准你的新电脑', '支付组 · 扫码']],
-    [['Approve 唐棠’s phone', '会员组 · Check 3 groups of digits'], ['Approve your new computer', '支付组 · Scan']],
+    [['核准你的新电脑', '支付组 · 扫码'], ['核准唐棠的手机', '会员组 · 核对 3 组数字']],
+    [['Approve your new computer', '支付组 · Scan'], ['Approve 唐棠’s phone', '会员组 · Check 3 groups of digits']],
   ]);
-  const [{ teamId, requestId, kind, person: who, isMine, askedAt }] = teamOverviewRows(state, ZH);
+  const [, { teamId, requestId, kind, person: who, isMine, askedAt }] = teamOverviewRows(state, ZH);
   assert.deepEqual([teamId, requestId, kind, who, isMine, askedAt], ['team-2', 'request-account-tang', 'phone', '唐棠', false, theirs.askedAt]);
   // A project that is paused takes nothing from its team.
   const nameless = team({ name: '', pauses: paused('invalid_commit', 'project-收银台') }, { waiting: [{ ...theirs, name: '' }] });
   const [{ title, detail }] = teamOverviewRows({ openTeam: '', servers: [{ ...state.servers[0], teams: [nameless] }] }, EN);
   assert.deepEqual([title, detail], ['Approve the new member’s phone', 'Unnamed team · Check 3 groups of digits']);
   assert.deepEqual(teamOverviewRows(null, ZH), []);
+});
+
+test('the overview says what became of the devices that waited, and who was faster', () => {
+  const done = (accountId, by, minutes, changes = {}) => ({
+    requestId: `request-${accountId}`, accountId, kind: 'phone', name: NAMES[accountId], by, at: NOW - minutes * MINUTE, ...changes,
+  });
+  const payments = team({ pauses: paused() }, {
+    handled: [done(LIN, LIN, 5, { kind: 'computer' }), done(TANG, LIN, 20), done(HE, '', 40)],
+  });
+  const members = {
+    ...team({}, { names: {}, handled: [done(TANG, HE, 10, { name: '' }), done(LIN, LIN, 30)] }), teamId: 'team-2', name: '会员组',
+  };
+  const lin = { ...payments, content: content({ handled: [done(TANG, LIN, 1), done(LIN, CHEN, 2), done(LIN, 'account-gone', 3)] }) };
+  const lost = [{ approval: 'none' }, { content: null }].map((changes) => ({ ...payments, ...changes }));
+  const state = {
+    openTeam: '', servers: [
+      { serverId: 'shanque', isInUse: true, accountId: LIN, teams: [payments, members, ...lost] },
+      { serverId: 'official', isInUse: false, accountId: LIN, teams: [payments] },
+    ],
+  };
+  const rows = (given, language) => teamHandledRows(given, language).map(({ title, detail }) => [title, detail]);
+  assert.deepEqual(both((language) => rows(state, language)), [[
+    ['核准了你的新电脑', '支付组'], ['管理员已经核准了', '会员组 · 新成员的手机'], ['核准了唐棠的手机', '支付组'],
+    ['核准了你的新手机', '会员组'], ['核准了何佳的手机', '支付组'],
+  ], [
+    ['Approved your new computer', '支付组'], ['An admin already approved it', '会员组 · New member’s phone'],
+    ['Approved 唐棠’s phone', '支付组'], ['Approved your new phone', '会员组'], ['Approved 何佳’s phone', '支付组'],
+  ]]);
+  // 陈默 sees who let the colleague in, by name or by what they are.
+  const chens = { openTeam: '', servers: [{ ...state.servers[0], accountId: CHEN, teams: [lin] }] };
+  assert.deepEqual(both((language) => rows(chens, language)), [[
+    ['林晓已经核准了', '支付组 · 唐棠的手机'], ['核准了林晓的手机', '支付组'], ['公司账号已经核准了', '支付组 · 林晓的手机'],
+  ], [
+    ['林晓 already approved it', '支付组 · 唐棠’s phone'], ['Approved 林晓’s phone', '支付组'],
+    ['Company account already approved it', '支付组 · 林晓’s phone'],
+  ]]);
+  const [{ teamId, requestId, kind, person: who, isMine, at: when }] = teamHandledRows(state, ZH);
+  assert.deepEqual([teamId, requestId, kind, who, isMine, when],
+    ['team-1', 'request-account-lin', 'computer', '林晓', true, NOW - 5 * MINUTE]);
+  assert.deepEqual(teamHandledRows(null, ZH), []);
 });
 
 test('a server goes by the name it was added with, and the official one by what it is', () => {

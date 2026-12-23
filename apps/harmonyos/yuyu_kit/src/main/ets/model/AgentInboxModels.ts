@@ -179,7 +179,7 @@ export interface HomeMessagePrimaryResolution {
 // ---------------------------------------------------------------------------
 
 export type OverviewTab = 'review' | 'panorama' | 'done';
-export type OverviewReviewFilter = 'all' | 'permission' | 'plan' | 'delivery' | 'failure';
+export type OverviewReviewFilter = 'all' | 'team' | 'permission' | 'plan' | 'delivery' | 'failure';
 export type OverviewDecisionGroup = 'blocking' | 'delivery' | 'failure';
 
 export const OVERVIEW_TABS: OverviewTab[] = ['review', 'panorama', 'done'];

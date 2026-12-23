@@ -110,7 +110,8 @@ export class Pages {
     const around = {
       ...this.stored, store: this.store, palette, isDark: false, strings: { language: this.language },
       language: this.language, lang: this.language,
-      getUIContext: () => ({ getHostContext: () => ({}) }), onOpenPage: this.openPage,
+      getUIContext: () => ({ getHostContext: () => ({}), getPromptAction: () => ({ async openMenu() {} }) }),
+      onOpenPage: this.openPage,
       onOpenHome: () => this.did.push('open the home'), onBack: () => this.did.push('back'),
     };
     const isDeclared = ([name]) => name === 'getUIContext' || Object.hasOwn(page, name);

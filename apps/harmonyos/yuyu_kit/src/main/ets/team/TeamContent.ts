@@ -266,7 +266,7 @@ export async function teamDevicesOf(
 }
 
 /**
- * The devices that an account may let in, the oldest request first: its own, and for the owner and admins those of
+ * The devices that an account may let in, the latest request first: its own, and for the owner and admins those of
  * people who have none in the team. Only the recovery code brings back an owner without devices.
  */
 export function teamWaitingDevices(
@@ -285,7 +285,7 @@ export function teamWaitingDevices(
     name: row.personName.length > 0 ? row.personName : names[row.accountId] ?? '',
     deviceName: row.deviceName, model: row.deviceModel, invite: row.invite,
     askedAt: row.expiresAt - REQUEST_SECONDS * 1000, expiresAt: row.expiresAt,
-  })).sort((a: TeamWaitingDevice, b: TeamWaitingDevice): number => a.askedAt - b.askedAt);
+  })).sort((a: TeamWaitingDevice, b: TeamWaitingDevice): number => b.askedAt - a.askedAt);
 }
 
 /** What the record says of the devices in `gone`, before those that were known already. */

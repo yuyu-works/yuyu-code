@@ -215,6 +215,7 @@ import { WorkflowDetailPage } from './WorkflowDetailPage';
 import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
+import { teamOverviewRows } from '../yuyu/YuyuTeamViewText';
 
 type NavRouteKind =
   | 'project'
@@ -978,6 +979,11 @@ struct Index {
       docTitle: title,
       reviewRoundId,
     });
+  }
+
+  /** What waits for the user on the computers and in the teams. */
+  private overviewCount(): number {
+    return this.store.globalNeedItems().length + teamOverviewRows(this.teamState, this.strings().language).length;
   }
 
   private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = ''): void {
@@ -2618,6 +2624,7 @@ struct Index {
         onOpenDetail: (rowId: string, hId: string): void => {
           this.openOverviewDetail(rowId, hId);
         },
+        onOpenTeam: (teamId: string): void => this.openTeamPage(teamId, 'members'),
         onOpenUsage: (): void => {
           this.popRoute();
           this.switchToTab(3);
@@ -3425,7 +3432,7 @@ struct Index {
       accountId: this.accountId(),
       accountInitial: this.accountInitial(),
       accountAvatarUrl: this.accountAvatarUrl(),
-      overviewCount: this.store.globalNeedItems().length,
+      overviewCount: this.overviewCount(),
       onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(this.teamInFrontId(), page, id),
       onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
       onOpenUpdates: (): void => this.openUpdates(),
@@ -3577,7 +3584,7 @@ struct Index {
           accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
-          overviewCount: this.store.globalNeedItems().length,
+          overviewCount: this.overviewCount(),
           overviewReadyCount: this.store.overviewReadyCount(),
           usageBusy: this.usageRefreshing(),
           topInset: 0,
@@ -3781,7 +3788,7 @@ struct Index {
         accountId: this.accountId(),
         accountInitial: this.accountInitial(),
         accountAvatarUrl: this.accountAvatarUrl(),
-        overviewCount: this.store.globalNeedItems().length,
+        overviewCount: this.overviewCount(),
         overviewReadyCount: this.store.overviewReadyCount(),
         usageBusy: this.usageRefreshing(),
         topInset: 0,
@@ -4275,7 +4282,7 @@ struct Index {
           accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
-          overviewCount: this.store.globalNeedItems().length,
+          overviewCount: this.overviewCount(),
           overviewReadyCount: this.store.overviewReadyCount(),
           usageBusy: this.usageRefreshing(),
           topInset: 0,
