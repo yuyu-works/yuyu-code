@@ -702,6 +702,16 @@ export default function CompanyHomePage() {
               >
                 {t('teamInstances.common.retry')}
               </Button>
+              {/* The app keeps trying by itself. Should the sign-in be over after all, this helps. */}
+              {kept && (
+                <Button
+                  size="md"
+                  variant="secondary"
+                  onClick={() => void signInInstance(instance.id)}
+                >
+                  {t('teamInstances.common.signInAgain')}
+                </Button>
+              )}
             </div>
           </div>
         </TeamCard>
