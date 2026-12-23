@@ -23,15 +23,22 @@ private final class VirtualWatchdogClock: Sendable {
     state.withLock { $0.now }
   }
 
-  var pendingSleeperCount: Int {
+  private var pendingSleeperCount: Int {
     state.withLock { $0.sleepers.count }
   }
 
-  var watchdogClock: RemoteDesktopWatchdogClock {
-    RemoteDesktopWatchdogClock(
-      now: { [self] in self.now },
-      sleep: { [self] delay in try await self.sleep(for: delay) }
-    )
+  @MainActor private weak var watchdog: RemoteDesktopFirstFrameWatchdog?
+
+  /// The one watchdog that goes by this clock.
+  @MainActor
+  func makeWatchdog() -> RemoteDesktopFirstFrameWatchdog {
+    let watchdog = RemoteDesktopFirstFrameWatchdog(
+      clock: RemoteDesktopWatchdogClock(
+        now: { [self] in self.now },
+        sleep: { [self] delay in try await self.sleep(for: delay) }
+      ))
+    self.watchdog = watchdog
+    return watchdog
   }
 
   func sleep(for delay: Duration) async throws {
@@ -61,18 +68,29 @@ private final class VirtualWatchdogClock: Sendable {
     }
   }
 
+  /// Waits until the watchdog has done all that is due: it sleeps while armed, and nothing does
+  /// otherwise. It makes its callbacks before either, on the main actor.
   @MainActor
-  func waitUntilWaiting(expectedCount: Int = 1) async {
-    for _ in 0..<200 {
-      if pendingSleeperCount >= expectedCount { return }
+  func waitUntilSettled(_ place: SourceLocation = #_sourceLocation) async {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while pendingSleeperCount != (watchdog?.isArmed == true ? 1 : 0) {
+      guard ContinuousClock.now < deadline else {
+        Issue.record("The watchdog never settled.", sourceLocation: place)
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+    // A callback that should not come gets the chance to.
+    for _ in 0..<20 {
       await Task.yield()
     }
   }
 
-  /// Advances virtual time by `delta`, waking every due sleeper in deadline order and letting
-  /// `@MainActor` tasks settle after each wake-up.
+  /// Advances virtual time by `delta`, waking every due sleeper in deadline order and letting the
+  /// watchdog settle before each step.
   @MainActor
-  func advance(by delta: Duration) async {
+  func advance(by delta: Duration, _ place: SourceLocation = #_sourceLocation) async {
+    await waitUntilSettled(place)
     let target = state.withLock { $0.now + delta }
     while true {
       let next = state.withLock { s -> Sleeper? in
@@ -88,15 +106,15 @@ private final class VirtualWatchdogClock: Sendable {
       }
       guard let next else { break }
       next.continuation.resume()
-      await drainMainActor()
+      await waitUntilSettled(place)
     }
-    await drainMainActor()
   }
 
   /// Jumps virtual time directly to `now + delta` before waking any due sleepers, simulating a
   /// delayed main-actor wake where the clock has already moved past one or more deadlines.
   @MainActor
-  func jump(by delta: Duration) async {
+  func jump(by delta: Duration, _ place: SourceLocation = #_sourceLocation) async {
+    await waitUntilSettled(place)
     let woken = state.withLock { s -> [Sleeper] in
       s.now += delta
       let due = s.sleepers.filter { $0.deadline <= s.now }.sorted { $0.deadline < $1.deadline }
@@ -106,21 +124,14 @@ private final class VirtualWatchdogClock: Sendable {
     for sleeper in woken {
       sleeper.continuation.resume()
     }
-    await drainMainActor()
-  }
-
-  @MainActor
-  private func drainMainActor() async {
-    for _ in 0..<20 {
-      await Task.yield()
-    }
+    await waitUntilSettled(place)
   }
 }
 
 @Suite struct RemoteDesktopFirstFrameWatchdogTests {
   @Test @MainActor func receivesFirstFrameOnTimeCancelsWatchdogWithoutTimeout() async {
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     var keyframeRequests = 0
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
 
@@ -130,7 +141,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     // First keyframe nudge arrives at 1.5 s.
     await clock.advance(by: .milliseconds(1500))
@@ -159,7 +170,7 @@ private final class VirtualWatchdogClock: Sendable {
     #expect(RemoteDesktopFirstFrameTimeoutReason.frameTimeout.rawValue == "frame_timeout")
 
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     var keyframeRequests = 0
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
 
@@ -169,7 +180,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     await clock.advance(by: .milliseconds(1499))
     #expect(keyframeRequests == 0)
@@ -207,7 +218,7 @@ private final class VirtualWatchdogClock: Sendable {
 
   @Test @MainActor func reconnectMidFlightRestarts15SecondCountdownFromScratch() async {
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     var keyframeEvents: [(viewerId: String, generation: Int)] = []
     var timeoutEvents: [(viewerId: String, generation: Int, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
 
@@ -217,7 +228,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeEvents.append(("v-1", 1)) },
       onTimeout: { timeoutEvents.append(("v-1", 1, $0)) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     // 14 s elapses (1 s before v-1 would time out), then a reconnect restarts the watchdog.
     await clock.advance(by: .seconds(14))
@@ -231,7 +242,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeEvents.append(("v-2", 2)) },
       onTimeout: { timeoutEvents.append(("v-2", 2, $0)) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     // Crossing v-1's original 15 s deadline must not fire v-1's timeout.
     await clock.advance(by: .seconds(1))
@@ -262,7 +273,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeEvents.append(("v-3", 3)) },
       onTimeout: { timeoutEvents.append(("v-3", 3, $0)) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
     await clock.advance(by: .seconds(10))
     watchdog.arm(
       viewerId: "v-4",
@@ -270,7 +281,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeEvents.append(("v-4", 4)) },
       onTimeout: { timeoutEvents.append(("v-4", 4, $0)) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
     await clock.advance(by: .seconds(6))
     #expect(timeoutEvents.count == 1)
     await clock.advance(by: .seconds(9))
@@ -281,7 +292,7 @@ private final class VirtualWatchdogClock: Sendable {
 
   @Test @MainActor func closeStopsAllPendingCallbacksPermanently() async {
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     var keyframeRequests = 0
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
 
@@ -291,7 +302,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     await clock.advance(by: .seconds(2))
     #expect(keyframeRequests == 1)
@@ -312,7 +323,7 @@ private final class VirtualWatchdogClock: Sendable {
     }
 
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     let eligibility = Eligibility()
     var keyframeRequests = 0
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
@@ -326,7 +337,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     await clock.advance(by: .milliseconds(1500))
     #expect(keyframeRequests == 0)
@@ -351,7 +362,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     await clock.advance(by: .seconds(15))
     #expect(keyframeRequests == 3)
@@ -379,7 +390,7 @@ private final class VirtualWatchdogClock: Sendable {
     // When a stream tears down on a `no_stun` route restriction, the watchdog closes and never
     // overwrites the restriction with `frame_timeout`.
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
 
     watchdog.arm(
@@ -388,7 +399,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: {},
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     await clock.advance(by: .seconds(3))
     watchdog.close()
@@ -441,7 +452,7 @@ private final class VirtualWatchdogClock: Sendable {
     // Case 1: First wake delayed to 4 s must emit only attempt 1, then wait a full 2.5 s before
     // attempt 2 (so rate-limiting never drops retry 2) and 11 s before timeout.
     let clock4s = VirtualWatchdogClock()
-    let watchdog4s = RemoteDesktopFirstFrameWatchdog(clock: clock4s.watchdogClock)
+    let watchdog4s = clock4s.makeWatchdog()
     var retryTimes4s: [Duration] = []
     var timeouts4s: [(at: Duration, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
 
@@ -451,7 +462,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { retryTimes4s.append(clock4s.now) },
       onTimeout: { timeouts4s.append((clock4s.now, $0)) }
     )
-    await clock4s.waitUntilWaiting()
+    await clock4s.waitUntilSettled()
 
     await clock4s.jump(by: .seconds(4))
     #expect(retryTimes4s == [.seconds(4)])
@@ -478,7 +489,7 @@ private final class VirtualWatchdogClock: Sendable {
     // Case 2: First wake delayed to 15 s must still emit only attempt 1 (not attempt 2 or timeout),
     // preserving both recovery windows: +2.5 s to attempt 2 (17.5 s) and +11 s to timeout (28.5 s).
     let clock15s = VirtualWatchdogClock()
-    let watchdog15s = RemoteDesktopFirstFrameWatchdog(clock: clock15s.watchdogClock)
+    let watchdog15s = clock15s.makeWatchdog()
     var retryTimes15s: [Duration] = []
     var timeouts15s: [(at: Duration, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
 
@@ -488,7 +499,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { retryTimes15s.append(clock15s.now) },
       onTimeout: { timeouts15s.append((clock15s.now, $0)) }
     )
-    await clock15s.waitUntilWaiting()
+    await clock15s.waitUntilSettled()
 
     await clock15s.jump(by: .seconds(15))
     #expect(retryTimes15s == [.seconds(15)])
@@ -509,7 +520,7 @@ private final class VirtualWatchdogClock: Sendable {
 
     // Case 3: A first frame arriving after a late 15 s wake cancels before attempt 2 or timeout.
     let clockRecover = VirtualWatchdogClock()
-    let watchdogRecover = RemoteDesktopFirstFrameWatchdog(clock: clockRecover.watchdogClock)
+    let watchdogRecover = clockRecover.makeWatchdog()
     var recoverRetries = 0
     var recoverTimeouts = 0
 
@@ -519,7 +530,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { recoverRetries += 1 },
       onTimeout: { _ in recoverTimeouts += 1 }
     )
-    await clockRecover.waitUntilWaiting()
+    await clockRecover.waitUntilSettled()
 
     await clockRecover.jump(by: .seconds(15))
     #expect(recoverRetries == 1)
@@ -558,7 +569,7 @@ private final class VirtualWatchdogClock: Sendable {
     }
 
     let clock = VirtualWatchdogClock()
-    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let watchdog = clock.makeWatchdog()
     let validity = Validity()
     var keyframeRequests = 0
     var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
@@ -570,7 +581,7 @@ private final class VirtualWatchdogClock: Sendable {
       onRequestKeyframe: { keyframeRequests += 1 },
       onTimeout: { timeouts.append($0) }
     )
-    await clock.waitUntilWaiting()
+    await clock.waitUntilSettled()
 
     validity.valid = false
     await clock.advance(by: .milliseconds(1500))
