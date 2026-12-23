@@ -1037,7 +1037,7 @@ describe('the plugin API', () => {
     await client.activate('bare', 'command:run')
     const denied = { answers: ['permission_denied'], errors: [] }
     const during = <T>(
-      kind: 'pageAction' | 'toolCall',
+      kind: 'pageAction' | 'tool',
       act: (id: string) => Promise<T>,
       pluginId = 'photo',
     ) =>
@@ -1050,7 +1050,7 @@ describe('the plugin API', () => {
     expect(await client.hookReply('photo', 'yuyu.page.data', {}, 'call')).toEqual(denied)
     expect(await press()).toEqual(denied)
     expect(await press('inv_made_up')).toEqual(denied)
-    expect(await during('toolCall', press)).toEqual(denied)
+    expect(await during('tool', press)).toEqual(denied)
     // The action of another plugin's page is none of this one's.
     expect(await during('pageAction', press, 'bare')).toEqual(denied)
     const undeclared = (id: string) =>

@@ -134,7 +134,7 @@ describe('images a user chooses for a page', () => {
     const { picks, opened } = fixture()
     for (const context of [
       { pluginId: 'photo', permissions: ['yuyu.files.pick'] },
-      press({ kind: 'toolCall' }),
+      press({ kind: 'tool' }),
       press({ pageInstance: undefined }),
     ])
       await expect(picks.pick(context, {})).rejects.toMatchObject(denied)
