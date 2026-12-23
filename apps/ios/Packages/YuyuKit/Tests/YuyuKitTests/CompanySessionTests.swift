@@ -1209,15 +1209,18 @@ private final class Screen: Sendable {
   @Test func takingBackAFailureLeavesASignInAlone() async throws {
     let phone = try Phone()
     let app = try await phone.signedIn()
+    let failed = AccountStatus.signedOut(reason: nil, failure: .network)
     phone.company.state.withLock { $0.isAway = true }
     await app.account.signOut()
-    let failed = AccountStatus.signedOut(reason: nil, failure: .network)
-    #expect(await app.account.signIn { phone.company.approve($0) } == failed)
-    phone.company.state.withLock { $0.isAway = false }
-    await app.account.forgetFailure()
-    #expect(await app.account.status == .signedOut)
-    // The server could not hear before that the last one ended.
-    #expect(phone.company.good.isEmpty)
+    // The server hears only now that the last one ended, or the next time if the app was just telling it.
+    await until {
+      phone.company.state.withLock { $0.isAway = true }
+      #expect(await app.account.signIn { phone.company.approve($0) } == failed)
+      phone.company.state.withLock { $0.isAway = false }
+      await app.account.forgetFailure()
+      #expect(await app.account.status == .signedOut)
+      return phone.company.good.isEmpty
+    }
 
     phone.company.hold("GET /api/v1/instance")
     let signingIn = Task { await app.account.signIn { phone.company.approve($0) } }
