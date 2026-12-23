@@ -1171,6 +1171,11 @@ export interface AgentConnection {
    * agent is told at start. False or missing where the agent asks for them as for any tool.
    */
   readonly allowsKettuTools?: boolean
+  /**
+   * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
+   * them. Missing where its harness does the same for every model, as `defersMcpTools` says.
+   */
+  defersMcpToolsFor?(model: string): boolean
   /** Removes such a session and drops its late updates; failures go to `log` while it is open. */
   removeHidden(sessionId: string, log: (message: string) => void): Promise<void>
 

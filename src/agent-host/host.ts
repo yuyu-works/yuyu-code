@@ -624,6 +624,7 @@ import {
   type RegistryListingFile,
   type HarnessManifestFile,
   type LogFn,
+  type SessionRecord, // yuyu
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { digestEntries } from './threads/digest'
@@ -3964,7 +3965,9 @@ export class AgentHost {
           const listing =
             record.provider && harness === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(record.agentId)
+              : this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           return this.agents.mcpServersByName(record.agentId)
@@ -4109,7 +4112,9 @@ export class AgentHost {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(agentId)
+              : record && this.sendsEveryTool(record) // yuyu
+                ? 'lean'
+                : this.agents.toolListing(agentId)
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -9500,6 +9505,19 @@ export class AgentHost {
       providers: this.providers.list(),
       officialSignedOut: status?.signIn === 'required',
     })
+  }
+
+  /**
+   * yuyu: Whether the session's agent may send every MCP tool with each request although its harness
+   * holds them back for the models it knows, as Codex does for a third-party model.
+   */
+  private sendsEveryTool(record: SessionRecord): boolean {
+    const { agentId } = record
+    const option = this.agentOptions.get(agentId)?.config.find((o) => o.category === 'model')
+    // A new session on the user's own config has no model yet, and opens with the agent's current.
+    const model = record.provider?.model ?? record.model ?? option?.value
+    if (typeof model !== 'string' || model === '') return false
+    return this.agents.runtime(agentId)?.connection.defersMcpToolsFor?.(model) === false
   }
 
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */

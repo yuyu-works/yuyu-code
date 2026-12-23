@@ -105,6 +105,7 @@ import {
   buildModelLevels,
   buildModelSpeeds,
   clampCodexMode,
+  codexKnowsModel,
   codexModeForWorkflowPermission,
   COLLABORATION_ID,
   ConfigValueError,
@@ -140,6 +141,7 @@ import {
   isMissingModelMetadataWarningMessage,
   isOmittedServiceTierWarningMessage,
   isSwitchedModelWarningMessage,
+  modelWithoutMetadata, // yuyu
   parseConfigWarningNotification,
   type CodexConfigWarningContext,
 } from './config-warning'
@@ -927,6 +929,8 @@ interface ThreadRecord {
   sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
+  /** yuyu: The model Codex last said it has nothing on, which gets every MCP tool each time. */
+  modelWithoutMetadata: string | null
   /**
    * True while this thread follows Codex's own resolved config (`~/.codex/config.toml`) instead of
    * an explicit Kettu mode override. While true, turns omit hardcoded permission overrides so
@@ -992,6 +996,7 @@ function threadRecord(
     lastCompletedTurnId: null,
     customProvider: false,
     modelProvider: null,
+    modelWithoutMetadata: null, // yuyu
     sampling: 0,
     followConfigPolicy: false,
     nativePolicy: null,
@@ -1938,6 +1943,7 @@ export class CodexConnection implements AgentConnection {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
       record.dynamicMcpServers = seen.dynamicMcpServers
+      record.modelWithoutMetadata = seen.modelWithoutMetadata // yuyu
       record.pendingChildTurnEffects = seen.pendingChildTurnEffects
       record.sentSubagentNotifications = seen.sentSubagentNotifications
       record.sentSubagentUserTexts = seen.sentSubagentUserTexts
@@ -4107,6 +4113,8 @@ export class CodexConnection implements AgentConnection {
     }
     if (!QUIET.has(method)) {
       if (method === 'warning' && typeof p.message === 'string') {
+        const without = modelWithoutMetadata(p.message) // yuyu
+        if (without) this.thread(threadId).modelWithoutMetadata = without
         if (
           isOmittedServiceTierWarningMessage(p.message) ||
           ((isMissingModelMetadataWarningMessage(p.message) ||
@@ -5350,14 +5358,28 @@ export class CodexConnection implements AgentConnection {
     return response.data.flatMap((entry) => entry.skills)
   }
 
+  // yuyu
+  defersMcpToolsFor(model: string): boolean {
+    return codexKnowsModel(this.knownModels, model)
+  }
+
   async readContextEstimates(sessionId: string, cwd: string): Promise<ContextEstimates> {
     const [skills, mcpServers] = await Promise.allSettled([
       this.skills(cwd).then(estimateSkills),
       this.mcpPages(sessionId).then(estimateMcpServers),
     ])
+    // yuyu: Sure only for a model Codex has in its own list, or one it said it has nothing on.
+    const record = this.threads.get(sessionId)
+    const model = record?.settings.model ?? ''
+    const everyRequest = model !== '' && record?.modelWithoutMetadata === model
     return {
       skills: skills.status === 'fulfilled' ? skills.value : null,
       mcpServers: mcpServers.status === 'fulfilled' ? mcpServers.value : null,
+      ...(everyRequest
+        ? { toolsOnDemand: false }
+        : this.defersMcpToolsFor(model)
+          ? { toolsOnDemand: true }
+          : {}),
     }
   }
 
