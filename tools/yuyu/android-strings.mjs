@@ -947,6 +947,10 @@ function brandTable(source) {
       'Security code %@. Check that %@ shows the same one, and confirm on %@ in Settings › Cloud sync.',
       '安全码 %1$@。请核对 %2$@ 上是同一个安全码，再到 %3$@ 的「设置 › 云同步」确认。',
     ],
+    [
+      'Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer.',
+      '官方模型已关闭，且未启用模型服务商。请在电脑端智能体设置中开启。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -957,6 +961,7 @@ function brandTable(source) {
   for (const key of [
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+    'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
   ]) {
     if (chinese.delete(key)) changed++
   }
