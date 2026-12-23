@@ -1820,6 +1820,8 @@ private struct MoveSetup: Sendable {
     // The host answers the ping that the connection begins with before this, so no answer is still on
     // its way when a test ends the connection.
     #expect(try await channel.request("echo", 0) == 0)
+    // What the device sends by itself for that has gone too, so a test can tell how long it is silent.
+    try await waitFor { await !setup.base.host.acks.isEmpty }
     return (setup, channel, recorder)
   }
 

@@ -479,7 +479,7 @@ describe('storage-cleanup', () => {
       // Simulate SQLite incremental vacuum shrinking threads.db on disk.
       writeSized(threadsFile, 'T'.repeat(2048))
       return {
-        retentionDays: opts?.retentionDays ?? 14,
+        retentionDays: opts?.retentionDays ?? null,
         prunedSessionIds: ['bw-1', 'bw-2'],
         prunedThreadCount: 3,
         reclaimedPages: 12,

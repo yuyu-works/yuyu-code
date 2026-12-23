@@ -164,6 +164,22 @@ val BotRequest.endTimestampMs: Double
 val BotRequest.awaitsDeliveryAction: Boolean
     get() = delivery?.awaitsChoice == true || delivery?.isUnfinished == true
 
+/**
+ * True while work a restart interrupted waits for the user to resume it: it waits on them, with no card
+ * left to answer. The desktop's `isInterruptedWaitingRequest`.
+ */
+val BotRequest.isInterruptedWaiting: Boolean
+    get() = status == BotRequestStatus.WaitingUser &&
+        escalatedEntryId.isNullOrEmpty() &&
+        waitingTitle.isNullOrEmpty() &&
+        waitingUserSince == null &&
+        askedAt == null
+
+/** Work that waits for the user with nothing left to answer, since a restart took its card (`isCutOffRequest`). */
+val BotRequest.isCutOff: Boolean
+    get() = isInterruptedWaiting ||
+        (status == BotRequestStatus.ApprovalTimeout && escalatedEntryId.isNullOrEmpty())
+
 /** Whether this request can be dismissed from the live Tasks list without affecting active or awaiting-delivery jobs. */
 val BotRequest.canArchive: Boolean
     get() {

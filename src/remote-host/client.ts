@@ -59,6 +59,7 @@ import {
   PathTimes,
   PROBE_TIMEOUT_MS,
   RECENT_DROP_COOLDOWN_MS,
+  clearlyBetter,
   effectiveRtt,
   failurePenalty,
   rankPaths,
@@ -137,6 +138,7 @@ import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote
 import {
   REGIONS_CHANNEL_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
+  SPONSOR_HANDICAP_MS,
   parseRelayOwn,
   parseRelayPreference,
   serializeRelayPreference,
@@ -1578,7 +1580,12 @@ class HostLink {
 
   private pathRefOf(via: Via): PathRef {
     if (!('relay' in via)) return { key: pathKey(via), relay: false }
-    return { key: pathKey(via), relay: true, penaltyMs: this.relayPenalty(via.relay) }
+    return {
+      key: pathKey(via),
+      relay: true,
+      penaltyMs: this.relayPenalty(via.relay),
+      handicapMs: this.client.isOrdinarySponsor(via.relay) ? SPONSOR_HANDICAP_MS : 0,
+    }
   }
 
   /** Compares the paths after `delay`, once, however often it is asked meanwhile, the soonest. */
@@ -1716,25 +1723,21 @@ class HostLink {
       }
       // Within the same tier, allow RTT-based improvement via MOVE_RATIO without downgrading tiers.
       if (!target) {
-        const sameTier = opened.filter(
+        const better = opened.filter(
           (path) =>
             'relay' in path.via &&
-            this.client.relayTierFor(host.relay, this.id, path.via.relay) === currentTier,
+            this.client.relayTierFor(host.relay, this.id, path.via.relay) === currentTier &&
+            shouldMove(current, path, this.times, false),
         )
-        if (sameTier.length > 0) {
-          const rankedSame = rankPaths([current, ...sameTier], this.times)
-          const best = rankedSame[0]
-          if (best && shouldMove(current, best, this.times, false)) {
-            move = best
-            target = sameTier.find((path) => path === best) ?? null
-          }
-        }
+        target = rankPaths(better, this.times)[0] ?? null
+        move = target
       }
     } else {
-      const ranked = rankPaths([current, ...kept, ...opened], this.times)
       // Off a failing or unresponsive path, the best of the others will do.
-      const best = effectiveFailing ? ranked.find((path) => path !== current) : ranked[0]
-      move = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
+      const better = [...kept, ...opened].filter((path) =>
+        shouldMove(current, path, this.times, effectiveFailing),
+      )
+      move = rankPaths(better, this.times)[0] ?? null
       target = opened.find((path) => path === move) ?? null
     }
     for (const path of opened) {
@@ -1831,6 +1834,7 @@ class HostLink {
       ]
     }
     const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    let others = routes.filter(({ url }) => url !== current)
     if (!failing && effective.mode === 'priority') {
       const currentTier = this.client.relayTierFor(host.relay, this.id, current)
       if (currentTier !== null) {
@@ -1880,42 +1884,9 @@ class HostLink {
         }
         if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
-        const sameTierRoutes = routes.filter(
-          (entry) =>
-            entry.url !== current &&
-            this.client.relayTierFor(host.relay, this.id, entry.url) === currentTier,
+        others = others.filter(
+          ({ url }) => this.client.relayTierFor(host.relay, this.id, url) === currentTier,
         )
-        const currentKey = pathKey({ relay: current })
-        const currentPenalty = this.relayPenalty(current)
-        const currentScore = this.times.score({
-          key: currentKey,
-          relay: true,
-          penaltyMs: currentPenalty,
-        })
-        const currentDegraded =
-          currentPenalty > 0 ||
-          this.times.recentFailureCount(currentKey) > 0 ||
-          this.times.jitterPenalty(currentKey) > 0 ||
-          this.times.isCoolingDown(currentKey)
-        return sameTierRoutes
-          .filter(({ url, rtt, penaltyMs }) => {
-            if (currentDegraded || rtt === null || currentScore === null) return true
-            const candKey = pathKey({ relay: url })
-            const candScore =
-              effectiveRtt(rtt) +
-              penaltyMs +
-              this.times.jitterPenalty(candKey) +
-              failurePenalty(this.times.recentFailureCount(candKey))
-            return candScore <= currentScore * MOVE_RATIO
-          })
-          .slice(0, MAX_REGION_CANDIDATES)
-          .map(({ url, route }) => ({
-            key: pathKey({ relay: url }),
-            open: async (signal) => {
-              const joined = await route(signal)
-              return { transport: joined.transport, via: relayViaOf(joined) }
-            },
-          }))
       }
     }
     const currentKey = pathKey({ relay: current })
@@ -1931,29 +1902,39 @@ class HostLink {
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.jitterPenalty(currentKey) > 0 ||
       this.times.isCoolingDown(currentKey)
-    const regions = this.client.options.relay?.regions
-    const preferredPool = regions?.proPool?.(current) !== 'sponsor'
-    return routes
-      .filter(({ url, rtt, penaltyMs }) => {
-        if (url === current) return false
-        if (!currentDegraded && preferredPool && regions?.proPool?.(url) === 'sponsor') return false
-        if (currentDegraded || rtt === null || currentScore === null) return true
-        const candKey = pathKey({ relay: url })
-        const candScore =
-          effectiveRtt(rtt) +
-          penaltyMs +
-          this.times.jitterPenalty(candKey) +
-          failurePenalty(this.times.recentFailureCount(candKey))
-        return candScore <= currentScore * MOVE_RATIO
-      })
-      .slice(0, MAX_REGION_CANDIDATES)
-      .map(({ url, route }) => ({
-        key: pathKey({ relay: url }),
-        open: async (signal) => {
-          const joined = await route(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      }))
+    const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
+      if (rtt === null) return null
+      const candKey = pathKey({ relay: url })
+      return (
+        effectiveRtt(rtt) +
+        penaltyMs +
+        this.times.jitterPenalty(candKey) +
+        failurePenalty(this.times.recentFailureCount(candKey))
+      )
+    }
+    const worthMoving = (entry: (typeof routes)[number]): boolean => {
+      const score = scoreOf(entry)
+      return score !== null && currentScore !== null && clearlyBetter(score, currentScore)
+    }
+    return (
+      others
+        .filter((entry) => {
+          const score = scoreOf(entry)
+          if (currentDegraded || score === null || currentScore === null) return true
+          return score <= currentScore * MOVE_RATIO
+        })
+        // Only a few are tried, so a node worth the move goes before those that rank higher only by
+        // its handicap. Off a failing relay any will do, and the rank decides.
+        .sort((a, b) => (failing ? 0 : Number(worthMoving(b)) - Number(worthMoving(a))))
+        .slice(0, MAX_REGION_CANDIDATES)
+        .map(({ url, route }) => ({
+          key: pathKey({ relay: url }),
+          open: async (signal) => {
+            const joined = await route(signal)
+            return { transport: joined.transport, via: relayViaOf(joined) }
+          },
+        }))
+    )
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
@@ -5128,12 +5109,7 @@ export class HostClient {
       return idx >= 0 ? idx : order.length
     }
     const idx = order.indexOf('community')
-    const tier = idx >= 0 ? idx : order.length
-    const regions = this.options.relay?.regions
-    const pref = this.relayPreference
-    if (pref.kind === 'official' && regions?.regionId?.(url) === pref.id) return tier
-    // Keep the fallback in the same policy slot, after its preferred nodes and before the next slot.
-    return regions?.proPool?.(url) === 'sponsor' ? tier + 0.25 : tier
+    return idx >= 0 ? idx : order.length
   }
 
   /** Resolves the URL of an official region id from ranked entries, signed list, or main origin. */
@@ -5354,12 +5330,13 @@ export class HostClient {
         (!entry.own && client.regions?.isCoolingDown?.(entry.url) === true)
       const healthTier = drained ? 2 : coolingDown ? 1 : 0
       const failPen = failurePenalty(failures)
-      const score = entry.rtt !== null ? effectiveRtt(entry.rtt) + entry.penaltyMs + failPen : null
+      const handicap = !entry.own && this.isOrdinarySponsor(entry.url) ? SPONSOR_HANDICAP_MS : 0
+      const score =
+        entry.rtt !== null ? effectiveRtt(entry.rtt + handicap) + entry.penaltyMs + failPen : null
       return {
         entry,
         order,
         healthTier,
-        fallback: !entry.own && client.regions?.proPool?.(entry.url) === 'sponsor',
         coolingDown: coolingDown || drained,
         score,
         unknownPenalty: entry.penaltyMs + failPen,
@@ -5370,7 +5347,6 @@ export class HostClient {
       b: ReturnType<typeof enrich>,
     ): number => {
       if (a.healthTier !== b.healthTier) return a.healthTier - b.healthTier
-      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -5968,9 +5944,7 @@ export class HostClient {
           return []
         }
         const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor =
-          regions?.isSponsor?.(endpoint.url) === true &&
-          regions.proPool?.(endpoint.url) !== 'premium'
+        const sponsor = this.isOrdinarySponsor(endpoint.url)
         return [
           {
             ...endpoint,
@@ -6065,6 +6039,12 @@ export class HostClient {
       }
     }
     return false
+  }
+
+  /** Whether `url` is a sponsor node that counts as slower: any but one that is premium to Pro. */
+  isOrdinarySponsor(url: string): boolean {
+    const regions = this.options.relay?.regions
+    return regions?.isSponsor?.(url) === true && regions.proPool?.(url) !== 'premium'
   }
 
   private isOfficialRelayUrl(url: string): boolean {

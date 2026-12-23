@@ -373,6 +373,7 @@ internal fun registerRichDemoFixtures(
           "model": "gpt-5.3-codex",
           "level": "read",
           "status": "waiting_user",
+          "waitingUserSince": ${nowMs - 20_000.0},
           "sessionId": "sess-demo-perm",
           "source": { "kind": "handoff", "handoffId": "ho-demo-needs-you" },
           "routingReason": "$stagingReason",

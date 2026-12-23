@@ -872,7 +872,7 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
     expect(relay.sponsors?.list).toBeNull()
   })
 
-  it('orders Pro endpoints with preferred pool ahead of fast ordinary sponsors while preserving health, manual pick, priority slot, and non-Pro behavior', async () => {
+  it('orders Pro endpoints by speed, a premium node 30 ms ahead, while preserving health, manual pick, priority slot, and non-Pro behavior', async () => {
     const S_PREM = 'https://s-prem.relay.kettu.sh'
     const S_ORD = 'https://s-ord.relay.kettu.sh'
 
@@ -910,21 +910,26 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
       { url: MAIN },
     ])
 
-    // Pro view: premium sponsor (0ms handicap, no late-start) and main sort ahead of much faster ordinary sponsor.
+    // Pro view: a premium node starts no later than others, and is behind a much faster ordinary one.
     const proMap: Record<string, ListedRegion['proPool']> = {
       [S_PREM]: 'premium',
       [S_ORD]: 'sponsor',
     }
     vi.spyOn(relay, 'proPool').mockImplementation((url) => proMap[url])
     expect(relay.endpoints('host-pro', [MAIN])).toEqual([
+      { url: S_ORD, sponsor: true },
       { url: S_PREM },
       { url: MAIN },
-      { url: S_ORD, sponsor: true },
     ])
 
-    // Draining premium yields to healthy main and healthy ordinary sponsor (health beats pool order).
+    // About as fast as the ordinary one, which counts 30 ms slower, the premium one goes first.
+    const nearRegions = rankedRegions.map((r) => (r.id === 's-prem' ? { ...r, rtt: 30 } : r))
+    vi.spyOn(relay.devices, 'ranked').mockReturnValue(nearRegions)
+    expect(relay.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([S_PREM, S_ORD, MAIN])
+
+    // Draining premium yields to the healthy ones, however slow.
     relay.drained(S_PREM, () => {})
-    expect(relay.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([MAIN, S_ORD, S_PREM])
+    expect(relay.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([S_ORD, MAIN, S_PREM])
 
     // Fresh relay to verify manual preference and priority policy slot isolation.
     const relay2 = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
@@ -932,11 +937,11 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
     vi.spyOn(relay2.devices, 'ranked').mockReturnValue(rankedRegions)
     vi.spyOn(relay2, 'proPool').mockImplementation((url) => proMap[url])
 
-    // Manual pick of an ordinary sponsor beats pool order when healthy.
-    relay2.setPreference('official:s-ord')
-    expect(relay2.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([S_ORD, S_PREM, MAIN])
+    // A node picked by hand goes before faster ones while it is healthy.
+    relay2.setPreference('official:s-prem')
+    expect(relay2.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([S_PREM, S_ORD, MAIN])
 
-    // Priority policy keeps ordinary sponsor inside the community slot, ahead of a lower-priority own relay.
+    // Priority policy goes by speed within the community slot, ahead of a lower-priority own relay.
     relay2.setPreference('auto')
     const { link, connect, emit } = fakeLink()
     relay2.attach(link, { id: 'host-prio', urls: [MAIN] })
@@ -947,10 +952,54 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
       policy: { mode: 'priority', order: ['community', `own:${OWN_DOMAIN}`] },
     })
     expect(relay2.endpoints('host-prio', [MAIN])).toEqual([
+      { url: S_ORD, sponsor: true },
       { url: S_PREM },
       { url: MAIN },
-      { url: S_ORD, sponsor: true },
       { url: OWN_DOMAIN, token: null },
     ])
+  })
+
+  it('gives Pro no endpoint over 30 ms slower than Free gets, whatever the speeds', async () => {
+    mockNetwork()
+    const account = {
+      accountId: 'acct-1',
+      accessToken: async () => 'access-1',
+    } as unknown as HostedAccount
+    const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('relay-token')
+    await relay.refreshSpeeds()
+    const list = relay.source.list!
+    const listed = list.regions.find((region) => region.url === HK)!
+    const ranked = vi.spyOn(relay.devices, 'ranked')
+    const measured = vi.spyOn(relay.times, 'rtt')
+    const proPool = vi.spyOn(relay, 'proPool')
+    let seed = 920
+    const random = (below: number): number => (seed = (seed * 48_271) % 2_147_483_647) % below
+    for (let round = 0; round < 600; round++) {
+      const nodes = Array.from({ length: 2 + random(7) }, (_, i) => ({
+        id: `n-${i}`,
+        url: `https://n-${i}.relay.kettu.sh`,
+        rtt: random(400),
+        pool: ([undefined, 'premium', 'sponsor'] as const)[random(3)],
+      }))
+      const nodeAt = (url: string) => nodes.find((node) => node.url === url)!
+      const regions = nodes.map(({ id, url, pool }) => ({
+        id,
+        url,
+        ...(pool ? { operator: 'sponsor' as const } : {}),
+      }))
+      // By the host's regions, or on a cold start by the three fastest of the list.
+      const cold = round % 2 === 1
+      ranked.mockReturnValue(cold ? null : regions.map((r) => ({ ...r, rtt: nodeAt(r.url).rtt })))
+      relay.source.list = { ...list, regions: regions.map((r) => ({ ...listed, ...r })) }
+      measured.mockImplementation(({ url }) => nodeAt(url).rtt)
+      const speeds = (pro: boolean): number[] => {
+        proPool.mockImplementation((url) => (pro ? nodeAt(url).pool : undefined))
+        return relay.endpoints('host-any', []).map(({ url }) => nodeAt(url).rtt)
+      }
+      const free = speeds(false)
+      expect(free).toHaveLength(cold ? Math.min(3, nodes.length) : nodes.length)
+      expect(speeds(true).filter((ms, n) => ms - free[n]! > 30)).toEqual([])
+    }
   })
 })

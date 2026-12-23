@@ -1,6 +1,8 @@
 name: CI
 
 # Forks run the same checks in a fresh hosted VM. Keep credentials out of PR code.
+# The small checks run first and say what the change needs; the rest then runs side by side, and
+# the last job, CI, is the check the rulesets require.
 # A pull request's caches stay with it, so it can only start from caches saved on its base branch.
 # A push to dev type-checks and lints to save them there; the tests save nothing and are skipped.
 on:
@@ -10,18 +12,27 @@ on:
     branches: [dev]
 
 permissions:
-  actions: read
   contents: read
 
+# A newer push to dev waits instead of cancelling, or a busy day would never save dev's caches.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: CI
+  quick:
+    name: Quick checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      lint: ${{ steps.changes.outputs.lint }}
+      go: ${{ steps.changes.outputs.go }}
+      relay: ${{ steps.changes.outputs.relay }}
+      plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
+      build: ${{ steps.changes.outputs.build }}
+      # Everything a step of Typecheck waits for. The job and CI below both read this one.
+      typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' || steps.changes.outputs.build == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -45,32 +56,15 @@ jobs:
           if grep -q '^services/relay/' <<< "$changed"; then
             echo 'relay=true' >> "$GITHUB_OUTPUT"
           fi
+          if [ "$GITHUB_BASE_REF" = main ] || grep -qE '^(electron\.vite\.config\.ts|vite\.[^/]*config\.mts|electron-builder[^/]*\.yml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$' <<< "$changed"; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
             echo 'lint=true' >> "$GITHUB_OUTPUT"
           elif grep -qE '\.(css|html|svg|md)$' <<< "$changed"; then
             echo 'lint=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        if: steps.changes.outputs.go == 'true'
-        with:
-          go-version-file: native/bridge/go.mod
-          cache: false
-      - name: Test protocol bridge
-        if: steps.changes.outputs.go == 'true'
-        working-directory: native/bridge
-        run: go test -race ./...
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        if: steps.changes.outputs.relay == 'true'
-        with:
-          go-version-file: services/relay/go.mod
-          cache: false
-      - name: Test relay
-        if: steps.changes.outputs.relay == 'true'
-        working-directory: services/relay
-        run: go test -race ./...
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        if: steps.changes.outputs.lint == 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
@@ -86,25 +80,38 @@ jobs:
       - name: Check the protocol bridge's version
         if: github.base_ref != 'dev' || steps.changes.outputs.go == 'true'
         run: node tools/yuyu/check-bridge-version.mjs
-      - if: steps.changes.outputs.lint == 'true'
-        run: pnpm install --frozen-lockfile --ignore-scripts
-      - if: steps.changes.outputs.lint == 'true'
-        run: pnpm format:check
-      - if: steps.changes.outputs.lint == 'true'
-        run: pnpm lint
+
+  # The jobs below also run when a small check failed, so that one run reports everything.
+  typecheck:
+    name: Typecheck
+    needs: quick
+    if: ${{ !cancelled() && needs.quick.outputs.typecheck == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: steps.changes.outputs.code == 'true'
         with:
           path: node_modules/.cache/tsbuildinfo
           key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-
-      - if: steps.changes.outputs.code == 'true'
-        run: pnpm typecheck
+      # Every project `pnpm typecheck` covers, at the same time. With --no-bail pnpm exits 0 even
+      # when one of them fails.
+      - name: Type-check
+        run: pnpm run '/^typecheck:(?!fast)/'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Exercise the offline plugin kit outside the checkout
-        if: steps.changes.outputs.plugin_kit == 'true'
+        if: needs.quick.outputs.plugin_kit == 'true'
         run: |
           pnpm plugin:kit
           kit=$(mktemp -d)
@@ -116,30 +123,157 @@ jobs:
           node plugin.cjs dev renamed-studio --legacy
           node plugin.cjs pack renamed-studio
       - name: Type-check the HarmonyOS kit
-        if: steps.changes.outputs.code == 'true'
         run: pnpm exec tsc -p apps/harmonyos/yuyu_kit
       # The phone apps draw the Bot avatar figures the desktop's components compile to.
       - name: Check the phones' Bot figures
-        if: steps.changes.outputs.code == 'true'
         run: node tools/yuyu/bot-figures.mjs --check
       # The phone apps word what a host sends by key from the desktop's own text.
       - name: Check the phones' host messages
-        if: steps.changes.outputs.code == 'true'
         run: node tools/yuyu/host-messages.mjs --check
+      # For a release and for a change to how the app is built; nothing else here bundles it.
+      - name: Build the app
+        if: needs.quick.outputs.build == 'true'
+        run: pnpm build:only
+
+  lint:
+    name: Lint
+    needs: quick
+    if: ${{ !cancelled() && needs.quick.outputs.lint == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Both tools key their caches on their version, options and each file's content. ESLint cannot
+      # see a change inside a rule, so the key carries the files that define ours. The test hygiene
+      # script is not one of them, and its list changes often.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            node_modules/.cache/eslint
+            node_modules/.cache/prettier
+          key: lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/*.mjs', '!tools/lint/test-hygiene.mjs', '.prettierrc.yaml', '.prettierignore') }}-${{ github.sha }}
+          restore-keys: |
+            lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/*.mjs', '!tools/lint/test-hygiene.mjs', '.prettierrc.yaml', '.prettierignore') }}-
+      - name: ESLint
+        run: pnpm exec eslint --cache --cache-strategy content --cache-location node_modules/.cache/eslint/ --concurrency auto .
+      - name: Check styles and test hygiene
+        if: ${{ !cancelled() }}
+        run: pnpm lint:rules
+      - name: Check formatting
+        if: ${{ !cancelled() }}
+        run: pnpm format:check --cache --cache-strategy content
+
+  test:
+    name: Test (${{ matrix.shard }}/2)
+    needs: quick
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      # Each half reports its own failures, and a rerun of the failed jobs repeats only that half.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # compat.test.ts installs every plugin of the Marketplace. The commit is pinned, so that a change
       # there cannot fail a pull request here; raise it when the Marketplace gets a new plugin.
       - name: Check out the Marketplace's plugins
-        if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: yuyu-works/market
           ref: 1e03efa6dc22a8664a842b5cc7603e762724fe63
           path: out/market
           persist-credentials: false
-      - if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
-        run: pnpm test
+      - name: Test
+        run: pnpm test --shard=${{ matrix.shard }}/2
         env:
           YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
+
+  go:
+    name: Go
+    needs: quick
+    if: ${{ !cancelled() && (needs.quick.outputs.go == 'true' || needs.quick.outputs.relay == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: needs.quick.outputs.go == 'true'
+        with:
+          go-version-file: native/bridge/go.mod
+          cache: false
+      - name: Test protocol bridge
+        if: needs.quick.outputs.go == 'true'
+        working-directory: native/bridge
+        run: go test -race ./...
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: needs.quick.outputs.relay == 'true'
+        with:
+          go-version-file: services/relay/go.mod
+          cache: false
+      - name: Test relay
+        if: needs.quick.outputs.relay == 'true'
+        working-directory: services/relay
+        run: go test -race ./...
+
+  # The check the rulesets on dev and main require. It must always run: GitHub counts a skipped
+  # check as passed. A pull request from dev into main shares its commit with the push to dev, which
+  # runs no tests, so the push reports under another name and cannot stand in for it.
+  check:
+    name: ${{ github.event_name == 'pull_request' && 'CI' || 'CI (push)' }}
+    needs: [quick, typecheck, lint, test, go]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      # A job may be skipped only when the change does not need it. One that is missing from `needs`
+      # or from the list here fails too.
+      - name: Every check this change needs has passed
+        # Fails when jq does, not only tee.
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r --arg event "$GITHUB_EVENT_NAME" '
+            .quick.outputs as $o
+            | {
+                quick: true,
+                typecheck: ($o.typecheck == "true"),
+                lint: ($o.lint == "true"),
+                test: ($o.code == "true" and $event == "pull_request"),
+                go: ($o.go == "true" or $o.relay == "true")
+              } as $needed
+            | ($needed + . | keys[]) as $job
+            | (.[$job].result // "missing") as $result
+            | (if ($result == "success" and ($needed | has($job)))
+                 or ($result == "skipped" and $needed[$job] == false)
+               then "ok" else "bad" end) + " \($job): \($result)"
+          ' <<< "$NEEDS" | tee results.txt
+          if [ ! -s results.txt ] || grep -q '^bad ' results.txt; then
+            echo '::error::A check this change needs has not passed'
+            exit 1
+          fi
       - name: Summarize first-attempt failures
         if: always() && github.run_attempt > 1
         continue-on-error: true
@@ -149,39 +283,30 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           FIRST_ATTEMPT_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/1
         run: |
-          failed_steps="$(
-            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --json jobs --jq '
-              .jobs[] as $job
-              | $job.steps[]
-              | select(.conclusion == "failure")
-              | "- `\($job.name)` / `\(.name)`"
-            ' || true
-          )"
+          jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" --jq '.jobs[]')"
+          # The last job only repeats what the others say.
+          list() { jq -r "select(.name | startswith(\"CI\") | not) | $1" <<< "$jobs"; }
+          # GitHub cancels a job that got no machine in about 15 minutes. It has no steps then.
+          no_machine="$(list 'select((.conclusion == "cancelled" or .conclusion == "failure") and (.steps | length) == 0) | "- `\(.name)`"')"
+          stopped="$(list 'select(.conclusion == "cancelled" and (.steps | length) > 0) | "- `\(.name)`"')"
+          failed_steps="$(list '.name as $job | .steps[] | select(.conclusion == "failure") | "- `\($job)` / `\(.name)`"')"
           failed_tests="$(
             gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --log-failed 2>/dev/null \
               | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g' \
-              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/\1/p' \
-              | sed 's/`/\\`/g' \
+              | tr '`' "'" \
+              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/- `\1`/p' \
               | sort -u || true
           )"
 
-          if [ -z "$failed_steps" ] && [ -z "$failed_tests" ]; then
-            exit 0
-          fi
+          if [ -z "$failed_steps$failed_tests$no_machine$stopped" ]; then exit 0; fi
 
+          section() {
+            if [ -n "$2" ]; then printf '\n### %s\n\n%s\n' "$1" "$2"; fi
+          }
           {
-            echo '## First-attempt failures'
-            echo
-            printf '[View attempt 1](%s)\n\n' "$FIRST_ATTEMPT_URL"
-            if [ -n "$failed_steps" ]; then
-              echo 'Failed steps'
-              printf '%s\n' "$failed_steps"
-            fi
-            if [ -n "$failed_tests" ]; then
-              echo
-              echo 'Failed tests'
-              while IFS= read -r test; do
-                printf -- '- `%s`\n' "$test"
-              done <<< "$failed_tests"
-            fi
+            printf '## Why the first attempt was red\n\n[Open the first attempt](%s)\n' "$FIRST_ATTEMPT_URL"
+            section 'Failed steps' "$failed_steps"
+            section 'Failed tests' "$failed_tests"
+            section 'Cancelled before a machine was free, so nothing ran' "$no_machine"
+            section 'Cancelled or timed out while running' "$stopped"
           } >> "$GITHUB_STEP_SUMMARY"

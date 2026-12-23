@@ -44,7 +44,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn } from '../state/BotHelpers';
+import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -68,6 +68,7 @@ import type { BotAVStatusInfo } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
 import { MemorySourcePill, memoryStateSuffix } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
@@ -147,6 +148,7 @@ export struct BotAVProfileHeader {
             customImageUrl: this.store.botAvatars[`${this.hostId}/${this.bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
+            interactive: true,
             reduceMotion: this.store.reduceMotion,
           });
         }
@@ -218,7 +220,7 @@ export struct BotAVProfileHeader {
       }
     }
     .width('100%')
-    .padding({ left: 2, right: 2, top: 4, bottom: 2 });
+    .padding({ left: 2, right: 2, top: this.compact ? 16 : 20, bottom: 2 });
   }
 }
 
@@ -472,7 +474,8 @@ export struct BotAVSegmentPreview {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
-      Text(relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
+      Text(group === 'needsYou' && isBotHandoffCutOff(this.hostId, ho, this.store.botRequests)
+        ? personalAgentCopy(this.lang).statusInterrupted : relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
         .fontSize(scaledFont(11.5, this.store.textSizeIndex))
         .fontColor(this.palette.ink3);
       if (group !== 'todayDone') {

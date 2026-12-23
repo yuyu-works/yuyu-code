@@ -558,6 +558,7 @@ function brandTable(source) {
     ['Ask for decision', '请求你做决定'],
     ['Show keyboard', '显示键盘'],
     ['Could not prepare session', '无法准备会话'],
+    ["Can't run", '无法运行'],
     // Untranslated entries that previously mirrored English.
     ['Computer use', '电脑操控'],
     ['Harness', '引擎'],
@@ -747,6 +748,7 @@ function brandTable(source) {
     ['Handed to %@ (assistant)', '交给 %@'],
     ['Doing it itself', '自己做'],
     ['%@ does it itself', '%@ 自己做'],
+    ['What it did so far is kept', '做过的都还在，可以接着做'],
     ['Reassign', '改派'],
     ['Reassign to', '改派给'],
     ['Reassign to %@', '改派给 %@'],

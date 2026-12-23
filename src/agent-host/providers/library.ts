@@ -2257,7 +2257,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind: current.authKind,
       headers: { ...current.headers },
       apiKey,
-      fetch: this.fetchFn,
+      fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
 
     if (probe.outcome !== 'ok') {
@@ -2460,7 +2460,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       apiKey,
-      fetch: this.fetchFn,
+      fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
 
     const current = this.entries.get(providerId)

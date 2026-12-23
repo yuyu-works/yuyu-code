@@ -70,7 +70,6 @@ import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_SPACE_TEMP_KEEP_MS,
-  BOT_KEPT_TRIGGERED_SESSIONS,
   BOT_QUEUE_EXPIRE_MS,
   BOT_QUEUE_MAX,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
@@ -15657,55 +15656,6 @@ export class BotManager {
   }
 
   /**
-   * Keeps the sessions of a Bot's latest triggered work; older ones go once idle and without a
-   * worktree holding changes, their rows staying in the work record.
-   */
-  private async trimTriggered(bot: Bot): Promise<void> {
-    const kept = [...this.requests.values()]
-      .filter((r) => r.botId === bot.id && r.sessionId !== null && this.isTriggered(r))
-      .sort((a, b) => b.createdAt - a.createdAt)
-    let removed = false
-    for (const request of kept.slice(BOT_KEPT_TRIGGERED_SESSIONS)) {
-      if (this.disposed) return
-      const sessionId = request.sessionId
-      if (!sessionId || !BOT_TERMINAL_STATUSES.has(request.status)) continue
-      const delivery = request.delivery
-      const worktreeLeft =
-        request.worktree &&
-        request.branch !== null &&
-        delivery?.cleanedAt === undefined &&
-        delivery?.choice !== 'discard'
-      if (worktreeLeft) continue
-      if (request.targetHostId === null) {
-        if (
-          this.deps.sessions.isSessionRunning(sessionId) ||
-          this.deps.sessions.isSessionInFront?.(sessionId) === true
-        ) {
-          continue
-        }
-        try {
-          await this.deps.sessions.deleteSession(sessionId)
-        } catch (error) {
-          this.deps.log('warn', `Could not remove an old session of ${bot.id}: ${String(error)}`)
-          continue
-        }
-      } else {
-        const res = await this.callRemote({
-          kind: 'delete_session',
-          hostId: request.targetHostId,
-          sessionId,
-        }).catch(() => null)
-        if (!res?.ok) continue
-      }
-      request.sessionId = null
-      request.updatedAt = this.now()
-      this.emitRequest(request)
-      removed = true
-    }
-    if (removed) await this.persistRequests()
-  }
-
-  /**
    * Moves queued work to the front of its Bot's line; the owner's call only. Work waiting for
    * other work still waits for it, then goes first.
    */
@@ -22682,11 +22632,6 @@ export class BotManager {
         this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
       }
       this.drainAfter(request)
-      if (this.isTriggered(request)) {
-        void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {
-          this.deps.log('warn', `Could not trim the sessions of bot ${bot.id}: ${String(error)}`)
-        })
-      }
     } finally {
       this.finishingRequests.delete(request.id)
     }
