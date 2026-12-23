@@ -239,6 +239,7 @@ it('puts the images the user chose on the page of the sample plugin', async () =
 
   const host = await start()
   const { window, images } = host
+  const elsewhere = host.connect(8)
   const page = await host.open(await host.install(folder), 'references')
   const strip = (result: PluginPageResult): PageMediaPicker => {
     const [form] = result.ok ? result.data.body : []
@@ -254,7 +255,8 @@ it('puts the images the user chose on the page of the sample plugin', async () =
   expect(await adding).toEqual({ ok: true, value: {} })
   picker.choose(images[0]!, images[1]!)
   // The page is told once its script can name the images, and only then has to be read.
-  const progress = () => window.events.filter((event) => event.type === 'plugins.pagePick')
+  const progress = (port = window) =>
+    port.events.filter((event) => event.type === 'plugins.pagePick')
   await window.until(() => progress().length === 2)
   const { instance } = page
   const from = { type: 'plugins.pagePick', pluginId: expect.any(String), instance, action: 'add' }
@@ -262,6 +264,7 @@ it('puts the images the user chose on the page of the sample plugin', async () =
     { ...from, state: 'importing', count: 2 },
     { ...from, state: 'done' },
   ])
+  expect(progress(elsewhere)).toEqual([])
   const { items } = strip(await page.read())
   expect(items).toMatchObject([
     { width: 1, height: 1, alt: 'Reference 1' },
