@@ -8103,6 +8103,8 @@ export class HostClient {
 
     // Remote Desktop strict staged order:
     // 1. Direct / SSH -> 2. P2P NAT Traversal -> 3. Allowed relays (own & official ONLY, in chain order).
+    // A handshake that ends is no refusal there. The host takes this key for its session, while ssh
+    // that does not get through ends one, and so does a proxy here that takes every connection.
     if (isRemoteDesktopOrdered && !route && !wslRoute) {
       // Stage 1: Direct LAN / WAN addresses first.
       if (addresses.length > 0) {
@@ -8122,12 +8124,6 @@ export class HostClient {
           const error = new Error('Data lane dial aborted')
           error.name = 'AbortError'
           throw error
-        }
-        if (directResult.kind === 'dropped') {
-          throw new PortRequestError({
-            code: 'forbidden',
-            message: `Host ${hostId} refused the data lane handshake`,
-          })
         }
         if (directResult.kind === 'open') {
           return finishLane(directResult.channel, directResult.via)
@@ -8175,16 +8171,10 @@ export class HostClient {
           error.name = 'AbortError'
           throw error
         }
-        if (relayResult.kind === 'dropped') {
-          throw new PortRequestError({
-            code: 'forbidden',
-            message: `Host ${hostId} refused the data lane handshake`,
-          })
-        }
         if (relayResult.kind === 'open') {
           return finishLane(relayResult.channel, relayResult.via)
         }
-        const problem = relayResult.relay
+        const problem = relayResult.kind === 'unreachable' ? relayResult.relay : undefined
         if (problem === 'wrong_account')
           throw new PortRequestError({ code: 'forbidden', message: 'Relay refused the account' })
         if (p2pError) throw p2pError
@@ -8268,7 +8258,7 @@ export class HostClient {
       error.name = 'AbortError'
       throw error
     }
-    if (result.kind === 'dropped') {
+    if (result.kind === 'dropped' && !isRemoteDesktopOrdered) {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Host ${hostId} refused the data lane handshake`,
@@ -8278,7 +8268,8 @@ export class HostClient {
       if (rawRelay === 'main_relay_restricted') {
         throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
       }
-      const problem = result.relay ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
+      const missed = result.kind === 'unreachable' ? result.relay : undefined
+      const problem = missed ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
       throw new PortRequestError({
         code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
         message: problem

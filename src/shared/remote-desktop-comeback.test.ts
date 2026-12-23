@@ -93,6 +93,9 @@ describe('what does not come back by itself', () => {
   it('is what is not allowed or not there', () => {
     const comeback = dropped(['p2p', MINUTE])
     expect(comeback.possibleAfter(error({ code: 'forbidden' }))).toBe(false)
+    expect(comeback.possibleAfter(error({ code: 'not_found' }))).toBe(false)
+    const gone = error({ code: 'not_found', errorReason: 'viewer_not_active' })
+    expect(comeback.possibleAfter(gone)).toBe(true)
     expect(
       REMOTE_DESKTOP_ERROR_REASONS.filter(
         (errorReason) => !comeback.possibleAfter(error({ errorReason })),

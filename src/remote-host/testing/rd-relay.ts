@@ -73,6 +73,9 @@ export async function setupRdRelayServer(options: Partial<RemoteServerOptions> =
 export async function setupRdRelayClient(
   env: Awaited<ReturnType<typeof setupRdRelayServer>>,
   overrides: Partial<HostClientOptions>,
+  missed: () => Transport = () => {
+    throw new Error('Direct path unavailable')
+  },
 ) {
   const hosts = await HostStore.load(path.join(env.dir, 'client'), log)
   const addresses = [{ host: '192.0.2.1', port: 12345 }]
@@ -98,7 +101,7 @@ export async function setupRdRelayClient(
     pairing: () => {},
     log,
     connect: async () => {
-      if (!reaches) throw new Error('Direct path unavailable')
+      if (!reaches) return missed()
       reaches = false
       const [local, remote] = memoryTransports()
       env.server.accept(remote)
@@ -113,5 +116,5 @@ export async function setupRdRelayClient(
     reaches = true
     line?.close()
   }
-  return { client, hostId: host.id, move }
+  return { client, hosts, hostId: host.id, move }
 }

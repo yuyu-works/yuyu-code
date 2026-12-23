@@ -5,6 +5,7 @@ import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
 import { importRelayKey, relayHostId, signInText, verifyRelaySignature } from '@shared/remote/relay'
+import type { Transport } from '@shared/remote/transport'
 import {
   encodeRemoteDesktopVideoFrame,
   type RemoteDesktopBinaryViewerOpenParams,
@@ -18,7 +19,7 @@ import { registrationLost } from './rd-relay-preparations'
 import * as relayNet from './relay-net'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { selfSigned } from './testing/certificate'
-import { memoryPorts } from './testing/memory'
+import { memoryPorts, memoryTransports } from './testing/memory'
 import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
 
 const generation = 2 ** 40 + 5
@@ -47,6 +48,7 @@ async function setup(
   hostMode: Peer = 'current-marked',
   viewerMode: Peer = 'current-marked',
   options: Partial<HostClientOptions> = {},
+  missed?: () => Transport,
 ) {
   const key = await importRelayKey(new Uint8Array(32).fill(1))
   const id = await relayHostId(key.publicKey)
@@ -202,6 +204,7 @@ async function setup(
   const { client, hostId, move } = await setupRdRelayClient(
     env,
     viewerMode.startsWith('legacy-') ? options : { ...options, rdRelay },
+    missed,
   )
   await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
   const view = (params: RemoteDesktopBinaryViewerOpenParams = {}) => {
@@ -629,6 +632,34 @@ describe('the paired desktop relay path', () => {
     for (const secret of [env.url, env.grants.host.token, env.grants.host.account]) {
       expect(env.log.join('\n')).not.toContain(secret)
     }
+  })
+
+  it('takes a connection that ends in the handshake for no refusal, as a proxy here ends one', async () => {
+    const env = await setup(undefined, undefined, {}, () => {
+      const [taken, ended] = memoryTransports()
+      ended.close()
+      return taken
+    })
+    onTestFinished(env.close)
+    env.policy.code = 4430
+    const { ui, events } = env.view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    const error = { code: 'restricted', relayReason: 'busy' }
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'error', error }))
+  })
+
+  it('takes ssh that ends without reaching the computer for no refusal either', async () => {
+    const env = await setupRdRelayServer()
+    onTestFinished(env.close)
+    const ssh = { command: process.execPath, args: ['-e', 'process.exit(255)', '--'] }
+    const { client, hosts, hostId } = await setupRdRelayClient(env, { ssh })
+    onTestFinished(() => client.stop())
+    hosts.update(hostId, { ssh: { target: 'studio', port: 47_821 } })
+    const { signal } = new AbortController()
+    await expect(client.connectDataLane(hostId, 'direct', signal)).rejects.toMatchObject({
+      code: 'host_offline',
+    })
   })
 
   it('rechecks the signed view after the prompt before contacting the node', async () => {

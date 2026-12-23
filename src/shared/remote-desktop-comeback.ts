@@ -80,6 +80,8 @@ export class RemoteDesktopComeback {
   /** Whether another try may bring the picture back, or the reason has to reach the user. */
   possibleAfter(error: RemoteDesktopViewerError): boolean {
     if (error.code === 'forbidden') return false
+    // Said here, of a computer that is no longer paired: the host names a reason with it.
+    if (error.code === 'not_found' && !error.errorReason) return false
     if (error.errorReason && FINAL_REASONS.has(error.errorReason)) return false
     // Direct and P2P may still come back, unless the picture never ran over them.
     return !(this.lastRoute === 'rd-relay' && FINAL_AT_RELAY.has(error.relayReason))
