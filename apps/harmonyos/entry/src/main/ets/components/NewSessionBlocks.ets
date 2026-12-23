@@ -116,18 +116,20 @@ export function buildAgentDisplayRows(
     if (r.account?.email !== undefined && r.account.email.length > 0) parts.push(r.account.email);
     else if (r.apiKey?.set === true) parts.push(hs.apiKeyLabel);
     else if (r.cli?.version !== undefined && r.cli.version.length > 0) parts.push(r.cli.version);
-    const needsSignIn = r.account?.needsLogin === true ||
-      (r.account !== undefined && !r.account.signedIn && r.apiKey?.set !== true);
+    // One that is too old to start is updated first.
+    const needsSignIn = !r.outdated && (r.signIn === 'required' ||
+      (r.account !== undefined && !r.account.signedIn && r.apiKey?.set !== true));
     const busy = r.task !== undefined && (r.task.status === 'running' || r.task.status === 'pending');
-    const installed = r.available || r.cli?.found === true || r.pkg?.installed === true || existing !== undefined;
+    const installed = r.available || r.outdated || r.pkg?.installed === true || existing !== undefined;
     byId.set(r.id, {
       id: r.id,
       name: r.name || existing?.name || r.id,
       subtitle: parts.length > 0 ? parts.join(' · ') : (existing?.subtitle ?? ''),
       isDefault: r.id === defaultAgentId,
       needsSignIn,
-      updateAvailable: r.updateAvailable === true && installed,
-      latestVersion: r.latestVersion ?? r.pkg?.latest ?? '',
+      // The mark takes the place of the account, so only an agent that cannot start without the update has it.
+      updateAvailable: r.outdated,
+      latestVersion: r.cli?.latest ?? '',
       enabled: r.enabled,
       installed,
       busy,
@@ -1463,7 +1465,7 @@ export struct NewSessionAgentBlock {
   onOpenAllSheet: () => void = () => {};
 
   private usableRows(): AgentDisplayRow[] {
-    return this.rows.filter((r: AgentDisplayRow): boolean => r.installed && r.enabled);
+    return this.rows.filter((r: AgentDisplayRow): boolean => r.installed && r.enabled && !r.updateAvailable);
   }
 
   private gridRows(): AgentDisplayRow[] {
@@ -1635,6 +1637,7 @@ export struct NewSessionAgentSheet {
   onSignInAgent: (agentId: string) => void = () => {};
   onInstallAgent: (agentId: string) => void = () => {};
   onUpdateAgent: (agentId: string) => void = () => {};
+  onOpenAgent: (agentId: string) => void = () => {};
   onManageAgents: () => void = () => {};
 
   @State private query: string = '';
@@ -1810,7 +1813,8 @@ export struct NewSessionAgentSheet {
               .borderRadius(14)
               .backgroundColor(row.id === this.selectedAgentId ? this.palette.selected : this.palette.subtle)
               .onClick((): void => {
-                this.onSelectAgent(row.id);
+                if (row.updateAvailable) this.onOpenAgent(row.id);
+                else this.onSelectAgent(row.id);
                 this.onDismiss();
               });
             }, (row: AgentDisplayRow): string => `ready:${row.id}:${row.busy ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.updateAvailable ? 1 : 0}`);

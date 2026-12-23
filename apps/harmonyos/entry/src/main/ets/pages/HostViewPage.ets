@@ -751,7 +751,7 @@ export struct HostViewPage {
                             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                             .fontColor(this.palette.ink)
                             .maxLines(1);
-                          Text(agent.available
+                          Text(agent.installed
                             ? (agent.account?.email ?? hostAdminStrings(this.strings.language).agentInstalledBadge)
                             : hostAdminStrings(this.strings.language).agentMissingBadge)
                             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -772,7 +772,7 @@ export struct HostViewPage {
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                       .width('100%');
                     }
-                  }, (agent: RichAgentStatus): string => `${agent.id}:${agent.enabled}:${agent.available}`);
+                  }, (agent: RichAgentStatus): string => `${agent.id}:${agent.enabled}:${agent.available}:${agent.installed}`);
                 }
               }
               .borderRadius(14)

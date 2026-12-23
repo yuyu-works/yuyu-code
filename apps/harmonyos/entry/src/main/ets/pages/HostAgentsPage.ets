@@ -42,6 +42,16 @@ export struct HostAgentsPage {
     return this.store.hostRichAgentsByHost[this.hostId] ?? [];
   }
 
+  /** An update nobody skipped, of Kettu's own install or of the user's program. */
+  private offersUpdate(agent: RichAgentStatus): boolean {
+    return agent.installed && !agent.updateSkipped && (agent.updateAvailable || agent.cli?.latest !== undefined);
+  }
+
+  private summary(agent: RichAgentStatus): string {
+    if (!agent.installed) return hostAdminStrings(this.strings.language).agentMissingBadge;
+    return agent.account?.email ?? agent.cli?.version ?? hostAdminStrings(this.strings.language).agentInstalledBadge;
+  }
+
   private async runCheckUpdates(): Promise<void> {
     if (this.checking) return;
     this.checking = true;
@@ -136,16 +146,14 @@ export struct HostAgentsPage {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink)
                           .maxLines(1);
-                        if (agent.updateAvailable) {
+                        if (this.offersUpdate(agent)) {
                           Text(hostAdminStrings(this.strings.language).agentUpdateBadge)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex)).fontWeight(600)
                             .fontColor(this.palette.control).padding({ left: 6, right: 6, top: 1, bottom: 1 })
                             .borderRadius(8).backgroundColor(this.palette.controlTint);
                         }
                       }
-                      Text(agent.available
-                        ? (agent.account?.email ?? agent.cli?.version ?? hostAdminStrings(this.strings.language).agentInstalledBadge)
-                        : hostAdminStrings(this.strings.language).agentMissingBadge)
+                      Text(this.summary(agent))
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3)
                         .maxLines(1);
@@ -168,7 +176,8 @@ export struct HostAgentsPage {
                   .padding({ left: 14, right: 14, top: 11, bottom: 11 })
                   .width('100%');
                 }
-              }, (agent: RichAgentStatus): string => `${agent.id}:${agent.enabled}:${agent.available}:${agent.updateAvailable}:${agent.task?.status ?? ''}`);
+              }, (agent: RichAgentStatus): string =>
+                `${agent.id}:${agent.enabled}:${agent.available}:${this.summary(agent)}:${this.offersUpdate(agent)}:${agent.task?.status ?? ''}`);
             }
           }
           .borderRadius(14)
