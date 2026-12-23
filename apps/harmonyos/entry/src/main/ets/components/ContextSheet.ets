@@ -1578,7 +1578,7 @@ export struct ContextSheet {
       .backgroundColor(this.palette.card)
       .bindSheet($$this.reviewSheetOpen, this.McpReviewSheetBuilder, {
         height: SheetSize.LARGE,
-        showClose: true,
+        showClose: false,
         backgroundColor: this.palette.app,
       });
     }

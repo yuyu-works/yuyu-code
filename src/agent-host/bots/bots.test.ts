@@ -25,6 +25,7 @@ import {
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
+  type BotRequestSource,
   type BotWorkSessionState,
 } from '@shared/bots'
 import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
@@ -1708,6 +1709,19 @@ describe('BotManager & BotTools', () => {
     await expect(manager.revealWorkspace(bot.id, '../bot.json', { remote: true })).rejects.toThrow(
       /workspace|"\.\."/i,
     )
+
+    // A file the app copies or drags out is found only inside the workspace.
+    expect(await manager.workspaceFilePath(bot.id, 'inbox/todo.txt')).toBe(
+      path.join(canonicalWorkspace, 'inbox', 'todo.txt'),
+    )
+    await expect(manager.workspaceFilePath(bot.id, 'gone.txt')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    for (const refused of ['', 'inbox', '../bot.json', '/etc/passwd', 'escape-file.txt']) {
+      await expect(manager.workspaceFilePath(bot.id, refused)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+    }
 
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
@@ -5378,6 +5392,64 @@ describe('BotManager & BotTools', () => {
       await extraMgr.dispose()
     }
   })
+
+  it.each([
+    { where: 'this computer', hostId: null, projectPath: '/Users/dev/app' },
+    { where: 'a paired computer', hostId: 'host-linux', projectPath: '/srv/api' },
+  ])(
+    'keeps every session of 150 jobs the user did not start on $where',
+    async ({ hostId, projectPath }) => {
+      remoteTargets[0]!.online = true
+      const bot = await manager.create({
+        name: 'On Call',
+        handle: 'oncall',
+        agentId: 'codex',
+        grants: [{ kind: 'computer', hostId, level: 'read' }],
+      })
+      const sources: BotRequestSource[] = [
+        { kind: 'webhook', webhookId: 'ci' },
+        { kind: 'channel', channelKey: 'plugin:chat:main', chatId: 'room' },
+        { kind: 'handoff', sessionId: 'user-session', hostId: null },
+      ]
+      const run = async (source: BotRequestSource): Promise<BotRequest> => {
+        const { id, sessionId } = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: hostId,
+          projectPath,
+          title: 'Check the build',
+          prompt: 'Check the build',
+          source,
+        })
+        const done = { sessionId: sessionId!, status: 'ready', permissionCount: 0 } as const
+        if (hostId === null) await manager.onLocalSessionUpdate(done)
+        else await manager.onRemoteEvent({ kind: 'session_update', hostId, ...done })
+        return (await manager.workOf(bot.id)).find((job) => job.id === id)!
+      }
+
+      // Running all 150 is slow, so copies of a finished job of each kind stand for the older ones.
+      const ledger = (manager as unknown as { requests: Map<string, BotRequest> }).requests
+      for (const source of sources) {
+        const job = await run(source)
+        for (let i = 1; i < 49; i++) {
+          const older = { id: `${job.id}-${i}`, sessionId: `${job.sessionId}-${i}` }
+          ledger.set(older.id, { ...job, ...older, createdAt: job.createdAt - i })
+        }
+      }
+      const expected = [...ledger.values()].map((job) => job.sessionId)
+      for (const source of sources) expected.push((await run(source)).sessionId)
+
+      const work = await manager.workOf(bot.id)
+      expect(work).toHaveLength(150)
+      expect(work.map((job) => job.sessionId).sort()).toEqual(expected.sort())
+      // Finished, and without a worktree that would be a reason of its own to keep the session.
+      expect(work.filter((job) => job.status !== 'delivered' || job.worktree)).toEqual([])
+      await manager.dispose()
+      const stored = await new BotStorage(tmpDir, () => {}).loadRequests()
+      expect(stored.map((job) => job.sessionId).sort()).toEqual(expected)
+      expect(sessions.deleted).toEqual([])
+      expect(remoteCalls.filter((call) => call.kind === 'delete_session')).toEqual([])
+    },
+  )
 })
 
 describe('Bot work finishes, reports and times out reliably (#3692)', () => {
@@ -6068,6 +6140,33 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     online = true
     await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
     expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+  })
+
+  it('waits another day when work that is over is tried again while its computer is away', async () => {
+    const manager = makeManager({ waitHostMs: 30 })
+    await manager.load()
+    const bot = await makeBot(manager)
+    const { id } = await dispatchRemote(manager, bot.id)
+    const work = async () => (await manager.workOf(bot.id)).find((r) => r.id === id)!
+    clock += 60
+    await vi.waitFor(async () => expect((await work()).status).toBe('expired'))
+
+    // The computer that never came back is most likely still away when the user tries again.
+    const again = { status: 'waiting_host', waitingSince: clock, endedAt: null, error: null }
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    await manager.cancelRequest(id)
+    expect((await work()).status).toBe('cancelled')
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+
+    // Trying it once more changes nothing: it already waits, and says why.
+    await expect(manager.retryPending(id)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await work()).toMatchObject(again)
+
+    online = true
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    await vi.waitFor(async () => expect((await work()).status).toBe('running'))
+    expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
   })
 
   it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {
@@ -12930,7 +13029,7 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
     }
   })
 
-  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged on host_renamed (#5101)', async () => {
+  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged when a computer is renamed, goes offline or comes back (#5101)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5101-'))
     const localSessions = makeFakeSessionBridge()
     let listTargetsCalls = 0
@@ -13022,6 +13121,14 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
       expect(listTargetsCalls).toBe(3)
       expect(refreshedPreamble).toContain('wcc-dev')
+
+      // 5. Clients also hear when it goes offline and comes back, so they stop saying it is offline.
+      localEvents.length = 0
+      await mgr.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+      expect(localEvents).toEqual([{ type: 'bot.targetsChanged' }])
+      localEvents.length = 0
+      await mgr.onRemoteEvent({ kind: 'host_online', hostId: 'remote-1', hostName: 'wcc-dev' })
+      expect(localEvents).toEqual([{ type: 'bot.targetsChanged' }])
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

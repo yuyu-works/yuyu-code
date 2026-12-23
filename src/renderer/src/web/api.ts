@@ -77,6 +77,7 @@ import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
 import { WebInstanceManager } from './instances'
+import { WebTeamManager } from './teams'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -299,6 +300,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         officialAccountOrigin: accountUrl,
       })
     : null
+  const teams =
+    TEAM_INSTANCES && instances
+      ? new WebTeamManager({
+          resolveServer: () => instances.resolveWebTeamServer(),
+        })
+      : null
   const guardedWebFetch = (source: string, init?: RequestInit): Promise<Response> => {
     if (instances && /^https?:/i.test(source)) {
       return instances.guardedFetch(source, init)
@@ -632,6 +639,65 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             declineInvite: (rawLink: string) => instances.declineInvite(rawLink),
             onChanged: (listener: Parameters<NonNullable<YuyuApi['instances']>['onChanged']>[0]) =>
               instances.onChanged(listener),
+          },
+        }
+      : {}),
+    ...(teams
+      ? {
+          teams: {
+            snapshot: () => Promise.resolve(teams.snapshot()),
+            syncAll: () => teams.syncAll(),
+            syncTeam: (instanceId, teamId) => teams.syncTeam(instanceId, teamId),
+            setActiveTeam: (teamId) => teams.setActiveTeam(teamId),
+            prepareRecoveryCode: (kind) => teams.prepareRecoveryCode(kind),
+            cancelRecoveryDraft: (draftToken) => teams.cancelRecoveryDraft(draftToken),
+            createTeam: (input) => teams.createTeam(input),
+            createInvite: (input) => teams.createInvite(input),
+            revokeInvite: (teamId, inviteId) => teams.revokeInvite(teamId, inviteId),
+            previewInviteWithChain: (rawInput, explicitInstanceId) =>
+              teams.previewInviteWithChain(rawInput, explicitInstanceId),
+            joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
+              teams.joinAndEnrollFromInvite(rawInput, explicitInstanceId),
+            startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
+              teams.startOwnDeviceEnrollment(teamId, explicitInstanceId),
+            startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
+            lockAndRevealSas: (teamId, approverDeviceId) =>
+              teams.lockAndRevealSas(teamId, approverDeviceId),
+            approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
+            confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
+            changeMemberRole: (teamId, accountId, newRole) =>
+              teams.changeMemberRole(teamId, accountId, newRole),
+            removeOrSuspendMember: (params) => teams.removeOrSuspendMember(params),
+            togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
+              teams.togglePostRemovalExternalItem(teamId, memberAccountId, itemId),
+            revokeDevice: (teamId, deviceId, last) => teams.revokeDevice(teamId, deviceId, last),
+            rotateScopeKeys: (teamId, projectId) => teams.rotateScopeKeys(teamId, projectId),
+            recoverTeamWithCode: (params) => teams.recoverTeamWithCode(params),
+            rotateTeamRecoveryCode: (params) => teams.rotateTeamRecoveryCode(params),
+            recoverEmptyProjectWithCode: (params) => teams.recoverEmptyProjectWithCode(params),
+            prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
+            revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
+            executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
+            replayRestoreHistory: (teamId, projectId) =>
+              teams.replayRestoreHistory(teamId, projectId),
+            createProject: (input) => teams.createProject(input),
+            setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
+            removeProjectMember: (teamId, projectId, accountId) =>
+              teams.removeProjectMember(teamId, projectId, accountId),
+            rotateProjectRecoveryCode: (params) => teams.rotateProjectRecoveryCode(params),
+            registerProjectRepo: (input) => teams.registerProjectRepo(input),
+            inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
+              teams.inspectLocalRepoFolder(teamId, projectId, folderPath),
+            bindLocalRepoFolder: (teamId, projectId, folderPath) =>
+              teams.bindLocalRepoFolder(teamId, projectId, folderPath),
+            unbindLocalRepoFolder: (teamId, projectId) =>
+              teams.unbindLocalRepoFolder(teamId, projectId),
+            publishResourceVersion: (input) => teams.publishResourceVersion(input),
+            activateProjectResources: (params) => teams.activateProjectResources(params),
+            withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
+            resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
+            dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
+            onChanged: (listener) => teams.onChanged(listener),
           },
         }
       : {}),

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A task's Flowchart: its workflow top to bottom on a dotted canvas that pans and pinches, each
 /// step a card with who does it, the model and who picked it, and its state; solid arrows where
@@ -503,7 +503,16 @@ private struct TaskFlowNode: View {
 
   var body: some View {
     if let facts = TaskStepFacts(view, stepId) {
-      if let session = facts.round?.sessionId {
+      if let round = facts.round, round.isNoteOnlyReview {
+        // A note-only round has no document to open, so its review is answered in the dock.
+        Button {
+          actions.openReview(round.id)
+        } label: {
+          card(facts)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(Text("Opens the answer"))
+      } else if let session = facts.round?.sessionId {
         Button {
           actions.openSession(session)
         } label: {

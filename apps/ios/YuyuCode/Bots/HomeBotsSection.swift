@@ -60,6 +60,13 @@ enum HomeBotOrder {
     return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personalIds(in: base))
   }
 
+  /// A computer's Bots in the order Home shows them.
+  @MainActor static func bots(
+    on host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
+  ) -> [BotView] {
+    ordered(host.bots.map { HostBot(host: host, bot: $0) }, saved: saved).map(\.bot)
+  }
+
   /// A computer's Bots by ID in this iPhone's own order.
   @MainActor static func own(
     _ host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
@@ -728,9 +735,8 @@ struct BotCompactRow: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let requests = host.requests(forBot: bot.id)
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
-    let subtitle = rowSubtitle(requests: requests)
+    let subtitle = rowSubtitle
     let needsCount = max(bot.needsYouCount, host.waitingBotWorkCount(for: bot.id))
     let isWorking = bot.activeCount > 0 || bot.status == .running
     let scope = BotDisplay.managedProjectsSummary(for: bot, host: host)
@@ -912,7 +918,7 @@ struct BotCompactRow: View {
       .offset(x: 4, y: 4)
   }
 
-  private func rowSubtitle(requests: [BotRequest]) -> (lead: String?, leadColor: Color, detail: String) {
+  private var rowSubtitle: (lead: String?, leadColor: Color, detail: String) {
     if host.isOffline {
       if bot.pendingHostCount > 0 {
         return (
@@ -931,7 +937,7 @@ struct BotCompactRow: View {
       }
       return (nil, Palette.ink3, String(localized: "Paused"))
     }
-    let base = BotDisplay.contactSubtitle(for: bot, requests: requests)
+    let base = BotDisplay.contactSubtitle(for: bot, requests: host.botRequests, bots: host.bots)
     if let prefix = base.prefix {
       let color: Color =
         if base.attention {

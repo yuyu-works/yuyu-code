@@ -27,6 +27,12 @@ const BRAND_FILES = [
   'src/renderer/src/assets/yuyu-icon-origami-indigo.svg',
   'src/renderer/src/assets/yuyu-icon-origami-rose.svg',
   'src/renderer/src/assets/yuyu-mark.svg',
+  // yuyu: the letter's drawings are images too, with the light and shade of paper and wax in them.
+  'src/renderer/src/assets/letter/back.svg',
+  'src/renderer/src/assets/letter/flap.svg',
+  'src/renderer/src/assets/letter/lining.svg',
+  'src/renderer/src/assets/letter/pocket.svg',
+  'src/renderer/src/assets/letter/seal.svg',
   // The start screen shows before the token file is loaded.
   'src/renderer/src/boot/boot.css',
   'src/renderer/src/boot/boot.html',

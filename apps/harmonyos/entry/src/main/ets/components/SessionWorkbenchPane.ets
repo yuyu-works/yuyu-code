@@ -9,6 +9,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { YuyuIcon } from './YuyuIcon';
+import { PAGE_TITLE_BAR_HEIGHT } from './PageTitleBar';
 import {
   SessionWorkbenchGrid,
   SessionWorkbenchPanelContent,
@@ -97,11 +98,12 @@ export struct SessionWorkbenchPane {
         }
       }
       .width('100%')
-      .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+      .height(PAGE_TITLE_BAR_HEIGHT)
+      .padding({ left: 14, right: 14 })
       .backgroundColor(this.palette.app)
       .alignItems(VerticalAlign.Center);
 
-      Divider().color(this.palette.lineSubtle);
+      Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
 
       if (this.activeTarget === null) {
         Column() {

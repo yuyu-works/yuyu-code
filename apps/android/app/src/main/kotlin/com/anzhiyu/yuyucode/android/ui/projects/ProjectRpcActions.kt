@@ -156,7 +156,7 @@ object ProjectRpcActions {
                 put("folders", JsonArray(folders.map { JsonPrimitive(it) }))
             }
             if (icon is FieldPatch.Set) {
-                put("icon", icon.value?.toWireJson() ?: JsonNull)
+                put("icon", icon.value?.toUpdateJson() ?: JsonNull)
             }
             if (ignoreRepositories != null) {
                 put("ignoreRepositories", JsonArray(ignoreRepositories.map { JsonPrimitive(it) }))

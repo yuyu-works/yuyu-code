@@ -19,6 +19,9 @@ public struct CachedLists: Codable, Hashable, Sendable {
   /// Nil in what a version from before Personal Agent saved.
   public var personalBotId: String?
   public var botRoutingMode: BotRoutingMode?
+  /// Whether the host has Personal Agent, which its Bots alone do not say. Nil in what a version
+  /// from before it saved.
+  public var personalAgent: Bool?
   /// Nil in what a version from before it saved, and for a host that does not keep one.
   public var botOrder: [String]?
   public var noProject: NoProject?
@@ -27,8 +30,8 @@ public struct CachedLists: Codable, Hashable, Sendable {
     savedAt: Date, sessions: [SessionSummary], projects: [Project], agents: [AgentStatus],
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
     botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
-    personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, botOrder: [String]? = nil,
-    noProject: NoProject? = nil
+    personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, personalAgent: Bool? = nil,
+    botOrder: [String]? = nil, noProject: NoProject? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -41,6 +44,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.botChannels = botChannels
     self.personalBotId = personalBotId
     self.botRoutingMode = botRoutingMode
+    self.personalAgent = personalAgent
     self.botOrder = botOrder
     self.noProject = noProject
   }
@@ -62,13 +66,14 @@ extension ThreadState {
 }
 
 extension HostCache {
-  /// The lists as the device cache keeps them.
-  public func cached(at date: Date = .now) -> CachedLists {
+  /// The lists as the device cache keeps them; `personalAgent` is what the host's welcome says.
+  public func cached(at date: Date = .now, personalAgent: Bool? = nil) -> CachedLists {
     CachedLists(
       savedAt: date, sessions: Array(summaries.values), projects: projects, agents: agents,
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
       botRequests: Array(botRequests.values), botChannels: botChannels,
-      personalBotId: personalBotId, botRoutingMode: botRoutingMode, botOrder: botOrder, noProject: noProject)
+      personalBotId: personalBotId, botRoutingMode: botRoutingMode, personalAgent: personalAgent,
+      botOrder: botOrder, noProject: noProject)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.

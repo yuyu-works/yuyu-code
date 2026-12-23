@@ -40,7 +40,7 @@ import com.anzhiyu.yuyucode.kit.model.SwarmBadgeSummary
 import com.anzhiyu.yuyucode.kit.model.SwarmPendingApproval
 import com.anzhiyu.yuyucode.kit.model.SwarmSnapshot
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
-import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.approvalWords
 import com.anzhiyu.yuyucode.kit.model.countSwarmActivity
 import com.anzhiyu.yuyucode.kit.model.resolveSwarmMemberSessionId
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
@@ -178,14 +178,7 @@ internal fun extractSwarmApproval(
     return when (request) {
         is ThreadRequest.Permission -> {
             val title = request.tool.displayTitle.trim().ifEmpty { fallbackTitle }
-            val rawDetail = request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
-                ?: request.tool.description?.trim()?.takeIf { it.isNotEmpty() }
-                ?: if (request.tool.toolKind == ToolEntry.Kind.EXECUTE) {
-                    request.tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-                } else {
-                    null
-                }
-            val ask = rawDetail?.takeIf { it != title }
+            val words = request.tool.approvalWords(title)
             val allow = pickAllowOption(request.permission.options).takeUnless { request.tool.asksForAccess }
             val reject = pickRejectOption(request.permission.options)
             SwarmPendingApproval(
@@ -194,7 +187,9 @@ internal fun extractSwarmApproval(
                 entryId = request.id,
                 requestId = request.permission.requestId,
                 title = title,
-                ask = ask,
+                heading = words.heading,
+                command = words.command,
+                ask = words.reason,
                 requestedAt = requestedAt,
                 approveOptionId = allow?.id,
                 rejectOptionId = reject?.id,
@@ -203,10 +198,7 @@ internal fun extractSwarmApproval(
         is ThreadRequest.BotWorkRequest -> {
             val perm = request.entry.permission
             val title = request.entry.displayTitle.trim().ifEmpty { fallbackTitle }
-            val rawDetail = perm?.reason?.trim()?.takeIf { it.isNotEmpty() }
-                ?: request.entry.reason?.trim()?.takeIf { it.isNotEmpty() }
-                ?: request.entry.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-            val ask = rawDetail?.takeIf { it != title }
+            val words = request.entry.approvalWords(title)
             val allow = perm?.options?.let(::pickAllowOption)
                 .takeUnless { syntheticBotWorkToolEntry(request.entry).asksForAccess }
             val reject = perm?.options?.let(::pickRejectOption)
@@ -216,7 +208,9 @@ internal fun extractSwarmApproval(
                 entryId = request.id,
                 requestId = perm?.requestId,
                 title = title,
-                ask = ask,
+                heading = words.heading,
+                command = words.command,
+                ask = words.reason,
                 requestedAt = requestedAt,
                 approveOptionId = allow?.id,
                 rejectOptionId = reject?.id,

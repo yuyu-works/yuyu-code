@@ -364,7 +364,9 @@ reported; the service adds 5% for TLS and TCP. The headers are `X-Node`, `X-Node
 `X-Node-Signature`, signed over the lines `yuyu-node/1`, `POST`, the path, the time and the lowercase
 hex SHA-256 of the body. Each time is above the last. The answer is `{"state","yield","usedBytes",
 "limitBytes","resetsAt","limitMbps","operator","tokenKeys","latestVersion","serverTime"}`, with the 5%
-in `usedBytes` and `null` for no limit.
+in `usedBytes` and `null` for no limit. A heartbeat that gets no answer within 10 seconds, or whose
+connection fails, is sent again 10 to 15 seconds later, three times in a row at most; then the node
+goes back to once a minute until a heartbeat is taken. Any answer other than 200 keeps its usual wait.
 
 The signed body includes aggregate load only. Keep missing readings from older nodes unknown.
 A zero count means the node measured no activity. Never include a client address, account alias
@@ -541,10 +543,11 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
     `"pin": null` is dropped.
   - `operator` is `"yuyu"` or `"sponsor"`: who runs a node. The main relay has none.
   - Entries in the signed `sponsors` list can include `pool` (`"sponsor"` or `"premium"`) and,
-    only for Pro viewers, `"pro": true`. For Pro, prefer official and premium nodes over ordinary
-    sponsors. Treat an unknown or missing pool as ordinary. Without the Pro flag, keep the usual
-    ranking. These hints leave ownership, official-only filtering and independent `rd` approval
-    unchanged. Different views of the same serial can have different ETags.
+    only for Pro viewers, `"pro": true`. Clients rank nodes by speed, not by pool. A sponsor node
+    counts as 30 ms slower than it is, so that an official one goes before it when about as fast;
+    for Pro viewers a premium node is spared that. Treat an unknown or missing pool as ordinary.
+    These hints leave ownership, official-only filtering and independent `rd` approval unchanged.
+    Different views of the same serial can have different ETags.
   - `penaltyMs`, from 0 to 60000, counts as that much more latency when a client ranks regions.
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).

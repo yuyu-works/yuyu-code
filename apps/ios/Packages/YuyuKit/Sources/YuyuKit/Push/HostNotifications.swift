@@ -73,6 +73,11 @@ public struct NotificationChoices: Codable, Hashable, Sendable {
   /// Opt-in for running/ended/limit progress updates on v2 Live Activities; false limits the island
   /// to waiting requests and errors.
   public var liveActivityProgress: Bool?
+  /// Whether key Live Activity state transitions (waiting, ended, error, limit) play an alert sound.
+  public var liveActivitySound: Bool?
+  /// Resolved per-scenario sound identifiers (`"kettu-sound-glass.caf"`, `"default"`, `"none"`, or
+  /// staged theme filename) synced to the host for remote Live Activity sound alerts.
+  public var liveActivitySounds: [String: String]?
   /// A workflow task waits for the user's step, or ended. Nil from a host that does not send it.
   public var tasks: Bool?
   /// A device of the account asks to join the host, or a device joined it. Nil from a host that
@@ -100,13 +105,16 @@ public struct NotificationsUpdate: Hashable, Sendable {
   public var updates: Bool?
   public var planLimits: Bool?
   public var liveActivityProgress: Bool?
+  public var liveActivitySound: Bool?
+  public var liveActivitySounds: [String: String]?
   public var tasks: Bool?
   public var device: Bool?
 
   public init(
     target: Target = .keep, permission: Bool? = nil, turnEnded: Bool? = nil, errors: Bool? = nil,
     routines: Bool? = nil, onlyAway: Bool? = nil, details: Bool? = nil, muted: [String]? = nil,
-    updates: Bool? = nil, planLimits: Bool? = nil, liveActivityProgress: Bool? = nil, tasks: Bool? = nil,
+    updates: Bool? = nil, planLimits: Bool? = nil, liveActivityProgress: Bool? = nil,
+    liveActivitySound: Bool? = nil, liveActivitySounds: [String: String]? = nil, tasks: Bool? = nil,
     device: Bool? = nil
   ) {
     self.target = target
@@ -120,6 +128,8 @@ public struct NotificationsUpdate: Hashable, Sendable {
     self.updates = updates
     self.planLimits = planLimits
     self.liveActivityProgress = liveActivityProgress
+    self.liveActivitySound = liveActivitySound
+    self.liveActivitySounds = liveActivitySounds
     self.tasks = tasks
     self.device = device
   }
@@ -135,10 +145,14 @@ public struct NotificationsUpdate: Hashable, Sendable {
     let switches: [(String, Bool?)] = [
       ("permission", permission), ("turnEnded", turnEnded), ("errors", errors), ("routines", routines),
       ("onlyAway", onlyAway), ("details", details), ("updates", updates), ("planLimits", planLimits),
-      ("liveActivityProgress", liveActivityProgress), ("tasks", tasks), ("device", device),
+      ("liveActivityProgress", liveActivityProgress), ("liveActivitySound", liveActivitySound),
+      ("tasks", tasks), ("device", device),
     ]
     for (key, value) in switches { if let value { choices[key] = .bool(value) } }
     if let muted { choices["muted"] = .array(muted.map(JSONValue.string)) }
+    if let liveActivitySounds {
+      choices["liveActivitySounds"] = .object(liveActivitySounds.mapValues(JSONValue.string))
+    }
     if !choices.isEmpty { params["choices"] = .object(choices) }
     return .object(params)
   }

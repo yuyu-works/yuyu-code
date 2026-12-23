@@ -140,6 +140,8 @@ describe('manual delegation with Pi permission modes opt-in (#5492)', () => {
         has: () => true,
         isDisabled: () => false,
         assertEnabled: () => {},
+        // Claude Code has no Full access for root, whoever runs this.
+        offersFullAccess: () => true,
         runningConfig: () => null,
         sessionsChanged: () => {},
         restoreConfig: (_agentId: string, config: unknown[]) => config,

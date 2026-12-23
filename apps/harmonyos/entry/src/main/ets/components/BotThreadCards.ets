@@ -4,6 +4,7 @@
 import {
   botGrantDisplayName,
   containsArtifactLink,
+  isBotRequestInterrupted,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
@@ -38,6 +39,7 @@ import { TurnDots } from './TurnDots';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 @Component
 export struct BotDispatchCard {
@@ -161,7 +163,25 @@ export struct BotDispatchCard {
 
   private canRetry(): boolean {
     const st = this.status();
-    return st === 'waiting_host' || st === 'failed';
+    return this.interrupted() || st === 'waiting_host' || st === 'failed';
+  }
+
+  private interrupted(): boolean {
+    return isBotRequestInterrupted(this.liveRequest());
+  }
+
+  /** The way on is the card's main action: work that failed may be left alone. */
+  private retryIsMain(): boolean {
+    return this.interrupted() || this.status() === 'waiting_host';
+  }
+
+  private retryLabel(): string {
+    if (this.interrupted()) return personalAgentCopy(this.lang).resumeAction;
+    return this.status() === 'waiting_host' ? botStrings(this.lang).dispatchNow : botStrings(this.lang).retry;
+  }
+
+  private sessionIsMain(): boolean {
+    return this.status() === 'waiting_user' && !this.interrupted();
   }
 
   private metaLine(): string {
@@ -299,9 +319,7 @@ export struct BotDispatchCard {
       }
       if (this.canRetry()) {
         MenuItem({
-          content: this.status() === 'waiting_host'
-            ? botStrings(this.lang).dispatchNow
-            : botStrings(this.lang).retry,
+          content: this.retryLabel(),
         })
           .enabled(this.store.isHostConnected(this.hostId) && !this.isBusy())
           .onClick((): void => { void this.performRetry(); });
@@ -338,6 +356,7 @@ export struct BotDispatchCard {
             .layoutWeight(1);
           BotRequestStatusPill({
             status: this.status(),
+            interrupted: this.interrupted(),
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.store.textSizeIndex,
@@ -428,15 +447,15 @@ export struct BotDispatchCard {
               YuyuIcon({
                 icon: 'external',
                 iconSize: 13,
-                tint: this.status() === 'waiting_user' ? this.palette.primaryInk : this.palette.ink,
+                tint: this.sessionIsMain() ? this.palette.primaryInk : this.palette.ink,
               });
               Text(botStrings(this.lang).openSession)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.status() === 'waiting_user' ? this.palette.primaryInk : this.palette.ink);
+                .fontColor(this.sessionIsMain() ? this.palette.primaryInk : this.palette.ink);
             }
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor(this.status() === 'waiting_user' ? this.palette.primaryBg : this.palette.subtle)
+            .backgroundColor(this.sessionIsMain() ? this.palette.primaryBg : this.palette.subtle)
             .borderRadius(9)
             .margin({ right: 7, bottom: 5 })
             .onClick((): void => this.openWork());
@@ -471,24 +490,24 @@ export struct BotDispatchCard {
               if (this.isSpinning('retry')) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.status() === 'waiting_host' ? this.palette.primaryInk : this.palette.ink,
+                  color: this.retryIsMain() ? this.palette.primaryInk : this.palette.ink,
                   dotGridSize: 13,
                   reduceMotion: this.store.reduceMotion,
                 });
               } else {
                 YuyuIcon({
-                  icon: this.status() === 'waiting_host' ? 'play' : 'refresh',
+                  icon: this.retryIsMain() ? 'play' : 'refresh',
                   iconSize: 13,
-                  tint: this.status() === 'waiting_host' ? this.palette.primaryInk : this.palette.ink,
+                  tint: this.retryIsMain() ? this.palette.primaryInk : this.palette.ink,
                 });
               }
-              Text(this.status() === 'waiting_host' ? botStrings(this.lang).dispatchNow : botStrings(this.lang).retry)
+              Text(this.retryLabel())
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.status() === 'waiting_host' ? this.palette.primaryInk : this.palette.ink);
+                .fontColor(this.retryIsMain() ? this.palette.primaryInk : this.palette.ink);
             }
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor(this.status() === 'waiting_host' ? this.palette.primaryBg : this.palette.subtle)
+            .backgroundColor(this.retryIsMain() ? this.palette.primaryBg : this.palette.subtle)
             .borderRadius(9)
             .opacity(this.store.isHostConnected(this.hostId) && !this.isBusy() ? 1 : 0.45)
             .margin({ right: 7, bottom: 5 })

@@ -2803,10 +2803,10 @@ export function BotEmptyComposer({
               )}
             </div>
             {isPersonal && (
-              <div className="kpa-handsto" data-personal-specialists="">
+              <p className="kpa-handsto" data-personal-specialists="">
                 {autoRouteSpecialists.length > 0 ? (
                   <>
-                    <span>{t('yuyu:personalAgent.empty.handsToLead')}</span>
+                    {t('yuyu:personalAgent.empty.handsToLead')}
                     {autoRouteSpecialists.slice(0, 6).map((peer) => (
                       <button
                         key={peer.id}
@@ -2823,12 +2823,16 @@ export function BotEmptyComposer({
                         <span>{peer.name}</span>
                       </button>
                     ))}
-                    <span>{t('yuyu:personalAgent.empty.handsToTail')}</span>
+                    {autoRouteSpecialists.length > 6 &&
+                      t('yuyu:personalAgent.empty.handsToMore', {
+                        count: autoRouteSpecialists.length - 6,
+                      })}
+                    {t('yuyu:personalAgent.empty.handsToTail')}
                   </>
                 ) : (
-                  <span>{t('yuyu:personalAgent.empty.noSpecialists')}</span>
+                  t('yuyu:personalAgent.empty.noSpecialists')
                 )}
-              </div>
+              </p>
             )}
           </div>
 

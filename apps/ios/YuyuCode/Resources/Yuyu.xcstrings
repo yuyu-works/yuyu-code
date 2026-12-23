@@ -672,6 +672,17 @@
         }
       }
     },
+    "EN": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EN 原文"
+          }
+        }
+      }
+    },
     "Enter this one-time code on the verification page in any browser. Never share the code.": {
       "extractionState": "manual",
       "localizations": {
@@ -4989,6 +5000,39 @@
         }
       }
     },
+    "%@ asked: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 问：%2$@"
+          }
+        }
+      }
+    },
+    "%@ asks you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 问你"
+          }
+        }
+      }
+    },
+    "%@ asks you: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 问你：%2$@"
+          }
+        }
+      }
+    },
     "%@ is now your Personal Assistant": {
       "extractionState": "manual",
       "localizations": {
@@ -5203,6 +5247,17 @@
         }
       }
     },
+    "Copied reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制回话"
+          }
+        }
+      }
+    },
     "Copied summary": {
       "localizations": {
         "en": {
@@ -5215,6 +5270,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制总结"
+          }
+        }
+      }
+    },
+    "Copy reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制回话"
           }
         }
       }
@@ -5388,6 +5454,17 @@
         }
       }
     },
+    "Doing it itself": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自己做"
+          }
+        }
+      }
+    },
     "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.": {
       "extractionState": "manual",
       "localizations": {
@@ -5472,17 +5549,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "交给 %@"
-          }
-        }
-      }
-    },
-    "Handling myself": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自己做"
           }
         }
       }
@@ -5675,6 +5741,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "网页"
+          }
+        }
+      }
+    },
+    "Paste this after sending the file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发完文件后直接粘贴这段话"
           }
         }
       }
@@ -6309,6 +6386,17 @@
         }
       }
     },
+    "What it did so far is kept": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做过的都还在，可以接着做"
+          }
+        }
+      }
+    },
     "When confident, your Personal Assistant dispatches right away and shows a card you can reassign.": {
       "extractionState": "manual",
       "localizations": {
@@ -6349,6 +6437,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在做"
+          }
+        }
+      }
+    },
+    "You answered: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你答了：%@"
+          }
+        }
+      }
+    },
+    "You skipped it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你跳过了"
           }
         }
       }
@@ -9201,6 +9311,105 @@
           "stringUnit": {
             "state": "translated",
             "value": "可以粘贴 IT 发来的配置文字。"
+          }
+        }
+      }
+    },
+    "Opening artifact…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打开产物…"
+          }
+        }
+      }
+    },
+    "Can't open this artifact yet. %@ hasn't answered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时打不开这个产物，%@ 还没有回应。"
+          }
+        }
+      }
+    },
+    "Can't open this artifact yet. Some computers haven't answered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时打不开这个产物，部分电脑还没有回应。"
+          }
+        }
+      }
+    },
+    "Opened artifact from %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从 %@ 打开这个产物"
+          }
+        }
+      }
+    },
+    "All computers are offline. Connect a computer to open this artifact.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有电脑均已离线，请先连接电脑后再打开这个产物。"
+          }
+        }
+      }
+    },
+    "Artifact not found on %@. It may have been deleted or created on another computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 上未找到这个产物，可能已被删除或位于另一台电脑。"
+          }
+        }
+      }
+    },
+    "Artifact not found. It may have been deleted or created on another computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到这个产物，可能已被删除或位于另一台电脑。"
+          }
+        }
+      }
+    },
+    "Artifact not found on connected computers. Some computers are offline.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在已连接的电脑上未找到这个产物，部分电脑当前离线。"
+          }
+        }
+      }
+    },
+    "Invalid artifact link.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "产物链接无效。"
           }
         }
       }

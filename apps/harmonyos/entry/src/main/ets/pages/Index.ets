@@ -32,6 +32,7 @@ import type {
   HostSummary,
   MarketplaceCategory,
   MarketplaceSpace,
+  OpenRequest,
   PairingQueueNotificationSummary,
   PendingPairingCard,
   QuestionAnswer,
@@ -144,7 +145,6 @@ import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
-import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
@@ -995,17 +995,10 @@ struct Index {
     });
   }
 
-  private async openArtifactLink(rawUrl: string, hostId?: string): Promise<void> {
-    const preferredHost = hostId !== undefined && hostId.length > 0 ? hostId : null;
-    const res = await this.store.resolveArtifactLink(rawUrl, preferredHost);
-    if (res.kind === 'open' && res.artifact !== undefined) {
-      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
-        this.store.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings().language));
-      }
-      this.openArtifactViewer(res.artifact, '', res.inTrash === true, res.placePath ?? '', true);
-      return;
-    }
-    this.store.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings().language));
+  private openArtifactLink(rawUrl: string, hostId: string = ''): void {
+    this.store.openArtifactLink(rawUrl, hostId, (art: ArtifactSummary, inTrash: boolean, placePath: string): void => {
+      this.openArtifactViewer(art, '', inTrash, placePath, true);
+    });
   }
 
   private handleLinkOrArtifact(url: string, hostId?: string): void {
@@ -1497,6 +1490,7 @@ struct Index {
         isBot: ev.isBot,
         botId: ev.botId,
         botName: ev.botName,
+        chatId: ev.chatId,
         requestId: ev.requestId,
         deliverableCount: ev.deliverableCount,
         primaryDeliverable: ev.primaryDeliverable,
@@ -1906,6 +1900,7 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    this.store.dropArtifactLink();
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
       return;
@@ -1983,7 +1978,9 @@ struct Index {
     const action = link.action ?? 'open';
     const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
     if (action === 'mute' && fullSessionId.length > 0) {
-      await this.store.setSessionMuted(fullSessionId, true);
+      if (await this.store.setSessionMuted(fullSessionId, true)) return;
+      // Not muted: open the session, where the user can try again.
+      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
       return;
     }
     if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
@@ -2004,11 +2001,12 @@ struct Index {
       const replyText = (link.replyText ?? '').trim();
       if (replyText.length > 0) {
         const items = this.store.globalNeedItems();
-        const targetItem = items.find((it: NeedItem): boolean =>
-          it.hostId === link.hostId && it.sessionId === fullSessionId &&
-          it.request?.kind === 'questions' && !!link.requestId &&
-          it.request.entry?.question?.requestId === link.requestId);
-        const q = targetItem?.request?.entry?.question;
+        const asked = items
+          .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === fullSessionId)
+          .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
+          .find((req: OpenRequest | undefined): boolean =>
+            req?.kind === 'questions' && !!link.requestId && req.entry?.question?.requestId === link.requestId);
+        const q = asked?.entry?.question;
         if (q !== undefined) {
           const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
           try {
@@ -2783,6 +2781,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -2827,6 +2826,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
         onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
@@ -3821,6 +3821,7 @@ struct Index {
         showBackButton: false,
         isDark: this.isDark(),
         topInset: 0,
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -3884,6 +3885,7 @@ struct Index {
           lang: this.strings().language,
           isDark: this.isDark(),
           onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+          onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
           onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
           onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
           onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },

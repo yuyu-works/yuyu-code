@@ -374,6 +374,11 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
     [
       'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
@@ -547,11 +552,13 @@ function brandTable(source) {
       '暂时不能导入这个供应商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],
     ['Show keyboard', '显示键盘'],
     ['Could not prepare session', '无法准备会话'],
+    ["Can't run", '无法运行'],
     // Untranslated entries that previously mirrored English.
     ['Computer use', '电脑操控'],
     ['Harness', '引擎'],
@@ -741,6 +748,7 @@ function brandTable(source) {
     ['Handed to %@ (assistant)', '交给 %@'],
     ['Doing it itself', '自己做'],
     ['%@ does it itself', '%@ 自己做'],
+    ['What it did so far is kept', '做过的都还在，可以接着做'],
     ['Reassign', '改派'],
     ['Reassign to', '改派给'],
     ['Reassign to %@', '改派给 %@'],
@@ -852,6 +860,12 @@ function brandTable(source) {
     ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
     ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
     ['Handed over to %@', '已交给 %@'],
+    ['%@ asks you', '%@ 问你'],
+    ['%@ asks you: %@', '%1$@ 问你：%2$@'],
+    ['%@ asked: %@', '%1$@ 问：%2$@'],
+    ['You answered: %@', '你答了：%@'],
+    ['You skipped it', '你跳过了'],
+    ['Hand off to Bot', '转交给 Bot'],
     [
       'Queued for %@. It will send next time you open Yuyu Code.',
       '已暂存，下次打开鱼鱼 Code 时发给 %@',
@@ -869,9 +883,10 @@ function brandTable(source) {
       '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
     ],
     [
-      '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
-      '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
+      '%@ characters too long. Before version 0.2.7, Yuyu Code on %@ takes at most %@ at once: update it, or save this to the draft and shorten it there.',
+      '超出 %@ 字。%@ 上的鱼鱼 Code 在 0.2.7 之前一次最多收 %@ 字：先更新它，或放进草稿改短后再发。',
     ],
+    ['Daily limit', '每日上限'],
     ['Goes into the draft once %@ is connected', '等 %@ 连上后放进草稿'],
     ["Couldn't add this to the draft", '没能放进草稿'],
     [

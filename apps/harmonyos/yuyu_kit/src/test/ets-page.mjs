@@ -1,7 +1,7 @@
 // Opens an ArkUI page without ArkUI. Its state and methods run as they are; its layout becomes plain calls
 // that note what is on screen, so a test can press what a user could. Sizes and colors mean nothing here.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { blankComments, closing } from './host-contract.mjs';
 
@@ -16,10 +16,12 @@ const given = new WeakMap();
 let where = '';
 let before = new Map();
 let now = new Map();
+// Whether it was not on screen the last time.
+let fresh = false;
 
 /** Puts a component on screen. Its attributes are noted by name, and `$` adds what it holds. */
 function add(name, args) {
-  const node = { name, args, set: {}, children: [] };
+  const node = { name, args, fresh, set: {}, children: [] };
   holder.children.push(node);
   const chain = new Proxy({}, {
     get: (_, key) => key === 'set' ? node.set : (...values) => {
@@ -59,35 +61,45 @@ const builder = (page, name, site) => (...args) => within(`${name}@${site}`, () 
   page[name](...now.get(where));
 });
 
-const forEach = (list, item, key = (value, index) => `${index}__${JSON.stringify(value)}`) =>
-  list.forEach((value, index) => within(key(value, index), () => item(value, index)));
+/** Draws a list. As in ArkUI, an item keeps the value it was first given until its key changes. */
+const forEach = (site) => (list, item, key = (value, index) => `${index}__${JSON.stringify(value)}`) =>
+  list.forEach((value, index) => within(`${key(value, index)}@${site}`, () => {
+    const outer = fresh;
+    fresh ||= !before.has(where);
+    now.set(where, before.get(where) ?? [value, index]);
+    item(...now.get(where));
+    fresh = outer;
+  }));
 
 /** A name ArkUI brings: a component when called, a set of constants when read. */
-const builtIn = (name) => name === 'ForEach' ? forEach : new Proxy(function () {}, {
+const builtIn = (name) => new Proxy(function () {}, {
   apply: (_, __, args) => add(name, args),
   construct: () => ({}),
   get: (_, key) => `${name}.${String(key)}`,
 });
 
-const component = (name, struct) => Object.assign((props) => {
+const component = (name, struct, watches) => Object.assign((props) => {
   const place = `${name}:${holder.children.length}`;
   return add(name, [props]).$(() => within(place, () => Object.assign(new struct(), props).build()));
-}, { struct });
+}, { struct: Object.assign(struct, { watches }) });
 
 /** ArkTS as TypeScript: `Row(args) { ... }` becomes `Row(args).$(() => { ... })`, and a struct a class. */
 function plain(source) {
   const code = blankComments(source);
   const edits = [];
   // A builder's own declaration has the same shape, so it is left out.
-  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+)?)\b[A-Z]\w*\(/g)) {
+  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|function\s+)?)\b[A-Z]\w*\(/g)) {
     const end = closing(code, found.index + found[0].length - 1);
     const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
     if (code[open] === '{') edits.push([open, open, '.$(() => '], [closing(code, open) + 1, closing(code, open) + 1, ')']);
   }
   for (const found of code.matchAll(/^(?:export )?struct (\w+) \{/gm)) {
     const open = found.index + found[0].length - 1;
+    const end = closing(code, open) + 1;
+    const watches = [...source.slice(open, end).matchAll(/@Watch\('(\w+)'\)\s+(?:private\s+)?(\w+)/g)]
+      .map(([, method, name]) => [name, method]);
     edits.push([found.index, open, `const ${found[1]} = component('${found[1]}', class `]);
-    edits.push([closing(code, open) + 1, closing(code, open) + 1, ');']);
+    edits.push([end, end, `, ${JSON.stringify(watches)});`]);
   }
   // Only ArkTS reads the attributes in there.
   for (const found of code.matchAll(/\.stateStyles\(/g)) {
@@ -101,9 +113,11 @@ function plain(source) {
   }
   return (out + source.slice(from))
     .replace(/^import\b[\s\S]*?;$/gm, '')
+    .replace(/^export type \{[^}]*\};$/gm, '')
     .replace(/^export /gm, '')
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
     .replaceAll('$$this', 'this')
+    .replace(/\bForEach\(/g, (_, site) => `forEach(${site})(`)
     // Only a lone object literal is passed by reference.
     .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }
@@ -114,7 +128,7 @@ export function load(path, parts = {}) {
   const declared = [...code.matchAll(/^(?:const|let|function|class) (\w+)/gm)].map(([, name]) => name);
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
-  const scope = { ...parts, component, builder, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  const scope = { ...parts, component, builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
 }
@@ -125,26 +139,53 @@ export function open({ struct }, props) {
   return page;
 }
 
+// What each page watches, as it was when the page was last drawn.
+const seen = new WeakMap();
+
+/** Tells a page, as ArkUI does, when what it watches was set since, or anything on it, such as on the store. */
+function tell(page) {
+  const { watches } = page.constructor;
+  const last = seen.get(page);
+  const held = watches.map(([name]) => [page[name], ...Object.values(Object(page[name]))]);
+  seen.set(page, held);
+  watches.forEach(([, method], at) => {
+    if (last && (last[at].length !== held[at].length || last[at].some((value, i) => value !== held[at][i]))) page[method]();
+  });
+}
+
 function draw(page) {
+  tell(page);
   shown = page;
+  fresh = !given.has(page);
   before = given.get(page) ?? new Map();
   now = new Map();
   given.set(page, now);
-  return fill({ args: [], children: [] }, () => page.build());
+  const root = fill({ args: [], children: [] }, () => page.build());
+  const appeared = nodes(root).filter((node) => node.fresh && node.set.onAppear);
+  if (appeared.length === 0) return root;
+  // What appears may change the page.
+  for (const { set } of appeared) set.onAppear[0]();
+  return draw(page);
 }
+
+const nodes = (node) => node.children.flatMap((child) => [child, ...nodes(child)]);
 
 /** Every word and icon on the page as it is now. */
 export const textOn = (page) => words(draw(page));
 
 /** What was set on each component of a kind, for what comes from the system instead of from a press. */
-export function all(page, name) {
-  const found = [];
-  const visit = (node) => {
-    if (node.name === name) found.push(node.set);
-    node.children.forEach(visit);
-  };
-  visit(draw(page));
-  return found;
+export const all = (page, name) => nodes(draw(page)).filter((node) => node.name === name).map(({ set }) => set);
+
+/** A menu drawn by a builder. It is built each time it opens, so it keeps nothing from the last time. */
+function menu(page, build) {
+  const drawn = now;
+  before = new Map();
+  now = new Map();
+  try {
+    return fill({ args: [], children: [] }, () => build.call(page));
+  } finally {
+    now = drawn;
+  }
 }
 
 /** What a user can press on the page as it is now, each by the words or icons on it. */
@@ -163,7 +204,8 @@ export function controls(page) {
         onSubmit[0]();
       } });
     }
-    for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
+    if (typeof bindMenu?.[0] === 'function') menu(page, bindMenu[0]).children.forEach(visit);
+    else for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
     node.children.forEach(visit);
   };
   visit(draw(page));
@@ -171,5 +213,14 @@ export function controls(page) {
 }
 
 const words = ({ name, args, children }) =>
-  [name === 'YuyuIcon' ? args[0].icon : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
+  [name === 'YuyuIcon' ? args[0].icon : name === 'MenuItem' ? args[0].content : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
     .filter(Boolean).join(' ');
+
+/** Every sheet the app opens: the file, the builder that fills it and how it is set up. */
+export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file) => file.endsWith('.ets')).flatMap((file) => {
+  const code = blankComments(readFileSync(new URL(file, ets), 'utf8'));
+  return [...code.matchAll(/\.bindSheet\(/g)].map(({ index }) => {
+    const sheet = code.slice(index, closing(code, index + '.bindSheet'.length) + 1);
+    return { file, content: /,\s*this\.(\w+)/.exec(sheet)[1], options: sheet };
+  });
+});

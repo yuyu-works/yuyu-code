@@ -93,6 +93,39 @@ class AppShortcutsAndFluidCloudTest {
     }
 
     @Test
+    fun `Fluid Cloud RUNNING preview aligns collapsed capsule step ratio with expanded card step copy`() {
+        val runningEn = resolveFluidCloudPreviewSpec(
+            tab = FluidCloudPreviewTab.RUNNING,
+            redacted = false,
+            requireBiometricForAllow = false,
+            isChinese = false,
+        )
+        assertEquals("3/5", runningEn.capsuleText)
+        assertTrue(runningEn.body.startsWith("Step 3/5 · "))
+        assertTrue(runningEn.showSegmentedBar)
+
+        val runningZh = resolveFluidCloudPreviewSpec(
+            tab = FluidCloudPreviewTab.RUNNING,
+            redacted = false,
+            requireBiometricForAllow = false,
+            isChinese = true,
+        )
+        assertEquals("3/5", runningZh.capsuleText)
+        assertTrue(runningZh.body.startsWith("第 3/5 步 · "))
+        assertTrue(runningZh.showSegmentedBar)
+
+        val runningRedacted = resolveFluidCloudPreviewSpec(
+            tab = FluidCloudPreviewTab.RUNNING,
+            redacted = true,
+            requireBiometricForAllow = false,
+            isChinese = true,
+        )
+        assertEquals("01:42", runningRedacted.capsuleText)
+        assertFalse(runningRedacted.body.contains("3/5"))
+        assertFalse(runningRedacted.showSegmentedBar)
+    }
+
+    @Test
     fun `Live Updates multi-waiting state exposes Deny and Allow once plus View all requests`() {
         val state = LiveUpdateState(
             phase = LiveUpdatePhase.WAITING,

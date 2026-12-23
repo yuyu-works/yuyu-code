@@ -75,7 +75,10 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchHeaderSlot
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.installedPanelPlugins
 import com.anzhiyu.yuyucode.kit.client.pluginPanelViewAction
 import com.anzhiyu.yuyucode.kit.client.pluginPanelViewDataStrings
@@ -258,6 +261,57 @@ fun PluginPanelScreen(
         ?: currentFrame.panelId.viewId
     val subtitle = plugin?.contents?.shownTitle(locale)?.takeIf { it != screenTitle }
         ?: host.state.value.name
+    val headerSlot = LocalTabletWorkbenchHeaderSlot.current
+
+    val moreDropdownMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = moreMenuOpen,
+            onDismissRequest = { moreMenuOpen = false },
+            modifier = Modifier.background(colors.card),
+        ) {
+            if (onOpenPluginSettings != null) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Plugin settings"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Settings, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        onOpenPluginSettings(panelId.pluginId)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Remove from Workbench"), style = YuyuType.body, color = colors.dangerStrong) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
+                onClick = {
+                    moreMenuOpen = false
+                    OpenedPluginPanels.remove(context, host.id, panelId)
+                    onRemovedFromWorkbench?.invoke() ?: onBack()
+                },
+            )
+        }
+    }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        title = screenTitle,
+        subtitle = subtitle,
+        onBackOverride = if (viewStack.size > 1) ::navigateBack else null,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "plugin_refresh",
+                icon = YuyuIcon.Refresh,
+                contentDescription = YuyuStrings.t("Refresh"),
+                onClick = { scope.launch { loadCurrent(silent = false) } },
+            ),
+            TabletWorkbenchHeaderAction(
+                id = "plugin_more",
+                icon = YuyuIcon.More,
+                contentDescription = YuyuStrings.t("More"),
+                onClick = { moreMenuOpen = true },
+                menuContent = moreDropdownMenu,
+            ),
+        ),
+    )
 
     Column(
         modifier = Modifier
@@ -266,7 +320,7 @@ fun PluginPanelScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        if (!embedded || viewStack.size > 1) {
+        if (!embedded || (headerSlot == null && viewStack.size > 1)) {
             SecondaryTopBar(
                 title = screenTitle,
                 subtitle = subtitle,
@@ -296,31 +350,7 @@ fun PluginPanelScreen(
                             ) {
                                 YuyuIconView(icon = YuyuIcon.More, size = 17.dp, tint = colors.ink)
                             }
-                            DropdownMenu(
-                                expanded = moreMenuOpen,
-                                onDismissRequest = { moreMenuOpen = false },
-                                modifier = Modifier.background(colors.card),
-                            ) {
-                                if (onOpenPluginSettings != null) {
-                                    DropdownMenuItem(
-                                        text = { Text(YuyuStrings.t("Plugin settings"), style = YuyuType.body, color = colors.ink) },
-                                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Settings, size = 16.dp, tint = colors.iconInk) },
-                                        onClick = {
-                                            moreMenuOpen = false
-                                            onOpenPluginSettings(panelId.pluginId)
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text(YuyuStrings.t("Remove from Workbench"), style = YuyuType.body, color = colors.dangerStrong) },
-                                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
-                                    onClick = {
-                                        moreMenuOpen = false
-                                        OpenedPluginPanels.remove(context, host.id, panelId)
-                                        onRemovedFromWorkbench?.invoke() ?: onBack()
-                                    },
-                                )
-                            }
+                            moreDropdownMenu()
                         }
                     }
                 },

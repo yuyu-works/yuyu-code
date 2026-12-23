@@ -8,6 +8,7 @@ struct ToastPill: View {
   let text: Text
   var actionTitle: Text?
   var action: (() -> Void)?
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     HStack(spacing: 9) {
@@ -15,8 +16,10 @@ struct ToastPill: View {
       text
         .font(Typography.scaled(14.5, relativeTo: .subheadline))
         .foregroundStyle(Palette.toastInk)
-        .lineLimit(2)
+        // Enough for a whole sentence with a computer's name in it, in large type too.
+        .lineLimit(typeSize.isAccessibilitySize ? 12 : 4)
         .truncationMode(.middle)
+        .padding(.vertical, 6)
       if let actionTitle, let action {
         Button(action: action) {
           actionTitle.font(Typography.scaled(14.5, .semibold, relativeTo: .subheadline)).foregroundStyle(.white)
@@ -28,7 +31,8 @@ struct ToastPill: View {
     }
     .padding(.horizontal, 16)
     .frame(minHeight: 44)
-    .background(Palette.toast, in: Capsule())
+    // A capsule at one line, whose ends stay as round when the words take more.
+    .background(Palette.toast, in: RoundedRectangle(cornerRadius: 22))
     .shadow(color: Color(hex: 0x0A1018).opacity(0.5), radius: 15, y: 12)
     .padding(.horizontal, 24)
   }

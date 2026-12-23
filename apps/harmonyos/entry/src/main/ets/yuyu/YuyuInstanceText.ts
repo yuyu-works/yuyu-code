@@ -17,6 +17,8 @@ export interface YuyuInstanceCopy {
   serverStatusConnecting: string;
   serverStatusOffline: string;
   serverStatusSignInExpired: string;
+  serverStatusNoAccess: string;
+  serverStatusUnconfirmed: string;
   serverStatusDeviceOffline: string;
   serverStatusCertChanged: string;
   serverStatusUpgradeRequired: string;
@@ -56,6 +58,8 @@ export interface YuyuInstanceCopy {
   actionNext: string;
   actionConnecting: string;
   actionTryAgain: string;
+  actionSignInAgain: string;
+  actionSignInNow: string;
   actionCheckAgain: string;
   actionCheckUpdates: string;
   actionBackToMyComputer: string;
@@ -217,6 +221,17 @@ export interface YuyuInstanceCopy {
   accountCompanySignOutAction: string;
   accountCompanyExpiredTitle: string;
   accountCompanyExpiredBody: string;
+  accountCompanyNoAccessTitle: string;
+  accountCompanyNoAccessBody: string;
+  accountCompanyForSafetyTitle: string;
+  accountCompanyForSafetyBody: string;
+  accountCompanyElsewhereTitle: string;
+  accountCompanyElsewhereBody: string;
+  accountCompanyByAdminTitle: string;
+  accountCompanyByAdminBody: string;
+  accountCompanyUnconfirmedTitle: string;
+  accountCompanyUnconfirmedBody: string;
+  accountCompanyEndsSoon: string;
   accountCompanyDisabledTitle: string;
   accountCompanyDisabledBody: string;
   accountCompanyGroupNotAllowedTitle: string;
@@ -258,6 +273,8 @@ const ZH: YuyuInstanceCopy = {
   serverStatusConnecting: '正在连接…',
   serverStatusOffline: '连不上',
   serverStatusSignInExpired: '要重新登录',
+  serverStatusNoAccess: '不能再用了',
+  serverStatusUnconfirmed: '没法确认登录',
   serverStatusDeviceOffline: '这台设备没联网',
   serverStatusCertChanged: '证书变了，要重新核对',
   serverStatusUpgradeRequired: '要先更新鱼鱼 Code',
@@ -296,6 +313,8 @@ const ZH: YuyuInstanceCopy = {
   actionNext: '下一步',
   actionConnecting: '正在连接…',
   actionTryAgain: '再试一次',
+  actionSignInAgain: '重新登录',
+  actionSignInNow: '现在登录',
   actionCheckAgain: '再检查一次',
   actionCheckUpdates: '检查更新',
   actionBackToMyComputer: '回到我的电脑',
@@ -449,6 +468,17 @@ const ZH: YuyuInstanceCopy = {
   accountCompanySignOutAction: '退出公司账号',
   accountCompanyExpiredTitle: '{server}的登录过期了',
   accountCompanyExpiredBody: '公司要求隔一阵重新登录。点「登录」，在浏览器里确认一下。',
+  accountCompanyNoAccessTitle: '你的公司账号不能再用{server}了',
+  accountCompanyNoAccessBody: '可能是部门或权限变了，找公司 IT 问问。你自己的电脑和会话不受影响。',
+  accountCompanyForSafetyTitle: '为了安全，这台设备退出了{server}',
+  accountCompanyForSafetyBody: '多半是续登录时网络断了。重新登录就能接着用；老是这样就告诉公司 IT。',
+  accountCompanyElsewhereTitle: '这台设备已经退出{server}',
+  accountCompanyElsewhereBody: '是从你的另一台设备上退的。要接着用，重新登录。不是你退的，就告诉公司 IT。',
+  accountCompanyByAdminTitle: '管理员让你退出了{server}',
+  accountCompanyByAdminBody: '要接着用，重新登录。不清楚原因就问公司 IT。',
+  accountCompanyUnconfirmedTitle: '暂时没法确认你的登录',
+  accountCompanyUnconfirmedBody: '{server}连不上公司的登录服务。会自己隔一会儿再试，不用重新登录。',
+  accountCompanyEndsSoon: '{time} 要重新登录{server}',
   accountCompanyDisabledTitle: '你在{server}的账号停用了',
   accountCompanyDisabledBody: '找公司 IT 问问。你自己的电脑和会话不受影响。',
   accountCompanyGroupNotAllowedTitle: '你的公司账号还没开通鱼鱼 Code',
@@ -489,6 +519,8 @@ const EN: YuyuInstanceCopy = {
   serverStatusConnecting: 'Connecting…',
   serverStatusOffline: 'Can’t connect',
   serverStatusSignInExpired: 'Sign in again',
+  serverStatusNoAccess: 'No access',
+  serverStatusUnconfirmed: 'Can’t confirm sign-in',
   serverStatusDeviceOffline: 'This device is offline',
   serverStatusCertChanged: 'Certificate changed · Check again',
   serverStatusUpgradeRequired: 'Update Yuyu Code first',
@@ -527,6 +559,8 @@ const EN: YuyuInstanceCopy = {
   actionNext: 'Next',
   actionConnecting: 'Connecting…',
   actionTryAgain: 'Try again',
+  actionSignInAgain: 'Sign in again',
+  actionSignInNow: 'Sign in now',
   actionCheckAgain: 'Check again',
   actionCheckUpdates: 'Check for updates',
   actionBackToMyComputer: 'Back to my computer',
@@ -680,6 +714,17 @@ const EN: YuyuInstanceCopy = {
   accountCompanySignOutAction: 'Sign out of company account',
   accountCompanyExpiredTitle: 'Your {server} sign-in expired',
   accountCompanyExpiredBody: 'Your company asks you to sign in again from time to time. Choose Sign in and confirm in your browser.',
+  accountCompanyNoAccessTitle: 'Your company account can’t use {server} anymore',
+  accountCompanyNoAccessBody: 'Your team or access may have changed. Ask your company’s IT. Your own computers and sessions aren’t affected.',
+  accountCompanyForSafetyTitle: 'This device was signed out of {server} to stay safe',
+  accountCompanyForSafetyBody: 'This usually means the connection dropped at a bad moment. Sign in to pick up where you left off, and tell IT if it keeps happening.',
+  accountCompanyElsewhereTitle: 'This device was signed out of {server}',
+  accountCompanyElsewhereBody: 'It was done from another of your devices. Sign in to keep using it. If that wasn’t you, tell your company’s IT.',
+  accountCompanyByAdminTitle: 'An admin signed you out of {server}',
+  accountCompanyByAdminBody: 'Sign in to keep using it. Ask your company’s IT if you’re not sure why.',
+  accountCompanyUnconfirmedTitle: 'Can’t confirm your sign-in right now',
+  accountCompanyUnconfirmedBody: '{server} can’t reach your company’s sign-in service. It keeps trying on its own, so you don’t need to sign in again.',
+  accountCompanyEndsSoon: 'You’ll need to sign in to {server} again at {time}',
   accountCompanyDisabledTitle: 'Your {server} account is turned off',
   accountCompanyDisabledBody: 'Ask your company’s IT. Your own computers and sessions aren’t affected.',
   accountCompanyGroupNotAllowedTitle: 'Your company account isn’t set up for Yuyu Code',
@@ -838,6 +883,8 @@ export interface CompanyServerStatusInput {
   isActive: boolean;
   accountStatus: string;
   accountError: string;
+  /** Why a sign-in that still stands gives no access for now. */
+  accessTrouble?: string;
   lastConnectedAtMs?: number;
   nowMs?: number;
 }
@@ -867,7 +914,21 @@ export function resolveCompanyServerStatus(
     return { text: c.serverStatusDeviceOffline, isAlert: false, icon: 'shield-check' };
   }
   if (input.isActive) {
-    if (input.serverReachability === 'offline') {
+    // Newer than what the last request of a page met, since a sign-in without access sends no other.
+    const trouble = input.accessTrouble ?? '';
+    if (trouble === 'client_upgrade_required') {
+      return { text: c.serverStatusUpgradeRequired, isAlert: true, icon: 'alert' };
+    }
+    if (trouble === 'policy_blocked') {
+      return { text: c.serverStatusSettingsPaused, isAlert: true, icon: 'alert' };
+    }
+    if (trouble === 'certificate_changed') {
+      return { text: c.serverStatusConnecting, isAlert: false, icon: 'shield-check' };
+    }
+    if (trouble === 'sign_in_unconfirmed') {
+      return { text: c.serverStatusUnconfirmed, isAlert: true, icon: 'alert' };
+    }
+    if (trouble === 'network' || (trouble.length === 0 && input.serverReachability === 'offline')) {
       const ago = formatRelativeConnectedAgo(
         input.lastConnectedAtMs ?? 0,
         input.nowMs ?? Date.now(),
@@ -879,7 +940,7 @@ export function resolveCompanyServerStatus(
         icon: 'alert',
       };
     }
-    if (input.serverReachability === 'server_error') {
+    if (trouble.length > 0 || input.serverReachability === 'server_error') {
       return { text: c.serverStatusOffline, isAlert: true, icon: 'alert' };
     }
     if (input.accountStatus === 'signingIn') {
@@ -894,7 +955,12 @@ export function resolveCompanyServerStatus(
     if (input.accountError === 'client_upgrade_required') {
       return { text: c.serverStatusUpgradeRequired, isAlert: true, icon: 'alert' };
     }
-    if (input.accountError === 'expired' || input.accountError === 'invalid_token') {
+    if (input.accountError === 'no_access') {
+      return { text: c.serverStatusNoAccess, isAlert: true, icon: 'alert' };
+    }
+    if (input.accountError === 'expired' || input.accountError === 'invalid_token' ||
+      input.accountError === 'signed_out_for_safety' || input.accountError === 'signed_out_elsewhere' ||
+      input.accountError === 'signed_out_by_admin') {
       return { text: c.serverStatusSignInExpired, isAlert: true, icon: 'alert' };
     }
     if (input.accountError === 'provider_failed' || input.accountError === 'service') {
@@ -919,6 +985,14 @@ export interface CompanyAccountPageInput {
   hasProfile: boolean;
   minimumVersion: string;
   currentVersion: string;
+  /** Why a sign-in that still stands gives no access for now. */
+  accessTrouble?: string;
+  /** When the server asks for the browser again whatever happens, or 0. */
+  sessionEndsAtMs?: number;
+  lastConnectedAtMs?: number;
+  nowMs?: number;
+  /** The user's own computers may be used on this device. */
+  personalAllowed?: boolean;
 }
 
 export interface CompanyAccountPageView {
@@ -927,8 +1001,85 @@ export interface CompanyAccountPageView {
   tone: 'normal' | 'warning' | 'danger' | 'progress';
   title: string;
   body: string;
-  primaryActionKind: 'signIn' | 'cancelSignIn' | 'verifyCert' | 'none';
+  primaryActionKind: 'signIn' | 'cancelSignIn' | 'verifyCert' | 'retry' | 'leave' | 'none';
   primaryActionLabel: string;
+  /** Set where signing in again helps, but something else helps first. */
+  signInAgainLabel?: string;
+  /** Set in the last hour of a sign-in, which goes on until then. */
+  endsSoonText?: string;
+}
+
+const ENDS_SOON_MS = 60 * 60 * 1000;
+
+function signInEndsSoonText(input: CompanyAccountPageInput, copy: YuyuInstanceCopy): string {
+  const endsAt = input.sessionEndsAtMs ?? 0;
+  const left = endsAt - (input.nowMs ?? Date.now());
+  if (endsAt <= 0 || left <= 0 || left >= ENDS_SOON_MS) {
+    return '';
+  }
+  const end = new Date(endsAt);
+  const time = `${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
+  return formatInstanceTemplate(
+    formatInstanceTemplate(copy.accountCompanyEndsSoon, 'time', time), 'server', input.serverName);
+}
+
+/** A sign-in that still stands and gives no access for now. It goes on by itself once it can. */
+function resolveAccessTrouble(
+  input: CompanyAccountPageInput,
+  trouble: string,
+  language: string,
+): CompanyAccountPageView {
+  const c = yuyuInstanceCopy(language);
+  const view: CompanyAccountPageView = {
+    isSignedIn: false,
+    showSignOutButton: true,
+    tone: 'danger',
+    title: '',
+    body: '',
+    primaryActionKind: 'retry',
+    primaryActionLabel: c.actionTryAgain,
+  };
+  switch (trouble) {
+    case 'sign_in_unconfirmed':
+      view.tone = 'warning';
+      view.title = c.accountCompanyUnconfirmedTitle;
+      view.body = formatInstanceTemplate(c.accountCompanyUnconfirmedBody, 'server', input.serverName);
+      view.signInAgainLabel = c.actionSignInAgain;
+      break;
+    case 'network':
+      view.title = formatInstanceTemplate(c.problemOfflineServerTitle, 'server', input.serverName);
+      view.body = formatOfflineServerBody(input.lastConnectedAtMs ?? 0, input.nowMs ?? Date.now(), language);
+      break;
+    case 'certificate_changed':
+      // The certificate has been checked since then, and the next try is on its way.
+      view.tone = 'progress';
+      view.title = c.serverStatusConnecting;
+      view.primaryActionKind = 'none';
+      view.primaryActionLabel = '';
+      break;
+    default:
+      view.title = formatInstanceTemplate(c.problemServerErrorTitle, 'server', input.serverName);
+      view.body = c.problemServerErrorBody;
+      break;
+  }
+  return view;
+}
+
+/** The title and the body for a sign-in that is over and can be made again, or nothing for another error. */
+function endedSignInTexts(error: string, copy: YuyuInstanceCopy): string[] {
+  switch (error) {
+    case 'expired':
+    case 'invalid_token':
+      return [copy.accountCompanyExpiredTitle, copy.accountCompanyExpiredBody];
+    case 'signed_out_for_safety':
+      return [copy.accountCompanyForSafetyTitle, copy.accountCompanyForSafetyBody];
+    case 'signed_out_elsewhere':
+      return [copy.accountCompanyElsewhereTitle, copy.accountCompanyElsewhereBody];
+    case 'signed_out_by_admin':
+      return [copy.accountCompanyByAdminTitle, copy.accountCompanyByAdminBody];
+    default:
+      return [];
+  }
 }
 
 /** Pure state model for AccountPage when the active server is a company self-hosted server. */
@@ -938,6 +1089,7 @@ export function resolveCompanyAccountPageState(
 ): CompanyAccountPageView {
   const c = yuyuInstanceCopy(language);
   const signedInProfile = input.accountStatus === 'signedIn' && input.hasProfile;
+  const trouble = signedInProfile ? input.accessTrouble ?? '' : '';
   if (input.hasCertAlert) {
     return {
       isSignedIn: false,
@@ -949,7 +1101,8 @@ export function resolveCompanyAccountPageState(
       primaryActionLabel: c.serverVerifyCertAction,
     };
   }
-  if (input.clientUpgradeRequired || input.accountError === 'client_upgrade_required') {
+  if (input.clientUpgradeRequired || input.accountError === 'client_upgrade_required' ||
+    trouble === 'client_upgrade_required') {
     return {
       isSignedIn: false,
       showSignOutButton: signedInProfile,
@@ -968,7 +1121,7 @@ export function resolveCompanyAccountPageState(
       primaryActionLabel: c.actionCheckAgain,
     };
   }
-  if (input.policyBlocked) {
+  if (input.policyBlocked || trouble === 'policy_blocked') {
     return {
       isSignedIn: false,
       showSignOutButton: signedInProfile,
@@ -979,6 +1132,9 @@ export function resolveCompanyAccountPageState(
       primaryActionLabel: c.actionCheckAgain,
     };
   }
+  if (trouble.length > 0) {
+    return resolveAccessTrouble(input, trouble, language);
+  }
   if (signedInProfile) {
     return {
       isSignedIn: true,
@@ -988,6 +1144,7 @@ export function resolveCompanyAccountPageState(
       body: '',
       primaryActionKind: 'none',
       primaryActionLabel: '',
+      endsSoonText: signInEndsSoonText(input, c),
     };
   }
   if (input.accountStatus === 'signingIn') {
@@ -1023,13 +1180,27 @@ export function resolveCompanyAccountPageState(
       primaryActionLabel: c.actionTryAgain,
     };
   }
-  if (input.accountError === 'expired' || input.accountError === 'invalid_token') {
+  if (input.accountError === 'no_access') {
+    const canLeave = input.personalAllowed === true;
+    return {
+      isSignedIn: false,
+      showSignOutButton: false,
+      tone: 'danger',
+      title: formatInstanceTemplate(c.accountCompanyNoAccessTitle, 'server', input.serverName),
+      body: c.accountCompanyNoAccessBody,
+      primaryActionKind: canLeave ? 'leave' : 'signIn',
+      primaryActionLabel: canLeave ? c.actionBackToMyComputer : c.actionSignInAgain,
+      signInAgainLabel: canLeave ? c.actionSignInAgain : '',
+    };
+  }
+  const ended = endedSignInTexts(input.accountError, c);
+  if (ended.length > 0) {
     return {
       isSignedIn: false,
       showSignOutButton: false,
       tone: 'warning',
-      title: formatInstanceTemplate(c.accountCompanyExpiredTitle, 'server', input.serverName),
-      body: c.accountCompanyExpiredBody,
+      title: formatInstanceTemplate(ended[0], 'server', input.serverName),
+      body: ended[1],
       primaryActionKind: 'signIn',
       primaryActionLabel: c.accountCompanySignInButton,
     };

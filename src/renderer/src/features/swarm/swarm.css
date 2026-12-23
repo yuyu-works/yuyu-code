@@ -92,6 +92,10 @@
 .ksw-pane[data-lanes-open='true'][data-board-open='false'] .ksw-combo__lanes {
   max-height: calc(100% - 40px);
 }
+/* An open decision may take more, so that its words and its buttons show at once. */
+.ksw-pane[data-lanes-open='true'][data-board-open='true'] .ksw-combo__lanes:has(.ui-alc__ask) {
+  max-height: min(max(45%, 340px), max(116px, calc(100% - 176px)));
+}
 .ksw-pane[data-lanes-open='false'] .ksw-combo__lanes {
   flex: none;
 }
@@ -410,6 +414,31 @@
 /* Keep waiting-block titles clear of the trailing "Needs you" flag. */
 .ksw-pane .ui-alc__block[data-status='waiting'] {
   padding-right: 84px;
+}
+/* What a decision is about: the command in a place of its own, then why it is asked. It scrolls,
+   so that a long command never pushes the buttons away. */
+.ksw-ask {
+  display: grid;
+  gap: 6px;
+  max-height: 200px;
+  margin: -1px;
+  padding: 1px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ksw-ask__command {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font: 12px/18px var(--font-mono);
+  color: var(--thread-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ksw-ask__why {
+  white-space: pre-line;
 }
 /* A block narrower than 64px hides its title; the tooltip shows it. */
 .ksw-pane .ui-alc__slot {

@@ -14,6 +14,9 @@ export const GLASS_MATERIAL: SystemMaterialParams = {
   materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE,
 };
 
+/** The height of a page's title bar, so columns beside it can line their headers up with it. */
+export const PAGE_TITLE_BAR_HEIGHT: number = 54;
+
 export type PageTitleLeadingKind = 'back' | 'close' | 'sidebar';
 
 @Component
@@ -65,7 +68,7 @@ export struct PageTitleBar {
         Stack() {
           HdsNavigation() {}
             .width('100%')
-            .height(54)
+            .height(PAGE_TITLE_BAR_HEIGHT)
             .mode(NavigationMode.Stack)
             .titleMode(HdsNavigationTitleMode.MINI)
             .hideBackButton(!this.showBackButton)

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Dispatch card inside a Bot's main conversation tracking a local or cross-computer work session.
 /// Merges live updates from `host.botRequests`, surfaces offline-queued and failure details, and
@@ -75,8 +75,9 @@ struct BotDispatchCard: View {
     )
   }
   private var canRetry: Bool {
-    status == .waitingHost || status == .failed
+    isInterrupted || status == .waitingHost || status == .failed
   }
+  private var isInterrupted: Bool { liveRequest?.isInterruptedWaiting == true }
   private var showsActionBar: Bool {
     canOpenSession || canDetachToRegularSession || canRetry
   }
@@ -110,7 +111,7 @@ struct BotDispatchCard: View {
               .lineLimit(2)
               .multilineTextAlignment(.leading)
               .frame(maxWidth: .infinity, alignment: .leading)
-            BotRequestStatusPill(status: status)
+            BotRequestStatusPill(status: status, interrupted: isInterrupted)
           }
 
           Text(verbatim: metaLine)
@@ -184,7 +185,7 @@ struct BotDispatchCard: View {
       if showsActionBar {
         BotChipFlow(spacing: 7) {
           if canOpenSession {
-            if needsApproval {
+            if needsApproval && !isInterrupted {
               Button(action: openWorkSession) {
                 Label("Open session", image: .external)
               }
@@ -212,12 +213,12 @@ struct BotDispatchCard: View {
           }
 
           if canRetry {
-            if status == .waitingHost {
+            if isInterrupted || status == .waitingHost {
               Button(action: retryRequest) {
                 if busyAction == .retry {
                   ProgressView().controlSize(.mini)
                 } else {
-                  Label("Dispatch now", image: .play)
+                  Label(isInterrupted ? "Resume" : "Dispatch now", image: .play)
                 }
               }
               .buttonStyle(.primary(.small))
@@ -298,7 +299,11 @@ struct BotDispatchCard: View {
     }
     if canRetry {
       Button(action: retryRequest) {
-        Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
+        if isInterrupted {
+          Label("Resume", image: .play)
+        } else {
+          Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
+        }
       }
       .disabled(!model.host.state.isConnected || isBusy)
     }

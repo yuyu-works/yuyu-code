@@ -255,11 +255,12 @@ fun BotPageScreen(
         hostState.botRequests.filter { it.botId == botId }
     }
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val waitingTasksCount = taskSections.needsYou.size +
+        handedOff.needsYou.size +
         (bot.grantAsks?.size ?: 0) +
         (bot.channelReplies?.size ?: 0)
-    val runningTasksCount = taskSections.running.size +
-        (bot.handoffs?.count { it.status == com.anzhiyu.yuyucode.kit.model.BotHandoffStatus.RUNNING } ?: 0)
+    val runningTasksCount = taskSections.running.size + handedOff.running.size
     val pendingMemoryProposals = hostState.botMemoryProposals[botId].orEmpty()
 
     val allChats = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) { bot.allChats }
@@ -400,7 +401,7 @@ fun BotPageScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .yuyuHazeSource(hazeState),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(top = 20.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                 // Centered Desktop A·V Profile Header
@@ -413,6 +414,7 @@ fun BotPageScreen(
                         waitingCount = waitingTasksCount,
                         activeCount = runningTasksCount + taskSections.queued.size,
                         isPersonalAgent = hostState.isPersonalBot(bot.id),
+                        waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
                     )
                 }
 
@@ -473,6 +475,7 @@ fun BotPageScreen(
                             bot = bot,
                             selected = selectedSegment,
                             taskSections = taskSections,
+                            handedOff = handedOff,
                             memoryEntries = memoryEntries,
                             memoryProposals = pendingMemoryProposals,
                             memoryOverview = memoryOverview,

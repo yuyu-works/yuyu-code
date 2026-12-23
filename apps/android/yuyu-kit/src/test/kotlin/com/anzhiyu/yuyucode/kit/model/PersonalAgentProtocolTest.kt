@@ -20,6 +20,7 @@ import com.anzhiyu.yuyucode.kit.client.bots
 import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.reassignBotWork
+import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
 import com.anzhiyu.yuyucode.kit.client.setPersonalBot
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
@@ -354,6 +355,59 @@ class PersonalAgentProtocolTest {
     }
 
     @Test
+    fun `decodes which Bot asks and the words a result sets apart`() {
+        val asks = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_work_request",
+                  "id": "entry-ask-1",
+                  "workSessionId": "work-1",
+                  "workSessionTitle": "January Quote",
+                  "toolTitle": "Which price list?",
+                  "askedBy": { "botId": "bot-quote1", "botName": "Quotes" },
+                  "permission": {
+                    "requestId": "perm-1",
+                    "options": [{ "id": "allow", "name": "Allow", "kind": "allow_once" }]
+                  }
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotWorkRequest
+        assertEquals(AskingBot(botId = "bot-quote1", botName = "Quotes"), asks.entry.askedBy)
+        assertTrue(asks.toPendingRequest() is ThreadRequest.BotWorkRequest)
+
+        val back = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "user",
+                  "id": "entry-back-1",
+                  "content": [],
+                  "from": {
+                    "sessionId": "work-1",
+                    "handoff": {
+                      "id": "job-1",
+                      "botId": "bot-quote1",
+                      "name": "Quotes",
+                      "title": "January Quote",
+                      "status": "completed",
+                      "result": "Done.\n\nReply to Mr. Wang:\n> Here it is.",
+                      "replySuggestion": { "label": "Reply to Mr. Wang", "text": "Here it is.", "rest": "Done." },
+                      "tookMs": 1000
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.User
+        assertEquals(
+            HandoffReply(label = "Reply to Mr. Wang", text = "Here it is.", rest = "Done."),
+            back.entry.from?.handoff?.replySuggestion,
+        )
+    }
+
+    @Test
     fun `updates HostCache on bot personalChanged and clears personalBotId when bot is removed`() {
         val cache = HostCache()
         cache.loadBots(
@@ -604,5 +658,42 @@ class PersonalAgentProtocolTest {
         )
         assertEquals(BotRequestStatus.Expired, expired.status)
         assertEquals("bot_offline", expired.errorCode)
+    }
+
+    @Test
+    fun `work a restart interrupted is told from work that asks something`() {
+        fun job(fields: String) = YuyuJson.decodeFromString(
+            BotRequest.serializer(),
+            """{ "id": "req-1", "botId": "b-finance", $fields }""",
+        )
+        val interrupted = job(""""status": "waiting_user", "interruptions": 1, "escalatedEntryId": null, "waitingTitle": null""")
+        assertTrue(interrupted.isInterruptedWaiting)
+        assertTrue(interrupted.isCutOff)
+        // Any trace of a card means there is something to answer.
+        for (card in listOf(
+            """"escalatedEntryId": "entry-1"""",
+            """"waitingTitle": "Run pnpm test"""",
+            """"waitingUserSince": 1800000000000""",
+            """"askedAt": 1800000000000""",
+        )) {
+            val asking = job(""""status": "waiting_user", $card""")
+            assertFalse(asking.isInterruptedWaiting, card)
+            assertFalse(asking.isCutOff, card)
+        }
+        assertFalse(job(""""status": "running"""").isCutOff)
+        // A question that timed out can still be answered while its card is there, and only resumed once it is gone.
+        assertFalse(job(""""status": "approval_timeout", "escalatedEntryId": "entry-1"""").isCutOff)
+        val lostCard = job(""""status": "approval_timeout", "askedAt": 1800000000000""")
+        assertTrue(lostCard.isCutOff)
+        assertFalse(lostCard.isInterruptedWaiting)
+    }
+
+    @Test
+    fun `resuming interrupted work asks the computer to carry it on`() = runTest {
+        val channel = FixtureChannel()
+        channel.respondJson("bots.retryPending", """{ "id": "req-1", "botId": "b-finance", "status": "running" }""")
+        val resumed = HostClient(channel).retryPendingBotRequest("req-1")
+        assertEquals(BotRequestStatus.Running, resumed.status)
+        assertFalse(resumed.isCutOff)
     }
 }

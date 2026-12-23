@@ -445,17 +445,16 @@ final class SwarmSessionModel {
     {
       let trimmedTitle = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
       let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let rawDetail =
-        permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? (tool.toolKind == .execute ? tool.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty : nil)
-      let ask = (rawDetail != nil && rawDetail != title) ? rawDetail : nil
+      let words = tool.approvalWords(title: title)
       return SwarmPendingApproval(
         memberName: binding.memberName,
         sessionId: binding.sessionId,
         entryId: tool.id,
         requestId: permission.requestId,
         title: title,
-        ask: ask,
+        heading: words.heading,
+        command: words.command,
+        ask: words.reason,
         requestedAt: requestedAt,
         approveOptionId: pickAllowOption(permission.options)?.id,
         rejectOptionId: pickRejectOption(permission.options)?.id)
@@ -471,18 +470,16 @@ final class SwarmSessionModel {
     {
       let trimmedTitle = work.shownToolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
       let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let rawDetail =
-        permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? work.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? work.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      let ask = (rawDetail != nil && rawDetail != title) ? rawDetail : nil
+      let words = work.approvalWords(title: title)
       return SwarmPendingApproval(
         memberName: binding.memberName,
         sessionId: binding.sessionId,
         entryId: work.id,
         requestId: permission.requestId,
         title: title,
-        ask: ask,
+        heading: words.heading,
+        command: words.command,
+        ask: words.reason,
         requestedAt: requestedAt,
         approveOptionId: pickAllowOption(permission.options)?.id,
         rejectOptionId: pickRejectOption(permission.options)?.id)

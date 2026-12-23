@@ -32,7 +32,17 @@ extension HostClient {
       params["folders"] = .array(nextFolders.map(JSONValue.string))
     }
     if case .set(let nextIcon) = icon {
-      params["icon"] = nextIcon?.jsonValue ?? .null
+      if let nextIcon {
+        let wireIcon: ProjectIcon =
+          if case .image(let value, _) = nextIcon, ProjectIcon.isValidImageFile(value) {
+            nextIcon.strippingDataUrl
+          } else {
+            nextIcon
+          }
+        params["icon"] = wireIcon.jsonValue
+      } else {
+        params["icon"] = .null
+      }
     }
     if case .set(let nextIgnored) = ignoreRepositories {
       params["ignoreRepositories"] = .array(nextIgnored.map(JSONValue.string))

@@ -242,6 +242,76 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    /** The answer may take a while, and a session that moved meanwhile would end the desktop with it. */
+    @Test
+    fun `the session keeps its path while somebody is asked about the node of a desktop`(): Unit = runBlocking {
+        val fixture = RdTestCatalog("acct_1")
+        val service = fixture.service
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val (client, control) = MemoryTransport.pair()
+        val relay = HostRelay("a".repeat(26), listOf(service.main))
+        val addresses = listOf(DirectAddress("192.0.2.10", 4545))
+        val dials = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses, relay),
+            client = testClient,
+            deviceKey = { device },
+            // None but those asked for here.
+            timing = RemoteChannel.Timing(compareAfterMs = 60_000L),
+            connect = {
+                dials.incrementAndGet()
+                throw IOException("Not on this network")
+            },
+            relay = RemoteChannel.RelayAccess(
+                main = service.main,
+                regions = service,
+                token = { service.token(it) },
+                open = { _, _ -> MemoryRelaySocket(client) },
+            ),
+        )
+        try {
+            withTimeout(10_000L) {
+                service.setActive(true)
+                channel.start()
+                val wire = acceptHostHandshake(control, hostKey)
+                wire.open(control.receive())
+                val features = listOf(DATA_LANE_FEATURE, RD_RELAY_FEATURE)
+                sendJson(control, wire, welcomeJson(features = features, addresses = addresses, relay = relay))
+                channel.connectionState.first { it == ConnectionState.Online }
+                val host = launch {
+                    while (true) {
+                        val message = (wire.open(control.receive()) as? NoiseChannel.Message.Json)?.value
+                        if (message.str("type") == "ping") sendJson(control, wire, pongMessage())
+                    }
+                }
+                val connected = dials.get()
+                channel.comparePaths()
+                assertEquals(connected + 1, dials.get())
+
+                var asked = 0
+                var answered = 0
+                val request = RdRelayRequest("rd_asked", {
+                    asked = dials.get()
+                    channel.comparePaths()
+                    answered = dials.get()
+                    false
+                }) {}
+                val declined = runCatching { ClientDataLane.dial(via = channel, rd = request) }.exceptionOrNull()
+                assertEquals(DataLaneAttempts.Relay.DECLINED, (declined as? HostRpcException)?.dataLaneAttempts?.relay)
+                assertTrue(asked > connected)
+                assertEquals(asked, answered)
+                // The comparison was only put off.
+                while (dials.get() == answered) delay(5)
+                host.cancel()
+            }
+        } finally {
+            channel.stop()
+            control.close()
+            service.close()
+        }
+    }
+
     private suspend fun exerciseViewer(
         host: Int,
         viewer: Int,

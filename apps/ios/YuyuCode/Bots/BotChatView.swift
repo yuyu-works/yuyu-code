@@ -214,7 +214,9 @@ struct BotChatView: View {
     var seen: Set<String> = []
     var out: [WaitingBotWork] = []
 
-    for req in host.requests(forBot: bot.id) where req.isAwaitingApproval {
+    // The assistant's chats ask for the jobs it handed out, which are then none of their own Bots'.
+    for req in host.botRequests
+    where req.isAwaitingApproval && (req.askingBot(in: host.bots)?.id ?? req.botId) == bot.id {
       let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil)
       let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
       let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"
@@ -253,6 +255,8 @@ struct BotChatView: View {
   /// 若某项正上报在当前已打开的 Bot 对话中，则交由 `SessionScreen` 原生 `RequestDock` 处理，避免双 Dock 冲突与回闪。
   private var dockWaitingWorkItems: [WaitingBotWork] {
     waitingWorkItems.filter { item in
+      // Nothing asks for interrupted work in any chat, this one included.
+      if item.interrupted { return true }
       guard let currentSid = resolvedSessionId, let approvalSid = item.approvalSessionId else { return true }
       return currentSid != approvalSid
     }
@@ -260,7 +264,7 @@ struct BotChatView: View {
 
   private var askSources: [AskSource] {
     dockWaitingWorkItems.compactMap { item in
-      guard let approvalSessionId = item.approvalSessionId else { return nil }
+      guard !item.interrupted, let approvalSessionId = item.approvalSessionId else { return nil }
       let chatUpdated = item.homeHost.summary(approvalSessionId)?.updatedAt ?? 0
       return AskSource(
         host: item.homeHost,
@@ -538,11 +542,17 @@ struct BotChatView: View {
     let ceiling = bot.chatCeiling(for: resolvedChat)
     let isOutside = resolvedChat?.isOutsideGroup == true
     let canSetDefault = resolvedChat.map { $0.isDefaultCandidate && !bot.isDefaultChat($0) } ?? false
-    let waitingTotal = waitingWorkItems.count + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    let handed = host.handedOut(by: bot)
+    let waitingItems = waitingWorkItems
+    // Of the jobs it handed out, those its own chats ask for are among them.
+    let listed = Set(waitingItems.compactMap(\.request?.id))
+    let waitingElsewhere = handed.needsYou.count { !listed.contains($0.state.request?.id ?? "") }
+    let waitingTotal =
+      waitingItems.count + waitingElsewhere + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
     let activeReqs = host.requests(forBot: bot.id).count {
       $0.archivedAt == nil && ($0.status == .running || $0.status == .queued || $0.status == .received)
     }
-    let activeTotal = max(bot.activeCount, activeReqs)
+    let activeTotal = max(bot.activeCount, activeReqs) + handed.running.count
     return BotChatHeaderContext(
       bot: bot,
       host: host,
@@ -811,8 +821,10 @@ struct BotChatView: View {
     let isPersonal = host.isPersonalBot(bot.id)
     let routableHelpers =
       isPersonal
-      ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id, includePaused: false)
-        .filter { PersonalAgentHelpers.effectiveAcceptAutoRoute(for: $0) }
+      ? PersonalAgentHelpers.reassignCandidates(
+        from: HomeBotOrder.bots(on: host), originatingBotId: bot.id, includePaused: false
+      )
+      .filter { PersonalAgentHelpers.effectiveAcceptAutoRoute(for: $0) }
       : []
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     let suggestions: [(icon: ImageResource, text: String)] =
@@ -1994,6 +2006,32 @@ struct WaitingBotWork: Identifiable {
   let sourceKind: BotRequestSourceKind
   let sourceLabel: String?
   let updatedAt: Double
+
+  /// A restart interrupted the work: it has no card to answer and is resumed instead.
+  var interrupted: Bool { request?.isInterruptedWaiting == true }
+}
+
+/// Resume and Cancel for work a restart interrupted, in place of the answers of a request.
+struct InterruptedWorkButtons: View {
+  let item: WaitingBotWork
+
+  var body: some View {
+    if let request = item.request {
+      HStack(spacing: 8) {
+        Button("Cancel") {
+          Task { await item.homeHost.cancelBotRequest(request.id) }
+        }
+        .buttonStyle(.secondary(.regular, fill: true))
+        Button {
+          Task { await item.homeHost.retryPendingBotRequest(request.id) }
+        } label: {
+          Label("Resume", image: .play)
+        }
+        .buttonStyle(.primary(.regular, fill: true))
+      }
+      .disabled(!item.homeHost.state.isConnected)
+    }
+  }
 }
 
 struct BotWorkApprovalDock: View {
@@ -2017,13 +2055,14 @@ struct BotWorkApprovalDock: View {
 
   var body: some View {
     if let item = current {
-      let ask = item.approvalSessionId.flatMap {
+      let approvalSessionId = item.interrupted ? nil : item.approvalSessionId
+      let ask = approvalSessionId.flatMap {
         asks.ask(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let answerer = item.approvalSessionId.map {
+      let answerer = approvalSessionId.map {
         asks.answerer(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let failure = item.approvalSessionId.flatMap {
+      let failure = approvalSessionId.flatMap {
         asks.failure(item.homeHost, $0, entryId: item.approvalEntryId)
       }
       let answers = (ask != nil && answerer != nil) ? (ask?.answers(answerer!) ?? []) : []
@@ -2054,10 +2093,11 @@ struct BotWorkApprovalDock: View {
 
         VStack(alignment: .leading, spacing: 4) {
           if let ask {
-            ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 13)
-              .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(2)
+            RequestScroll {
+              ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 13)
+                .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+            }
             if !item.title.isEmpty {
               Text(verbatim: item.title)
                 .font(Typography.scaled(12, relativeTo: .caption))
@@ -2069,6 +2109,11 @@ struct BotWorkApprovalDock: View {
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
               .lineLimit(2)
+            if item.interrupted {
+              Text(verbatim: BotV2Labels.interruptedNote)
+                .font(Typography.scaled(12, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+            }
           }
         }
         .padding(.horizontal, 12)
@@ -2084,7 +2129,9 @@ struct BotWorkApprovalDock: View {
           .transition(.opacity)
         }
 
-        if let approve {
+        if item.interrupted {
+          InterruptedWorkButtons(item: item)
+        } else if let approve {
           Button(action: approve.action) {
             Label {
               approve.title
@@ -2122,10 +2169,12 @@ struct BotWorkApprovalDock: View {
         }
 
         HStack(spacing: 8) {
-          Text("Approvals stay inside Kettu")
-            .font(Typography.scaled(11.5, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
+          if !item.interrupted {
+            Text("Approvals stay inside Kettu")
+              .font(Typography.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
           Spacer(minLength: 4)
           Button(action: onReplyInstead) {
             Text("Message Bot")
@@ -2148,7 +2197,7 @@ struct BotWorkApprovalDock: View {
   }
 
   private func headerLine(_ item: WaitingBotWork) -> String {
-    var parts = [String(localized: "Needs approval")]
+    var parts = [item.interrupted ? String(localized: "Interrupted") : String(localized: "Needs approval")]
     if !item.hostName.isEmpty { parts.append(item.hostName) }
     if !item.projectName.isEmpty { parts.append(item.projectName) }
     return parts.joined(separator: " · ")

@@ -54,6 +54,7 @@ import com.anzhiyu.yuyucode.kit.model.ReportRange
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.ShareAccess
+import com.anzhiyu.yuyucode.kit.model.ShareAccessCode
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
 import com.anzhiyu.yuyucode.kit.model.SharingFailureException
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -830,6 +831,14 @@ class HostClientProtocolTest {
         assertEquals(JsonNull, channel.lastRequest?.params?.get("icon"))
         assertNull(reset.icon)
 
+        val imageIcon = ProjectIcon.Image(
+            value = "0123456789abcdef.png",
+            dataUrl = "data:image/png;base64,iVBORw0KGgo=",
+        )
+        val setImage = client.updateProjectIcon("/work/app", imageIcon)
+        assertEquals(imageIcon.toUpdateJson(), channel.lastRequest?.params?.get("icon"))
+        assertEquals(imageIcon.withoutDataUrl(), setImage.icon)
+
         client.updateProject(path = "/work/app", name = FieldPatch.Set("Renamed"))
         assertFalse(channel.lastRequest?.params?.containsKey("icon") == true)
         assertEquals("Renamed", channel.lastRequest?.params?.str("name"))
@@ -956,6 +965,74 @@ class HostClientProtocolTest {
             val err = assertThrows(HostRpcException::class.java) { MediaRead.fromJson(badJson) }
             assertEquals("internal", err.code)
         }
+    }
+
+    @Test
+    fun `ShareAccessCode validates normalizes generates and HostClient sends custom codes`() = runTest {
+        assertEquals("demo2026", ShareAccessCode.normalize("  Demo2026  "))
+        assertEquals("i0l1", ShareAccessCode.parse("i0l1"))
+        assertEquals("demo2026", ShareAccessCode.parse("  Demo2026  "))
+        assertEquals("projectalpha2026", ShareAccessCode.parse("ProjectAlpha2026"))
+
+        for (bad in listOf("", "   ", "abc", "a".repeat(17), "demo-2026", "ab cd", "demo!", "测试测试")) {
+            assertNull(ShareAccessCode.parse(bad), "Expected null for $bad")
+        }
+
+        val allowed = "23456789abcdefghjkmnpqrstuvwxyz".toSet()
+        repeat(20) {
+            val code = ShareAccessCode.random()
+            assertEquals(4, code.length)
+            assertTrue(code.all { it in allowed })
+            assertEquals(code, ShareAccessCode.parse(code))
+        }
+
+        val statusJson = """
+            {
+              "status": {
+                "kettu": { "account": { "email": "a@example.com" }, "storage": { "used": 120, "limit": 1000 } },
+                "cloudflare": null,
+                "published": [
+                  {
+                    "id": "art_1",
+                    "url": "https://k7f2q9xm3a.kettu.page/",
+                    "version": 2,
+                    "publishedAt": 1,
+                    "target": "kettu",
+                    "otherAccount": false,
+                    "accountEmail": null,
+                    "access": "code",
+                    "code": "projectalpha2026",
+                    "codeLocked": false
+                  }
+                ],
+                "auto": { "enabled": false, "blocked": [] }
+              }
+            }
+        """.trimIndent()
+        val channel = FixtureChannel()
+            .respondJson("sharing.publish", statusJson)
+            .respondJson("sharing.setAccess", statusJson)
+            .respondJson("sharing.setCode", statusJson)
+        val client = HostClient(channel)
+
+        val published = client.publish("art_1", 2, ShareAccess.CODE, code = "demo2026")
+        assertEquals("projectalpha2026", published.page("art_1")?.code)
+        assertEquals("sharing.publish", channel.lastRequest?.method)
+        assertEquals("demo2026", channel.lastRequest?.params?.str("code"))
+        assertEquals("code", channel.lastRequest?.params?.str("access"))
+
+        client.publish("art_1", 2, ShareAccess.PUBLIC, code = "ignored")
+        assertNull(channel.lastRequest?.params?.get("code"))
+        assertEquals("public", channel.lastRequest?.params?.str("access"))
+
+        client.setShareAccess("art_1", ShareAccess.CODE, code = "launch01")
+        assertEquals("sharing.setAccess", channel.lastRequest?.method)
+        assertEquals("launch01", channel.lastRequest?.params?.str("code"))
+
+        client.setShareCode("art_1", "projectalpha2026")
+        assertEquals("sharing.setCode", channel.lastRequest?.method)
+        assertEquals("art_1", channel.lastRequest?.params?.str("id"))
+        assertEquals("projectalpha2026", channel.lastRequest?.params?.str("code"))
     }
 
     private val UserContent.kindName: String

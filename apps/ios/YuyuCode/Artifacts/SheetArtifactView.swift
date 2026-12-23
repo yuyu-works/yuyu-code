@@ -4,17 +4,23 @@ import SwiftUI
 /// Native read-only SwiftUI spreadsheet viewer for `sheet` (`workbook.json`) artifacts.
 /// Supports multi-sheet tabs, a formula/cell inspector bar, custom column widths & row heights,
 /// merged cells, range + cell styles, number formatting, and bidirectional scrolling.
-struct SheetArtifactView: View {
+struct SheetArtifactView<Accessory: View>: View {
   let workbook: Workbook
   /// Top inset reserved for the viewer's glass navigation bar.
   let top: CGFloat
+  /// The viewer's own button at the end of the formula bar, beside Copy.
+  let accessory: Accessory
 
   @State private var activeSheetIndex = 0
   @State private var selectedCell: CellAt?
 
-  init(workbook: Workbook, top: CGFloat, initialPlace: ArtifactLink.Place?) {
+  init(
+    workbook: Workbook, top: CGFloat, initialPlace: ArtifactLink.Place?,
+    @ViewBuilder accessory: () -> Accessory
+  ) {
     self.workbook = workbook
     self.top = top
+    self.accessory = accessory()
     if case .range(let name, let range) = initialPlace,
       let index = workbook.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
     {
@@ -122,6 +128,7 @@ struct SheetArtifactView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Copy"))
       }
+      accessory
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
@@ -267,24 +274,28 @@ private struct SheetGridView: View {
   private let colHeaderHeight: CGFloat = 28
 
   var body: some View {
-    ScrollView([.horizontal, .vertical]) {
-      VStack(alignment: .leading, spacing: 0) {
-        headerRow
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(0..<grid.rowCount, id: \.self) { row in
-            gridRow(row)
+    GeometryReader { room in
+      ScrollView([.horizontal, .vertical]) {
+        VStack(alignment: .leading, spacing: 0) {
+          headerRow
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<grid.rowCount, id: \.self) { row in
+              gridRow(row)
+            }
           }
         }
+        .background(Palette.card)
+        // A sheet smaller than the screen starts at its corner, not in the middle.
+        .frame(minWidth: room.size.width, minHeight: room.size.height, alignment: .topLeading)
       }
-      .background(Palette.card)
-    }
-    .scrollPosition($position)
-    .onAppear {
-      guard let cell = selectedCell else { return }
-      position.scrollTo(
-        point: CGPoint(
-          x: grid.colWidths.prefix(cell.col).reduce(0, +),
-          y: grid.rowHeights.prefix(cell.row).reduce(0, +)))
+      .scrollPosition($position)
+      .onAppear {
+        guard let cell = selectedCell else { return }
+        position.scrollTo(
+          point: CGPoint(
+            x: grid.colWidths.prefix(cell.col).reduce(0, +),
+            y: grid.rowHeights.prefix(cell.row).reduce(0, +)))
+      }
     }
   }
 
@@ -429,6 +440,8 @@ private struct SheetGridView: View {
       }
     }
     .buttonStyle(.plain)
+    // A blank cell has no words of its own to be read by.
+    .accessibilityLabel(Text(verbatim: displayText.isEmpty ? Workbook.cellName(at) : displayText))
   }
 
   @ViewBuilder

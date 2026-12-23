@@ -12,15 +12,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
@@ -35,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.remote.PROTOCOL_VERSION
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.Transport
 import com.anzhiyu.yuyucode.kit.remote.pongMessage
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -94,6 +98,62 @@ class HostModelConnectionTest {
         assertConnected(host, refreshes = 2)
     }
 
+    @Test
+    fun `a connected computer takes its new name, and names given on it later show here`(): Unit = runBlocking {
+        val host = connected()
+        channel.setDisplayName("Desk")
+
+        assertEquals(ComputerRename.Computer, host.renameComputer("Office"))
+        main.catchUp()
+        assertEquals(listOf("Office"), computer.names)
+        assertEquals("Office", host.state.value.name)
+        assertNull(channel.host.displayName, "a name kept only here would hide the computer's own")
+
+        computer.renameItself("Kitchen")
+        main.catchUp { host.state.value.name == "Kitchen" }
+        assertEquals("Kitchen", host.state.value.name)
+    }
+
+    @Test
+    fun `a computer that refuses its new name keeps the old one and says why`(): Unit = runBlocking {
+        val host = connected()
+        channel.setDisplayName("Desk")
+        computer.refusal = "The name is taken"
+
+        val failure = runCatching { host.renameComputer("Office") }.exceptionOrNull()
+        main.catchUp()
+        assertEquals("The name is taken", failure?.message)
+        assertEquals("Desk", host.state.value.name)
+        assertEquals("Desk", channel.host.displayName)
+    }
+
+    @Test
+    fun `a computer that is not connected gets its new name only here`(): Unit = runBlocking {
+        channel.start()
+        val host = model()
+        main.catchUp()
+
+        assertEquals(ComputerRename.ThisDevice, host.renameComputer("Office"))
+        main.catchUp()
+        assertEquals("Office", host.state.value.name)
+
+        computer.answering.complete(Unit)
+        awaitWelcome(1)
+        main.catchUp { computer.listsRead.get() >= 1 }
+        assertEquals("Office", host.state.value.name, "the name kept here survives connecting")
+        assertEquals("Studio", channel.host.name)
+        assertEquals(emptyList<String>(), computer.names)
+    }
+
+    private suspend fun connected(): HostModel {
+        channel.start()
+        val host = model()
+        computer.answering.complete(Unit)
+        awaitWelcome(1)
+        main.catchUp { computer.listsRead.get() >= 1 }
+        return host
+    }
+
     private fun model() = HostModel(
         knownHost = channel.host,
         channel = channel,
@@ -140,8 +200,20 @@ class HostModelConnectionTest {
         private val phoneKey = NoiseKeyPair.generate()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        /** The names the computer was asked to take. */
+        val names = CopyOnWriteArrayList<String>()
+
+        /** Why the computer refuses a new name, or null when it takes it. */
+        @Volatile
+        var refusal: String? = null
+
         @Volatile
         private var connected: Transport? = null
+
+        @Volatile
+        private var tell: (JsonObject) -> Unit = {}
+
+        fun renameItself(name: String) = tell(jsonObj("type" to "host.renamed", "name" to name))
 
         fun channel() = RemoteChannel(
             host = KnownHost(
@@ -167,6 +239,18 @@ class HostModelConnectionTest {
 
         fun stop() = scope.cancel()
 
+        private fun answer(message: JsonElement, result: JsonElement) =
+            jsonObj("type" to "response", "id" to message.int("id"), "result" to result)
+
+        private fun renamed(message: JsonElement): JsonObject {
+            refusal?.let {
+                return jsonObj("type" to "error", "id" to message.int("id"), "error" to jsonObj("code" to "invalid", "message" to it))
+            }
+            val name = message.obj("params")!!.obj("patch")!!.obj("remote")!!.str("name")!!
+            names += name
+            return answer(message, jsonObj("remote" to jsonObj("name" to name)))
+        }
+
         private suspend fun serve(end: Transport) {
             val handshake = NoiseHandshake(
                 pattern = NoisePattern.IK,
@@ -176,8 +260,10 @@ class HostModelConnectionTest {
             handshake.readMessage(end.receive())
             end.send(handshake.writeMessage())
             val sealed = NoiseChannel(handshake.split())
-            fun say(message: JsonObject) =
+            fun say(message: JsonObject) = synchronized(sealed) {
                 sealed.seal(NoiseChannel.Message.Json(message)).forEach { end.send(it) }
+            }
+            tell = ::say
 
             sealed.open(end.receive())
             say(
@@ -197,7 +283,7 @@ class HostModelConnectionTest {
                     "ping" -> say(pongMessage())
                     "request" -> {
                         if (message.str("method") == "sessions.list") listsRead.incrementAndGet()
-                        say(jsonObj("type" to "response", "id" to message.int("id"), "result" to JsonArray(emptyList())))
+                        say(if (message.str("method") == "settings.update") renamed(message) else answer(message, JsonArray(emptyList())))
                     }
                 }
             }

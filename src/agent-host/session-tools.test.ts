@@ -1373,6 +1373,18 @@ describe('start_session mode', () => {
     expect(text(out)).toContain('narrower than asked: your own mode allows no wider.')
   })
 
+  // Its declaration keeps to a byte budget and leaves these limits out.
+  it.each(['title', 'model', 'effort', 'service_tier', 'mode', 'role'])(
+    'refuses an empty %s',
+    async (key) => {
+      const { tools: t, start } = starting({})
+      const out = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'invalid' })
+      expect(start).not.toHaveBeenCalled()
+    },
+  )
+
   it('lists Full access in list_agents and accepts Full access in start_session for a same-scope Full access parent', async () => {
     const { tools: t, start } = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
@@ -3104,15 +3116,16 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
   })
 
   it('routes Bot workspace Routine start_session and list_targets through Bot grants/dispatch while blocking cross-project hops from project Bot Routines (#6588)', async () => {
-    const defaultStartTool = sessionToolsForRole({
+    const disabledStartTool = sessionToolsForRole({
       origin: 'routine',
       isDerived: false,
       routineAllowSubsessions: true,
       isBotRoutine: true,
+      personalAgentV1: false,
     }).find((tool) => tool.name === 'start_session')
-    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('visibility')
-    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('after')
-    expect(defaultStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
+    expect(disabledStartTool?.inputSchema.properties).toHaveProperty('visibility')
+    expect(disabledStartTool?.inputSchema.properties).toHaveProperty('after')
+    expect(disabledStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
 
     const startTool = sessionToolsForRole({
       origin: 'routine',
@@ -3200,6 +3213,7 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
           return { path: hit?.path ?? raw, name: hit?.name ?? raw }
         },
       },
+      personalAgentV1: () => false,
     } as unknown as SessionToolsDeps)
 
     // 1. list_targets inside Bot routine returns ONLY Bot-granted targets (never /Users/dev/secret).

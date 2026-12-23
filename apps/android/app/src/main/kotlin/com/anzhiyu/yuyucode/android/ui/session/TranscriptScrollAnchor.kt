@@ -61,12 +61,30 @@ internal class ReaderScroll : NestedScrollConnection {
     }
 }
 
+/** Strategy for keeping a bottom-latched transcript pinned to the tail during streaming. */
+internal enum class TranscriptFollowScrollMode {
+    /** No scroll adjustment needed. */
+    NONE,
+
+    /** Tail item is visible with a finite pixel gap; apply synchronously via `dispatchRawDelta`. */
+    RAW_DELTA,
+
+    /** Tail item lies below the viewport (`Int.MAX_VALUE`); snap via tracked `scrollToEnd`. */
+    JUMP_TO_END,
+}
+
 /** Outcome of evaluating follow-bottom state after a transcript layout or scroll update. */
 internal data class TranscriptFollowUpdate(
     val nextFollowBottom: Boolean,
     val cancelActiveScroll: Boolean,
     val clearHasNewBelow: Boolean,
     val scrollToEndNow: Boolean,
+    val scrollMode: TranscriptFollowScrollMode = if (scrollToEndNow) {
+        TranscriptFollowScrollMode.JUMP_TO_END
+    } else {
+        TranscriptFollowScrollMode.NONE
+    },
+    val rawDeltaPx: Int = 0,
 )
 
 /**
@@ -112,11 +130,18 @@ internal fun resolveTranscriptFollowAction(
             !isScrollInProgress &&
             !isLoadingOlderAnchorPending &&
             distanceToEndPx > bottomTolerancePx
+        val scrollMode = when {
+            !shouldFollowTail -> TranscriptFollowScrollMode.NONE
+            distanceToEndPx in 1 until Int.MAX_VALUE -> TranscriptFollowScrollMode.RAW_DELTA
+            else -> TranscriptFollowScrollMode.JUMP_TO_END
+        }
         TranscriptFollowUpdate(
             nextFollowBottom = followBottom,
             cancelActiveScroll = false,
             clearHasNewBelow = false,
             scrollToEndNow = shouldFollowTail,
+            scrollMode = scrollMode,
+            rawDeltaPx = if (scrollMode == TranscriptFollowScrollMode.RAW_DELTA) distanceToEndPx else 0,
         )
     }
 }
@@ -234,6 +259,20 @@ internal fun LazyListState.tailMetrics(): ThreadScrollSettlePlan.TailMetrics {
         lastVisibleEndPx = if (last != null) last.offset + last.size else 0,
         viewportEndPx = info.viewportEndOffset - info.afterContentPadding,
     )
+}
+
+/**
+ * Synchronously advances a bottom-latched [LazyListState] by [deltaPx] without acquiring the
+ * scroll mutex or toggling `isScrollInProgress`, preventing multi-frame push-down/snap-up bounce
+ * during streaming. Returns true if an asynchronous [scrollToEnd] fallback is still required.
+ */
+internal fun LazyListState.followTailDeltaSync(
+    deltaPx: Int,
+    bottomTolerancePx: Int = ThreadScrollSettlePlan.BOTTOM_TOLERANCE_PX,
+): Boolean {
+    if (deltaPx <= 0) return false
+    dispatchRawDelta(deltaPx.toFloat())
+    return layoutInfo.distanceToEnd() > bottomTolerancePx
 }
 
 /** Scrolls to the very end, below the top of a last row taller than the list. */

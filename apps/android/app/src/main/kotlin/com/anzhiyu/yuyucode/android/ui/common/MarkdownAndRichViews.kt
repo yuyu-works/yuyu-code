@@ -574,8 +574,9 @@ fun YuyuMarkdown(
         Modifier.onGloballyPositioned { if (offset == null) offset = it.positionInParent().y.roundToInt() }
     } else Modifier
     val colors = Palette.colors
-    // Match ReplyType: 16sp system body text with 1.65x line height (26.4sp).
+    // Match ReplyType: 16sp body text with 1.65x line height (26.4sp), following active reading/theme fonts.
     val proseStyle = YuyuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
+    val headingFamily = YuyuType.navTitle.fontFamily ?: proseStyle.fontFamily
 
     SelectionContainer {
         Column(
@@ -599,6 +600,7 @@ fun YuyuMarkdown(
                             text = block.text,
                             modifier = blockModifier,
                             style = proseStyle.copy(
+                                fontFamily = headingFamily,
                                 fontSize = size,
                                 lineHeight = (size.value * 1.38f).sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -931,12 +933,14 @@ private fun InlineMarkdownText(
         }
     }
     val maxInlineWidthDp = (screenWidthDp - 48).coerceAtLeast(160).toFloat()
+    val codeFontFamily = YuyuType.code.fontFamily ?: YuyuMonoFont
 
     val (annotated, inlineContent) = remember(
         nodes,
         renderedMath,
         colors,
         style,
+        codeFontFamily,
         color,
         highlightQuery,
         maxInlineWidthDp,
@@ -962,7 +966,7 @@ private fun InlineMarkdownText(
                             pushStringAnnotation("INLINE_CODE", "1")
                             withStyle(
                                 SpanStyle(
-                                    fontFamily = YuyuMonoFont,
+                                    fontFamily = codeFontFamily,
                                     fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
                                     color = colors.codeInline,
                                 ),

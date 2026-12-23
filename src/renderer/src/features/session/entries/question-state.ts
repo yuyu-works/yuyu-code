@@ -100,3 +100,12 @@ export function toAnswers(state: QuestionState): QuestionAnswer[] {
   })
   return answers
 }
+
+/** The question one click can answer: the only one asked, with a few answers to pick one from. */
+export function quickQuestion(
+  questions: readonly PendingQuestion[] | null | undefined,
+): PendingQuestion | null {
+  const only = questions?.length === 1 ? questions[0]! : null
+  if (!only || only.multiSelect || only.secret) return null
+  return only.options.length > 0 && only.options.length <= 4 ? only : null
+}

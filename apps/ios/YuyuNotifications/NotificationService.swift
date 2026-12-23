@@ -1,5 +1,5 @@
-import YuyuKit
 import UserNotifications
+import YuyuKit
 import os
 
 /// Opens each notification a host sealed to this device and shows what it says. The push carries
@@ -16,8 +16,9 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     fallback = request.content
     ShownLanguage.syncFromAppGroup()
     guard let sealed = request.content.userInfo["sealed"] as? String else { return contentHandler(request.content) }
+    let now = Date.now
     guard let opener = PushOpener.shared(), let push = opener.open(sealed),
-      let shown = PushPresentation(push, now: .now)
+      let shown = PushPresentation(push, now: now)
     else {
       Logger.notifications.info("A notification did not open; it shows the fallback")
       return contentHandler(request.content)
@@ -29,21 +30,48 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     content.threadIdentifier = shown.threadIdentifier
     content.categoryIdentifier = shown.category
     content.relevanceScore = shown.relevanceScore
+
+    let container = AppGroup.container
+    let preferences =
+      container.flatMap { AppGroupFile.notificationSounds(in: $0).read() } ?? NotificationSoundPreferences()
+    let themeSounds =
+      container.flatMap { AppGroupFile.themeNotificationSounds(in: $0).read() } ?? ThemeNotificationSoundsSnapshot()
+    let isStale =
+      (shown.notice.kind == .turnEnded || shown.notice.kind == .routineEnded)
+      && now.timeIntervalSince(push.at) > PushPresentation.staleTurnAlertAge
+
+    let decision = NotificationSoundResolver.resolvePushNotification(
+      notice: shown.notice,
+      baseInterruptionLevel: shown.interruptionLevel,
+      isStale: isStale,
+      preferences: preferences,
+      themeSounds: themeSounds)
+
     content.interruptionLevel =
-      switch shown.interruptionLevel {
+      switch decision.interruptionLevel {
       case .timeSensitive: .timeSensitive
       case .active: .active
       case .passive: .passive
       }
-    // Silence passive notifications (routine completions or stale delayed turn alerts) so they never ring.
-    if shown.interruptionLevel == .passive {
+    switch decision.sound {
+    case .silent:
       content.sound = nil
-    } else if let container = AppGroup.container,
-      let snapshot = AppGroupFile.themeNotificationSounds(in: container).read(),
-      let soundFile = snapshot.soundFilename(for: shown.notice)
-    {
+    case .systemDefault:
+      content.sound = .default
+    case .named(let soundFile):
       content.sound = UNNotificationSound(named: UNNotificationSoundName(soundFile))
     }
+
+    if !decision.sound.isSilent,
+      let container,
+      let dedupeKey = NotificationSoundDedupeKey(notice: shown.notice)
+    {
+      let ledgerFile = AppGroupFile.notificationSoundLedger(in: container)
+      var ledger = ledgerFile.read() ?? NotificationSoundLedger()
+      ledger.record(dedupeKey, source: .push, now: now)
+      try? ledgerFile.write(ledger)
+    }
+
     content.userInfo = shown.notice.userInfo
     contentHandler(content)
   }

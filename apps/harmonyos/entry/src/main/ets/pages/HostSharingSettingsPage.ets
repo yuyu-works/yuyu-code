@@ -22,6 +22,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
@@ -189,13 +190,15 @@ export struct HostSharingSettingsPage {
                     Text(hostAdminStrings(this.strings.language).sharingAutoPublishHint)
                       .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.sharing()!.auto!.enabled })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      if (isOn !== this.sharing()!.auto!.enabled) {
-                        void this.store.setHostAutoPublish(this.hostId, isOn);
-                      }
-                    });
+                  HostSwitch({
+                    on: this.sharing()!.auto!.enabled,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.sharing()!.auto!.enabled,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.setHostAutoPublish(this.hostId, isOn);
+                    },
+                  });
                 }.width('100%');
               }
             }

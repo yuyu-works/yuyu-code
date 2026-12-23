@@ -17,12 +17,13 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
-  for (const fn of cleanups.splice(0)) await fn()
+  // The server writes to its folder until it has stopped.
+  for (const fn of cleanups.splice(0).reverse()) await fn()
 })
 
 async function setupServer(handler: (method: string, params: unknown) => unknown) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-resp-stream-'))
-  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const log = (): void => {}
   const devices = await DeviceStore.load(dir, log)
   const activity = await ActivityLog.load(dir, log)

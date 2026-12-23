@@ -657,6 +657,20 @@ export interface LatestTurnReply {
   promptText?: string | null
 }
 
+/**
+ * What became of a message sent into a running turn: the agent has it, no turn took it, or the
+ * agent holds it until the calls the turn runs are done, which its `SteerReceipt` tells of.
+ */
+export type SteerOutcome = 'injected' | 'promptRequired' | 'held'
+
+/** Learns once what became of a message an agent holds. */
+export interface SteerReceipt {
+  /** The agent took it into the conversation. */
+  read(): void
+  /** The agent never will, such as after a stop or once its process is gone: it is still Kettu's. */
+  unread(): void
+}
+
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
@@ -680,6 +694,17 @@ export interface PromptOptions {
    * without collapsing attachments to plain text.
    */
   requeueContent?: readonly UserContent[]
+  /**
+   * For `steer`, a message that must not stop the calls the turn runs. An agent whose steering
+   * stops them holds the message until they are done and answers `held`; one whose steering stops
+   * nothing sends it as any other.
+   */
+  behindCalls?: SteerReceipt
+  /**
+   * For `prompt`, set when Kettu stopped the turn before to send a message, so an agent that takes
+   * every stop for the user's can be told otherwise.
+   */
+  stoppedForMessage?: boolean
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -1059,13 +1084,14 @@ export interface AgentConnection {
   ): Promise<CollectedTurn>
   /**
    * Sends a message into the running turn. An agent with no turn running answers
-   * `promptRequired` instead of starting one, and the message stays Kettu's.
+   * `promptRequired` instead of starting one, and the message stays Kettu's, as one it answers
+   * `held` for does until it is read. Only a message sent with `behindCalls` is ever held.
    */
   steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
     options?: PromptOptions,
-  ): Promise<'injected' | 'promptRequired'>
+  ): Promise<SteerOutcome>
   cancel(sessionId: string): Promise<void>
   /** Stops one of the session's background tasks. Absent where the agent reports none. */
   stopTask?(sessionId: string, taskId: string): Promise<void>

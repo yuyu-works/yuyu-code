@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The task as it went while it runs: where it came from, a card per round of a step and the
 /// notes added, in the order they came, and a line while the next step's agent is picked. Once it
@@ -163,18 +163,19 @@ private struct TaskRequirement: View {
           .foregroundStyle(Palette.control)
           .buttonStyle(.plain)
       }
-      TaskChip(text: paceName, icon: .speed).padding(.top, 2)
+      if let paceName { TaskChip(text: paceName, icon: .speed).padding(.top, 2) }
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
   }
 
-  private var paceName: Text {
+  private var paceName: Text? {
     switch view.pace {
     case .quick: Text("Quick")
     case .balanced: Text("Balanced")
     case .thorough: Text("Thorough")
+    case nil: nil
     }
   }
 }

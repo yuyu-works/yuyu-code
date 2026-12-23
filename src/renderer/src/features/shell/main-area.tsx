@@ -6,11 +6,13 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
+import { shownMain } from '@renderer/features/team/team-landing'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import { useActiveCompanyInstance, useEffectiveInstancePolicy } from '@renderer/stores/instances'
+import { useActiveTeamDetail } from '@renderer/stores/teams'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -58,6 +60,11 @@ const TeamServerInfoPage = lazy(() => import('@renderer/features/team/server-inf
 const TeamCompanyHomePage = lazy(() => import('@renderer/features/team/company-home-page'))
 const TeamMarketBlockedPage = lazy(() => import('@renderer/features/team/market-blocked-page'))
 const TeamInvitePage = lazy(() => import('@renderer/features/team/invite-page'))
+const TeamCreatePage = lazy(() => import('@renderer/features/team/team-create-page'))
+const TeamMembersPage = lazy(() => import('@renderer/features/team/team-members-page'))
+const TeamProjectPage = lazy(() => import('@renderer/features/team/team-project-page'))
+const TeamResourcesPage = lazy(() => import('@renderer/features/team/team-resources-page'))
+const TeamDevicesPage = lazy(() => import('@renderer/features/team/team-devices-page'))
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
@@ -93,6 +100,16 @@ function mainResetKey(main: MainView): string {
       return `team-server-info:${main.instanceId}`
     case 'team-invite':
       return `team-invite:${main.initialLink ? 'link' : 'empty'}`
+    case 'team-create':
+      return `team-create:${main.instanceId ?? ''}`
+    case 'team-members':
+      return `team-members:${main.teamId}`
+    case 'team-project':
+      return `team-project:${main.teamId}:${main.projectId ?? 'new'}`
+    case 'team-resources':
+      return `team-resources:${main.teamId}:${main.projectId ?? 'team'}`
+    case 'team-devices':
+      return `team-devices:${main.teamId}`
     default:
       return main.kind
   }
@@ -120,7 +137,9 @@ export function MainArea() {
 function MainAreaContent() {
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
-  const main = useViewStore((s) => s.main)
+  const chosen = useViewStore((s) => s.main)
+  const activeTeam = useActiveTeamDetail()
+  const main = shownMain(chosen, activeTeam)
   const layout = useViewStore((s) => s.layout)
   const activeCompany = useActiveCompanyInstance()
   const instancePolicy = useEffectiveInstancePolicy()
@@ -461,6 +480,59 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <TeamInvitePage key={main.initialLink ?? 'empty'} initialLink={main.initialLink} />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-create') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamCreatePage key={main.instanceId ?? 'default'} initialInstanceId={main.instanceId} />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-members') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamMembersPage key={main.teamId} teamId={main.teamId} />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-project') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamProjectPage
+            key={`${main.teamId}:${main.projectId ?? 'new'}`}
+            teamId={main.teamId}
+            projectId={main.projectId}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-resources') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamResourcesPage
+            key={`${main.teamId}:${main.projectId ?? 'team'}`}
+            teamId={main.teamId}
+            initialProjectId={main.projectId}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-devices') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamDevicesPage key={main.teamId} teamId={main.teamId} />
         </Suspense>
       </PageSheet>
     )

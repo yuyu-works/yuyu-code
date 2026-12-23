@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { ed25519, x25519 } from '@noble/curves/ed25519.js'
+import { fingerprint } from '../team-crypto/identity'
 import {
   buildInstanceOidcStartUrl,
   classifyCertificate,
@@ -124,6 +126,74 @@ describe('parseInstanceDiscovery', () => {
       'https://yuyu.shanque.example',
     )
     expect(res.ok).toBe(false)
+  })
+
+  it('validates receiptPk, receiptVerifyKeys, and companyRecoveryKey in discovery documents', () => {
+    const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+    const receiptPkBytes = ed25519.getPublicKey(new Uint8Array(32).fill(11))
+    const oldReceiptPkBytes = ed25519.getPublicKey(new Uint8Array(32).fill(12))
+    const companySign = ed25519.getPublicKey(new Uint8Array(32).fill(21))
+    const companyKem = x25519.getPublicKey(new Uint8Array(32).fill(22))
+    const companyFp = fingerprint({ sign: companySign, kem: companyKem })
+
+    const ok = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'company-optional',
+        receiptPk: b64(receiptPkBytes),
+        receiptVerifyKeys: [b64(oldReceiptPkBytes)],
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: companyFp,
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.document.receiptPk).toBe(b64(receiptPkBytes))
+      expect(ok.document.receiptVerifyKeys).toEqual([b64(oldReceiptPkBytes)])
+      expect(ok.document.companyRecoveryKey).toEqual({
+        signPk: b64(companySign),
+        kemPk: b64(companyKem),
+        fingerprint: companyFp,
+      })
+    }
+
+    // Rejects small-order Ed25519 receiptPk (all zeros).
+    const badReceipt = parseInstanceDiscovery(
+      baseDiscovery({ receiptPk: b64(new Uint8Array(32)) }),
+      'https://yuyu.shanque.example',
+    )
+    expect(badReceipt.ok).toBe(false)
+
+    // Rejects companyRecoveryKey when recovery is members-only.
+    const unexpectedCompanyKey = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'members-only',
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: companyFp,
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(unexpectedCompanyKey.ok).toBe(false)
+
+    // Rejects companyRecoveryKey with mismatched fingerprint.
+    const badFp = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'company-optional',
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: '00000 00000 00000 00000 00000 00000',
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(badFp.ok).toBe(false)
   })
 })
 

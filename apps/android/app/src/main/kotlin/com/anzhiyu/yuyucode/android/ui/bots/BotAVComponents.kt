@@ -73,8 +73,9 @@ import com.anzhiyu.yuyucode.kit.client.memoryOverview
 import com.anzhiyu.yuyucode.kit.client.queryMemory
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
-import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
+import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -85,6 +86,8 @@ import com.anzhiyu.yuyucode.kit.model.MemoryLayerBackendStatus
 import com.anzhiyu.yuyucode.kit.model.MemoryOverview
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.parsePluginMemoryBackendId
 import java.time.LocalDate
 import java.time.ZoneId
@@ -104,6 +107,7 @@ fun BotAVProfileHeader(
     compact: Boolean = false,
     isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
+    waitingLabel: String = YuyuStrings.t("Waiting for you"),
 ) {
     val colors = Palette.colors
     val avatarSize = if (compact) 54.dp else 64.dp
@@ -127,6 +131,7 @@ fun BotAVProfileHeader(
                 .shadow(
                     elevation = 4.dp,
                     shape = RoundedCornerShape(percent = 26),
+                    clip = false,
                     ambientColor = Color.Black.copy(alpha = 0.08f),
                     spotColor = Color.Black.copy(alpha = 0.08f),
                 )
@@ -142,6 +147,8 @@ fun BotAVProfileHeader(
                 showStatusDot = false,
                 isPrivate = bot.isPrivate,
                 offline = !online,
+                motionMode = BotAvatarMotionMode.HERO,
+                interactive = true,
             )
         }
 
@@ -198,7 +205,7 @@ fun BotAVProfileHeader(
                 waitingCount > 0 -> {
                     AttentionDot(size = 7.dp)
                     Text(
-                        text = YuyuStrings.t("Waiting for you"),
+                        text = waitingLabel,
                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.att,
                     )
@@ -335,17 +342,43 @@ fun BotAVSegmentedBar(
     }
 }
 
+/** Under a job that waits for the user: that a restart interrupted it, then where it runs. */
+internal fun waitingJobSubtitle(request: BotRequest): String = listOfNotNull(
+    if (request.isInterruptedWaiting) YuyuStrings.t("Interrupted") else null,
+    request.projectName.takeIf { it.isNotBlank() },
+    request.targetHostName.takeIf { it.isNotBlank() },
+).joinToString(" · ").ifBlank { YuyuStrings.t("Waiting for approval") }
+
+/** What a Bot's page says while something waits for the user: "Interrupted" when a restart left it all to resume. */
+internal fun botWaitingLabel(
+    bot: BotView,
+    own: List<BotRequest>,
+    handedOff: List<BotHandoffView>,
+    requests: List<BotRequest>,
+): String {
+    val asks = !bot.grantAsks.isNullOrEmpty() || !bot.channelReplies.isNullOrEmpty() ||
+        own.any { !it.isInterruptedWaiting } ||
+        handedOff.any { resolveLinkedHandoffRequest(requests, it.id)?.isCutOff != true }
+    val interrupted = !asks && (own.isNotEmpty() || handedOff.isNotEmpty())
+    return if (interrupted) YuyuStrings.t("Interrupted") else YuyuStrings.t("Waiting for you")
+}
+
+/** The same under a job handed to another Bot, which [request] follows. */
+internal fun waitingHandoffSubtitle(handedTo: String, request: BotRequest?): String =
+    if (request?.isCutOff == true) "${YuyuStrings.t("Interrupted")} · $handedTo" else handedTo
+
 /**
  * Compact inline preview for the active Bot A·V segment (`Tasks`, `Memory`, or `Files`),
  * showing top actionable items + a quiet summary footer with `"All ›"` to the full panel.
  */
 @Composable
-fun BotAVSegmentPreview(
+internal fun BotAVSegmentPreview(
     app: AppModel,
     host: HostModel,
     bot: BotView,
     selected: BotPanelSection,
     taskSections: BotTaskSections,
+    handedOff: HandedOffJobs,
     memoryEntries: List<MemoryEntry>,
     memoryProposals: List<BotMemoryProposal>,
     memoryOverview: MemoryOverview? = null,
@@ -375,7 +408,9 @@ fun BotAVSegmentPreview(
                 val heldReplies = bot.channelReplies.orEmpty()
                 val needsYou = taskSections.needsYou
                 val runningReqs = taskSections.running
-                val runningHandoffs = bot.handoffs.orEmpty().filter { it.status == BotHandoffStatus.RUNNING }
+                val hostState by host.state.collectAsState()
+                fun handedTo(handoff: BotHandoffView) =
+                    YuyuStrings.tf("Handoff · %@", hostState.bot(handoff.toBotId)?.name ?: handoff.toBotId)
 
                 if (heldCalls.isNotEmpty()) {
                     Surface(
@@ -407,7 +442,8 @@ fun BotAVSegmentPreview(
                 }
 
                 // Waiting for you block (grant asks, held channel replies, waiting tasks)
-                val hasWaiting = grantAsks.isNotEmpty() || heldReplies.isNotEmpty() || needsYou.isNotEmpty()
+                val hasWaiting = grantAsks.isNotEmpty() || heldReplies.isNotEmpty() || needsYou.isNotEmpty() ||
+                    handedOff.needsYou.isNotEmpty()
                 if (hasWaiting) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -425,7 +461,7 @@ fun BotAVSegmentPreview(
                             ) {
                                 AttentionDot(size = 7.dp)
                                 Text(
-                                    text = YuyuStrings.t("Waiting for you"),
+                                    text = botWaitingLabel(bot, needsYou, handedOff.needsYou, hostState.botRequests),
                                     style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.att,
                                 )
@@ -473,11 +509,27 @@ fun BotAVSegmentPreview(
                                     iconTint = colors.att,
                                     title = req.shownWaitingTitle
                                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Task") } },
-                                    subtitle = listOfNotNull(
-                                        req.projectName.takeIf { it.isNotBlank() },
-                                        req.targetHostName.takeIf { it.isNotBlank() },
-                                    ).joinToString(" · ").ifBlank { YuyuStrings.t("Waiting for approval") },
+                                    subtitle = waitingJobSubtitle(req),
                                     onClick = { onOpenTask(req.id) },
+                                )
+                            }
+
+                            handedOff.needsYou.take((3 - shownCount).coerceAtLeast(0)).forEach { ho ->
+                                if (shownCount > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.attRing.copy(alpha = 0.5f))
+                                shownCount++
+                                // What it asks waits in the chat that handed the job out.
+                                val askedIn = bot.chatForSessionId(ho.fromSessionId)
+                                BotAVPreviewRow(
+                                    icon = YuyuIcon.Bot,
+                                    iconTint = colors.att,
+                                    title = ho.title.ifBlank { YuyuStrings.t("Handoff") },
+                                    subtitle = waitingHandoffSubtitle(
+                                        handedTo(ho),
+                                        resolveLinkedHandoffRequest(hostState.botRequests, ho.id),
+                                    ),
+                                    onClick = {
+                                        if (askedIn != null) onOpenChat(askedIn.id) else onOpenFull(BotPanelSection.Tasks)
+                                    },
                                 )
                             }
                         }
@@ -485,7 +537,7 @@ fun BotAVSegmentPreview(
                 }
 
                 // Working block (top 2 running tasks / handoffs)
-                val hasWorking = runningReqs.isNotEmpty() || runningHandoffs.isNotEmpty()
+                val hasWorking = runningReqs.isNotEmpty() || handedOff.running.isNotEmpty()
                 if (hasWorking) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -523,14 +575,14 @@ fun BotAVSegmentPreview(
                                     onClick = { onOpenTask(req.id) },
                                 )
                             }
-                            runningHandoffs.take((2 - shown).coerceAtLeast(0)).forEach { ho ->
+                            handedOff.running.take((2 - shown).coerceAtLeast(0)).forEach { ho ->
                                 if (shown > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 shown++
                                 BotAVPreviewRow(
                                     icon = YuyuIcon.Bot,
                                     iconTint = colors.fox,
                                     title = ho.title.ifBlank { YuyuStrings.t("Handoff") },
-                                    subtitle = YuyuStrings.t("Running"),
+                                    subtitle = handedTo(ho),
                                     onClick = { onOpenFull(BotPanelSection.Tasks) },
                                 )
                             }
@@ -547,7 +599,9 @@ fun BotAVSegmentPreview(
                         border = BorderStroke(0.5.dp, colors.line),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            if (taskSections.todayDone.isEmpty()) {
+                            val doneReqs = taskSections.todayDone.take(2)
+                            val doneHandoffs = handedOff.todayDone.take(2 - doneReqs.size)
+                            if (doneReqs.isEmpty() && doneHandoffs.isEmpty()) {
                                 Text(
                                     text = YuyuStrings.t("Nothing running or waiting right now."),
                                     style = YuyuType.facts,
@@ -555,7 +609,7 @@ fun BotAVSegmentPreview(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 )
                             } else {
-                                taskSections.todayDone.take(2).forEachIndexed { idx, req ->
+                                doneReqs.forEachIndexed { idx, req ->
                                     if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     BotAVPreviewRow(
                                         icon = YuyuIcon.CheckCircle,
@@ -568,19 +622,30 @@ fun BotAVSegmentPreview(
                                         onClick = { onOpenTask(req.id) },
                                     )
                                 }
+                                doneHandoffs.forEachIndexed { idx, ho ->
+                                    if (doneReqs.size + idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                                    BotAVPreviewRow(
+                                        icon = YuyuIcon.CheckCircle,
+                                        iconTint = colors.success,
+                                        title = ho.title.ifBlank { YuyuStrings.t("Handoff") },
+                                        subtitle = listOfNotNull(
+                                            handedTo(ho),
+                                            BotV2Labels.formatRelativeTime(ho.endedAt ?: ho.createdAt).takeIf { it.isNotBlank() },
+                                        ).joinToString(" · "),
+                                        onClick = { onOpenFull(BotPanelSection.Tasks) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
                 val summaryParts = buildList {
-                    if (taskSections.queued.isNotEmpty()) {
-                        add(YuyuStrings.tf("Queued %lld", taskSections.queued.size.toLong()))
-                    }
-                    if (taskSections.waitingHost.isNotEmpty()) {
-                        add(YuyuStrings.tf("For a computer %lld", taskSections.waitingHost.size.toLong()))
-                    }
-                    add(YuyuStrings.tf("Today %lld", taskSections.todayDone.size.toLong()))
+                    val queued = taskSections.queued.size + handedOff.queued.size
+                    val waitingHost = taskSections.waitingHost.size + handedOff.waitingHost.size
+                    if (queued > 0) add(YuyuStrings.tf("Queued %lld", queued.toLong()))
+                    if (waitingHost > 0) add(YuyuStrings.tf("For a computer %lld", waitingHost.toLong()))
+                    add(YuyuStrings.tf("Today %lld", (taskSections.todayDone.size + handedOff.todayDone.size).toLong()))
                 }.joinToString(" · ")
                 BotAVSegmentFooterRow(
                     summary = summaryParts,
@@ -1445,6 +1510,7 @@ fun BotColumnSheet(
         hostState.botRequests.filter { it.botId == botId }
     }
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val memoryProposals = hostState.botMemoryProposals[botId].orEmpty()
 
     ModalBottomSheet(
@@ -1507,6 +1573,7 @@ fun BotColumnSheet(
                 waitingCount = waitingCount,
                 activeCount = activeCount,
                 compact = true,
+                waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
             )
 
             BotAVSegmentedBar(
@@ -1522,6 +1589,7 @@ fun BotColumnSheet(
                 bot = bot,
                 selected = selectedSegment,
                 taskSections = taskSections,
+                handedOff = handedOff,
                 memoryEntries = memoryEntries,
                 memoryProposals = memoryProposals,
                 memoryOverview = memoryOverview,
@@ -1568,7 +1636,7 @@ fun BotColumnSheet(
                 Text(
                     text = YuyuStrings.tf(
                         "%lld today · %lld working",
-                        taskSections.todayDone.size.toLong(),
+                        (taskSections.todayDone.size + handedOff.todayDone.size).toLong(),
                         activeCount.toLong(),
                     ),
                     style = YuyuType.tag.tabular,

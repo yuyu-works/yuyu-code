@@ -13,7 +13,7 @@ class ProjectImageTest {
                 """[{"path":"/project","name":"Project","missing":false,"lastOpenedAt":1,
                     "icon":{"kind":"image","value":"aaaaaaaaaaaaaaaa.png"$extra}}]""",
             )
-            assertEquals(reference, projects.single().icon?.toWireJson())
+            assertEquals(reference, projects.single().icon?.toUpdateJson())
         }
     }
 

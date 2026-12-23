@@ -748,10 +748,10 @@ describe('channel chats of a Bot', () => {
 
   it("stops work a group's chat handed out at the time limit, as other outside work", async () => {
     await manager.dispose()
-    manager = makeManager({ minuteMs: 2 })
+    // The hour below lasts 1.2 s: longer than handing the work out takes, also on a busy machine.
+    manager = makeManager({ minuteMs: 20 })
     await manager.load()
     const { botId, chat } = await joinedGroup()
-    // 显式开启可选超时护栏（60 × 2ms = 120ms）后，外部群聊派出的工作会话到点应被中止，避免 15ms 在高负载下抢在 dispatch 返回前触发竞态。
     await manager.update(botId, { limits: { timeLimitMinutes: 60 } })
     const work = await manager.dispatch({
       botId,
@@ -763,13 +763,16 @@ describe('channel chats of a Bot', () => {
       source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
     })
     expect(work.status).toBe('running')
-    await vi.waitFor(async () => {
-      const ended = (await manager.workOf(botId)).find((r) => r.id === work.id)
-      expect(ended).toMatchObject({
-        status: 'failed',
-        error: expect.stringContaining('time limit'),
-      })
-    })
+    await vi.waitFor(
+      async () => {
+        const ended = (await manager.workOf(botId)).find((r) => r.id === work.id)
+        expect(ended).toMatchObject({
+          status: 'failed',
+          error: expect.stringContaining('time limit'),
+        })
+      },
+      { timeout: 10_000 },
+    )
   })
 
   it("marks the Bot unread when a chat's turn ends while it is not shown", async () => {

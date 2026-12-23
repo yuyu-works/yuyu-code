@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.devices.DeviceVideoDecoder
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_CTRL_C
 import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_ENTER
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalCanvasView
@@ -714,6 +717,260 @@ fun SurfacesPanelScreen(
 
     AllowLandscapeEffect(enabled = activeDevice != null)
 
+    val addSurfaceDropdownMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = addMenuOpen,
+            onDismissRequest = { addMenuOpen = false },
+            modifier = Modifier.background(colors.card),
+        ) {
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("New terminal"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.iconInk) },
+                onClick = {
+                    addMenuOpen = false
+                    scope.launch {
+                        runCatching {
+                            reopenTerminalsIfNeeded()
+                            val g = viewportGridSize
+                            val created = host.terminals.create(
+                                projectPath = projectPath,
+                                cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
+                                rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
+                                sessionId = sessionRef.sessionId,
+                            )
+                            termTabsState.upsert(created)
+                            publishTerminals()
+                            activeTab = ActiveSurfaceTab.Terminal(created.id)
+                        }.onFailure { err ->
+                            handleTerminalRpcFailure(err)
+                            app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
+                        }
+                    }
+                },
+            )
+            if (allDevices.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                Text(
+                    text = YuyuStrings.tf("Devices on %@", hostUi.name),
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+                allDevices.forEach { dev ->
+                    val openedHere = dev.sessionId == sessionRef.sessionId
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(dev.name, style = YuyuType.body, color = colors.ink, maxLines = 1)
+                                val meta = listOfNotNull(
+                                    dev.osVersion,
+                                    if (openedHere) YuyuStrings.t("Open") else dev.state.name.lowercase(),
+                                ).joinToString(" · ")
+                                Text(meta, style = YuyuType.tag, color = colors.ink3)
+                            }
+                        },
+                        leadingIcon = {
+                            YuyuIconView(
+                                icon = if (dev.kind == MobileDevice.Kind.PHYSICAL) YuyuIcon.Phone else YuyuIcon.Devices,
+                                size = 16.dp,
+                                tint = if (openedHere) colors.control else colors.iconInk,
+                            )
+                        },
+                        onClick = {
+                            addMenuOpen = false
+                            scope.launch {
+                                if (openedHere) {
+                                    activeTab = ActiveSurfaceTab.Device(dev.id)
+                                } else {
+                                    runCatching {
+                                        val opened = host.devices.open(dev.id, sessionRef.sessionId)
+                                        allDevices = host.devices.list()
+                                        activeTab = ActiveSurfaceTab.Device(opened.id)
+                                    }.onFailure { err ->
+                                        app.showToast(err.message ?: YuyuStrings.t("Couldn't open device"))
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    val moreSurfaceDropdownMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = moreMenuOpen,
+            onDismissRequest = { moreMenuOpen = false },
+            modifier = Modifier.background(colors.card),
+        ) {
+            if (activeTerminal != null) {
+                val term = activeTerminal
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Rename"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Rename, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        renamingTerminal = term
+                        renameDraft = term.givenName.orEmpty()
+                    },
+                )
+                if (term.agentAllowed == true) {
+                    DropdownMenuItem(
+                        text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
+                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
+                        onClick = {
+                            moreMenuOpen = false
+                            scope.launch {
+                                runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
+                            }
+                        },
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Close terminal"), style = YuyuType.body, color = colors.dangerStrong) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
+                    onClick = {
+                        moreMenuOpen = false
+                        closeTerminal(term, selectFallback = true)
+                    },
+                )
+            } else if (activeDevice != null) {
+                val dev = activeDevice
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Screenshot"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Screenshot, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        scope.launch {
+                            runCatching {
+                                val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
+                                saveDeviceScreenshot(context, dev.name, png)
+                                app.showToast(YuyuStrings.t("Screenshot saved"))
+                            }.onFailure { err ->
+                                app.showToast(err.message ?: YuyuStrings.t("Screenshot failed"))
+                            }
+                        }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Type on the device"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Keyboard, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        showDeviceTypeBar = !showDeviceTypeBar
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Hardware keys"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Command, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        showHardwareKeysSheet = true
+                    },
+                )
+                if (dev.isVirtual) {
+                    val nextDark = deviceAppearance != "dark"
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (nextDark) YuyuStrings.t("Dark appearance") else YuyuStrings.t("Light appearance"),
+                                style = YuyuType.body,
+                                color = colors.ink,
+                            )
+                        },
+                        leadingIcon = {
+                            YuyuIconView(
+                                icon = if (nextDark) YuyuIcon.Moon else YuyuIcon.Sun,
+                                size = 16.dp,
+                                tint = colors.iconInk,
+                            )
+                        },
+                        onClick = {
+                            moreMenuOpen = false
+                            scope.launch {
+                                runCatching {
+                                    host.devices.setAppearance(dev.id, sessionRef.sessionId, dark = nextDark)
+                                    deviceAppearance = if (nextDark) "dark" else "light"
+                                }
+                            }
+                        },
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Disconnect"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Unlink, size = 16.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        scope.launch {
+                            runCatching {
+                                host.devices.close(dev.id, sessionRef.sessionId, shutdown = false)
+                                allDevices = host.devices.list()
+                                activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
+                            }
+                        }
+                    },
+                )
+                if (dev.isVirtual) {
+                    DropdownMenuItem(
+                        text = { Text(YuyuStrings.t("Shut down"), style = YuyuType.body, color = colors.dangerStrong) },
+                        leadingIcon = { YuyuIconView(icon = YuyuIcon.Power, size = 16.dp, tint = colors.dangerStrong) },
+                        onClick = {
+                            moreMenuOpen = false
+                            scope.launch {
+                                runCatching {
+                                    host.devices.close(dev.id, sessionRef.sessionId, shutdown = true)
+                                    allDevices = host.devices.list()
+                                    activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    val addMenuState = rememberUpdatedState(addSurfaceDropdownMenu)
+    val moreMenuState = rememberUpdatedState(moreSurfaceDropdownMenu)
+    val stableAddMenu: @Composable () -> Unit = remember { { if (addMenuOpen) addMenuState.value() } }
+    val stableMoreMenu: @Composable () -> Unit = remember { { if (moreMenuOpen) moreMenuState.value() } }
+    val hasActiveSurface = activeTerminal != null || activeDevice != null
+    val addLabel = YuyuStrings.t("Add")
+    val moreLabel = YuyuStrings.t("More")
+    val embeddedHeaderActions = remember(hasActiveSurface, addLabel, moreLabel) {
+        buildList {
+            add(
+                TabletWorkbenchHeaderAction(
+                    id = "surfaces_add",
+                    icon = YuyuIcon.Plus,
+                    contentDescription = addLabel,
+                    onClick = { addMenuOpen = true },
+                    menuContent = stableAddMenu,
+                ),
+            )
+            if (hasActiveSurface) {
+                add(
+                    TabletWorkbenchHeaderAction(
+                        id = "surfaces_more",
+                        icon = YuyuIcon.More,
+                        contentDescription = moreLabel,
+                        onClick = { moreMenuOpen = true },
+                        menuContent = stableMoreMenu,
+                    ),
+                )
+            }
+        }
+    }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = subtitle,
+        actions = embeddedHeaderActions,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -741,88 +998,11 @@ fun SurfacesPanelScreen(
                             ) {
                                 YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.ink)
                             }
-                            DropdownMenu(
-                                expanded = addMenuOpen,
-                                onDismissRequest = { addMenuOpen = false },
-                                modifier = Modifier.background(colors.card),
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(YuyuStrings.t("New terminal"), style = YuyuType.body, color = colors.ink) },
-                                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.iconInk) },
-                                    onClick = {
-                                        addMenuOpen = false
-                                        scope.launch {
-                                            runCatching {
-                                                reopenTerminalsIfNeeded()
-                                                val g = viewportGridSize
-                                                val created = host.terminals.create(
-                                                    projectPath = projectPath,
-                                                    cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
-                                                    rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
-                                                    sessionId = sessionRef.sessionId,
-                                                )
-                                                termTabsState.upsert(created)
-                                                publishTerminals()
-                                                activeTab = ActiveSurfaceTab.Terminal(created.id)
-                                            }.onFailure { err ->
-                                                handleTerminalRpcFailure(err)
-                                                app.showToast(err.message ?: YuyuStrings.t("Couldn't open terminal"))
-                                            }
-                                        }
-                                    },
-                                )
-                                if (allDevices.isNotEmpty()) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                    Text(
-                                        text = YuyuStrings.tf("Devices on %@", hostUi.name),
-                                        style = YuyuType.tag,
-                                        color = colors.ink3,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    )
-                                    allDevices.forEach { dev ->
-                                        val openedHere = dev.sessionId == sessionRef.sessionId
-                                        DropdownMenuItem(
-                                            text = {
-                                                Column {
-                                                    Text(dev.name, style = YuyuType.body, color = colors.ink, maxLines = 1)
-                                                    val meta = listOfNotNull(
-                                                        dev.osVersion,
-                                                        if (openedHere) YuyuStrings.t("Open") else dev.state.name.lowercase(),
-                                                    ).joinToString(" · ")
-                                                    Text(meta, style = YuyuType.tag, color = colors.ink3)
-                                                }
-                                            },
-                                            leadingIcon = {
-                                                YuyuIconView(
-                                                    icon = if (dev.kind == MobileDevice.Kind.PHYSICAL) YuyuIcon.Phone else YuyuIcon.Devices,
-                                                    size = 16.dp,
-                                                    tint = if (openedHere) colors.control else colors.iconInk,
-                                                )
-                                            },
-                                            onClick = {
-                                                addMenuOpen = false
-                                                scope.launch {
-                                                    if (openedHere) {
-                                                        activeTab = ActiveSurfaceTab.Device(dev.id)
-                                                    } else {
-                                                        runCatching {
-                                                            val opened = host.devices.open(dev.id, sessionRef.sessionId)
-                                                            allDevices = host.devices.list()
-                                                            activeTab = ActiveSurfaceTab.Device(opened.id)
-                                                        }.onFailure { err ->
-                                                            app.showToast(err.message ?: YuyuStrings.t("Couldn't open device"))
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
+                            addSurfaceDropdownMenu()
                         }
 
                         // `•••` contextual menu for the active surface
-                        if (activeTerminal != null || activeDevice != null) {
+                        if (hasActiveSurface) {
                             Box {
                                 Box(
                                     modifier = Modifier
@@ -835,138 +1015,7 @@ fun SurfacesPanelScreen(
                                 ) {
                                     YuyuIconView(icon = YuyuIcon.More, size = 17.dp, tint = colors.ink)
                                 }
-                                DropdownMenu(
-                                    expanded = moreMenuOpen,
-                                    onDismissRequest = { moreMenuOpen = false },
-                                    modifier = Modifier.background(colors.card),
-                                ) {
-                                    if (activeTerminal != null) {
-                                        val term = activeTerminal
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Rename"), style = YuyuType.body, color = colors.ink) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Rename, size = 16.dp, tint = colors.iconInk) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                renamingTerminal = term
-                                                renameDraft = term.givenName.orEmpty()
-                                            },
-                                        )
-                                        if (term.agentAllowed == true) {
-                                            DropdownMenuItem(
-                                                text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
-                                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
-                                                onClick = {
-                                                    moreMenuOpen = false
-                                                    scope.launch {
-                                                        runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Close terminal"), style = YuyuType.body, color = colors.dangerStrong) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                closeTerminal(term, selectFallback = true)
-                                            },
-                                        )
-                                    } else if (activeDevice != null) {
-                                        val dev = activeDevice
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Screenshot"), style = YuyuType.body, color = colors.ink) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Screenshot, size = 16.dp, tint = colors.iconInk) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                scope.launch {
-                                                    runCatching {
-                                                        val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
-                                                        saveDeviceScreenshot(context, dev.name, png)
-                                                        app.showToast(YuyuStrings.t("Screenshot saved"))
-                                                    }.onFailure { err ->
-                                                        app.showToast(err.message ?: YuyuStrings.t("Screenshot failed"))
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Type on the device"), style = YuyuType.body, color = colors.ink) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Keyboard, size = 16.dp, tint = colors.iconInk) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                showDeviceTypeBar = !showDeviceTypeBar
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Hardware keys"), style = YuyuType.body, color = colors.ink) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Command, size = 16.dp, tint = colors.iconInk) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                showHardwareKeysSheet = true
-                                            },
-                                        )
-                                        if (dev.isVirtual) {
-                                            val nextDark = deviceAppearance != "dark"
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = if (nextDark) YuyuStrings.t("Dark appearance") else YuyuStrings.t("Light appearance"),
-                                                        style = YuyuType.body,
-                                                        color = colors.ink,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    YuyuIconView(
-                                                        icon = if (nextDark) YuyuIcon.Moon else YuyuIcon.Sun,
-                                                        size = 16.dp,
-                                                        tint = colors.iconInk,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    moreMenuOpen = false
-                                                    scope.launch {
-                                                        runCatching {
-                                                            host.devices.setAppearance(dev.id, sessionRef.sessionId, dark = nextDark)
-                                                            deviceAppearance = if (nextDark) "dark" else "light"
-                                                        }
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                        DropdownMenuItem(
-                                            text = { Text(YuyuStrings.t("Disconnect"), style = YuyuType.body, color = colors.ink) },
-                                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Unlink, size = 16.dp, tint = colors.iconInk) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                scope.launch {
-                                                    runCatching {
-                                                        host.devices.close(dev.id, sessionRef.sessionId, shutdown = false)
-                                                        allDevices = host.devices.list()
-                                                        activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        if (dev.isVirtual) {
-                                            DropdownMenuItem(
-                                                text = { Text(YuyuStrings.t("Shut down"), style = YuyuType.body, color = colors.dangerStrong) },
-                                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Power, size = 16.dp, tint = colors.dangerStrong) },
-                                                onClick = {
-                                                    moreMenuOpen = false
-                                                    scope.launch {
-                                                        runCatching {
-                                                            host.devices.close(dev.id, sessionRef.sessionId, shutdown = true)
-                                                            allDevices = host.devices.list()
-                                                            activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                                                        }
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                                moreSurfaceDropdownMenu()
                             }
                         }
                     }

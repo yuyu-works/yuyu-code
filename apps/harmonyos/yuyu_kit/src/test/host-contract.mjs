@@ -124,6 +124,8 @@ export function sampleOf(name, sharedSources) {
     if (type === 'boolean') return true;
     if (type.startsWith("'")) return type.slice(1, -1);
     if (type.endsWith('[]')) return [fill(type.slice(0, -2), path)];
+    const field = /^(\w+)\['(\w+)'\]$/.exec(type);
+    if (field) return fill(members(declared.get(field[1])).find(({ name }) => name === field[2]).type, path);
     if (type.startsWith('{')) {
       return Object.fromEntries(members(type).filter(({ required }) => required)
         .map((member) => [member.name, fill(member.type, [path, member.name].filter(Boolean).join('.'))]));

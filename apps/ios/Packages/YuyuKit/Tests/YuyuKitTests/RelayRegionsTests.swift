@@ -1325,7 +1325,9 @@ private final class FakeRegionRelays: Sendable {
     #expect(await !service.isCoolingDown(hkOrigin))
     try await waitFor { origins().count == 2 }
 
-    // One that ends after it never does.
+    // One that ends after it never does. The host answers the ping that the connection begins with
+    // before this request, so no answer is still on its way.
+    #expect(try await channel.request("echo", 0) == 0)
     await setup.host.silence()
     await channel.networkChanged()
     await setup.host.drop()
@@ -1433,8 +1435,10 @@ private final class FakeRegionRelays: Sendable {
     let officialOnlyHost = HostRelay(id: hostId, urls: [main, relays.origin("sh-1")])
 
     // Automatic picks own relay first when its combined RTT (12 + 5 = 17) beats official regions.
+    var own = RelayEndpoint(origin: ownOrigin, pin: nil, sendsToken: false)
+    own.rttMs = 17
     let autoRanked = await service.rankedEndpoints(for: hostId, hostRelay: dualHost, includeOfficial: true)
-    #expect(autoRanked.first == RelayEndpoint(origin: ownOrigin, pin: nil, sendsToken: false))
+    #expect(autoRanked.first == own)
 
     // Manual official selection puts selected official region first in rankedEndpoints and preferMessage.
     await service.setPreference(.official(id: "hk-1"))
@@ -1453,7 +1457,7 @@ private final class FakeRegionRelays: Sendable {
     // Manual own relay prioritizes own on configured host, while unconfigured host falls back to official.
     await service.setPreference(.own(origin: ownOrigin))
     let ownRanked = await service.rankedEndpoints(for: hostId, hostRelay: dualHost, includeOfficial: true)
-    #expect(ownRanked.first == RelayEndpoint(origin: ownOrigin, pin: nil, sendsToken: false))
+    #expect(ownRanked.first == own)
     let fallbackRanked = await service.rankedEndpoints(for: hostId, hostRelay: officialOnlyHost, includeOfficial: true)
     #expect(fallbackRanked.first?.sendsToken == true)
   }

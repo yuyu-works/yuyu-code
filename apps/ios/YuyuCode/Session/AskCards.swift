@@ -6,9 +6,11 @@ import SwiftUI
 struct QuestionCard: View {
   let tool: ToolEntry
   let model: SessionModel
+  /// Another Bot's request the question came with, which the card names instead of the agent.
+  var asking: BotWorkRequestEntry?
 
   var body: some View {
-    QuestionCardBody(tool: tool, draft: model.requestDrafts.questions(tool), model: model)
+    QuestionCardBody(tool: tool, draft: model.requestDrafts.questions(tool), model: model, asking: asking)
   }
 
   /// 拆分 `"选项名 (Recommended)"` 的文本与推荐标记。
@@ -21,6 +23,7 @@ private struct QuestionCardBody: View {
   let tool: ToolEntry
   @Bindable var draft: QuestionDraft
   let model: SessionModel
+  let asking: BotWorkRequestEntry?
   @State private var sent = 0
   @State private var picked = 0
   @FocusState private var writing: Int?
@@ -55,14 +58,18 @@ private struct QuestionCardBody: View {
 
   /// 卡片头部：左侧展示提问智能体，多题时右侧展示进度点与题号，窄屏/大字号下自动折行。
   private var header: some View {
-    AdaptiveHeaderRow(spacing: 8, stackedSpacing: 6, trailingIndent: 26) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        AgentMark(model.agentId ?? "", size: 18)
-        Text("\(Text(verbatim: model.agentName).fontWeight(.semibold)) asks")
-          .threadFont(15, relativeTo: .callout)
-          .foregroundStyle(Palette.ink)
-          .multilineTextAlignment(.leading)
-          .fixedSize(horizontal: false, vertical: true)
+    AdaptiveHeaderRow(spacing: 8, stackedSpacing: 6, trailingIndent: asking == nil ? 26 : 32) {
+      if let asking {
+        AskingBotLine(entry: asking, host: model.host)
+      } else {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          AgentMark(model.agentId ?? "", size: 18)
+          Text("\(Text(verbatim: model.agentName).fontWeight(.semibold)) asks")
+            .threadFont(15, relativeTo: .callout)
+            .foregroundStyle(Palette.ink)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
     } trailing: {
       if questions.count > 1 {

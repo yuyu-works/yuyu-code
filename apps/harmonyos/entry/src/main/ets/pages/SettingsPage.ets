@@ -45,6 +45,8 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { NotificationSoundRows } from '../components/NotificationSoundRows';
+import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
@@ -2245,6 +2247,12 @@ export struct SettingsPage {
       companyAccountView(this.instanceState, this.account, this.strings.language).tone !== 'normal';
   }
 
+  /** Why the company sign-in on the card gives no access for now, or ''. */
+  private companyAccessTroubleText(): string {
+    return this.instanceState.policy.isPrivateInstance && (this.account.accessTrouble ?? '').length > 0
+      ? companyAccountView(this.instanceState, this.account, this.strings.language).title : '';
+  }
+
   private hasCompanyAccountProblem(): boolean {
     return this.saysCompanyAccountState() && this.account.status !== 'signingIn';
   }
@@ -2365,6 +2373,12 @@ export struct SettingsPage {
           .alignItems(VerticalAlign.Top);
         }
 
+        if (this.companyAccessTroubleText().length > 0) {
+          Text(this.companyAccessTroubleText())
+            .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+            .fontColor(this.palette.dangerStrong)
+            .width('100%');
+        }
         if (this.account.error.length > 0 && accountMessage(this.account, this.isZh()).length > 0) {
           Text(accountMessage(this.account, this.isZh()))
             .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
@@ -2809,6 +2823,15 @@ export struct SettingsPage {
         }
       }
       .groupCard();
+
+      this.GroupHeader(soundSectionTitle(this.strings.language));
+      Column() {
+        NotificationSoundRows({
+          palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        });
+      }
+      .groupCard();
+      this.GroupFooter(soundSectionNote(this.strings.language));
     }
     .width('100%');
   }

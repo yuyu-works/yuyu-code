@@ -22,9 +22,11 @@ struct QuotedMessage: View {
     let card = VStack(alignment: .leading, spacing: 6) {
       QuotedMessageHead(
         entry: entry, host: model.host, heading: heading, markAgent: markAgent, botTitle: botPrompt?.title)
-      MarkdownText(markdown: text, font: .system(size: 15.5), projectPath: model.folder, selectsText: false)
-        .foregroundStyle(Palette.prose)
-        .fixedSize(horizontal: false, vertical: true)
+      MarkdownText(
+        markdown: text, font: .system(size: 15.5), tallAt: 15.5, projectPath: model.folder, selectsText: false
+      )
+      .foregroundStyle(Palette.prose)
+      .fixedSize(horizontal: false, vertical: true)
     }
     .padding(.horizontal, 12)
     .padding(.top, 10)

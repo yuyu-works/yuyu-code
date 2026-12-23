@@ -5,9 +5,10 @@ import {
   toolContentItems,
   type ThreadEntry,
   type ThreadState,
+  type ToolEntry,
 } from '@shared/thread'
 import type { Item } from '@shared/thread-items'
-import { isArtifactWrite } from './entries/artifact-writes'
+import { isArtifactWrite, kettuToolOf } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
 import { isCompletedImageGenerationTool } from './entries/row-pictures'
 import { workflowCardOf } from './entries/workflow-tools'
@@ -28,6 +29,8 @@ export {
 
 interface SignatureSlot {
   value?: string
+  /** The same for a chat of the Personal Agent, whose receipts stand for the calls behind them. */
+  assistant?: string
 }
 
 const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
@@ -91,10 +94,21 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // Bot memory, which folds as work, i an agent/extension info notice, which folds alongside turn
 // work, o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
-export function signatureOf(state: ThreadState | null | undefined): string {
+// In a chat of the Personal Agent, x is also a call whose receipt stands for it.
+export function signatureOf(state: ThreadState | null | undefined, assistant = false): string {
   if (!state) return ''
-  const slot = stateSlots.get(state)
-  if (slot?.value !== undefined) return slot.value
+  let slot = stateSlots.get(state)
+  if (!slot) {
+    slot = {}
+    stateSlots.set(state, slot)
+  }
+  slot.value ??= charsOf(state)
+  if (!assistant) return slot.value
+  slot.assistant ??= withoutHandOuts(state, slot.value)
+  return slot.assistant
+}
+
+function charsOf(state: ThreadState): string {
   let signature = ''
   for (const id of state.order) {
     const entry = state.byId[id]
@@ -109,9 +123,41 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  if (slot) slot.value = signature
-  else stateSlots.set(state, { value: signature })
   return signature
+}
+
+const HAND_OUTS: ReadonlySet<string | null> = new Set(['handoff_to_bot', 'start_session'])
+const handOuts = new WeakMap<ThreadEntry, boolean>()
+
+function handsOut(entry: ThreadEntry | undefined): entry is ToolEntry {
+  if (entry?.kind !== 'tool') return false
+  let hands = handOuts.get(entry)
+  if (hands === undefined) {
+    hands = HAND_OUTS.has(kettuToolOf(entry))
+    handOuts.set(entry, hands)
+  }
+  return hands
+}
+
+/**
+ * Leaves out the calls that hand a job out while they run, and once their turn shows a receipt. A
+ * call that failed, came to no receipt or asked first keeps its row.
+ */
+function withoutHandOuts(state: ThreadState, signature: string): string {
+  const chars = [...signature]
+  let receipt = false
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const char = chars[i]!
+    if (char === 'u' || char === 'e' || char === 'E') receipt = false
+    if (char !== 'o' && char !== 't') continue
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind === 'bot_handoff' || entry?.kind === 'bot_receipt') receipt = true
+    else if (char === 't' && handsOut(entry)) {
+      const running = entry.status === 'pending' || entry.status === 'in_progress'
+      if (running || (receipt && entry.status === 'completed')) chars[i] = 'x'
+    }
+  }
+  return chars.join('')
 }
 
 function charOf(entry: ThreadEntry | undefined): string {

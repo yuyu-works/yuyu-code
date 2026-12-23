@@ -13,6 +13,9 @@ struct MarkdownText: View {
   let markdown: String
   /// Nil draws the reply's own type: 16 points at the desktop's line height.
   var font: Font?
+  /// `font`'s size where one paragraph may be thousands of characters long, as in a sent message:
+  /// such a one is drawn in parts, since a single text that tall comes out blank.
+  var tallAt: CGFloat?
   /// Sets a document's title in a serif face, as a plan on paper has it.
   var serifTitle = false
   /// The session's project, which file references are named relative to.
@@ -141,8 +144,13 @@ struct MarkdownText: View {
         } else if selectable {
           SelectableReplyText(text: uiText(block.text, replyFont, context), onReply: onReply)
         } else {
-          inline(block.text, context, leading: index == 0).font(font).lineSpacing(spacing)
-            .modifier(ChipsDrawn(on: chips))
+          let parts = tallAt.map { TallText.parts(block.text, size: $0) } ?? [block.text]
+          VStack(alignment: .leading, spacing: spacing) {
+            ForEach(parts.indices, id: \.self) { part in
+              inline(parts[part], context, leading: index == 0 && part == 0).font(font).lineSpacing(spacing)
+                .modifier(ChipsDrawn(on: chips))
+            }
+          }
         }
       case .heading(let level):
         Group {

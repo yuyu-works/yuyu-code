@@ -94,6 +94,10 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
+      // yuyu: a development run may treat a local YUYU.API as the real one.
+      ...(!message.isPackaged && process.env.YUYU_API_ADDRESS
+        ? { yuyuApiAddress: process.env.YUYU_API_ADDRESS }
+        : {}),
       platform: message.platform,
       nodeRuntime: message.nodeRuntime,
       fakeAgentPath: message.fakeAgentPath,
@@ -471,6 +475,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:artifact-list-request':
         withHost((h) => h.artifactList(message.requestId))
+        break
+      case 'host:bot-file-request':
+        withHost((h) => void h.botFile(message.requestId, message.botId, message.path))
         break
       case 'host:artifact-import-request':
         withHost((h) => h.artifactImport(message.requestId, message.path, message.project))

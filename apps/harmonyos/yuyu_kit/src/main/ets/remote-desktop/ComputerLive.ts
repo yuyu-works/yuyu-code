@@ -236,6 +236,8 @@ export function dataLaneFailureToComputerLiveReason(error: unknown, isOfficialRe
     if (error.code === 'timeout') return 'host_timeout';
     if (error.code === 'unsupported') return 'update_host';
     if (error.code === 'forbidden' || error.code === 'busy') return error.code;
+    // Refused by the computer, which is there; only its own reason says a relay cannot carry the window.
+    if (error.code === 'restricted') return 'forbidden';
     return 'host_offline';
   }
   if (error instanceof DataLaneFailure) {

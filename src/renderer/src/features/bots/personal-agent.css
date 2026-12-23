@@ -1,5 +1,6 @@
 /* Personal Agent (#408) styles: sidebar badge & one-click setup, routing receipt cards,
-   reassign menu, inline deliverables, right-side artifact drawer, and Bot Settings blocks.
+   a job's question, reassign menu, inline deliverables, right-side artifact drawer, and Bot
+   Settings blocks.
    Uses only existing theme tokens and respects --motion-scale for reduced motion. */
 
 /* ---------- Sidebar & TopBar badge ---------- */
@@ -17,6 +18,30 @@
   line-height: 16px;
   color: var(--control-on);
   white-space: nowrap;
+}
+
+/* The badge takes room the name needs: the assistant's row leaves out its time once anything
+   else sits at the end, and its computer's name gives way before its own. */
+.kettu-bot-row__head:has(.kpa-tag)
+  .kettu-bot-row__top-end:has(.kettu-host-pill, .kettu-row-end:not([data-empty]))
+  .kettu-bot-row__time {
+  display: none;
+}
+
+.kettu-bot-row__head:has(.kpa-tag) .kettu-bot-row__top-end:has(.kettu-host-pill) {
+  flex-shrink: 999;
+  min-width: 22px;
+}
+
+.kettu-bot-row__head:has(.kpa-tag)
+  .kettu-bot-row__top-end:has(.kettu-host-pill):has(.kettu-row-end:not([data-empty])) {
+  min-width: 42px;
+}
+
+.kettu-bot-row__head:has(.kpa-tag) .kettu-host-pill {
+  flex: 0 1 auto;
+  min-width: 22px;
+  overflow: hidden;
 }
 
 .kpa-tag--topbar {
@@ -71,13 +96,10 @@
 }
 
 .kpa-setup-row__title {
-  overflow: hidden;
   font-size: var(--text-small);
   font-weight: var(--weight-semibold);
   line-height: 17px;
   color: var(--text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kpa-setup-row__desc {
@@ -125,22 +147,23 @@
 
 /* ---------- Empty state specialist list ---------- */
 
+/* One sentence with the Bots in it, so its words wrap as text does. */
 .kpa-handsto {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   margin-top: 8px;
   font-size: var(--text-small);
+  line-height: 26px;
   color: var(--text-secondary);
+  text-align: center;
 }
 
 .kpa-handsto__bot {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  margin: 0 3px;
   padding: 2px 8px 2px 3px;
+  line-height: 17px;
+  vertical-align: middle;
   border-radius: 999px;
   background: var(--bg-subtle);
   color: var(--text-primary);
@@ -433,6 +456,15 @@
   background: var(--bg-hover);
 }
 
+/* A file that can be dragged into another app. */
+.kpa-deliv-row[draggable='true'] {
+  cursor: grab;
+}
+
+.kpa-deliv-row[draggable='true']:active {
+  cursor: grabbing;
+}
+
 .kpa-deliv-row__ic {
   display: grid;
   flex: none;
@@ -490,6 +522,35 @@
   gap: var(--space-1);
 }
 
+/* The words to send on: beside the files, set off by a line. */
+.kpa-reply {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 10px 0 0 30px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-default);
+}
+
+.kpa-reply__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpa-reply__label {
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+
+.kpa-reply__words {
+  font-size: var(--text-small);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .kpa-back-foot {
   display: flex;
   flex-wrap: wrap;
@@ -511,6 +572,153 @@
   align-items: center;
   gap: 4px;
   color: var(--success);
+}
+
+/* ---------- A job's question ---------- */
+
+.kpa-ask {
+  display: flex;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 11px 12px 12px;
+}
+
+.kpa-ask__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.kpa-ask__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 2px;
+  min-width: 0;
+  font-size: var(--ui-size);
+  line-height: 18px;
+  color: var(--text-primary);
+}
+
+.kpa-ask__head b {
+  font-weight: var(--weight-semibold);
+}
+
+.kpa-ask__words {
+  margin: 0;
+  font-size: var(--ui-size);
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kpa-ask__answers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+/* An answer keeps its words whole, however long they are. */
+.kpa-ask__answer {
+  max-width: 100%;
+  height: auto;
+  min-height: 26px;
+  padding-block: 4px;
+  line-height: 18px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Answers that say what they mean take a line each. */
+.kpa-ask__answers[data-explained] {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.kpa-ask__answers[data-explained] > :not(.kpa-ask__answer) {
+  align-self: flex-start;
+}
+
+.kpa-ask__answers[data-explained] .kpa-ask__answer {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  padding: 6px 10px;
+}
+
+.kpa-ask__answer small {
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+.kpa-ask__own {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.kpa-ask__own > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpa-ask__error {
+  margin: 4px 0 0;
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* One line while both fit; a long answer takes the next. */
+.kpa-asked {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px calc(14px * var(--spacing-scale));
+  padding: 7px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.kpa-asked__question,
+.kpa-asked__answer {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kpa-asked__question > :first-child,
+.kpa-asked__answer > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.kpa-asked__answer {
+  gap: 5px;
+  margin-left: auto;
+  color: var(--text-primary);
+}
+
+.kpa-asked__answer > svg {
+  margin-top: 3px;
+  color: var(--success);
+}
+
+.kpa-asked__device {
+  color: var(--text-tertiary);
 }
 
 /* ---------- Reassign menu ---------- */
@@ -844,6 +1052,7 @@
     grid-template-columns: 1fr;
   }
   .kpa-deliv-wrap--indent,
+  .kpa-reply,
   .kpa-back-foot {
     margin-left: 0;
   }

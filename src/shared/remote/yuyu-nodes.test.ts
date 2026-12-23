@@ -128,18 +128,54 @@ describe('choosing among official and sponsor nodes', () => {
     return parseRegionPayload(payload, MAIN, 'sponsors')!
   }
 
-  it('keeps the sponsor identity and gives only a Pro view the premium preference', () => {
+  it('keeps the sponsor identity and spares only a premium node of a Pro view the 30 ms', () => {
     for (const pro of [true, false, undefined]) {
       const list = poolList(pro)
       expect(list.regions.map((r) => r.operator)).toEqual(['sponsor', 'sponsor', 'sponsor'])
-      const rtt = (r: ListedRegion) => (r.id === 's-1' ? 150 : r.id === 's-0' ? 1 : 5)
-      expect(fastestRegions(list, rtt, { pinned: true })[0]).toBe(pro ? 's-1' : 's-0')
-      const plan = withSponsors([{ id: 'main', url: MAIN }], {
-        list,
-        preferred: ['s-2', 's-0'],
-        hostRtt: rtt,
-      })
-      expect(plan.map((r) => r.id)).toEqual(pro ? ['main', 's-1', 's-2'] : ['main', 's-2', 's-0'])
+      // What a device asks its host for and where the host signs in, with `s-1` that far away.
+      const picks = (premium: number, preferred: string[] = []): string[][] => {
+        const rtt = (r: ListedRegion) => (r.id === 's-1' ? premium : r.id === 's-0' ? 1 : 5)
+        const plan = withSponsors([{ id: 'main', url: MAIN }], { list, preferred, hostRtt: rtt })
+        return [fastestRegions(list, rtt, { pinned: true }), plan.slice(1).map((r) => r.id)]
+      }
+      const near = pro ? ['s-1', 's-0'] : ['s-0', 's-2']
+      const far = ['s-0', 's-2']
+      expect(picks(20)).toEqual([near, near])
+      expect(picks(150)).toEqual([far, far])
+      expect(picks(20, ['s-2', 's-0'])).toEqual([near, ['s-2', 's-0']])
+    }
+  })
+
+  it('takes Pro to no node over 30 ms slower than Free gets, whatever the speeds', () => {
+    let seed = 920
+    const random = (below: number): number => (seed = (seed * 48_271) % 2_147_483_647) % below
+    for (let round = 0; round < 500; round++) {
+      const nodes = Array.from({ length: 2 + random(7) }, (_, i) => ({
+        id: `n-${i}`,
+        pool: ([undefined, 'premium', 'sponsor'] as const)[random(3)],
+        device: random(250),
+        host: random(250),
+      }))
+      const device = ({ id }: { id: string }) => nodes.find((n) => n.id === id)!.device
+      const host = ({ id }: { id: string }) => nodes.find((n) => n.id === id)!.host
+      // How far the nodes are that a device tries, asks its host for, and the host signs in to.
+      const chosen = (pro: boolean): number[][] => {
+        const regions = nodes.map(({ id, pool }) => ({
+          ...node(id, pool && 'sponsor'),
+          ...(pro && pool ? { proPool: pool } : {}),
+        }))
+        const list = { ...poolList(), regions }
+        const sponsors = { ...list, regions: regions.filter((r) => r.operator) }
+        const legs = regions.map((r) => ({ ...r, pin: undefined, hostRtt: host(r) }))
+        return [
+          rankRegions(legs, device).map((r) => r.rtt!),
+          fastestRegions(list, device, { pinned: true }).map((id) => device({ id })),
+          withSponsors([], { list: sponsors, preferred: [], hostRtt: host }).map(host),
+        ]
+      }
+      const free = chosen(false)
+      const slower = chosen(true).map((all, i) => all.filter((ms, n) => ms - free[i]![n]! > 30))
+      expect(slower).toEqual([[], [], []])
     }
   })
 
@@ -206,7 +242,7 @@ describe('choosing among official and sponsor nodes', () => {
         ],
         true,
       )
-      const expected = pro ? [premium!.id, 'main', fast!.id] : [fast!.id, 'main', premium!.id]
+      const expected = pro ? [fast!.id, premium!.id, 'main'] : [fast!.id, 'main', premium!.id]
       expect(device.ranked('h')?.map((r) => r.id)).toEqual(expected)
     }
   })

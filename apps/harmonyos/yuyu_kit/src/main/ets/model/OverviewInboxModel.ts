@@ -37,9 +37,10 @@ export interface BatchPermissionOutcome {
 
 export function inboxNeedCategoryOf(request?: OpenRequest, needsYouReason?: string): InboxNeedCategory {
   if (request !== undefined) {
-    if (request.kind === 'permission') return 'permissions';
-    if (request.kind === 'questions') return 'questions';
-    if (request.kind === 'plan') return 'plans';
+    const kind = (request.asks ?? request).kind;
+    if (kind === 'permission') return 'permissions';
+    if (kind === 'questions') return 'questions';
+    if (kind === 'plan') return 'plans';
     return 'other';
   }
   if (needsYouReason === 'plan_approval') return 'plans';
@@ -152,7 +153,7 @@ export function resolveBatchPermissionTarget(
     return undefined;
   }
   if (!isBatchSafePermission(request)) return undefined;
-  const perm = request.entry?.permission;
+  const perm = (request.asks ?? request).entry?.permission;
   if (perm === undefined) return undefined;
   const opt = mode === 'allow_once' ? batchAllowOnceOption(perm) : batchDenyOption(perm);
   if (opt === undefined) return undefined;

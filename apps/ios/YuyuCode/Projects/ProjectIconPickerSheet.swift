@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Bottom sheet for customizing a project's sidebar icon with built-in linear icons, theme-adapted
 /// preset colors, curated or custom single emojis, and one-tap reset back to the default folder.
@@ -134,7 +134,7 @@ struct ProjectIconPickerSheet: View {
         ProjectIconMark(
           icon: draft,
           size: 22,
-          fallback: .folder(),
+          fallback: .folder(repo: liveProject.isRepository),
           defaultIconTint: Palette.iconInk,
           dynamicType: false
         )

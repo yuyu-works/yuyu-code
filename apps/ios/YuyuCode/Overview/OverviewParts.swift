@@ -87,9 +87,9 @@ enum InboxCopy {
     }
   }
 
-  /// Display title for a blocking `NeedItem` row & detail page.
+  /// Display title for a blocking `NeedItem` row & detail page: a command's first line, or the `whole` of it.
   @MainActor
-  static func blockingTitle(for item: NeedItem, asks: PendingAsks, view: TaskView?) -> String {
+  static func blockingTitle(for item: NeedItem, asks: PendingAsks, view: TaskView?, whole: Bool = false) -> String {
     if case .task(let task) = item.kind {
       return task.title
     }
@@ -102,7 +102,7 @@ enum InboxCopy {
     switch ask {
     case .permission(let tool):
       if tool.toolKind == .execute {
-        return InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle)
+        return InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle, whole: whole)
       }
       if !tool.title.isEmpty { return tool.displayTitle }
       return PermissionSubject.of(tool, folder: item.folder)
@@ -134,7 +134,7 @@ enum InboxCopy {
     case .botSshAccess(let e):
       return e.alias.isEmpty ? e.endpoint : e.alias
     case .sshExec(let e):
-      return InboxRequestFormatter.commandTitle(e.command)
+      return InboxRequestFormatter.commandTitle(e.command, whole: whole)
     case .routineChange(let e):
       return e.routine.name
     default:

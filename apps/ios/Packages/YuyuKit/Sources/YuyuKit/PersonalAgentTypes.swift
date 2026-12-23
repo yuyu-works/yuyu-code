@@ -266,13 +266,17 @@ public struct BotPersonalState: Codable, Hashable, Sendable {
 /// Suggested reply snippet attached to a deliverable result card for quick copy/forward.
 public struct BotReplySuggestion: Codable, Hashable, Sendable {
   public var to: String?
+  /// Whom the words are for, as the Bot put it and without the colon.
   public var label: String?
   public var text: String
+  /// The answer without the words; empty when it was nothing else.
+  public var rest: String?
 
-  public init(to: String? = nil, label: String? = nil, text: String) {
+  public init(to: String? = nil, label: String? = nil, text: String, rest: String? = nil) {
     self.to = to
     self.label = label
     self.text = text
+    self.rest = rest
   }
 
   public init(from decoder: any Decoder) throws {
@@ -280,6 +284,7 @@ public struct BotReplySuggestion: Codable, Hashable, Sendable {
     to = try c.decodeIfPresent(String.self, forKey: .to)
     label = try c.decodeIfPresent(String.self, forKey: .label)
     text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+    rest = try c.decodeIfPresent(String.self, forKey: .rest)
   }
 }
 

@@ -3,15 +3,20 @@
 // direct path goes; and between relay regions, to a faster one and off one that drains. Nothing
 // the host sent is lost or repeated, and no drop shows meanwhile.
 
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setCompression } from '@shared/remote/channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostConnection } from '@shared/remote/hosts'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
+import { noblePrimitives } from '@shared/remote/noble-primitives'
 import { generateKeyPair } from '@shared/remote/noise'
+import { SLOW_COMPARE_GAP_MS } from '@shared/remote/paths'
+import { setPrimitives, webCryptoPrimitives } from '@shared/remote/primitives'
 import type { DirectAddress, Welcome } from '@shared/remote/protocol'
 import type { RelayRegion } from '@shared/remote/relay'
 import {
@@ -33,17 +38,22 @@ import { HostClient, type ClientRegions } from './client'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
+import { nodeCompression } from './node-channel'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
+const SH = 'https://sh-1.relay.test'
+const TK = 'https://tk-1.relay.test'
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
 const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  // First, as what is cleaned up may wait for timers.
+  vi.useRealTimers()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -75,6 +85,35 @@ function pass(ms: number): void {
   if (clock !== null) clock += ms
 }
 
+/**
+ * Has the clock and every timer go by the test until it ends: a path takes what the test says and
+ * no wait is over sooner, however long the machine stalls. What the platform does on other threads,
+ * in the machine's time, is done at once then: the channel's cryptography and compression. Not for
+ * a test that waits for the disk, as one that pairs does, for time would go on meanwhile.
+ */
+function runClock(): void {
+  setPrimitives(noblePrimitives)
+  const compression = setCompression(nodeCompression)
+  cleanups.push(() => {
+    setPrimitives(webCryptoPrimitives)
+    setCompression(compression)
+  })
+  vi.useFakeTimers()
+}
+
+/** Has a running clock go on until `check` passes, `ms` at most. */
+async function until(check: () => void, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    try {
+      return check()
+    } catch {
+      await vi.advanceTimersByTimeAsync(10)
+    }
+  }
+  check()
+}
+
 /** The messages a device times the path by: its handshake, and the ping that follows its hello. */
 const isTimed = (n: number): boolean => n === 0 || n === 2
 
@@ -101,8 +140,9 @@ function late(transport: Transport, ms: number, sendMs = 0): Transport {
   }
 }
 
-/** What times the path takes `ms` by the stopped clock alone, and the test no longer. */
+/** What times the path takes `ms` by the test's clock alone, and the test no longer. */
 function takes(transport: Transport, ms: number): Transport {
+  if (vi.isFakeTimers()) return late(transport, ms)
   let heard = 0
   return {
     ...transport,
@@ -143,6 +183,36 @@ function jitteryLine({ slowMs = 200, lagMs = 0 } = {}) {
 }
 
 /**
+ * A line `ms` long by a running clock, on which each message to the host that `slow` picks, by its
+ * number, takes `slowMs`. None passes another.
+ */
+function unevenLine({ ms = 10, slowMs = 200 } = {}) {
+  let sent = 0
+  const line = {
+    slow: (() => false) as (n: number) => boolean,
+    heard: 0,
+    slowed: 0,
+    through: (transport: Transport): Transport => {
+      let free = 0
+      return {
+        ...transport,
+        onMessage: (listener) =>
+          transport.onMessage((message) => {
+            const slow = line.slow(sent++)
+            free = Math.max(free, Date.now() + (slow ? slowMs : ms))
+            setTimeout(() => {
+              line.heard++
+              if (slow) line.slowed++
+              listener(message)
+            }, free - Date.now())
+          }),
+      }
+    },
+  }
+  return line
+}
+
+/**
  * A line whose first handshake was held up. The ping that shows it is answered after a comparison
  * is asked for, yet however the machine stalls long before that takes as long as the handshake.
  */
@@ -155,6 +225,30 @@ function heldUpLine() {
 /** A ping every 300 ms, which is longer than a slow one takes. */
 const PINGS: KeepaliveTimings = { quietMs: 0, answerMs: 300 }
 
+/** Pings like PINGS, and none besides while something long comes in. */
+const NO_BEATS: KeepaliveTimings = { ...PINGS, beatMs: 60_000 }
+
+/** How a path gets slower, in ms, what the one beside it takes, and how soon the device is there. */
+const SLOWER = [
+  { how: 'far slower', ms: 60, slowMs: 400, beside: 90, within: 15_000 },
+  { how: 'less than twice as slow', ms: 150, slowMs: 290, beside: 120, within: 35_000 },
+]
+
+/** Has the host send something every 2 s, so its device has no quiet spell to ping after. */
+function keepSending(server: RemoteServer): void {
+  let sent = 0
+  const sending = setInterval(() => {
+    server.adminEvent({ type: 'test', n: ++sent } as unknown as HostAdminEvent, null)
+  }, 2_000)
+  cleanups.push(() => clearInterval(sending))
+}
+
+/** Has the host send something too long for one frame of the channel. */
+function sendLong(server: RemoteServer): void {
+  const text = randomBytes(100_000).toString('base64')
+  server.adminEvent({ type: 'test', text } as unknown as HostAdminEvent, null)
+}
+
 /** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
 const SECOND_LOOK = 30
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10 * SECOND_LOOK))
@@ -162,22 +256,25 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 /**
  * A host on the relay at MAIN, which it hears through 250 ms late and sends through `sendsLate` ms
  * late unless `main` says how, and with `regions` also on HK, which it hears at once unless
- * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first.
+ * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. It is
+ * on those of `more` as well, which it hears through that many ms late and the device ranks last.
  */
 async function setup({
   regions = false,
   sendsLate = 0,
   main: mainThrough = (transport) => late(transport, 250, sendsLate),
   hkTakes = () => 0,
+  more = {},
   keepalive,
 }: {
   regions?: boolean
   sendsLate?: number
   main?: (transport: Transport) => Transport
   hkTakes?: (n: number) => number
+  more?: Record<string, number>
   keepalive?: KeepaliveTimings
 } = {}) {
-  stopClock()
+  if (!vi.isFakeTimers()) stopClock()
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
   relays.accounts.set('laptop-token', 'account')
@@ -219,6 +316,10 @@ async function setup({
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => {
+        for (const [url, ms] of Object.entries(more)) {
+          if (!socket.url.startsWith(url.replace('https', 'wss'))) continue
+          return server.accept(takes(transport, ms), 'official-relay')
+        }
         if (!socket.url.startsWith(HK.replace('https', 'wss'))) {
           return server.accept(mainThrough(transport), 'official-relay')
         }
@@ -234,6 +335,7 @@ async function setup({
   const plan: RelayRegion[] = [
     { id: 'main', url: MAIN },
     { id: 'hk-1', url: HK },
+    ...Object.keys(more).map((url) => ({ id: new URL(url).hostname.split('.')[0]!, url })),
   ]
   if (regions) relay.setPlan(plan)
   relay.start()
@@ -304,7 +406,9 @@ async function setup({
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
   if (regions) {
-    await expect.poll(() => relays.relay(HK).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+    for (const { url } of plan) {
+      await expect.poll(() => relays.relay(url).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+    }
   }
 
   const connection = () => client.list().find((known) => known.id === host.id)!.connection
@@ -345,6 +449,7 @@ function browserLink(
   thereTakes: (n: number) => number,
   hereThrough = (transport: Transport): Transport => takes(transport, 250),
   adopt?: HostLinkOptions['adopt'],
+  keepalive?: KeepaliveTimings,
 ) {
   // What the link opens to those two, in order, and what of it is over.
   const opened: string[] = []
@@ -388,6 +493,7 @@ function browserLink(
     hello: said,
     compareAgainMs: SECOND_LOOK,
     ...(adopt ? { adopt } : {}),
+    ...(keepalive ? { keepalive } : {}),
   })
   cleanups.push(() => link.stop())
   return { link, opened, over, here, hello: said }
@@ -507,17 +613,72 @@ describe('a device moving its session between paths', () => {
     },
   )
 
+  it.each([
+    { to: HK, how: 'a far faster ordinary sponsor', ms: 250, hkMs: 20, shMs: 230 },
+    {
+      to: SH,
+      how: 'a premium one, not an ordinary one about as fast',
+      ms: 250,
+      hkMs: 20,
+      shMs: 40,
+    },
+    { to: HK, how: 'the one of two worth a move, though ordinary', ms: 120, hkMs: 40, shMs: 60 },
+  ])('moves Pro off a slower official node to $how', { timeout: 60_000 }, async (nodes) => {
+    runClock()
+    const t = await setup({
+      regions: true,
+      main: (transport) => late(transport, nodes.ms),
+      hkTakes: () => nodes.hkMs,
+      more: { [SH]: nodes.shMs },
+    })
+    const regions = t.client.options.relay!.regions!
+    regions.isSponsor = (url) => url !== MAIN
+    regions.proPool = (url) => (url === HK ? 'sponsor' : url === SH ? 'premium' : undefined)
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+
+    t.client.regionsChanged(false)
+    await until(() => expect(t.connection()).toMatchObject({ relay: nodes.to }))
+    expect(t.states).toEqual(['online'])
+  })
+
+  it(
+    'tries a sponsor worth a move before two official nodes that rank higher but are not',
+    { timeout: 60_000 },
+    async () => {
+      runClock()
+      const ms: Record<string, number> = { [MAIN]: 120, [HK]: 40, [SH]: 60, [TK]: 62 }
+      const t = await setup({
+        regions: true,
+        main: (transport) => late(transport, ms[MAIN]!),
+        hkTakes: () => ms[HK]!,
+        more: { [SH]: ms[SH]!, [TK]: ms[TK]! },
+      })
+      const regions = t.client.options.relay!.regions!
+      regions.isSponsor = (url) => url === HK
+      t.client.start()
+      await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+
+      const { ranked } = regions
+      regions.ranked = (id) => ranked(id)!.map((region) => ({ ...region, rtt: ms[region.url]! }))
+      t.client.regionsChanged(false)
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
+      expect(t.states).toEqual(['online'])
+    },
+  )
+
   it(
     'moves to a faster region once a second handshake shows the first was held up',
     { timeout: 60_000 },
     async () => {
+      runClock()
       const t = await setup({ regions: true, hkTakes: (n) => (n === 1 ? 600 : 0) })
       t.client.start()
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: MAIN })
+      await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
 
       // The host's address it hears of does not answer, which one try settles.
       t.server.setAddresses([LAN])
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
       expect(t.opened.slice(0, 3)).toEqual(['lan', 'hk', 'hk'])
       expect(t.states).toEqual(['online'])
     },
@@ -548,6 +709,7 @@ describe('a device moving its session between paths', () => {
       t.server.setAddresses([LAN])
       t.client.start()
       await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+      await expect.poll(() => t.over, { timeout: 15_000 }).toEqual(['hk'])
       await settled()
       expect(t.connection()).toMatchObject({ relay: MAIN })
       expect(t.over).toEqual(['hk'])
@@ -561,6 +723,7 @@ describe('a device moving its session between paths', () => {
     const link = { version: 2, secret: new Uint8Array(32), addresses: [], relay: relay! }
     t.client.pair(1, { ...link, hostKey: t.keys.hostKey }, 'MacBook Air')
     await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+    await expect.poll(() => t.over, { timeout: 15_000 }).toEqual(['hk'])
     await settled()
     expect(t.connection()).toMatchObject({ relay: MAIN })
     expect(t.over).toEqual(['hk'])
@@ -570,18 +733,19 @@ describe('a device moving its session between paths', () => {
     'leaves the region it came by when the ping after the handshake is as slow',
     { timeout: 60_000 },
     async () => {
-      const line = jitteryLine()
-      line.slow = () => true
+      runClock()
+      const line = unevenLine({ ms: 200 })
       const t = await setup({ regions: true, main: line.through, hkTakes: () => 60 })
       t.server.setAddresses([LAN])
       t.client.start()
-      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
       expect(t.states).toEqual(['online'])
     },
   )
 
   it('leaves a region for two slow pings in a row, not for one', { timeout: 60_000 }, async () => {
-    const line = jitteryLine()
+    runClock()
+    const line = unevenLine()
     const t = await setup({
       regions: true,
       main: line.through,
@@ -589,18 +753,78 @@ describe('a device moving its session between paths', () => {
       keepalive: PINGS,
     })
     t.client.start()
-    await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: MAIN })
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
     // A few quick pings first, so the region has a median to be slower than.
-    await expect.poll(() => line.heard, { timeout: 15_000 }).toBeGreaterThanOrEqual(6)
+    await until(() => expect(line.heard).toBeGreaterThanOrEqual(6))
 
     line.slow = (n) => n % 3 === 0
-    await expect.poll(() => line.slowed >= 3 || t.opened.length > 0, { timeout: 15_000 }).toBe(true)
+    await until(() => expect(line.slowed >= 3 || t.opened.length > 0).toBe(true))
     expect(t.opened).toEqual([])
     expect(t.connection()).toMatchObject({ relay: MAIN })
 
+    // Sooner than the region's median could rise.
     line.slow = () => true
-    await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 1_000)
     expect(t.states).toEqual(['online'])
+  })
+
+  it.each(SLOWER)(
+    'leaves a region that gets $how while the host keeps sending',
+    { timeout: 60_000 },
+    async ({ ms, slowMs, beside, within }) => {
+      runClock()
+      const line = unevenLine({ ms, slowMs })
+      const t = await setup({ regions: true, main: line.through, hkTakes: () => beside })
+      t.client.start()
+      // The handshake, the hello and the ping that checks the handshake.
+      await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
+      expect(t.connection()).toMatchObject({ relay: MAIN })
+
+      line.slow = () => true
+      keepSending(t.server)
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }), within)
+      expect(t.states).toEqual(['online'])
+    },
+  )
+
+  it('compares once for a slower region beside none faster', { timeout: 60_000 }, async () => {
+    runClock()
+    const line = unevenLine({ ms: 150, slowMs: 290 })
+    const t = await setup({ regions: true, main: line.through, hkTakes: () => 290 })
+    t.client.start()
+    await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
+
+    line.slow = () => true
+    await until(() => expect(t.over).toEqual(['hk', 'hk']), 35_000)
+    // Slow pings may ask for the next comparison long before this is over.
+    await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
+    expect(t.opened).toEqual(['hk', 'hk'])
+    expect(t.connection()).toMatchObject({ relay: MAIN })
+  })
+
+  it('stays on a region whose pings wait behind something long', { timeout: 60_000 }, async () => {
+    runClock()
+    const line = unevenLine()
+    const t = await setup({
+      regions: true,
+      main: line.through,
+      hkTakes: () => 60,
+      keepalive: NO_BEATS,
+    })
+    t.client.start()
+    await until(() => expect(line.heard).toBeGreaterThanOrEqual(6))
+
+    // The host begins to send that before it hears each ping, so the answer comes after it.
+    line.slow = () => {
+      sendLong(t.server)
+      return true
+    }
+    await until(() => expect(line.slowed >= 6 || t.opened.length > 0).toBe(true))
+    expect(t.opened).toEqual([])
+
+    // With nothing ahead of them, the same pings show that the region is slow.
+    line.slow = () => true
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
   })
 
   it(
@@ -995,7 +1219,9 @@ describe("the web client's link moving between relay regions", () => {
         server.adminEvent({ type: 'test', n: ++sent } as unknown as HostAdminEvent, null)
       }, 3)
       cleanups.push(() => clearInterval(sending))
-      await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(5)
+      // Enough for the ping that checks the handshake to be heard: the clock is one for all routes,
+      // so its 250 ms would count for the fast one's handshake too.
+      await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(100)
 
       // The fast region comes up and the network changed: the link moves there.
       fastUp = true
@@ -1028,7 +1254,7 @@ describe("the web client's link moving between relay regions", () => {
     'compares once for pings that come back slow two in a row, and at once when woken',
     { timeout: 60_000 },
     async () => {
-      stopClock()
+      runClock()
       const hostDir = tempDir()
       const hostKey = await generateKeyPair()
       const browserKey = await generateKeyPair()
@@ -1057,7 +1283,7 @@ describe("the web client's link moving between relay regions", () => {
       })
       cleanups.push(() => server.stop('stopping'))
 
-      const line = jitteryLine()
+      const line = unevenLine()
       // Connecting and every comparison try the other route, which is down.
       const tries = { other: 0 }
       const link = new HostLink({
@@ -1092,39 +1318,39 @@ describe("the web client's link moving between relay regions", () => {
       })
       cleanups.push(() => link.stop())
       link.start()
-      await expect.poll(() => link.state.kind, { timeout: 15_000 }).toBe('connected')
+      await until(() => expect(link.state.kind).toBe('connected'))
       const dialed = tries.other
       const compared = (): number => tries.other - dialed
       // A few quick pings first, so the route has a median to be slower than.
-      await expect.poll(() => line.heard, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
+      await until(() => expect(line.heard).toBeGreaterThanOrEqual(5))
 
       // One held up now and then, as the ping after it shows, is no reason to compare.
       line.slow = (n) => n % 3 === 0
-      await expect.poll(() => line.slowed >= 3 || compared() > 0, { timeout: 15_000 }).toBe(true)
+      await until(() => expect(line.slowed >= 3 || compared() > 0).toBe(true))
       expect(compared()).toBe(0)
 
       // However many come back slow twice in a row, the routes are compared once within the gap.
       // As many are quick, so the median stays low.
       line.slow = (n) => n % 4 < 2
-      await expect.poll(compared, { timeout: 15_000 }).toBe(1)
+      await until(() => expect(compared()).toBe(1))
       const { slowed } = line
-      await expect.poll(() => line.slowed, { timeout: 15_000 }).toBeGreaterThanOrEqual(slowed + 4)
+      await until(() => expect(line.slowed).toBeGreaterThanOrEqual(slowed + 4))
       expect(compared()).toBe(1)
 
       // Coming to the front compares at once, however soon after the last comparison. The pings are
       // quick by then, so none of them asks for another.
       line.slow = () => false
       const { heard } = line
-      await expect.poll(() => line.heard, { timeout: 15_000 }).toBeGreaterThanOrEqual(heard + 2)
+      await until(() => expect(line.heard).toBeGreaterThanOrEqual(heard + 2))
       link.wake()
-      await expect.poll(compared, { timeout: 15_000 }).toBe(2)
+      await until(() => expect(compared()).toBe(2))
       expect(link.state.kind).toBe('connected')
 
       // So does the route failing: it drains, and with nowhere to move the link leaves it.
       let left = false
       link.drained('relay here', () => (left = true))
-      await expect.poll(compared, { timeout: 15_000 }).toBe(3)
-      await expect.poll(() => left, { timeout: 15_000 }).toBe(true)
+      await until(() => expect(compared()).toBe(3))
+      await until(() => expect(left).toBe(true))
     },
   )
 
@@ -1132,12 +1358,13 @@ describe("the web client's link moving between relay regions", () => {
     'moves to a faster route once a second handshake shows the first was held up',
     { timeout: 60_000 },
     async () => {
+      runClock()
       const { link, opened } = browserLink(await setup(), (n) => (n === 1 ? 600 : 0))
       link.start()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay here')
+      await until(() => expect(link.currentRoute?.key).toBe('relay here'))
 
       link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
+      await until(() => expect(link.currentRoute?.key).toBe('relay there'))
       expect(opened).toEqual(['down', 'there', 'there'])
     },
   )
@@ -1151,6 +1378,7 @@ describe("the web client's link moving between relay regions", () => {
       link.start()
       link.recheckRoutes()
       await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+      await expect.poll(() => over, { timeout: 15_000 }).toEqual(['there'])
       await settled()
       expect(link.currentRoute?.key).toBe('relay here')
       expect(over).toEqual(['there'])
@@ -1169,6 +1397,7 @@ describe("the web client's link moving between relay regions", () => {
     link.start()
     link.recheckRoutes()
     await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+    await expect.poll(() => over, { timeout: 15_000 }).toEqual(['there'])
     await settled()
     expect(link.currentRoute?.key).toBe('relay here')
     expect(over).toEqual(['there'])
@@ -1178,14 +1407,65 @@ describe("the web client's link moving between relay regions", () => {
     'leaves the route it came by when the ping after the handshake is as slow',
     { timeout: 60_000 },
     async () => {
-      const line = jitteryLine()
-      line.slow = () => true
+      runClock()
+      const line = unevenLine({ ms: 200 })
       const { link } = browserLink(await setup(), () => 60, line.through)
       link.start()
       link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
+      await until(() => expect(link.currentRoute?.key).toBe('relay there'))
     },
   )
+
+  it.each(SLOWER)(
+    'leaves a route that gets $how while the host keeps sending',
+    { timeout: 60_000 },
+    async ({ ms, slowMs, beside, within }) => {
+      runClock()
+      const line = unevenLine({ ms, slowMs })
+      const t = await setup()
+      const { link } = browserLink(t, () => beside, line.through)
+      link.start()
+      await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
+      expect(link.currentRoute?.key).toBe('relay here')
+
+      line.slow = () => true
+      keepSending(t.server)
+      await until(() => expect(link.currentRoute?.key).toBe('relay there'), within)
+    },
+  )
+
+  it('compares once for a slower route beside none faster', { timeout: 60_000 }, async () => {
+    runClock()
+    const line = unevenLine({ ms: 150, slowMs: 290 })
+    const { link, opened, over } = browserLink(await setup(), () => 290, line.through)
+    link.start()
+    await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
+
+    line.slow = () => true
+    await until(() => expect(over).toEqual(['there', 'there']), 35_000)
+    await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
+    expect(opened).toEqual(['down', 'there', 'there'])
+    expect(link.currentRoute?.key).toBe('relay here')
+  })
+
+  it('stays on a route whose pings wait behind something long', { timeout: 60_000 }, async () => {
+    runClock()
+    const line = unevenLine()
+    const t = await setup()
+    const { link, opened } = browserLink(t, () => 60, line.through, undefined, NO_BEATS)
+    link.start()
+    await until(() => expect(line.heard).toBeGreaterThanOrEqual(6))
+
+    line.slow = () => {
+      sendLong(t.server)
+      return true
+    }
+    await until(() => expect(line.slowed >= 6 || opened.length > 0).toBe(true))
+    expect(opened).toEqual([])
+
+    line.slow = () => true
+    await until(() => expect(link.currentRoute?.key).toBe('relay there'))
+  })
 
   it('tries a route that is slow twice and then stays', { timeout: 60_000 }, async () => {
     const { link, opened, over } = browserLink(await setup(), () => 600)

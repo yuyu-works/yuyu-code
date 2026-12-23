@@ -2,6 +2,7 @@
 // Secrets never travel in these views; clients only receive masked key state.
 
 import type { AgentId, HarnessId } from './agents'
+import type { ListedLetter } from './yuyu/letter' // yuyu: ours
 
 export type ProviderProtocol = 'anthropic' | 'chat' | 'responses' | 'gemini'
 
@@ -270,6 +271,7 @@ export interface ProviderPresetManifest {
   updatedAt: string
   pricesAsOf: string
   presets: readonly ProviderPreset[]
+  letter?: ListedLetter // yuyu: what YUYU.API's entry tells of a letter; windows do not get it
 }
 
 export interface ProviderPresetsState {

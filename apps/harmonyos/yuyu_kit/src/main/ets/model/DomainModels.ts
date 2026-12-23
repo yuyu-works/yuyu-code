@@ -174,6 +174,8 @@ export interface Project {
   sessionSort?: SessionSort;
   sessionOrder?: string[];
   repositories?: ProjectRepository[];
+  /** Found repositories left out by the user, relative to `path`. */
+  ignoreRepositories?: string[];
   isRepository: boolean;
 }
 

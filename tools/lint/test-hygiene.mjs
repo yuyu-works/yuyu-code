@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from '../testing/projects.mjs'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
+// The rule's own test imports this file, which must not scan the repository or exit.
+const IS_MAIN = process.argv[1] === fileURLToPath(import.meta.url)
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', '.worktrees'])
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 
@@ -92,6 +94,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/session/pet/days.test.ts',
   'src/renderer/src/features/session/pet/place.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
+  'src/renderer/src/features/settings/providers/turn-on-for-agents.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/workflows/step-inspector.test.ts',
@@ -107,6 +110,81 @@ const SOURCE_CSS_TSX_READ_RE = /\breadFile(?:Sync)?\([^)\n]*['"`][^'"`\n]*\.(?:t
 const START_TEST_HOST_RE = /\bstartTestHost\s*\(/
 const GLOBAL_MUTATION_RE =
   /\bvi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv)\s*\(|\bprocess\.env(?:\s*\[|\.\w+\s*=)/
+
+// Assertions on real elapsed time that predate the rule, counted per file. Only lower these.
+export const LEGACY_REAL_TIME_ASSERTIONS = new Map([
+  ['src/agent-host/acp/agy-usage-refresh.test.ts', 1],
+  ['src/agent-host/acp/providers-driver.test.ts', 1],
+  ['src/agent-host/adapter-install.test.ts', 1],
+  ['src/agent-host/agents.test.ts', 2],
+  ['src/agent-host/dsh/connection.test.ts', 1],
+  ['src/agent-host/opencode/connection.test.ts', 1],
+  ['src/agent-host/plugin-runtime/hooks.test.ts', 2],
+  ['src/agent-host/plugin-runtime/memory-backend.test.ts', 1],
+  ['src/agent-host/sessions/agy-poison-retry.test.ts', 1],
+  ['src/agent-host/spawn-retry.test.ts', 1],
+  ['src/agent-host/vendor-usage/kilo.test.ts', 4],
+  ['src/main/account/loopback.test.ts', 1],
+  ['src/main/browser/extension.test.ts', 1],
+  ['src/main/remote-desktop/host-service.test.ts', 2],
+  ['src/main/sync/provider-conflicts.test.ts', 1],
+  ['src/plugin-host/plugins.test.ts', 4],
+  ['src/remote-host/client-multi-relay.test.ts', 3],
+  ['src/remote-host/client-resume-expiry.test.ts', 1],
+  ['src/remote-host/wsl.test.ts', 2],
+  ['src/shared/log/redact.test.ts', 1],
+  ['src/shared/shell-output.test.ts', 1],
+])
+
+// Real elapsed time: `Date.now() - startedAt`, but not a past timestamp such as `Date.now() - DAY_MS`.
+const ELAPSED = String.raw`\b(?:Date|performance)\.now\(\)\s*-\s*(?!process\.)[a-z][\w.]*`
+const STORED_ELAPSED_RE = new RegExp(String.raw`\b(\w+)\s*[:=]\s*${ELAPSED}`, 'g')
+const COMPARISON_RE =
+  /\bexpect\(((?:(?!\bexpect\b|\.to[A-Z])[\s\S])*?)\)\s*\.(?:not\s*\.\s*)?toBe(?:Less|Greater)Than/g
+const FAKE_CLOCK_RE =
+  /\bvi\.(?:useFakeTimers|setSystemTime)\b|\bspyOn\(\s*(?:Date|performance)\s*,|\b(?:Date|performance)\.now\s*=[^=]/
+const TEST_CASE_RE = /^[ \t]*(?:it|test)\b/m
+const BLOCK_START_RE = /^[ \t]*(?:(?:it|test)\b|(?:export )?(?:async )?function\b)/gm
+const BEFORE_HOOK_RE = /\bbefore(?:Each|All)\([\s\S]*?\n[ \t]*\}\)/g
+
+/**
+ * Lines that compare real elapsed time, directly or through a name it was stored under. It matches
+ * text only, so it misses unusual forms. A fake clock in the same test, a before hook or the code
+ * above the first test turns it off.
+ * @param {string} text
+ * @returns {number[]}
+ */
+export function findRealTimeAssertions(text) {
+  const names = [...text.matchAll(STORED_ELAPSED_RE)].map((match) => String.raw`\b${match[1]}\b`)
+  const elapsed = new RegExp([ELAPSED, ...names].join('|'))
+  const setup = [text.split(TEST_CASE_RE, 1)[0], ...(text.match(BEFORE_HOOK_RE) ?? [])].join('\n')
+  if (FAKE_CLOCK_RE.test(setup)) return []
+  const blocks = [...text.matchAll(BLOCK_START_RE)].map((match) => match.index)
+  return [...text.matchAll(COMPARISON_RE)]
+    .filter((match) => {
+      const actual = match[1].replace(/,\s*['"`][\s\S]*$/, '') // Without the failure message.
+      const block = text.slice(blocks.findLast((at) => at <= match.index) ?? 0, match.index)
+      return elapsed.test(actual) && !FAKE_CLOCK_RE.test(block)
+    })
+    .map((match) => text.slice(0, match.index).split('\n').length)
+}
+
+/**
+ * @param {string} rel
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function realTimeErrors(rel, text) {
+  const lines = findRealTimeAssertions(text)
+  const allowed = LEGACY_REAL_TIME_ASSERTIONS.get(rel) ?? 0
+  if (lines.length < allowed) {
+    console.log(`${rel}: lower LEGACY_REAL_TIME_ASSERTIONS from ${allowed} to ${lines.length}`)
+  }
+  if (lines.length <= allowed) return []
+  return [
+    `${rel}: asserts real elapsed time on line ${lines.join(', ')} (${allowed} allowed), which fails on a busy machine; use a fake clock or assert the order of events`,
+  ]
+}
 
 /**
  * Converts a simple Vitest glob pattern (supporting `**` and `*`) to a RegExp.
@@ -141,7 +219,7 @@ function collectTests(dir, out) {
 const files = []
 for (const base of ['src', 'tools']) {
   const full = join(ROOT, base)
-  if (existsSync(full)) collectTests(full, files)
+  if (IS_MAIN && existsSync(full)) collectTests(full, files)
 }
 files.sort()
 
@@ -172,6 +250,11 @@ for (const entry of ISOLATED_UNIT_TESTS) {
 for (const entry of ALLOWED_CORE_EXCEPTIONS) {
   if (!existsSync(join(ROOT, entry))) {
     errors.push(`${entry}: listed in ALLOWED_CORE_EXCEPTIONS but file does not exist`)
+  }
+}
+for (const entry of LEGACY_REAL_TIME_ASSERTIONS.keys()) {
+  if (!existsSync(join(ROOT, entry))) {
+    errors.push(`${entry}: listed in LEGACY_REAL_TIME_ASSERTIONS but file does not exist`)
   }
 }
 
@@ -225,9 +308,12 @@ for (const rel of files) {
       `${rel}: mutates module mocks, globals, or process.env in the non-isolated unit pool; add it to ISOLATED_UNIT_TESTS in tools/testing/projects.mjs`,
     )
   }
+
+  // 6. Disallow assertions on real elapsed time.
+  errors.push(...realTimeErrors(rel, text))
 }
 
-if (errors.length > 0) {
+if (IS_MAIN && errors.length > 0) {
   console.error(
     `Test hygiene check failed (${errors.length} issue${errors.length === 1 ? '' : 's'}):`,
   )

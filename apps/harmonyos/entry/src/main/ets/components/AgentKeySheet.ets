@@ -3,7 +3,8 @@
 // - HarnessLogSheet: inspect live install/update task output lines & cancel
 
 import { pasteboard } from '@kit.BasicServicesKit';
-import type { AgentTaskInfo } from '@yuyu/kit';
+import type { AgentTaskInfo, RichAgentStatus } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { AppLanguage } from '../theme/Strings';
@@ -103,33 +104,47 @@ export struct AgentKeySheet {
   }
 }
 
+/** Runs a failed install or update again the way it ran: an update with a method is the user's own program's. */
+export function retryAgentTask(store: AppStore, hostId: string, agent: RichAgentStatus): Promise<void> {
+  const method = agent.task?.method;
+  if (!agent.installed || agent.task?.kind !== 'update') return store.installHostAgentMethod(hostId, agent.id, method);
+  return method !== undefined ? store.updateHostAgentCli(hostId, agent.id) : store.updateHostAgent(hostId, agent.id);
+}
+
 @Component
 export struct HarnessLogSheet {
   @Prop agentName: string = '';
-  @Prop task: AgentTaskInfo;
+  /** Undefined once the computer is done with it. */
+  @Prop task?: AgentTaskInfo;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
-  onCancelTask: () => void = () => {};
+  onCancelTask: () => Promise<void> = async () => {};
   onRetry?: () => Promise<void>;
   onClose: () => void = () => {};
 
   @State errorText: string = '';
+  // What the task had printed when it was last seen. It stays up once the task is done.
+  private printed: string[] = [];
 
-  private async retry(): Promise<void> {
-    if (this.onRetry === undefined) return;
+  private lines(): string[] {
+    if (this.task !== undefined) this.printed = this.task.lines;
+    return this.printed;
+  }
+
+  private async run(request: () => Promise<void>): Promise<void> {
     this.errorText = '';
     try {
-      await this.onRetry();
+      await request();
     } catch (err) {
       this.errorText = rpcFailureWords(err, this.language);
-      // This sheet covers the toast, which is for a retry that fails after the sheet is closed.
+      // This sheet covers the toast, which is for a request that fails after the sheet is closed.
       showAppToast(this.errorText);
     }
   }
 
   private copyLog(): void {
-    const content = this.task.lines.join('\n').trim();
+    const content = this.lines().join('\n').trim();
     if (content.length === 0) return;
     try {
       const board = pasteboard.getSystemPasteboard();
@@ -145,7 +160,7 @@ export struct HarnessLogSheet {
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        if (this.task.status === 'running') {
+        if (this.task?.status === 'running') {
           TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
         }
         Text(this.agentName.length > 0
@@ -164,33 +179,34 @@ export struct HarnessLogSheet {
       }
       .width('100%');
 
-      if (this.task.message !== undefined && this.task.message.length > 0) {
-        Text(this.task.message)
+      if (this.task?.message !== undefined && this.task.message.length > 0) {
+        Text(this.task?.message)
           .fontSize(scaledFont(13, this.textSizeIndex))
-          .fontColor(this.task.status === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
+          .fontColor(this.task?.status === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
           .width('100%');
       }
 
       Scroll() {
         Column({ space: 2 }) {
-          ForEach(this.task.lines, (line: string, idx: number) => {
+          ForEach(this.lines(), (line: string, idx: number) => {
             Text(line)
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink)
               .width('100%');
-          }, (_line: string, idx: number): string => `${idx}`);
+          }, (line: string, idx: number): string => `${idx}:${line}`);
         }
         .alignItems(HorizontalAlign.Start)
         .padding(12)
         .width('100%');
       }
       .layoutWeight(1)
+      .align(Alignment.Top)
       .backgroundColor(this.palette.codeBlock)
       .borderRadius(12)
       .border({ width: 0.5, color: this.palette.line });
 
-      if (this.errorText.length > 0 && this.errorText !== this.task.message) {
+      if (this.errorText.length > 0 && this.errorText !== this.task?.message) {
         Text(this.errorText)
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.dangerStrong)
@@ -198,7 +214,7 @@ export struct HarnessLogSheet {
       }
 
       Row({ space: 10 }) {
-        if (this.task.lines.length > 0) {
+        if (this.lines().length > 0) {
           Button(providersThemesStrings(this.language).harnessCopyLog)
             .layoutWeight(1)
             .height(42)
@@ -209,7 +225,7 @@ export struct HarnessLogSheet {
             .backgroundColor(this.palette.subtle)
             .onClick((): void => this.copyLog());
         }
-        if (this.task.status === 'running') {
+        if (this.task?.status === 'running') {
           Button(hostAdminStrings(this.language).agentCancelTask)
             .layoutWeight(1)
             .height(42)
@@ -218,8 +234,8 @@ export struct HarnessLogSheet {
             .fontWeight(600)
             .fontColor(this.palette.dangerStrong)
             .backgroundColor(this.palette.dangerTint)
-            .onClick((): void => this.onCancelTask());
-        } else if (this.task.status === 'failed' && this.onRetry !== undefined) {
+            .onClick((): void => { void this.run(this.onCancelTask); });
+        } else if (this.task?.status === 'failed' && this.onRetry !== undefined) {
           Button(providersThemesStrings(this.language).harnessRetryInstall)
             .layoutWeight(1)
             .height(42)
@@ -228,7 +244,7 @@ export struct HarnessLogSheet {
             .fontWeight(600)
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.control)
-            .onClick((): void => { void this.retry(); });
+            .onClick((): void => { void this.run(this.onRetry!); });
         }
       }
       .width('100%');

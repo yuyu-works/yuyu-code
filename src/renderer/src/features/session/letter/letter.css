@@ -1,0 +1,670 @@
+/* The open letter (features/session/letter), over the whole window. It is a picture of its own,
+   with the same paper, ticket and night sky in either theme. moves.ts moves its parts, and only by
+   transform and opacity. */
+.kettu-letter {
+  --hand:
+    'Source Serif 4 Variable', 'Kaiti SC', STKaiti, KaiTi, 'Songti SC', 'Noto Serif CJK SC', serif;
+  --print:
+    'Source Serif 4 Variable', 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', STSong,
+    SimSun, serif;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: hidden;
+  outline: none;
+  color: var(--letter-text);
+  font-family: var(--font-sans);
+  user-select: none;
+}
+.kettu-letter__sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(600px 430px at 50% 47%, var(--letter-halo), transparent 70%),
+    radial-gradient(
+      110% 95% at 50% 42%,
+      var(--letter-sky),
+      var(--letter-sky-mid) 58%,
+      var(--letter-sky-deep)
+    );
+  will-change: opacity;
+}
+.kettu-letter__sparks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.kettu-letter__room {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+/* A letter too high for the window scrolls once it lies open. */
+.kettu-letter[data-phase='reading'] .kettu-letter__room {
+  overflow-y: auto;
+}
+.kettu-letter__end {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  height: 1px;
+}
+.kettu-letter__scene {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 420px;
+  height: 270px;
+  margin: -150px 0 0 -210px;
+}
+.kettu-letter[data-waiting] :is(.kettu-letter__sky, .kettu-letter__scene, .kettu-letter__hint),
+.kettu-letter[data-phase='coming'] :is(.kettu-letter__tilt, .kettu-letter__shadow) {
+  opacity: 0;
+}
+
+/* The envelope: bitmaps of assets/letter, one over the other. */
+.kettu-letter__shadow {
+  position: absolute;
+  right: 4%;
+  bottom: -26px;
+  left: 4%;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--letter-shade) 62%, transparent),
+    color-mix(in srgb, var(--letter-shade) 26%, transparent) 52%,
+    transparent
+  );
+  will-change: transform, opacity;
+}
+.kettu-letter__tilt {
+  position: absolute;
+  inset: 0;
+}
+.kettu-letter__layer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  will-change: transform, opacity;
+}
+.kettu-letter__layer > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.kettu-letter__layer[data-part='back'] {
+  z-index: 1;
+}
+.kettu-letter__layer[data-part='pocket'] {
+  z-index: 4;
+}
+.kettu-letter__layer--flap {
+  z-index: 5;
+  transform-origin: 50% 0;
+}
+.kettu-letter__layer--flap[data-open] {
+  z-index: 2;
+}
+.kettu-letter__layer--flap > .kettu-letter__layer {
+  will-change: auto;
+}
+.kettu-letter__layer--flap:not([data-open]) > [data-part='lining'],
+.kettu-letter__layer--flap[data-open] > [data-part='outside'] {
+  opacity: 0;
+}
+.kettu-letter__sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: 9px;
+  background: radial-gradient(
+    260px 200px at var(--light-x, 40%) var(--light-y, 30%),
+    var(--letter-sheen),
+    transparent 72%
+  );
+  pointer-events: none;
+}
+.kettu-letter__sheen[data-off] {
+  visibility: hidden;
+}
+.kettu-letter__seal {
+  position: absolute;
+  top: 119px;
+  left: 172px;
+  z-index: 7;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  outline: none;
+  transition: transform var(--duration-slow) var(--ease-out-expo);
+}
+.kettu-letter__seal::before {
+  position: absolute;
+  inset: 3px -3px -9px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--letter-wax-crack) 62%, transparent) 62%,
+    color-mix(in srgb, var(--letter-wax-crack) 22%, transparent) 84%,
+    transparent
+  );
+  content: '';
+  transition: opacity var(--duration-fast);
+}
+.kettu-letter__seal[data-broken]::before {
+  opacity: 0;
+}
+.kettu-letter__seal:focus-visible {
+  box-shadow: 0 0 0 3px var(--letter-on-sky);
+}
+.kettu-letter__seal > [data-part='seal-2'] {
+  opacity: 0;
+}
+@media (hover: hover) {
+  .kettu-letter__seal:hover {
+    transform: scale(1.05);
+  }
+}
+.kettu-letter__seal:active {
+  transform: scale(0.95);
+}
+.kettu-letter__hint {
+  position: absolute;
+  right: 0;
+  left: 0;
+  margin: 0;
+  color: color-mix(in srgb, var(--letter-on-sky) 92%, transparent);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-align: center;
+  pointer-events: none;
+}
+.kettu-letter[data-phase='coming'] .kettu-letter__hint {
+  opacity: 0;
+}
+/* The envelope on its way over, from the pet's pixels to the finest picture. */
+.kettu-letter__flight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.kettu-letter__flight > div {
+  position: absolute;
+}
+.kettu-letter__flight > div div {
+  position: absolute;
+  inset: 0;
+}
+.kettu-letter__flight canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  image-rendering: pixelated;
+}
+.kettu-letter__flight canvas[data-on] {
+  opacity: 1;
+}
+
+/* The paper. */
+.kettu-letter__letter {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 3;
+  width: min(520px, 100vw - 28px);
+  transform-origin: 50% 0;
+}
+.kettu-letter__letter:not([data-rest]) {
+  visibility: hidden;
+  will-change: transform;
+}
+.kettu-letter__letter[data-out] {
+  visibility: visible;
+}
+.kettu-letter__paper {
+  position: relative;
+  border-radius: 5px;
+  background: linear-gradient(180deg, var(--letter-paper), var(--letter-paper-foot));
+}
+.kettu-letter__paper::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--letter-paper-grain);
+  opacity: 0.5;
+  content: '';
+  pointer-events: none;
+}
+.kettu-letter__sheet {
+  padding: 30px 38px 26px;
+  box-shadow:
+    0 1px 1px color-mix(in srgb, var(--letter-fold) 10%, transparent),
+    0 30px 60px -22px color-mix(in srgb, var(--letter-shade) 60%, transparent);
+  user-select: text;
+}
+/* The crease of its fold. */
+.kettu-letter__sheet::after {
+  position: absolute;
+  top: calc(50% - 8px);
+  right: 0;
+  left: 0;
+  height: 16px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--letter-fold) 5%, transparent) 47%,
+    var(--letter-sheen) 53%,
+    transparent
+  );
+  content: '';
+  pointer-events: none;
+}
+.kettu-letter__head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--letter-soft);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+.kettu-letter__head > span {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+}
+.kettu-letter__head .kettu-letter__fish {
+  width: 19px;
+  height: 19px;
+  background: var(--letter-gilt);
+}
+.kettu-letter__head time {
+  white-space: nowrap;
+}
+.kettu-letter__fish {
+  display: block;
+  flex: none;
+  mask: url('../../../assets/yuyu-mark.svg') center / contain no-repeat;
+}
+.kettu-letter__sheet h2 {
+  margin: 20px 0 10px;
+  color: var(--letter-ink);
+  font: 600 28px/1.35 var(--hand);
+  letter-spacing: 0.06em;
+}
+.kettu-letter__sheet > p {
+  margin: 0 0 7px;
+  font: 15.5px/1.95 var(--hand);
+  letter-spacing: 0.02em;
+  text-wrap: pretty;
+}
+.kettu-letter__year {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 15px 0 4px;
+  border-top: 1px solid var(--letter-line);
+  border-bottom: 1px solid var(--letter-line);
+}
+.kettu-letter__year > div {
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 9px 4px 8px;
+  text-align: center;
+}
+.kettu-letter__year > div + div {
+  border-left: 1px solid var(--letter-line);
+}
+.kettu-letter__year dd {
+  margin: 0;
+  color: var(--letter-ink);
+  font: 600 19px/1.3 var(--print);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-letter__year dt {
+  color: var(--letter-soft);
+  font-size: 11.5px;
+}
+.kettu-letter__sheet > .kettu-letter__year-note {
+  margin: 0;
+  color: var(--letter-soft);
+  font: 11px/1.6 var(--font-sans);
+  letter-spacing: 0;
+  text-align: right;
+}
+
+/* The ticket, with a notch where its stub tears off. */
+.kettu-letter__ticket {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 104px;
+  min-height: 122px;
+  margin-top: 14px;
+  color: var(--letter-ticket-ink);
+}
+.kettu-letter__ticket::before {
+  position: absolute;
+  inset: 44px -8px -20px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--letter-ticket-deep) 46%, transparent),
+    color-mix(in srgb, var(--letter-ticket-deep) 16%, transparent) 62%,
+    transparent
+  );
+  content: '';
+}
+.kettu-letter__ticket-main,
+.kettu-letter__ticket-stub {
+  --notch: transparent 97%, var(--letter-shade);
+  position: relative;
+  background: radial-gradient(
+    120% 160% at 0 0,
+    var(--letter-ticket),
+    var(--letter-ticket-mid) 55%,
+    var(--letter-ticket-deep)
+  );
+}
+.kettu-letter__ticket-main {
+  padding: 16px 20px;
+  border-radius: 12px 0 0 12px;
+  mask:
+    radial-gradient(circle 8px at 100% 0, var(--notch)) top / 100% 51% no-repeat,
+    radial-gradient(circle 8px at 100% 100%, var(--notch)) bottom / 100% 51% no-repeat;
+}
+.kettu-letter__ticket-stub {
+  display: grid;
+  place-items: center;
+  border-left: 1.5px dashed color-mix(in srgb, var(--letter-ticket-ink) 45%, transparent);
+  border-radius: 0 12px 12px 0;
+  mask:
+    radial-gradient(circle 8px at 0 0, var(--notch)) top / 100% 51% no-repeat,
+    radial-gradient(circle 8px at 0 100%, var(--notch)) bottom / 100% 51% no-repeat;
+}
+.kettu-letter__ticket-stub .kettu-letter__fish {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 10px;
+  background: var(--letter-gold);
+}
+.kettu-letter__ticket-stub small {
+  position: absolute;
+  right: 4px;
+  bottom: 9px;
+  left: 4px;
+  color: color-mix(in srgb, var(--letter-ticket-ink) 80%, transparent);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+.kettu-letter__ticket-name {
+  color: color-mix(in srgb, var(--letter-ticket-ink) 92%, transparent);
+  font-size: 12.5px;
+  letter-spacing: 0.1em;
+}
+.kettu-letter__ticket-sum {
+  width: max-content;
+  margin: 1px 0 3px;
+  background: linear-gradient(
+    100deg,
+    var(--letter-gold-pale),
+    var(--letter-gold) 38%,
+    var(--letter-gold-pale) 58%,
+    var(--letter-gold-deep)
+  );
+  background-clip: text;
+  color: transparent;
+  font: 600 42px/1.12 var(--print);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.kettu-letter__ticket-sum small {
+  margin-right: 3px;
+  font-size: 0.6em;
+}
+.kettu-letter__ticket-rule {
+  color: color-mix(in srgb, var(--letter-ticket-ink) 84%, transparent);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.kettu-letter__foil {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  background: repeating-linear-gradient(
+      115deg,
+      transparent 0,
+      var(--letter-foil-gold) 9%,
+      var(--letter-foil-cyan) 18%,
+      var(--letter-foil-violet) 27%,
+      transparent 36%
+    )
+    var(--foil-x, 30%) var(--foil-y, 20%) / 260% 260%;
+  opacity: 0.5;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+.kettu-letter__sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  pointer-events: none;
+}
+.kettu-letter__stamp {
+  position: absolute;
+  top: 10px;
+  right: 120px;
+  display: grid;
+  width: 70px;
+  height: 70px;
+  place-items: center;
+  border: 2.5px solid currentColor;
+  border-radius: 50%;
+  color: var(--letter-stamp);
+  font: 600 16px/1 var(--hand);
+  letter-spacing: 0.04em;
+  opacity: 0;
+  transform: rotate(-14deg);
+}
+.kettu-letter__stamp::before {
+  position: absolute;
+  inset: 4px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.7;
+  content: '';
+}
+.kettu-letter__stamp[data-state='on'],
+.kettu-letter[data-still] .kettu-letter__stamp[data-state] {
+  opacity: 1;
+}
+
+.kettu-letter__acts {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  min-height: 42px;
+  margin-top: 17px;
+}
+.kettu-letter__acts p {
+  margin: 0;
+  color: var(--letter-soft);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.kettu-letter__button {
+  flex: none;
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 11px;
+  background: var(--letter-button);
+  color: var(--letter-button-ink);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--letter-glint) 20%, transparent),
+    0 8px 16px -8px color-mix(in srgb, var(--letter-button) 70%, transparent);
+  font-size: 15px;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+.kettu-letter__button:hover {
+  background: var(--letter-button-hover);
+}
+.kettu-letter__button:active {
+  transform: translateY(1px);
+}
+.kettu-letter__button--busy {
+  opacity: 0.8;
+  cursor: progress;
+}
+.kettu-letter__quiet {
+  color: var(--letter-soft);
+  font-size: 13.5px;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--letter-soft) 40%, transparent);
+  text-underline-offset: 4px;
+  transition: text-decoration-color var(--duration-fast) var(--ease-standard);
+}
+.kettu-letter__quiet:hover {
+  text-decoration-color: currentColor;
+}
+.kettu-letter__sheet button:focus-visible {
+  border-radius: 11px;
+  outline: 2px solid var(--letter-button);
+  outline-offset: 3px;
+}
+.kettu-letter__guest {
+  position: absolute;
+  top: calc(-28 * var(--cell));
+  right: calc(26px - 3 * var(--cell));
+  pointer-events: none;
+}
+.kettu-letter__guest[data-off] {
+  visibility: hidden;
+}
+
+/* The lower half while it is folded up: the address shows on its back until it is turned over. */
+.kettu-letter__letter:not([data-rest]) > .kettu-letter__sheet {
+  clip-path: inset(0 0 50%);
+  box-shadow: none;
+}
+.kettu-letter__letter:not([data-rest]) .kettu-letter__sheet::after {
+  display: none;
+}
+.kettu-letter__flip {
+  position: absolute;
+  inset: 50% 0 0;
+  transform-origin: 50% 0;
+}
+.kettu-letter__face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 0 0 5px 5px;
+}
+.kettu-letter__face--inner > .kettu-letter__sheet {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  box-shadow: none;
+}
+.kettu-letter__face--outer {
+  display: grid;
+  place-items: center;
+  transform: scaleY(-1);
+}
+.kettu-letter__flip:not([data-over]) > .kettu-letter__face--inner,
+.kettu-letter__flip[data-over] > .kettu-letter__face--outer {
+  visibility: hidden;
+}
+.kettu-letter__to {
+  background: linear-gradient(
+    100deg,
+    var(--letter-gilt-deep),
+    var(--letter-gilt-pale) 40%,
+    var(--letter-gilt) 62%,
+    var(--letter-gilt-pale)
+  );
+  background-clip: text;
+  color: transparent;
+  font: 600 30px/1.5 var(--hand);
+  letter-spacing: 0.14em;
+  text-align: center;
+}
+.kettu-letter__to small {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  letter-spacing: 0.2em;
+}
+.kettu-letter__shade {
+  position: absolute;
+  inset: 0;
+  border-radius: 0 0 5px 5px;
+  background: var(--letter-fold);
+  opacity: 0;
+}
+
+/* Level with the window's own controls, and still the place to move the window by. */
+.kettu-letter__band {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: env(safe-area-inset-top) 10px 0;
+  box-sizing: content-box;
+}
+.kettu-letter__band--window {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px);
+}
+.kettu-letter__band > * {
+  -webkit-app-region: no-drag;
+}
+
+@media (max-width: 560px) {
+  .kettu-letter__sheet {
+    padding: 24px 22px 22px;
+  }
+  .kettu-letter__sheet h2 {
+    font-size: 24px;
+  }
+  .kettu-letter__ticket {
+    grid-template-columns: 1fr 76px;
+    min-height: 132px;
+  }
+  .kettu-letter__ticket-main {
+    padding: 15px 14px;
+  }
+  .kettu-letter__ticket-sum {
+    font-size: 34px;
+  }
+  .kettu-letter__ticket-stub .kettu-letter__fish {
+    width: 40px;
+    height: 40px;
+  }
+  .kettu-letter__stamp {
+    top: 8px;
+    right: 85px;
+    width: 58px;
+    height: 58px;
+    font-size: 13px;
+  }
+  .kettu-letter__acts {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-content: flex-start;
+    min-height: 74px;
+  }
+}

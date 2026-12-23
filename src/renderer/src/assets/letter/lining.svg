@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 270" width="420" height="270">
+  <!-- The flap from inside, as it shows once it is open. -->
+  <defs>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf6e6" />
+      <stop offset="1" stop-color="#efe1c5" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2=".3">
+      <stop offset="0" stop-color="#b98a3c" />
+      <stop offset=".45" stop-color="#f0d08c" />
+      <stop offset="1" stop-color="#b58436" />
+    </linearGradient>
+    <radialGradient id="night" cx=".5" cy=".1" r="1">
+      <stop offset="0" stop-color="#2b4596" />
+      <stop offset="1" stop-color="#0c1845" />
+    </radialGradient>
+    <pattern id="waves" width="40" height="20" patternUnits="userSpaceOnUse">
+      <rect width="40" height="20" fill="#14265f" />
+      <g fill="#14265f" stroke="#d9b468">
+        <circle cx="0" cy="0" r="19.4" />
+        <circle cx="0" cy="0" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="0" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="0" r="19.4" />
+        <circle cx="40" cy="0" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="0" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="-20" cy="10" r="19.4" />
+        <circle cx="-20" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="-20" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="20" cy="10" r="19.4" />
+        <circle cx="20" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="20" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="60" cy="10" r="19.4" />
+        <circle cx="60" cy="10" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="60" cy="10" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="0" cy="20" r="19.4" />
+        <circle cx="0" cy="20" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="20" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="20" r="19.4" />
+        <circle cx="40" cy="20" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="20" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="-20" cy="30" r="19.4" />
+        <circle cx="-20" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="-20" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="20" cy="30" r="19.4" />
+        <circle cx="20" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="20" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="60" cy="30" r="19.4" />
+        <circle cx="60" cy="30" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="60" cy="30" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="0" cy="40" r="19.4" />
+        <circle cx="0" cy="40" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="0" cy="40" r="7.8" fill="none" stroke-opacity=".5" />
+        <circle cx="40" cy="40" r="19.4" />
+        <circle cx="40" cy="40" r="13.6" fill="none" stroke-opacity=".75" />
+        <circle cx="40" cy="40" r="7.8" fill="none" stroke-opacity=".5" />
+      </g>
+    </pattern>
+  </defs>
+  <path d="M9 0H411Q423 0 414 8L236 156Q210 178 184 156L6 8Q-3 0 9 0Z" fill="url(#cream)" />
+  <path d="M25 9H395L231 145Q210 162 189 145Z" fill="url(#waves)" />
+  <path d="M25 9H395L231 145Q210 162 189 145Z" fill="url(#night)" opacity=".28" />
+  <path d="M25 9H395L231 145Q210 162 189 145Z" fill="none" stroke="url(#gold)" stroke-width="1.6" />
+</svg>

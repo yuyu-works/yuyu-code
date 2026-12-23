@@ -29,7 +29,7 @@ export interface BotAvatarFetchTransient {
 
 export type BotAvatarFetchResult = BotAvatarFetchOk | BotAvatarFetchMissing | BotAvatarFetchTransient;
 
-export type BotAvatarFetcher = (hostId: string, botId: string) => Promise<BotAvatarFetchResult>;
+export type BotAvatarFetcher = (hostId: string, botId: string, file: string) => Promise<BotAvatarFetchResult>;
 
 export interface BotAvatarImageBridge {
   setFetcher(fetcher: BotAvatarFetcher): void;

@@ -1,13 +1,127 @@
 package com.anzhiyu.yuyucode.android.theme
 
+import android.content.Context
+import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
+import androidx.annotation.FontRes
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.AndroidFont
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.core.content.res.ResourcesCompat
 import com.anzhiyu.yuyucode.kit.model.YuyuResolvedFontChoice
 import com.anzhiyu.yuyucode.kit.model.YuyuResolvedFonts
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Bundled variable serif font (`Frost UI Serif`) whose native Android [Typeface] delegates missing
+ * glyphs (such as CJK) to the system `"serif"` fallback chain (`NotoSerifCJK` / vendor Songti) on
+ * API 29+ instead of Android's default `"sans-serif"` fallback.
+ */
+@OptIn(ExperimentalTextApi::class)
+internal class SerifFallbackResourceFont(
+    @FontRes val resId: Int,
+    override val weight: FontWeight,
+    override val style: FontStyle = FontStyle.Normal,
+) : AndroidFont(
+    loadingStrategy = FontLoadingStrategy.Blocking,
+    typefaceLoader = Loader,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SerifFallbackResourceFont) return false
+        return resId == other.resId && weight == other.weight && style == other.style
+    }
+
+    override fun hashCode(): Int {
+        var result = resId
+        result = 31 * result + weight.hashCode()
+        result = 31 * result + style.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "SerifFallbackResourceFont(resId=$resId, weight=$weight, style=$style)"
+
+    private object Loader : TypefaceLoader {
+        override fun loadBlocking(context: Context, font: AndroidFont): Typeface? {
+            if (font !is SerifFallbackResourceFont) return null
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                loadApi29(context, font) ?: loadPreQ(context, font)
+            } else {
+                loadPreQ(context, font)
+            }
+        }
+
+        override suspend fun awaitLoad(context: Context, font: AndroidFont): Typeface? =
+            loadBlocking(context, font)
+
+        @RequiresApi(Build.VERSION_CODES.Q)
+        private fun loadApi29(context: Context, font: SerifFallbackResourceFont): Typeface? =
+            runCatching {
+                val slant = if (font.style == FontStyle.Italic) {
+                    android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC
+                } else {
+                    android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT
+                }
+                val platformFont = android.graphics.fonts.Font.Builder(context.resources, font.resId)
+                    .setWeight(font.weight.weight)
+                    .setSlant(slant)
+                    .setFontVariationSettings("'wght' ${font.weight.weight}")
+                    .build()
+                val family = android.graphics.fonts.FontFamily.Builder(platformFont).build()
+                Typeface.CustomFallbackBuilder(family)
+                    .setStyle(android.graphics.fonts.FontStyle(font.weight.weight, slant))
+                    .setSystemFallback(SYSTEM_SERIF_FALLBACK)
+                    .build()
+            }.getOrNull()
+
+        private fun loadPreQ(context: Context, font: SerifFallbackResourceFont): Typeface? {
+            val base = runCatching { ResourcesCompat.getFont(context, font.resId) }.getOrNull()
+            if (base != null) {
+                return runCatching {
+                    val paint = Paint().apply {
+                        typeface = base
+                        fontVariationSettings = "'wght' ${font.weight.weight}"
+                    }
+                    paint.typeface ?: base
+                }.getOrDefault(base)
+            }
+            val italic = font.style == FontStyle.Italic
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(Typeface.SERIF, font.weight.weight, italic)
+            } else {
+                val styleInt = when {
+                    font.weight >= FontWeight.SemiBold && italic -> Typeface.BOLD_ITALIC
+                    font.weight >= FontWeight.SemiBold -> Typeface.BOLD
+                    italic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                Typeface.create(Typeface.SERIF, styleInt)
+            }
+        }
+    }
+
+    companion object {
+        internal const val SYSTEM_SERIF_FALLBACK = "serif"
+    }
+}
+
+/** Resolved CSS `font-family` stack for embedded WebView surfaces (GenUI HTML and decision previews). */
+internal fun ThemeFontPreference.toCssFontFamily(): String = when (this) {
+    ThemeFontPreference.Default -> """-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif"""
+    ThemeFontPreference.Serif -> """"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, serif"""
+    ThemeFontPreference.Monospace -> """"JetBrains Mono", ui-monospace, monospace"""
+}
 
 /** Resolved Compose [FontFamily] and Android [Typeface] handles for the active theme. */
 @Immutable
@@ -53,18 +167,20 @@ object ThemeFontLoader {
         return loaded
     }
 
-    /** Resolves Compose font families for UI, prose, heading, and code roles. */
+    /**
+     * Resolves Compose font families for UI, prose, heading, and code roles.
+     * An explicit user reading font preference (`Serif` / `Monospace`) overrides theme UI/prose/heading
+     * faces, while `Default` delegates to the active theme (or built-in Kettu typography).
+     */
     fun resolve(
         resolved: YuyuResolvedFonts,
         cachedAssets: Map<String, File>,
         userFontPref: ThemeFontPreference,
     ): ActiveThemeFonts {
-        val ui = resolveFamily(resolved.ui, cachedAssets, isCode = false)
-            ?: userFontPref.resolveBodyFontFamily()
-        val prose = resolveFamily(resolved.prose, cachedAssets, isCode = false)
-            ?: ui
-        val heading = resolveFamily(resolved.heading, cachedAssets, isCode = false)
-            ?: ui
+        val userOverride = userFontPref.resolveBodyFontFamily()
+        val ui = userOverride ?: resolveFamily(resolved.ui, cachedAssets, isCode = false)
+        val prose = userOverride ?: resolveFamily(resolved.prose, cachedAssets, isCode = false) ?: ui
+        val heading = userOverride ?: resolveFamily(resolved.heading, cachedAssets, isCode = false) ?: ui
         val codePair = resolveCodeFont(resolved.code, cachedAssets)
         return ActiveThemeFonts(
             ui = ui,

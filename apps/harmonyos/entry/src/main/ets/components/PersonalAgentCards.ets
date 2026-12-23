@@ -22,6 +22,7 @@ import type {
   BotReceiptJob,
   BotView,
   FromHandoff,
+  HandoffReply,
   MarkdownBlock,
   ThreadEntry,
 } from '@yuyu/kit';
@@ -43,7 +44,7 @@ import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
-struct JobAvatar {
+export struct JobAvatar {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -91,7 +92,7 @@ struct JobAvatar {
 
 // MARK: - Receipt
 
-type HoldUp = 'none' | 'answer' | 'computer' | 'failure';
+type HoldUp = 'none' | 'answer' | 'interrupted' | 'computer' | 'failure';
 type JobDetail = 'where' | 'why' | 'sees';
 
 /** Every job of a `bot_receipt` or `bot_handoff` entry. */
@@ -208,12 +209,13 @@ struct PersonalAgentReceiptRow {
   }
 
   private stateText(): string {
+    if (this.job.cutOff) return this.copy().statusInterrupted;
     return botJobStateText(this.job.status, this.job.stopped, this.lang) ?? '';
   }
 
   private stateInk(): string {
     switch (this.job.status) {
-      case 'running': return this.palette.fox;
+      case 'running': return this.palette.ink2;
       case 'waiting_host': return this.palette.warning;
       case 'waiting_user': return this.palette.att;
       case 'delivered': return this.palette.success;
@@ -246,6 +248,7 @@ struct PersonalAgentReceiptRow {
 
   private holdUp(): HoldUp {
     if (this.isReassigned()) return 'none';
+    if (this.job.cutOff) return 'interrupted';
     if (this.job.answerChatId.length > 0) return 'answer';
     if (this.job.status === 'waiting_host') return 'computer';
     const failed = !this.hasResult() && (this.job.status === 'failed' || this.job.status === 'expired');
@@ -254,6 +257,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpText(): string {
+    if (this.job.cutOff) return this.copy().interruptedNote;
     if (this.job.status === 'waiting_user') {
       return this.job.waitingTitle.length > 0
         ? wordedText(this.job.waitingTitleMessage, this.job.waitingTitle, this.lang) : this.copy().waitingForAnswer;
@@ -284,6 +288,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpIcon(): string {
+    if (this.job.cutOff) return 'pause';
     switch (this.job.status) {
       case 'waiting_user': return 'bell';
       case 'waiting_host': return 'wifi-off';
@@ -293,7 +298,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpActs(): boolean {
-    return this.holdUp() !== 'computer' || this.job.requestId.length > 0;
+    return (this.holdUp() !== 'computer' && this.holdUp() !== 'interrupted') || this.job.requestId.length > 0;
   }
 
   private canAct(): boolean {
@@ -442,7 +447,7 @@ struct PersonalAgentReceiptRow {
                 if (this.job.status === 'running') {
                   TurnDots({
                     phase: 'chase',
-                    color: this.stateInk(),
+                    color: this.palette.fox,
                     dotGridSize: 11,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -552,6 +557,8 @@ struct PersonalAgentReceiptRow {
           if (this.holdUp() === 'answer') {
             this.Action(this.copy().respondAction, true, true, (): void =>
               this.onOpenBotChat(this.job.hostId, this.job.requestBotId, this.job.answerChatId));
+          } else if (this.holdUp() === 'interrupted') {
+            this.Action(this.copy().resumeAction, true, false, (): void => this.retry());
           } else if (this.holdUp() === 'computer') {
             if (this.onOpenSheet !== undefined) {
               this.Action(this.copy().switchComputerAction, false, false,
@@ -682,15 +689,29 @@ export struct PersonalAgentResultCard {
   onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToAppear(): void {
-    this.blocks = parseMarkdown(this.result.result.trim());
+    this.blocks = parseMarkdown(this.said().trim());
   }
 
   private copy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang);
   }
 
+  /** The words to pass on, which a job that did not finish has none of. */
+  private reply(): HandoffReply | undefined {
+    return this.result.failed ? undefined : this.result.reply;
+  }
+
+  private replyWords(): string {
+    return markdownPlainText(this.reply()?.text ?? '');
+  }
+
+  /** The result without the words to pass on, which stand apart. */
+  private said(): string {
+    return this.reply()?.rest ?? this.result.result;
+  }
+
   private words(): string {
-    return botResultWords(this.result.result, this.job);
+    return botResultWords(this.said(), this.job);
   }
 
   private failure(): string {
@@ -700,12 +721,15 @@ export struct PersonalAgentResultCard {
   }
 
   private isEmpty(): boolean {
-    return this.words().length === 0 && this.job.deliverables.length === 0;
+    return this.words().length === 0 && this.job.deliverables.length === 0 && this.reply() === undefined;
+  }
+
+  private hasFiles(): boolean {
+    return previewableDeliverables(this.job.deliverables).length > 0;
   }
 
   private canSendBack(): boolean {
-    return this.onOpenSheet !== undefined &&
-      (this.words().length > 0 || previewableDeliverables(this.job.deliverables).length > 0);
+    return this.onOpenSheet !== undefined && (this.words().length > 0 || this.hasFiles());
   }
 
   private failedForGood(): boolean {
@@ -736,6 +760,7 @@ export struct PersonalAgentResultCard {
         botId: this.result.botId,
         title: this.result.title,
         summary: this.words(),
+        reply: this.replyWords(),
         deliverables: this.job.deliverables,
         parentSessionId: this.parentSessionId,
       },
@@ -745,6 +770,44 @@ export struct PersonalAgentResultCard {
   private copyWords(): void {
     if (!copyArtifactText(markdownPlainText(this.words()))) return;
     this.store.showToast(this.copy().resultCopiedSummaryToast, '', undefined, 'check-circle');
+  }
+
+  private copyReply(): void {
+    if (!copyArtifactText(this.replyWords())) return;
+    this.store.showToast(this.copy().resultCopiedReplyToast, '', undefined, 'check-circle');
+  }
+
+  @Builder
+  private ReplyBlock() {
+    Row({ space: 6 }) {
+      Column({ space: 2 }) {
+        if ((this.reply()?.label ?? '').length > 0) {
+          Text(this.reply()?.label ?? '')
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%');
+        }
+        Text(this.replyWords())
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%');
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.ink3 });
+      }
+      .width(32)
+      .height(32)
+      .accessibilityText(this.copy().resultCopyReply)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick((): void => this.copyReply());
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({ left: 10 })
+    .border({ width: { left: 2 }, color: this.palette.line });
   }
 
   @Builder
@@ -759,9 +822,9 @@ export struct PersonalAgentResultCard {
     .flexGrow(1)
     .height(42)
     .padding({ left: 14, right: 14 })
-    .borderRadius(21)
     .backgroundColor(strong ? this.palette.controlTint : this.palette.card)
     .border({ width: strong ? 0.8 : 0.5, color: strong ? this.palette.control : this.palette.lineStrong })
+    .borderRadius(21)
     .enabled(!needsHost || this.store.isHostConnected(this.hostId))
     .opacity(!needsHost || this.store.isHostConnected(this.hostId) ? 1 : 0.45)
     .onClick(onTap);
@@ -827,16 +890,18 @@ export struct PersonalAgentResultCard {
           isDark: this.isDark,
           onOpenArtifactLink: this.onOpenArtifactLink,
         });
-        Row({ space: 4 }) {
-          YuyuIcon({ icon: 'copy', iconSize: 13, tint: this.palette.control });
-          Text(this.copy().resultCopySummary)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontColor(this.palette.control);
+        if (this.reply() === undefined) {
+          Row({ space: 4 }) {
+            YuyuIcon({ icon: 'copy', iconSize: 13, tint: this.palette.control });
+            Text(this.copy().resultCopySummary)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.control);
+          }
+          .padding({ top: 4, bottom: 4, right: 8 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.copyWords());
         }
-        .padding({ top: 4, bottom: 4, right: 8 })
-        .accessibilityGroup(true)
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
-        .onClick((): void => this.copyWords());
       } else if (!this.result.failed && this.isEmpty()) {
         Text(this.copy().resultEmpty)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -858,6 +923,10 @@ export struct PersonalAgentResultCard {
         });
       }
 
+      if (this.reply() !== undefined) {
+        this.ReplyBlock();
+      }
+
       if (!this.result.failed) {
         Flex({
           wrap: FlexWrap.Wrap,
@@ -865,7 +934,9 @@ export struct PersonalAgentResultCard {
         }) {
           this.WideAction(this.copy().resultAskToRevise, false, false, (): void =>
             this.onAskToRevise(revisionPrompt(this.result.title, this.lang)));
-          if (this.canSendBack()) {
+          if (this.reply() !== undefined && !this.hasFiles()) {
+            this.WideAction(this.copy().resultCopyReply, true, false, (): void => this.copyReply());
+          } else if (this.canSendBack()) {
             this.WideAction(this.copy().resultSendBack, true, false, (): void => this.sendBack());
           }
         }

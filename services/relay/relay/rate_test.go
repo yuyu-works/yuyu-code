@@ -11,17 +11,17 @@ import (
 func TestRateSpreadsMessages(t *testing.T) {
 	var l rate
 	now := time.Unix(1000, 0)
-	if d := l.reserve(1<<30, now); d != 0 {
+	if d := l.reserveWithin(1<<30, now, -1); d != 0 {
 		t.Fatalf("no rate waits %v", d)
 	}
 	l.set(1000)
 	for i, want := range []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond} {
 		n := []int{250, 250, 500}[i]
-		if d := l.reserve(n, now); d != want {
+		if d := l.reserveWithin(n, now, -1); d != want {
 			t.Errorf("message %d waits %v, want %v", i, d, want)
 		}
 	}
-	if d := l.reserve(250, now.Add(time.Hour)); d != 0 {
+	if d := l.reserveWithin(250, now.Add(time.Hour), -1); d != 0 {
 		t.Errorf("after a quiet hour it waits %v", d)
 	}
 }

@@ -458,7 +458,7 @@ data class Project(
     val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
-    /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
+    /** Custom sidebar icon (built-in icon with optional preset color, emoji, or custom image); null uses the default folder mark. */
     val icon: ProjectIcon? = null,
     /** Every source folder (`path` first) when the project spans multiple folders. */
     val folders: List<String>? = null,
@@ -1319,6 +1319,10 @@ data class AgentStatus(
     val automatic: Automatic? = null,
     val credentialExpired: Boolean? = null,
     val authMethods: List<AuthMethod> = emptyList(),
+    /** The official source is turned off; null on hosts that do not report it. */
+    val officialDisabled: Boolean? = null,
+    /** At least one bound model provider can be used; null when none can or on older hosts. */
+    val hasUsableProvider: Boolean? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 
@@ -1345,6 +1349,8 @@ data class AgentStatus(
         val installed: Installed? = null,
         val method: String? = null,
         val update: Update? = null,
+        /** It is there, does not run, and can be installed again the way it was; null on older hosts. */
+        val canReinstall: Boolean? = null,
     ) {
         @Serializable
         data class Installed(
@@ -1472,6 +1478,26 @@ data class AgentStatus(
 
     /** 新建会话时是否可启动该 Agent。 */
     val canStart: Boolean get() = !isMissing && (pkg?.installed != false || cli != null)
+
+    /**
+     * The program is on the computer and cannot run, as after an install that broke. One that is too
+     * old is updated instead, and one of an uninstalled harness counts as not installed.
+     */
+    val isBroken: Boolean
+        get() {
+            val problem = cli?.installed?.problem ?: return false
+            return uninstalled != true && state == "not-installed" && problem.kind != "too-old"
+        }
+
+    /** The computer can install the program that does not run again, the way it was installed. */
+    val canReinstall: Boolean get() = cli?.canReinstall == true
+
+    /**
+     * The way Install asks for: the first one whose tool the computer has. None for a program it can
+     * install again, since any other way than its own would leave the broken one in place.
+     */
+    val installMethod: String?
+        get() = if (canReinstall) null else installMethods?.firstOrNull { it.available }?.id
 
     /** 是否应当在主界面与菜单中列出。 */
     val isListed: Boolean get() = registered != false && disabled != true
@@ -2687,6 +2713,17 @@ data class FromHandoff(
     val result: String? = null,
     val tookMs: Double = 0.0,
     val files: List<FromHandoffFile>? = null,
+    val replySuggestion: HandoffReply? = null,
+)
+
+/** The words a Bot wrote for the user to send on to someone, apart from the rest of its answer. */
+@Serializable
+data class HandoffReply(
+    /** Whom they are for, in the Bot's words and without the colon. */
+    val label: String = "",
+    val text: String = "",
+    /** The answer without them; empty when it was nothing else. */
+    val rest: String = "",
 )
 
 /** Channel origin metadata attached to a user message received from an external Bot channel. */

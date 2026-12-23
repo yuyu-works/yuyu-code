@@ -3,8 +3,8 @@
 
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 
-/** Runs `work` to its end also in the background, for as long as the system allows. */
-export async function finishInBackground<T>(work: () => Promise<T>): Promise<T> {
+/** Lets the app go on in the background, for as long as the system allows, until the result is called. */
+export function keepRunning(reason: string): () => void {
   let requestId: number = -1;
   const release = (): void => {
     if (requestId < 0) return;
@@ -17,10 +17,16 @@ export async function finishInBackground<T>(work: () => Promise<T>): Promise<T> 
     }
   };
   try {
-    requestId = backgroundTaskManager.requestSuspendDelay('Finish sending shared content', release).requestId;
+    requestId = backgroundTaskManager.requestSuspendDelay(reason, release).requestId;
   } catch {
     // Refused, such as when today's time is used up. The work goes on while the app is open.
   }
+  return release;
+}
+
+/** Runs `work` to its end also in the background, for as long as the system allows. */
+export async function finishInBackground<T>(work: () => Promise<T>): Promise<T> {
+  const release = keepRunning('Finish sending shared content');
   try {
     return await work();
   } finally {

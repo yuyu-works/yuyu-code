@@ -359,7 +359,8 @@ export function expiryHoursLeft(request: BotRequest, now: number): number | null
         : undefined
   if (since === undefined) return null
   const span = request.status === 'waiting_host' ? HOST_WAIT_MS : BOT_APPROVAL_EXPIRE_MS
-  return Math.max(0, Math.ceil((since + span - now) / 3_600_000))
+  // The page's clock ticks by the minute, so a wait that just began may start after it.
+  return Math.max(0, Math.ceil((since + span - Math.max(now, since)) / 3_600_000))
 }
 
 /** Where a delivered change stands, for the outcome a row shows. */

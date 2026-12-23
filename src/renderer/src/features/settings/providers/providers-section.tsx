@@ -36,7 +36,7 @@ import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
 import { SponsoredUnderList } from './sponsored-under-list'
-import { turnOnForIdleAgents } from './turn-on-for-agents'
+import { turnOnForAgents } from './turn-on-for-agents'
 import { useSponsoredProvidersRow } from './yuyu-sponsored' // yuyu: Show sponsored providers
 import {
   applyProvidersDiscoverError,
@@ -268,7 +268,7 @@ export function useProvidersSection(): SectionDef {
             throw createStaleProviderTargetError()
           }
           const added = await actions.createProvider(input)
-          const ready = await turnOnForIdleAgents(hostId, added)
+          const ready = await turnOnForAgents(hostId, added)
           if (isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
             toast(
               ready.length > 0

@@ -43,9 +43,10 @@ import {
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
   AgentSignInLinkEvent,
+  artifactLinkHostStatus,
   ArtifactLinkHostHandle,
   ArtifactLinkHostProbeResult,
-  ArtifactLinkResolution,
+  ArtifactLinkSearch,
   ArtifactSummary,
   resolveArtifactLinkOnHosts,
   BoundModelProvider,
@@ -77,6 +78,7 @@ import {
   BotDraft,
   BotExportResult,
   BotGrantLevel,
+  BotHandoffView,
   BotHostProjectMode,
   BotHostTarget,
   BotJobContext,
@@ -101,6 +103,7 @@ import {
   BotSshAccessDecision,
   BotSshGrantLevel,
   BotTargetAccessDecision,
+  botTotalWaitingCount,
   BotView,
   BotWebhookInput,
   BotWebhookSecretResult,
@@ -157,6 +160,7 @@ import {
   threadHasGrantedSshLease,
   undoReassignParams,
   wireBotAvatarForHost,
+  isPictureAvatar,
   withBotUnread,
   buildHarmonyHello,
   buildHomeGroups,
@@ -193,6 +197,7 @@ import {
   GitPanelStatus,
   HarmonyTransportDialer,
   healPairedHostRelay,
+  shownHostName,
   HOST_LOAD_RENEW_MS,
   HOME_DISPLAY_STORAGE_KEYS,
   homeBotOrderId,
@@ -222,6 +227,7 @@ import {
   ImportableSessions,
   InstalledYuyuPlugin,
   isOwnRelayDiscoveredHost,
+  keepDeviceLocalState,
   KnownHostRef,
   LightAgentChoice,
   LiveLoadState,
@@ -282,6 +288,8 @@ import {
   trackerDismissCompleted,
   trackerFailAction,
   trackerFinishAction,
+  trackerIsRestarting,
+  trackerIsRestartTimedOut,
   trackerReconcileAfterReconnect,
   UpdateConfirmationAction,
   UpdateOwnRelayInput,
@@ -512,6 +520,10 @@ import {
   parseRawFileChunkReadResult,
 } from './DeliverableFileLoader';
 import type { RawFileChunkReadResult } from './DeliverableFileLoader';
+import {
+  artifactLinkCancelText, artifactLinkNoticeText, artifactLinkOpeningText, artifactLinkRetryText,
+  artifactLinkSwitchedHostText,
+} from '../yuyu/YuyuArtifactLinkText';
 import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
 import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botActionErrorWords, shareRefusal } from '../yuyu/YuyuBotRefusalText';
@@ -646,15 +658,17 @@ import {
   pendingAskReadKey,
 } from './RequestStore';
 import type { NeedItem, PendingSessionAskState } from './RequestStore';
-import { showAppToast } from '../components/ToastOverlay';
+import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import {
   allDiscoveredBotTargets,
+  botHandoffAskedIn,
+  botHandoffTasks,
   collectWaitingBotWork,
   extractPendingAsk,
   waitingBotWorkCountForBot,
 } from './BotHelpers';
-import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
+import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -855,6 +869,9 @@ interface RemoteDeviceIdParams {
   id: string;
 }
 
+/** Who took a computer's new name: the computer itself, or only this device while it is not connected. */
+export type HostRename = 'computer' | 'this_device';
+
 interface RemoteRenameDeviceParams {
   id: string;
   name: string;
@@ -1050,6 +1067,7 @@ export class AppStore {
   private sessionOutputsInFlight: Set<string> = new Set();
   private botAvatarPending: Set<string> = new Set();
   private botAskPending: Set<string> = new Set();
+  private botRetryPending: Map<string, Promise<BotRequest>> = new Map();
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
@@ -1251,24 +1269,95 @@ export class AppStore {
     }
   }
 
-  async resolveArtifactLink(
-    rawUrl: string,
-    preferredHostId: string | null = null,
-  ): Promise<ArtifactLinkResolution> {
-    const handles: ArtifactLinkHostHandle[] = [];
-    for (let i = 0; i < this.hosts.length; i++) {
-      const host = this.hosts[i];
+  /** The number of the last artifact link, and that of the last toast of one, or 0 before there is any. */
+  private artifactLink: number = 0;
+  private artifactLinkToast: number = 0;
+
+  /** The paired computers as an artifact link finds them, or null while they are still being read. */
+  private artifactLinkHosts(): ArtifactLinkHostHandle[] | null {
+    if (this.hosts.length === 0 && !this.hostsRead) return null;
+    return this.hosts.map((host: HostSummary): ArtifactLinkHostHandle => {
       const hostId = host.id;
-      const hostName = host.name;
-      handles.push({
+      const tracker = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
+      return {
         id: hostId,
-        name: hostName,
-        isOnline: this.hostOnline(hostId),
+        name: host.name,
+        status: artifactLinkHostStatus({
+          signal: this.signal(host),
+          reason: host.connectionReason,
+          timeToDial: this.connections.get(hostId)?.timeToDial ?? null,
+          isRestarting: trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
+        }),
         findArtifact: (artifactId: string): Promise<ArtifactLinkHostProbeResult> =>
           this.probeArtifactOnHost(hostId, artifactId),
-      });
+      };
+    });
+  }
+
+  /**
+   * Opens the artifact of a link once a computer answers that it has it, and says when that takes time or fails.
+   * `hostId` is the computer whose page has the link, or empty for a link from elsewhere. Returns the number
+   * of the link for `dropArtifactLink`. A link that still waits gives way to the next.
+   */
+  openArtifactLink(
+    rawUrl: string,
+    hostId: string,
+    open: (artifact: ArtifactSummary, inTrash: boolean, placePath: string) => void,
+  ): number {
+    this.dropArtifactLink();
+    const link = this.artifactLink;
+    void this.followArtifactLink(link, rawUrl, hostId, open);
+    return link;
+  }
+
+  /** Gives up on the link that still waits, or only on the one numbered `link`, and takes its toast away. */
+  dropArtifactLink(link?: number): void {
+    if (link !== undefined && link !== this.artifactLink) return;
+    this.artifactLink++;
+    if (this.artifactLinkToast !== 0) dismissAppToast(this.artifactLinkToast);
+  }
+
+  private async followArtifactLink(
+    link: number,
+    rawUrl: string,
+    hostId: string,
+    open: (artifact: ArtifactSummary, inTrash: boolean, placePath: string) => void,
+  ): Promise<void> {
+    const language = this.effectiveAppLanguage();
+    const search: ArtifactLinkSearch = {
+      hosts: (): ArtifactLinkHostHandle[] | null => this.artifactLinkHosts(),
+      onWait: (): void => {
+        // It goes when the wait ends, which is well before its own time.
+        this.artifactLinkToast = showAppToast(artifactLinkOpeningText(language), artifactLinkCancelText(language),
+          (): void => this.dropArtifactLink(link), '', 60);
+      },
+      isCancelled: (): boolean => link !== this.artifactLink,
+    };
+    if (hostId.length > 0) {
+      search.onlyHostId = hostId;
+    } else if (this.selectedHostId !== null) {
+      search.firstHostId = this.selectedHostId;
     }
-    return resolveArtifactLinkOnHosts(rawUrl, handles, preferredHostId, this.selectedHostId);
+    const result = await resolveArtifactLinkOnHosts(rawUrl, search);
+    if (result.kind === 'cancelled') return;
+    dismissAppToast(this.artifactLinkToast);
+    if (result.kind === 'open' && result.artifact !== undefined) {
+      if (result.switchedHost === true) this.showToast(artifactLinkSwitchedHostText(result.hostName ?? '', language));
+      open(result.artifact, result.inTrash === true, result.placePath ?? '');
+      return;
+    }
+    const text = artifactLinkNoticeText(result.noticeCode, result.hostName ?? '', language);
+    if (result.noticeCode !== 'host_unanswered' && result.noticeCode !== 'some_unanswered') {
+      this.showToast(text);
+      return;
+    }
+    this.artifactLinkToast = showAppToast(text, artifactLinkRetryText(language), (): void => {
+      // By itself the app waits longer each time before it dials a computer again.
+      for (const host of this.hosts) {
+        if (this.connections.get(host.id)?.timeToDial !== 0) void this.reconnect(host.id);
+      }
+      void this.followArtifactLink(link, rawUrl, hostId, open);
+    }, '', 6);
   }
 
   selectedHostId: string | null = null;
@@ -1379,6 +1468,8 @@ export class AppStore {
   threadError: string | null = null;
   readySession: string | null = null;
   hostStorageError: boolean = false;
+  /** Whether the paired computers have been read. Until then an empty `hosts` says nothing. */
+  private hostsRead: boolean = false;
   failedListHosts: string[] = [];
   // The current list request, or zero after a successful full read.
   private listRequests: Map<string, number> = new Map();
@@ -1432,17 +1523,20 @@ export class AppStore {
 
   attachBotAvatarImages(bridge: BotAvatarImageBridge): void {
     this.botAvatarImages = bridge;
-    bridge.setFetcher(async (hostId: string, botId: string): Promise<BotAvatarFetchResult> => {
+    bridge.setFetcher(async (hostId: string, botId: string, file: string): Promise<BotAvatarFetchResult> => {
       const client = this.clients.get(hostId);
       if (!client || !this.hostOnline(hostId)) {
         const offline: BotAvatarFetchResult = { kind: 'transient' };
         return offline;
       }
       try {
-        const res = await client.call(client.wire.readBotAvatar(botId));
+        // The computer reads the main picture unless it is asked for one of a pack's others.
+        const avatar = this.botById(hostId, botId)?.avatar;
+        const other = avatar?.kind === 'pack' && file.length > 0 && file !== avatar.file;
+        const res = await client.call(client.wire.readBotAvatar(botId, other ? file : undefined));
         if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
           const key = `${hostId}/${botId}`;
-          if (this.botAvatars[key] !== res.botAvatarDataUrl) {
+          if (!other && this.botAvatars[key] !== res.botAvatarDataUrl) {
             this.botAvatars = recordSet(this.botAvatars, key, res.botAvatarDataUrl);
           }
           const ok: BotAvatarFetchResult = { kind: 'ok', dataUrl: res.botAvatarDataUrl };
@@ -1462,7 +1556,7 @@ export class AppStore {
   }
 
   private syncBotAvatarForBot(bot: BotView): void {
-    if (bot.avatar.kind === 'image') {
+    if (isPictureAvatar(bot.avatar)) {
       this.botAvatarImages?.prefetch(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
     } else {
       this.botAvatarImages?.evictBot(bot.hostId, bot.id);
@@ -2645,6 +2739,16 @@ export class AppStore {
         }
       })(),
     ]);
+  }
+
+  /** A project as the computer has it now, not as it was last listed. */
+  async readHostProject(hostId: string, projectPath: string): Promise<Project> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
+    const res = await client.call(client.wire.listProjects());
+    const found = res.projects?.find((p: Project): boolean => p.path === projectPath);
+    if (found === undefined) throw new Error('');
+    return found;
   }
 
   async updateProjectIcon(hostId: string, projectPath: string, icon: ProjectIcon | null): Promise<Project> {
@@ -4323,7 +4427,7 @@ export class AppStore {
     let total = 0;
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
-      total += Math.max(bot.needsYouCount, waitingBotWorkCountForBot(bot.id, this.botSessions));
+      total += Math.max(bot.needsYouCount, this.waitingBotWorkCount(bot.id));
     }
     return total;
   }
@@ -4350,11 +4454,29 @@ export class AppStore {
   }
 
   waitingBotWorkCount(botId: string): number {
-    return waitingBotWorkCountForBot(botId, this.botSessions);
+    return waitingBotWorkCountForBot(botId, this.botSessions, this.bots, this.botRequests);
+  }
+
+  /** The jobs a Bot handed to others, by where each one stands. */
+  botHandoffTasks(bot: BotView): BotHandoffTasks {
+    return botHandoffTasks(bot, this.botRequests);
+  }
+
+  /** What waits for the user in a Bot's own pages, which list the jobs it handed out too. */
+  botPageWaitingCount(bot: BotView): number {
+    // What its own chats ask for them is in `needsYouCount` already.
+    const askedElsewhere = this.botHandoffTasks(bot).needsYou.filter((ho: BotHandoffView): boolean =>
+      botHandoffAskedIn(bot, ho, this.botRequests) === undefined);
+    return Math.max(botTotalWaitingCount(bot), this.waitingBotWorkCount(bot.id)) + askedElsewhere.length;
+  }
+
+  /** What is being worked on for a Bot in its own pages, the jobs it handed out included. */
+  botPageActiveCount(bot: BotView): number {
+    return bot.activeCount + this.botHandoffTasks(bot).running.length;
   }
 
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
-    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts);
+    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts, this.bots);
   }
 
   discoveredTargetsForHost(host: HostSummary): BotHostTarget[] {
@@ -4590,11 +4712,8 @@ export class AppStore {
     }, this.foreground, this.activeSessionId);
   }
 
+  /** What the computer said as it last connected. A link on its way to another path says nothing for a moment. */
   hostSupportsPersonalAgent(hostId: string): boolean {
-    const link = this.connections.get(hostId);
-    if (this.hostOnline(hostId) && link !== undefined) {
-      return link.personalAgentSupported;
-    }
     return this.personalAgentSupportedByHost[hostId] === true;
   }
 
@@ -4664,6 +4783,11 @@ export class AppStore {
       if (order !== null && !this.botOrderUnsentHosts.includes(hostId)) out.set(hostId, order);
     }
     return out;
+  }
+
+  /** Every Bot as Home orders them, before it moves the assistant to the front. */
+  botsInHomeOrder(): BotView[] {
+    return orderHomeBots(this.bots, this.homeBotOrder, this.keptBotOrders());
   }
 
   // A computer's Bots by ID in this device's own order.
@@ -5043,7 +5167,7 @@ export class AppStore {
             const liveImageBotIds: string[] = [];
             for (let i = 0; i < normalizedBots.length; i++) {
               liveBotIds.add(normalizedBots[i].id);
-              if (normalizedBots[i].avatar.kind === 'image') {
+              if (isPictureAvatar(normalizedBots[i].avatar)) {
                 liveImageBotIds.push(normalizedBots[i].id);
               }
             }
@@ -5397,7 +5521,22 @@ export class AppStore {
     return ok;
   }
 
-  async retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+  /**
+   * Runs a job again, or resumes one a restart interrupted. A second tap while the first is on its
+   * way waits for the same answer: the computer would refuse it.
+   */
+  retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+    const key = `${hostId}/${requestId}`;
+    const underWay = this.botRetryPending.get(key);
+    if (underWay !== undefined) return underWay;
+    const retry = this.sendBotRetry(hostId, requestId).finally((): void => {
+      this.botRetryPending.delete(key);
+    });
+    this.botRetryPending.set(key, retry);
+    return retry;
+  }
+
+  private async sendBotRetry(hostId: string, requestId: string): Promise<BotRequest> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.retryPendingBotRequest(requestId));
     if (res.botRequest === undefined) throw new Error('Missing request in response');
@@ -6404,12 +6543,13 @@ export class AppStore {
       origin,
       bot,
       hasOlder: thread.older !== undefined,
+      assistantChat: bot?.role === 'main' && bot.botId === this.personalBotIdForHost(id.substring(0, id.indexOf('/'))),
     };
   }
 
   private conversationContextKey(ctx: ConversationBuildContext): string {
     const b = ctx.bot;
-    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
+    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${ctx.assistantChat === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
   }
 
   private syncActiveThread(id: string): void {
@@ -8246,6 +8386,7 @@ export class AppStore {
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.dropArtifactLink();
     clearTimeout(this.notifSyncTimer);
     this.notifSyncTimer = -1;
     this.closeUsage();
@@ -8294,6 +8435,7 @@ export class AppStore {
     this.listRequests.clear();
     this.failedListHosts = [];
     this.hostStorageError = false;
+    this.hostsRead = false;
   }
 
   /**
@@ -9272,7 +9414,13 @@ export class AppStore {
     if (target === undefined || slash <= 0) return false;
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
-    const current = this.mutedSessionsByHost[hostId] ?? [];
+    // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
+    if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
+    const current = this.mutedSessionsByHost[hostId];
+    if (current === undefined) {
+      this.issue(fullSessionId, 'action');
+      return false;
+    }
     const next = muted
       ? (current.includes(rawId) ? current.slice() : current.concat([rawId]))
       : current.filter((id: string): boolean => id !== rawId);
@@ -9768,7 +9916,7 @@ export class AppStore {
     const summary = this.hostById(hostId);
     const meta: PairingHostMeta = {
       hostId,
-      hostName: saved?.name ?? summary?.name ?? hostId,
+      hostName: saved !== undefined ? shownHostName(saved) : summary?.name ?? hostId,
       platform: saved?.platform ?? summary?.platform ?? '',
     };
     if (saved?.relay?.id !== undefined && saved.relay.id.length > 0) {
@@ -9981,6 +10129,7 @@ export class AppStore {
 
   private async finishAccountPairing(host: PairedHost, privateKey: Uint8Array, generation: number): Promise<void> {
     const hostGeneration = this.hostGeneration;
+    keepDeviceLocalState(host, this.savedHosts.get(host.id));
     try {
       await LiveHost.savePairedHost(host, privateKey);
     } catch {
@@ -10017,6 +10166,9 @@ export class AppStore {
       };
       if (host.account !== undefined) {
         ref.account = host.account;
+      }
+      if (host.localName !== undefined) {
+        ref.shownName = host.localName;
       }
       known.push(ref);
     }
@@ -10306,6 +10458,10 @@ export class AppStore {
     if (await this.requestHost(hostId, 'remote.renameDevice', payload) === 'not_renamed') {
       throw new Error(this.fallbackError('request_failed'));
     }
+    // The name a sign-in tells the account, unless the user already chose one here.
+    if (deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId) && this.chosenDeviceName === null) {
+      this.setChosenDeviceName(name);
+    }
     await this.loadHostRemoteAccess(hostId).catch((): void => {});
   }
 
@@ -10343,6 +10499,9 @@ export class AppStore {
     }
     if (stored !== undefined) {
       updated.relayPreference = stored;
+    }
+    if (host.localName !== undefined) {
+      updated.localName = host.localName;
     }
     this.savedHosts.set(hostId, updated);
     relayRegions.setHostRoutePreference(hostId, normalized);
@@ -10393,7 +10552,7 @@ export class AppStore {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
     const link = this.connections.get(host.id);
     const summary: HostSummary = {
-      id: host.id, name: host.name, version: host.version,
+      id: host.id, name: shownHostName(host), version: host.version,
       platform: host.platform === 'darwin' ? 'darwin' : host.platform === 'win32' ? 'win32' : 'linux',
       connection, signal, connectionReason: reason, latencyMs: null, addresses: host.addresses.map((address) => address.host),
       activeSessions: 0, needsYouCount: 0, pairedAt: previous?.pairedAt ?? Date.now(),
@@ -10403,9 +10562,7 @@ export class AppStore {
       terminalAllowed: link?.terminalAllowed === true,
       pushSupported: link?.pushSupported === true,
       loadSupported: link?.loadSupported === true,
-      personalAgentSupported: link !== undefined && signal === 'connected'
-        ? link.personalAgentSupported
-        : this.personalAgentSupportedByHost[host.id] === true,
+      personalAgentSupported: this.hostSupportsPersonalAgent(host.id),
       queueReorderSupported: this.demoHosts.has(host.id) || link?.queueReorderSupported === true,
       cloudEnabled: this.cloudEnabledByHost[host.id] ?? previous?.cloudEnabled ?? true,
       relayPreference: host.relayPreference ?? 'follow',
@@ -10520,6 +10677,7 @@ export class AppStore {
               lastRelay: savedHost.lastRelay,
               lastRelayOwn: savedHost.lastRelayOwn,
               relayPreference: savedHost.relayPreference,
+              localName: savedHost.localName,
             };
             this.savedHosts.set(id, updatedHost);
             this.refreshHostRelayLabels();
@@ -10684,6 +10842,8 @@ export class AppStore {
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
       this.clearLegacyBotAvatarHost(host.id);
     }
+    // The link still has the name from when it was dialed; it stores this same object next.
+    host.localName = this.savedHosts.get(host.id)?.localName;
     this.savedHosts.set(host.id, host);
     const liveLink = this.connections.get(host.id);
     if (liveLink !== undefined) {
@@ -10700,7 +10860,7 @@ export class AppStore {
     if (deviceId.length > 0) {
       this.hostDeviceIds.set(host.id, deviceId);
     }
-    client.wire.identify(host.name, deviceId, resumed);
+    client.wire.identify(shownHostName(host), deviceId, resumed);
     client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
@@ -10817,7 +10977,7 @@ export class AppStore {
       this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
       for (let i = 0; i < cached.bots.length; i++) {
         const bot = cached.bots[i];
-        if (bot.avatar.kind === 'image') {
+        if (isPictureAvatar(bot.avatar)) {
           this.botAvatarImages?.warmFromDisk(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
         }
       }
@@ -10867,7 +11027,7 @@ export class AppStore {
           for (const link of this.connections.values()) link.relayChanged();
           void this.refreshDevices();
         } else if (preferenceChanged) {
-          for (const link of this.connections.values()) link.relayChanged();
+          for (const link of this.connections.values()) link.relayChanged(true);
         } else if (listChanged) {
           for (const link of this.connections.values()) link.relayRegionsChanged();
         }
@@ -10882,6 +11042,7 @@ export class AppStore {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
       this.hostStorageError = false;
+      this.hostsRead = true;
       if (hosts.length > 0) {
         this.onServerChosen?.();
       }
@@ -10927,7 +11088,7 @@ export class AppStore {
     this.sshLeasesInFlight.delete(id);
     this.clients.set(id, new HostSessions(
       id,
-      host.name,
+      shownHostName(host),
       (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
@@ -11065,7 +11226,7 @@ export class AppStore {
     this.pendingPair = link;
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
-      const host = await link.pair(resolvedLink);
+      const host = await link.pair(resolvedLink, this.savedHosts.get(id));
       if (this.pendingPair !== link) { return false; }
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
       const previous = this.savedHosts.get(id);
@@ -11532,36 +11693,61 @@ export class AppStore {
     ]);
   }
 
-  async renameHost(hostId: string, name: string): Promise<void> {
+  /**
+   * Renames a computer. A connected one takes the name itself, so a refusal throws and changes nothing.
+   * One that is not connected keeps its own name, and only this device shows the new one.
+   */
+  async renameHost(hostId: string, name: string): Promise<HostRename> {
+    if (!this.hostOnline(hostId)) {
+      const saved = this.savedHosts.get(hostId);
+      if (saved === undefined) throw new Error('offline');
+      const updated = this.copyOfHost(saved, saved.name, name === saved.name ? undefined : name);
+      // Said to be saved only once it is.
+      await LiveHost.updatePairedHost(updated);
+      this.showRenamedHost(updated);
+      return 'this_device';
+    }
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.updateHostSettings({ remote: { name } }));
+    const reply = await client.call(client.wire.updateHostSettings({ remote: { name } }));
+    const taken = reply.hostSettings?.remote.name ?? '';
     const saved = this.savedHosts.get(hostId);
+    const shown = taken.length > 0 ? taken : name;
     if (saved !== undefined) {
-      const updated: PairedHost = {
-        id: saved.id,
-        hostKey: saved.hostKey,
-        name,
-        platform: saved.platform,
-        version: saved.version,
-        route: saved.route,
-        addresses: saved.addresses,
-        relay: saved.relay,
-        account: saved.account,
-        lastRelay: saved.lastRelay,
-        lastRelayOwn: saved.lastRelayOwn,
-        relayPreference: saved.relayPreference,
-      };
-      this.savedHosts.set(hostId, updated);
+      const updated = this.copyOfHost(saved, shown, undefined);
+      this.showRenamedHost(updated);
       void LiveHost.updatePairedHost(updated).catch((): void => {});
-      const summary = this.hostById(hostId);
-      if (summary !== undefined) this.showHost(updated, this.signal(summary), summary.connectionReason);
     }
     const details = this.hostDetailsByHost[hostId];
     if (details !== undefined) {
-      details.name = name;
+      details.name = shown;
       this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, details);
       this.hostAdminRevision++;
     }
+    return 'computer';
+  }
+
+  private copyOfHost(saved: PairedHost, name: string, localName: string | undefined): PairedHost {
+    return {
+      id: saved.id,
+      hostKey: saved.hostKey,
+      name,
+      platform: saved.platform,
+      version: saved.version,
+      route: saved.route,
+      addresses: saved.addresses,
+      relay: saved.relay,
+      account: saved.account,
+      lastRelay: saved.lastRelay,
+      lastRelayOwn: saved.lastRelayOwn,
+      relayPreference: saved.relayPreference,
+      localName,
+    };
+  }
+
+  private showRenamedHost(host: PairedHost): void {
+    this.savedHosts.set(host.id, host);
+    const summary = this.hostById(host.id);
+    if (summary !== undefined) this.showHost(host, this.signal(summary), summary.connectionReason);
   }
 
   async updateHostSettingsPatch(hostId: string, patch: HostSettingsPatch): Promise<HostSettings | undefined> {

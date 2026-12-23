@@ -26,6 +26,11 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
   public var entryId: String
   public var requestId: String?
   public var title: String
+  /// The title as its card shows it; nil where that only repeats the command.
+  public var heading: String?
+  /// The whole command it would run, which its card shows in a place of its own.
+  public var command: String?
+  /// Why it is asked, as the computer and then the agent put it, a line each.
   public var ask: String?
   public var requestedAt: Double
   public var approveOptionId: String?
@@ -37,6 +42,8 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
     entryId: String,
     requestId: String? = nil,
     title: String,
+    heading: String? = nil,
+    command: String? = nil,
     ask: String? = nil,
     requestedAt: Double,
     approveOptionId: String? = nil,
@@ -47,6 +54,8 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
     self.entryId = entryId
     self.requestId = requestId
     self.title = title
+    self.heading = heading
+    self.command = command
     self.ask = ask
     self.requestedAt = requestedAt
     self.approveOptionId = approveOptionId

@@ -8,7 +8,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import java.io.File
@@ -336,7 +338,8 @@ class PendingBotShareDispatcher(
     /**
      * Submits a new share directly when online, or queues it in [store] when offline. Enqueueing
      * and immediate delivery happen inside the per-host mutex so a concurrent [flushHost] cannot
-     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline].
+     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline]. The outcome goes to the
+     * caller, which tells the user, and not to [onDelivered] or [onFailed].
      */
     suspend fun submit(
         hostId: String,
@@ -362,7 +365,7 @@ class PendingBotShareDispatcher(
         if (!isHostOnline(hostId)) {
             return@withLock SubmitBotShareOutcome.QueuedOffline(item)
         }
-        when (val res = deliverOne(item.id)) {
+        when (val res = deliverOne(item.id, announce = false)) {
             is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
             is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
             is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
@@ -495,7 +498,7 @@ class PendingBotShareDispatcher(
         data object Missing : SingleOutcome()
     }
 
-    private suspend fun deliverOne(id: String): SingleOutcome {
+    private suspend fun deliverOne(id: String, announce: Boolean = true): SingleOutcome {
         val current = store.markSending(id) ?: return SingleOutcome.Missing
         val outcome = try {
             deliver(current)
@@ -514,7 +517,7 @@ class PendingBotShareDispatcher(
             is PendingBotShareDeliveryResult.Sent -> {
                 store.remove(id)
                 discardFiles(current.sharedFiles)
-                onDelivered(current, outcome.sessionId)
+                if (announce) onDelivered(current, outcome.sessionId)
                 SingleOutcome.Sent(outcome.sessionId)
             }
             is PendingBotShareDeliveryResult.RetryWhenOnline -> {
@@ -523,9 +526,24 @@ class PendingBotShareDispatcher(
             }
             is PendingBotShareDeliveryResult.PermanentFailure -> {
                 val updated = store.markFailed(id, error = outcome.reason) ?: current
-                onFailed(updated, outcome.reason)
+                if (announce) onFailed(updated, outcome.reason)
                 SingleOutcome.Failed(updated, outcome.reason)
             }
         }
     }
+}
+
+/**
+ * The shares Home lists by computer, for those of [hosts] a Bot can be handed work on. One that only waits to join
+ * a draft is listed while its computer is away or once that failed, since the Bot's chat takes it over otherwise.
+ */
+internal fun pendingSharesForHome(
+    shares: List<PendingBotShare>,
+    hosts: List<HostUiState>,
+    nowMs: Long = System.currentTimeMillis(),
+): List<Pair<String, List<PendingBotShare>>> = hosts.filter { it.supportsPersonalAgent }.mapNotNull { host ->
+    val online = host.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
+    shares.filter {
+        it.hostId == host.id && (it.state != PendingBotShareState.DRAFT || !online || it.lastError != null)
+    }.takeIf { it.isNotEmpty() }?.let { host.id to it }
 }

@@ -2216,7 +2216,12 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   }
   if (raw.kind === 'bot_work_request') {
     const botWorkRequest = parseBotWorkRequestEntry(raw);
-    if (botWorkRequest !== undefined) return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    if (botWorkRequest !== undefined) {
+      botWorkRequest.step = mapEntry({
+        ...raw, kind: 'tool', title: raw.toolTitle, titleTemplate: raw.toolTitleTemplate, description: raw.reason,
+      }, sessionId) ?? undefined;
+      return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    }
   }
   if (raw.kind === 'routine_change') {
     const routineChange = parseRoutineChangeEntry(raw);
@@ -2381,6 +2386,7 @@ export class LiveSessions {
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
   private agentNames: Map<string, string> = new Map();
+  private installLogs: Map<string, string[]> = new Map();
   private latestListId: number = 0;
   private sessionListRev: number | undefined;
   private sessionsNeedsBaselineSync: boolean = true;
@@ -2406,6 +2412,15 @@ export class LiveSessions {
     this.sessionsSyncEpoch++;
     this.sessionsNeedsBaselineSync = true;
     if (resetRevision) this.sessionListRev = undefined;
+  }
+
+  /** A failed install keeps the lines it had. The host drops those of its own package when it ends. */
+  private keepInstallLog(agent: RichAgentStatus): RichAgentStatus {
+    const task = agent.task;
+    if (task === undefined) this.installLogs.delete(agent.id);
+    else if (task.status === 'failed' && task.lines.length === 0) task.lines = this.installLogs.get(agent.id) ?? [];
+    else this.installLogs.set(agent.id, task.lines);
+    return agent;
   }
 
   private advanceSessionListRev(evRev: number | undefined): void {
@@ -2992,8 +3007,10 @@ export class LiveSessions {
       webhookId: identifier(webhookId),
     });
   }
-  readBotAvatar(botId: string): LiveSessionRequest {
-    return this.request('bots.readAvatar', { botId: identifier(botId) });
+  readBotAvatar(botId: string, file?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (file !== undefined) params.file = file;
+    return this.request('bots.readAvatar', params);
   }
   getSshVault(): LiveSessionRequest {
     return this.request('sshVault.get');
@@ -4344,7 +4361,7 @@ export class LiveSessions {
       }
       if (event.type === 'agent.status') {
         const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
-        return rich !== undefined ? { richAgentChanged: rich } : {};
+        return rich !== undefined ? { richAgentChanged: this.keepInstallLog(rich) } : {};
       }
       if (event.type === 'agents.signInLink') {
         const agentId = text(event.agentId);
@@ -5429,7 +5446,7 @@ export class LiveSessions {
       return {
         agents,
         allAgents,
-        richAgents: parseRichAgentList(result),
+        richAgents: parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent)),
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
@@ -6124,6 +6141,10 @@ function mapProject(value: unknown): Project | undefined {
   if (customName !== undefined) out.customName = customName;
   if (icon !== undefined) out.icon = icon;
   if (folders !== undefined) out.folders = folders;
+  if (Array.isArray(project.ignoreRepositories)) {
+    out.ignoreRepositories = project.ignoreRepositories
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0);
+  }
   if (pinnedAt !== undefined) out.pinnedAt = pinnedAt;
   if (archivedAt !== undefined) out.archivedAt = archivedAt;
   if (order !== undefined) out.order = order;

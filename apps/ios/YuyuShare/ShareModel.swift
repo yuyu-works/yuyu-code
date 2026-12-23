@@ -117,8 +117,12 @@ final class ShareModel {
 
   func load(_ extensionItems: [NSExtensionItem]) async {
     for item in extensionItems {
-      let title = item.attributedContentText?.string ?? item.attributedTitle?.string
-      for provider in item.attachments ?? [] {
+      let providers = item.attachments ?? []
+      // The words that come with a link are its title, unless they are shared next to it.
+      let words = [item.attributedContentText, item.attributedTitle].compactMap { $0?.string }
+        .first { !$0.allSatisfy(\.isWhitespace) }
+      let title = providers.contains(where: ItemLoader.isText) ? nil : words
+      for provider in providers {
         do {
           if let shared = try await ItemLoader.load(provider, title: title, into: folder) { add(shared) }
         } catch {
@@ -206,13 +210,27 @@ nonisolated enum ItemLoader {
     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
       return try await object(provider, URL.self).map { .link($0, title: title) }
     }
-    if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-      return try await object(provider, String.self).map { .text($0) }
-    }
+    if isText(provider) { return try await text(provider).map { .text($0) } }
     if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .data) }) {
       return .file(try await file(provider, type: type, into: folder))
     }
     return nil
+  }
+
+  static func isText(_ provider: NSItemProvider) -> Bool {
+    provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+  }
+
+  /// The share sheet archives a string that an app gives it, and `loadObject` cannot read the
+  /// archive. It still reads text that comes as data.
+  private static func text(_ provider: NSItemProvider) async throws -> String? {
+    let given: String? = await withCheckedContinuation { continuation in
+      provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+        continuation.resume(returning: item as? String ?? (item as? NSAttributedString)?.string)
+      }
+    }
+    if let given { return given }
+    return try await object(provider, String.self)
   }
 
   private static func file(_ provider: NSItemProvider, type: UTType, into folder: URL) async throws -> URL {

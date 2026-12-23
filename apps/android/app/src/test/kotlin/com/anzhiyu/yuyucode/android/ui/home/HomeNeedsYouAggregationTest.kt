@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -142,6 +143,49 @@ class HomeNeedsYouAggregationTest {
         val closed = request.copy(escalatedEntryId = null)
         val archived = request.copy(archivedAt = 1.0)
         assertEquals(0, state.copy(botRequests = listOf(closed, archived)).waitingBotWorkCount("bot"))
+    }
+
+    @Test
+    fun `a question the assistant asks for a job it handed out counts once`() {
+        val assistant = botView(id = "bot-pa", name = "My Assistant")
+        val quotes = botView(id = "bot-quotes", name = "Quotes", status = BotStatus.RUNNING, needsYouCount = 0)
+        val chat = botMainSession("s-bot-main-bot-pa", "bot-pa", "My Assistant", 9_600.0)
+        val work = botWorkSession("s-work", "bot-quotes", "Quotes", 9_500.0)
+        val request = BotRequest(
+            id = "job",
+            botId = "bot-quotes",
+            sessionId = work.id,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff),
+            status = BotRequestStatus.WaitingUser,
+            escalatedSessionId = chat.id,
+            escalatedEntryId = "card",
+        )
+        val state = HostUiState(
+            id = "host-1",
+            name = "Studio",
+            bots = listOf(assistant, quotes),
+            botRequests = listOf(request),
+            sessions = listOf(chat, work),
+        )
+
+        assertEquals(1, state.waitingCount)
+        assertEquals(0, state.waitingBotWorkCount("bot-quotes"))
+        val rows = HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                HomeNeedsYouHostData(
+                    hostId = state.id,
+                    hostName = state.name,
+                    sessions = state.sessions,
+                    bots = state.bots,
+                    workAskedInChats = state.workAskedInChats,
+                ),
+            ),
+        )
+        assertEquals(listOf("home_needs_bot_host-1_bot-pa"), rows.map { it.key })
+
+        // Once the chat has its answer, a session that still waits is counted by itself again.
+        val answered = state.copy(sessions = listOf(chat.copy(permissionCount = 0, attention = SessionAttention.NONE), work))
+        assertEquals(1, answered.waitingCount)
     }
 
     @Test
@@ -332,5 +376,34 @@ class HomeNeedsYouAggregationTest {
         )
 
         assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `work a restart interrupted is not said to need an answer`() {
+        fun request(id: String, waitingTitle: String? = null) = BotRequest(
+            id = id,
+            botId = "bot-ops",
+            title = "Weekly report",
+            status = BotRequestStatus.WaitingUser,
+            source = BotRequestSource(kind = BotRequestSourceKind.Main),
+            waitingTitle = waitingTitle,
+        )
+        fun summary(waiting: Int, vararg requests: BotRequest) = HomeNeedsYouAggregator.aggregate(
+            listOf(
+                HomeNeedsYouHostData(
+                    hostId = "host-1",
+                    hostName = "Studio",
+                    bots = listOf(botView(id = "bot-ops", name = "Ops", needsYouCount = waiting)),
+                    botRequests = requests.toList(),
+                ),
+            ),
+        ).single().summary
+
+        val interrupted = YuyuStrings.t("Interrupted")
+        assertEquals("$interrupted · Weekly report", summary(1, request("r1")))
+        assertEquals(interrupted, summary(2, request("r1"), request("r2")))
+        // One that asks something still says so, alone or beside interrupted work.
+        assertEquals(YuyuStrings.t("Needs your answer"), summary(1, request("r1", waitingTitle = "Run pnpm test")))
+        assertEquals(YuyuStrings.tf("%lld waiting", 2), summary(2, request("r1"), request("r2", waitingTitle = "Run pnpm test")))
     }
 }

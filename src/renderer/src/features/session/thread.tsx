@@ -30,6 +30,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
+import { useIsPersonalChat } from '@renderer/features/bots/personal-agent'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -776,7 +777,8 @@ export const Thread = memo(function Thread({
     if (!autoCollapseAfterTurn) resetTurnStepsExpanded()
   }, [autoCollapseAfterTurn])
   const allOrder = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
-  const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state))
+  const assistant = useIsPersonalChat(sessionId)
+  const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state, assistant))
   const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
   const hasHistoryGap = gapBeforeId !== null
   const { order, signature } = useMemo(

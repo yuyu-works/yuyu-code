@@ -1,6 +1,8 @@
 // Harness 无关的 Swarm 多代理协同数据模型与纯推导助手。
 // 仅依赖标准 TypeScript/ES 能力，供 agent-host、桌面端、Web 及移动端共享。
 
+import type { BotWorkRequestEntry, ToolEntry } from './thread'
+
 /** 默认共享消息板频道名称。 */
 export const DEFAULT_SWARM_CHANNEL = 'general'
 
@@ -771,10 +773,43 @@ export interface SwarmPendingApproval {
   entryId: string
   requestId: string | null
   title: string
+  /** The title as its card shows it; none where that only repeats the command. */
+  heading?: string
+  /** The whole command it would run, which its card shows in a place of its own. */
+  command?: string
+  /** Why it is asked, as the computer and then the agent put it, a line each. */
   ask?: string
   requestedAt: number
   approveOptionId?: string | null
   rejectOptionId?: string | null
+}
+
+/** Whether a title says only the command, or its first line, as "Run npm test" and "`npm test`" do. */
+function repeatsCommand(title: string, command: string): boolean {
+  const plain = (text: string) => text.replace(/[\s`]+/g, ' ').trim()
+  const said = plain(title)
+  const runs = [command, command.split('\n')[0]!].map(plain)
+  return runs.includes(said) || runs.includes(said.replace(/^(run|execute) /i, ''))
+}
+
+/**
+ * What a request to approve says besides its title: the whole command, and why it is asked. A
+ * reason never takes the command's place, and nothing the card already shows is said again.
+ */
+export function swarmApprovalWords(
+  entry: ToolEntry | BotWorkRequestEntry,
+  title: string,
+): Pick<SwarmPendingApproval, 'heading' | 'command' | 'ask'> {
+  const runs = entry.kind === 'bot_work_request' || entry.toolKind === 'execute'
+  const command = (runs && entry.rawInput?.trim()) || undefined
+  const said = [entry.permission?.reason, entry.kind === 'tool' ? entry.description : entry.reason]
+  const reasons = new Set(said.map((text) => text?.trim()))
+  for (const shown of [undefined, '', title, command]) reasons.delete(shown)
+  return {
+    ...(command ? { command } : {}),
+    ...(command && !repeatsCommand(title, command) ? { heading: title } : {}),
+    ...(reasons.size > 0 ? { ask: [...reasons].join('\n') } : {}),
+  }
 }
 
 /** Block status on the Swarm member lanes timeline. */

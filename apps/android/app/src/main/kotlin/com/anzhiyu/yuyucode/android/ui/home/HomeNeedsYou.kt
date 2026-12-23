@@ -40,6 +40,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
@@ -48,6 +49,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 
 /** Pure host snapshot input used to aggregate Home "Needs you" rows without Android dependencies. */
 internal data class HomeNeedsYouHostData(
@@ -59,6 +61,8 @@ internal data class HomeNeedsYouHostData(
     val routines: List<Routine> = emptyList(),
     val archivedSessionIds: Set<String> = emptySet(),
     val isOnline: Boolean = true,
+    val workAskedInChats: Set<String> = emptySet(),
+    val botRequests: List<BotRequest> = emptyList(),
 )
 
 /** Render-ready item in Home's "Needs you" section (regular sessions, tasks, runs, and waiting Bots). */
@@ -107,12 +111,21 @@ internal data class HomeNeedsYouItem(
  *
  * - Deduplicates overlapping sources (e.g., when a Bot appears in both `bots.list` and `sessions`,
  *   or when duplicate session IDs exist in input).
+ * - Lists a job's question once, in the chat that asks it, not again for the session doing the job.
  * - Cleanly namespaces every LazyList key (`home_needs_bot_*`, `home_needs_session_*`,
  *   `home_needs_botwork_*`, `home_needs_task_*`, `home_needs_run_*`) so Bot rows never collide
  *   with regular session rows.
  * - Sorts newest-first by [HomeNeedsYouItem.timestampMs] with deterministic key tie-breaking.
  */
 internal object HomeNeedsYouAggregator {
+
+    /** What to say of [bot] when all it waits for is work a restart interrupted, null when it asks something too. */
+    private fun interruptedWorkSummary(bot: BotView, requests: List<BotRequest>): String? {
+        val interrupted = requests.filter { it.botId == bot.id && it.archivedAt == null && it.isInterruptedWaiting }
+        if (interrupted.isEmpty() || interrupted.size < bot.needsYouCount) return null
+        val title = interrupted.singleOrNull()?.title?.takeIf { it.isNotBlank() }
+        return listOfNotNull(YuyuStrings.t("Interrupted"), title).joinToString(" · ")
+    }
 
     fun aggregate(
         hosts: List<HomeNeedsYouHostData>,
@@ -124,6 +137,7 @@ internal object HomeNeedsYouAggregator {
         val out = mutableListOf<HomeNeedsYouItem>()
         val seenKeys = HashSet<String>()
         val seenSessions = HashSet<String>()
+        val askedInChats = hosts.flatMapTo(HashSet()) { it.workAskedInChats }
 
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -209,13 +223,14 @@ internal object HomeNeedsYouAggregator {
                 )
             }
 
-            // 3. Waiting bot_work sessions
+            // 3. Waiting bot_work sessions, but for those whose question a Bot's chat asks too
             val waitingWorkCountByBot = HashMap<String, Int>()
             for (session in uniqueSessions) {
                 if (!session.isBotWork || session.prepared != null || isArchived(session)) continue
                 if (!session.isWaitingUser) continue
-                if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val sessionToken = "$hostId/${session.id}"
+                if (sessionToken in askedInChats) continue
+                if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 if (!seenSessions.add(sessionToken)) continue
                 val resolved = resolveBot(hostId, session)
                 val botId = session.bot?.botId ?: resolved?.second?.id
@@ -330,6 +345,7 @@ internal object HomeNeedsYouAggregator {
                 }
                 val askedAt = mainSid?.let { askedAtResolver?.invoke(hostId, it) } ?: bot.sortTimestamp
                 val summary = mainSid?.let { summaryResolver?.invoke(hostId, it) }
+                    ?: interruptedWorkSummary(bot, host.botRequests)
                     ?: if (bot.needsYouCount > 1) {
                         YuyuStrings.tf("%lld waiting", bot.needsYouCount)
                     } else {

@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontListFontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -31,6 +35,8 @@ import com.anzhiyu.yuyucode.kit.model.InstalledThemePlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuColorModePolicy
 import com.anzhiyu.yuyucode.kit.model.YuyuColorModePreference
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
+import com.anzhiyu.yuyucode.kit.model.YuyuResolvedFontChoice
+import com.anzhiyu.yuyucode.kit.model.YuyuResolvedFonts
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackground
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeCache
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeConstants
@@ -839,5 +845,145 @@ class ThemeEngineTest {
                 summary(SessionOrigin.BOT_MAIN),
             ),
         )
+    }
+
+    @Test
+    fun fontPreferenceResolvesTypographyAcrossKettuTypeAndMaterialTokens() {
+        // Default + built-in theme keeps built-in tokens unchanged.
+        val defaultFonts = ThemeFontLoader.resolve(
+            resolved = YuyuResolvedFonts.BUILT_IN,
+            cachedAssets = emptyMap(),
+            userFontPref = ThemeFontPreference.Default,
+        )
+        assertEquals(ActiveThemeFonts.BUILT_IN, defaultFonts)
+        val defaultType = YuyuTypography.from(defaultFonts)
+        assertEquals(YuyuTypography.BUILT_IN, defaultType)
+        assertNull(defaultType.body.fontFamily)
+        assertNull(defaultType.rowTitle.fontFamily)
+        assertNull(defaultType.navTitle.fontFamily)
+        assertEquals(YuyuSerifFont, defaultType.proseGreeting.fontFamily)
+        assertEquals(YuyuMonoFont, defaultType.code.fontFamily)
+        assertEquals(YuyuMonoFont, defaultType.mono.fontFamily)
+
+        // Serif applies YuyuSerifFont to every UI, heading, and prose token while keeping code monospace.
+        val serifFonts = ThemeFontLoader.resolve(
+            resolved = YuyuResolvedFonts.BUILT_IN,
+            cachedAssets = emptyMap(),
+            userFontPref = ThemeFontPreference.Serif,
+        )
+        assertEquals(YuyuSerifFont, serifFonts.ui)
+        assertEquals(YuyuSerifFont, serifFonts.prose)
+        assertEquals(YuyuSerifFont, serifFonts.heading)
+        assertNull(serifFonts.code)
+
+        val serifType = YuyuTypography.from(serifFonts)
+        val serifTokens = listOf(
+            serifType.hello,
+            serifType.pageTitle,
+            serifType.navTitle,
+            serifType.rowTitle,
+            serifType.body,
+            serifType.facts,
+            serifType.section,
+            serifType.buttonSmall,
+            serifType.button,
+            serifType.buttonLarge,
+            serifType.pill,
+            serifType.tag,
+            serifType.proseGreeting,
+        )
+        serifTokens.forEach { style ->
+            assertEquals(YuyuSerifFont, style.fontFamily)
+        }
+        assertEquals(YuyuMonoFont, serifType.code.fontFamily)
+        assertEquals(YuyuMonoFont, serifType.mono.fontFamily)
+
+        val serifMaterial = yuyuMaterialTypography(serifFonts)
+        listOf(
+            serifMaterial.displayLarge,
+            serifMaterial.displayMedium,
+            serifMaterial.displaySmall,
+            serifMaterial.headlineLarge,
+            serifMaterial.headlineMedium,
+            serifMaterial.headlineSmall,
+            serifMaterial.titleLarge,
+            serifMaterial.titleMedium,
+            serifMaterial.titleSmall,
+            serifMaterial.bodyLarge,
+            serifMaterial.bodyMedium,
+            serifMaterial.bodySmall,
+            serifMaterial.labelLarge,
+            serifMaterial.labelMedium,
+            serifMaterial.labelSmall,
+        ).forEach { style ->
+            assertEquals(YuyuSerifFont, style.fontFamily)
+        }
+
+        // Monospace maps all UI, heading, prose, and greeting tokens to YuyuMonoFont.
+        val monoFonts = ThemeFontLoader.resolve(
+            resolved = YuyuResolvedFonts.BUILT_IN,
+            cachedAssets = emptyMap(),
+            userFontPref = ThemeFontPreference.Monospace,
+        )
+        val monoType = YuyuTypography.from(monoFonts)
+        assertEquals(YuyuMonoFont, monoType.body.fontFamily)
+        assertEquals(YuyuMonoFont, monoType.rowTitle.fontFamily)
+        assertEquals(YuyuMonoFont, monoType.navTitle.fontFamily)
+        assertEquals(YuyuMonoFont, monoType.proseGreeting.fontFamily)
+        assertEquals(YuyuMonoFont, yuyuMaterialTypography(monoFonts).bodyLarge.fontFamily)
+
+        // Explicit user Serif overrides a theme's UI/prose/heading fonts while preserving its code font;
+        // Default delegates to the theme's per-role fonts.
+        val themedSpec = YuyuResolvedFonts(
+            ui = YuyuResolvedFontChoice.BuiltIn("inter"),
+            prose = YuyuResolvedFontChoice.BuiltIn("source-serif-4"),
+            heading = YuyuResolvedFontChoice.System,
+            code = YuyuResolvedFontChoice.System,
+        )
+        val themedWithDefault = ThemeFontLoader.resolve(
+            resolved = themedSpec,
+            cachedAssets = emptyMap(),
+            userFontPref = ThemeFontPreference.Default,
+        )
+        assertEquals(FontFamily.SansSerif, themedWithDefault.ui)
+        assertEquals(YuyuSerifFont, themedWithDefault.prose)
+        assertEquals(FontFamily.Default, themedWithDefault.heading)
+        assertEquals(FontFamily.Monospace, themedWithDefault.code)
+        val themedType = YuyuTypography.from(themedWithDefault)
+        assertEquals(FontFamily.SansSerif, themedType.rowTitle.fontFamily)
+        assertEquals(YuyuSerifFont, themedType.body.fontFamily)
+        assertEquals(FontFamily.Default, themedType.navTitle.fontFamily)
+        assertEquals(FontFamily.Monospace, themedType.code.fontFamily)
+
+        val themedWithUserSerif = ThemeFontLoader.resolve(
+            resolved = themedSpec,
+            cachedAssets = emptyMap(),
+            userFontPref = ThemeFontPreference.Serif,
+        )
+        assertEquals(YuyuSerifFont, themedWithUserSerif.ui)
+        assertEquals(YuyuSerifFont, themedWithUserSerif.prose)
+        assertEquals(YuyuSerifFont, themedWithUserSerif.heading)
+        assertEquals(FontFamily.Monospace, themedWithUserSerif.code)
+    }
+
+    @Test
+    fun kettuSerifFontProvidesSerifFallbackFontsForAllWeightsAndItalics() {
+        val fontList = YuyuSerifFont as FontListFontFamily
+        val entries = fontList.fonts.filterIsInstance<SerifFallbackResourceFont>()
+        assertEquals(fontList.fonts.size, entries.size)
+        val expectedWeights = listOf(
+            FontWeight.Normal,
+            FontWeight.Medium,
+            FontWeight.SemiBold,
+            FontWeight.Bold,
+        )
+        for (weight in expectedWeights) {
+            assertTrue(entries.any { it.weight == weight && it.style == FontStyle.Normal })
+            assertTrue(entries.any { it.weight == weight && it.style == FontStyle.Italic })
+        }
+        val first = entries.first()
+        val copy = SerifFallbackResourceFont(first.resId, first.weight, first.style)
+        assertEquals(first, copy)
+        assertEquals(first.hashCode(), copy.hashCode())
     }
 }

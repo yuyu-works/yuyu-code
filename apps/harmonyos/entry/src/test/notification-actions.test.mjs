@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { openRequestFromEntry } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { NotificationButtons, resolveNotificationPermission } from '../main/ets/state/NotificationActions.ts';
 
 const sessionId = 'mac-pro/sess-9';
@@ -88,6 +89,20 @@ test('notification approval rechecks the current request and preferences', async
   const deny = buttons.receive('', buttons.register('deny', button('deny')));
   assert.deepEqual(await resolutions(deny, [waiting('req-42', 'destructive')]),
     [[sessionId, 'req-42', 'no']]);
+});
+
+test('a notification allows what a Bot asks in its chat, but no plan it has not shown', async () => {
+  const asks = change => {
+    const item = waiting();
+    const permission = { ...item.request.entry.permission, ...change };
+    const step = { id: 'row-id', kind: 'permission', permission };
+    const entry = { id: 'row-id', kind: 'bot_work_request', botWorkRequest: { permission, step } };
+    return [{ ...item, request: openRequestFromEntry(entry) }];
+  };
+  const buttons = new NotificationButtons();
+  const press = () => buttons.receive(undefined, buttons.register('button', button()));
+  assert.deepEqual(await resolutions(press(), asks({})), [[sessionId, 'req-42', 'once']]);
+  assert.deepEqual(await resolutions(press(), asks({ plan: { markdown: '# Plan' } })), []);
 });
 
 test('withdrawn buttons only navigate and inline replies require a live button', async () => {

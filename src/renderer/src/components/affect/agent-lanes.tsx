@@ -87,6 +87,8 @@ export type AgentLanesProps = {
   now?: number;
   onApprove?: (task: LaneTask) => void;
   onReject?: (task: LaneTask) => void;
+  /** Draws what a waiting task asks, instead of its title and `ask` */
+  renderAsk?: (task: LaneTask) => ReactNode;
   /** Shows "Open" in a block's tooltip */
   onOpen?: (task: LaneTask) => void;
   /** The tooltip button's label – "Open" when left out */
@@ -128,6 +130,12 @@ const initials = (name: string) =>
 /** Tick steps in minutes – the axis gets at most six labels, so they never run into each other */
 const STEPS = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
 const ROW = 48;
+/** The lanes above a decision that hold it when it opens upwards */
+const ASK_ROWS = 5;
+/** Brings a decision into view as a whole: the button that takes the focus is only its last line */
+const reveal = (el: HTMLElement | null) => {
+  el?.scrollIntoView({ block: "nearest" });
+};
 /** How long the lanes take to morph when agents come and go */
 const MORPH = 420;
 
@@ -152,6 +160,7 @@ export function AgentLanes({
   now: nowProp,
   onApprove,
   onReject,
+  renderAsk,
   onOpen,
   openLabel = "Open",
   opened: openedProp,
@@ -449,27 +458,34 @@ export function AgentLanes({
                   const scrollEl = scrollRef.current;
                   const viewTop = scrollEl ? scrollEl.scrollTop : 0;
                   const viewHeight = scrollEl && scrollEl.clientHeight > 0 ? scrollEl.clientHeight : agents.length * ROW;
-                  const minUpOffset = openTask.status === "waiting" ? ROW * 2 : ROW;
+                  const minUpOffset = openTask.status === "waiting" ? ROW * ASK_ROWS : ROW;
                   const up = lane * ROW >= minUpOffset && lane * ROW + ROW / 2 - viewTop >= viewHeight / 2;
                   const end = openTask.end === undefined ? now : ms(openTask.end);
                   const a = agents[lane];
                   if (openTask.status === "waiting")
                     return (
                       <div
+                        ref={reveal}
                         className="ui-alc__pop ui-alc__ask"
                         id={`${uid}-${openTask.id}`}
                         role="dialog"
                         aria-label={labels.decideLabel(openTask.title)}
                         data-up={up ? "" : undefined}
-                        style={{ top: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
+                        style={{ [up ? "top" : "marginTop"]: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
                       >
-                        <span className="ui-alc__ask-title" dir="auto">
-                          {openTask.title}
-                        </span>
-                        {openTask.ask && (
-                          <span className="ui-alc__ask-text" dir="auto">
-                            {openTask.ask}
-                          </span>
+                        {renderAsk ? (
+                          renderAsk(openTask)
+                        ) : (
+                          <>
+                            <span className="ui-alc__ask-title" dir="auto">
+                              {openTask.title}
+                            </span>
+                            {openTask.ask && (
+                              <span className="ui-alc__ask-text" dir="auto">
+                                {openTask.ask}
+                              </span>
+                            )}
+                          </>
                         )}
                         <span className="ui-alc__ask-actions">
                           <button type="button" className="ui-alc__btn" onClick={() => decide(openTask, false)}>
@@ -620,7 +636,9 @@ const css = /* css */ `
 .ui-alc__state > span { min-width: 0; overflow: hidden; padding: 0 5px; border-radius: calc(var(--aui-radius-sm, 5px) - 1px); background: var(--ui-alc-fill); font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-alc-text); white-space: nowrap; }
 .ui-alc__who[data-state="waiting"] .ui-alc__state > span { background: var(--ui-alc-warn-bg); color: var(--ui-alc-warn-fg); }
 
-.ui-alc__track { position: relative; height: calc(var(--rows) * var(--ui-alc-row)); }
+/* A decision that opens downwards is the only thing in the flow here, so the lanes make room for it */
+.ui-alc__track { position: relative; display: grid; min-height: calc(var(--rows) * var(--ui-alc-row)); }
+.ui-alc__track::before, .ui-alc__grid, .ui-alc__clip { height: calc(var(--rows) * var(--ui-alc-row)); }
 /* Quiet lane separators and time ticks */
 .ui-alc__track::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--ui-alc-row) - 0.5px), var(--ui-alc-line) calc(var(--ui-alc-row) - 0.5px), var(--ui-alc-line) var(--ui-alc-row)); pointer-events: none; }
 .ui-alc__grid { position: absolute; inset: 0; pointer-events: none; }
@@ -660,7 +678,8 @@ const css = /* css */ `
 .ui-alc__pop { position: absolute; z-index: 5; animation: ui-alc-in 180ms ease both; }
 .ui-alc__pop[data-up] { transform: translateY(-100%); animation-name: ui-alc-in-up; }
 /* Decide in place */
-.ui-alc__ask { display: grid; gap: 2px; width: 280px; padding: 12px; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-overlay, var(--ui-alc-card)); box-shadow: var(--ui-alc-pop); max-width: calc(100cqw - 24px); overflow-wrap: anywhere; }
+.ui-alc__ask { display: grid; gap: 2px; width: 280px; padding: 12px; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-overlay, var(--ui-alc-card)); box-shadow: var(--ui-alc-pop); max-width: calc(100cqw - 24px); overflow-wrap: anywhere; scroll-margin: 12px; }
+.ui-alc__ask:not([data-up]) { position: relative; place-self: start end; }
 /* What got done: a small dark tooltip */
 .ui-alc__tip { display: grid; gap: 4px; width: max-content; max-width: min(calc(100cqw - 24px), 220px); padding: 8px 10px; border-radius: 8px; background: rgba(24, 24, 27, 0.92); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 16px; color: rgba(255, 255, 255, 0.86); translate: -50% 0; overflow-wrap: anywhere; }
 .ui-alc__tip-head { display: flex; gap: 4px; min-width: 0; font-size: 11px; color: rgba(255, 255, 255, 0.55); white-space: nowrap; }

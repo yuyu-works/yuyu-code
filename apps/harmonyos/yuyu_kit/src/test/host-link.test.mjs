@@ -557,6 +557,25 @@ test('network recovery cancels the old dial and resets backoff', async t => {
   assert.equal(f.link.failures, 0);
 });
 
+test('the next try is told while the signal still says how the last one ended', async t => {
+  const f = await fixture(t);
+  const dial = f.dialer.dialDirect;
+  f.dialer.dialDirect = async () => { throw new Error('No route'); };
+  f.rounds[0].drop();
+  await until(() => f.link.signal === 'reconnecting');
+  f.link.retry();
+  await until(() => f.link.signal === 'unreachable');
+  assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
+
+  f.link.setForeground(false);
+  assert.equal(f.link.timeToDial, null);
+  f.dialer.dialDirect = dial;
+  f.link.setForeground(true);
+  assert.deepEqual([f.link.signal, f.link.timeToDial], ['unreachable', 0]);
+  await until(() => f.connections.length === 2);
+  assert.equal(f.link.signal, 'connected');
+});
+
 test('closing rejects pending requests and closes the transport', async t => {
   const f = await fixture(t);
   const pending = f.link.send(JSON.stringify({ type: 'request', id: 9, method: 'sessions.queue', params: {} }));

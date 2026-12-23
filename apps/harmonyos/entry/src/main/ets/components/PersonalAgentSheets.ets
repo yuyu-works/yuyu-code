@@ -54,6 +54,8 @@ export interface SendBackContent {
   title: string;
   /** In Markdown. */
   summary: string;
+  /** The words to paste after the files, which the summary leaves out. */
+  reply?: string;
   deliverables: BotDeliverable[];
   parentSessionId: string;
 }
@@ -267,8 +269,8 @@ struct BotReassignSheet {
   }
 
   private candidates(): BotView[] {
-    return reassignCandidates(
-      this.store.bots, this.job.hostId, this.job.originBotId, this.job.handedOff ? this.job.botId : '');
+    return reassignCandidates(this.store.botsInHomeOrder(), this.job.hostId, this.job.originBotId,
+      this.job.handedOff ? this.job.botId : '');
   }
 
   private isCurrent(choice: string): boolean {
@@ -849,18 +851,23 @@ struct DeliverableSendBackSheet {
     if (artifact !== undefined) void this.send('pdf', [this.exportOf(artifact, true)]);
   }
 
-  private copySummary(): void {
-    if (!copyArtifactText(this.summary())) return;
-    this.store.showToast(this.copy().resultCopiedSummaryToast, '', undefined, 'check-circle');
+  private reply(): string {
+    return this.content.reply ?? '';
+  }
+
+  private copyWords(text: string, done: string): void {
+    if (!copyArtifactText(text)) return;
+    this.store.showToast(done, '', undefined, 'check-circle');
     this.onClose();
   }
 
   private available(choice: string): boolean {
-    return choice === 'copy' || (this.busy.length === 0 && this.sendable().length > 0);
+    return choice === 'reply' || choice === 'copy' || (this.busy.length === 0 && this.sendable().length > 0);
   }
 
   private detailOf(choice: string): string {
     if (this.busy === choice) return this.copy().sendBackExporting;
+    if (choice === 'reply') return this.copy().sendBackCopyReplySub;
     if (choice === 'copy') return this.files().length > 0 ? this.copy().sendBackCopySummarySub : this.summary();
     return choice === 'pdf' ? this.copy().sendBackSharePdfSub : this.fileNames();
   }
@@ -954,8 +961,12 @@ struct DeliverableSendBackSheet {
               this.Choice('share', 'external', this.copy().sendBackShareFiles,
                 (): void => this.sendFiles('share'));
             }
-            if (this.summary().length > 0) {
-              this.Choice('copy', 'copy', this.copy().resultCopySummary, (): void => this.copySummary());
+            if (this.reply().length > 0) {
+              this.Choice('reply', 'copy', this.copy().resultCopyReply,
+                (): void => this.copyWords(this.reply(), this.copy().resultCopiedReplyToast));
+            } else if (this.summary().length > 0) {
+              this.Choice('copy', 'copy', this.copy().resultCopySummary,
+                (): void => this.copyWords(this.summary(), this.copy().resultCopiedSummaryToast));
             }
             if (this.pdf() !== undefined) {
               this.Choice('pdf', 'doc', this.copy().sendBackSharePdf, (): void => this.sendPdf());

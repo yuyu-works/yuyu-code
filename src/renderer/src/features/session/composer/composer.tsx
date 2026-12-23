@@ -192,6 +192,7 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
+import { LetterCredit } from '../letter/letter-credit' // yuyu: ours
 import { PromptStashTrigger } from './prompt-stash-trigger'
 import { removeReturned } from './returned-message'
 import { usePromptStash } from './use-prompt-stash'
@@ -3369,6 +3370,7 @@ function ComposerInner({
                   align="end"
                 />
               ))}
+            <LetterCredit hostId={hostId} providerId={shownProviderId} running={activeRunning} />
           </>
         }
         modelSlot={

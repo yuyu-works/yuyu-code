@@ -1,7 +1,7 @@
-import YuyuKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import YuyuKit
 
 // MARK: - Bot Panel · Files Detail View (Desktop 12-08 hi-fi)
 
@@ -661,7 +661,7 @@ struct BotWorkRecordView: View {
   }
 
   private func recordRow(_ req: BotRequest, retries: [BotRequest]) -> some View {
-    let badge = BotV2Labels.requestStatusLabel(req.status)
+    let badge = BotV2Labels.requestStatusLabel(req.status, of: req)
     return Button {
       if let onSelectTask {
         onSelectTask(req.id)

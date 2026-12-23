@@ -27,17 +27,23 @@ private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
 
 /**
  * Copies what was shared into the cache, one folder each so two files of one name keep it. The
- * grant to read a shared address ends with the share screen, so this runs while it is open.
+ * grant to read a shared address ends with the share screen, so this runs while it is open. What is
+ * not another app's file is never opened and counts as unreadable.
  */
 internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
     val root = File(context.cacheDir, FOLDER)
     removeStaleCopies(root)
     val resolver = context.contentResolver
+    val ownProviders = ownProviderNames(context)
     val files = mutableListOf<SharedFile>()
     val tooLarge = mutableListOf<String>()
     val unreadable = mutableListOf<String>()
     for (uri in uris) {
         var name = uri.lastPathSegment?.substringAfterLast('/')
+        if (!acceptsShareFrom(shareSourceOf(uri, ownProviders))) {
+            unreadable += fileName(name)
+            continue
+        }
         var size: Long? = null
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)

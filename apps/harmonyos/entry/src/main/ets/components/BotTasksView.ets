@@ -2,8 +2,8 @@
 // 1:1 port of Kettu for iOS BotTasksView.swift (PRs #130, #138, #142):
 // - Slot / daily usage bar + per-chat filter chips.
 // - Forward-flow sections: Needs you (grant asks + channel reply waits + waiting requests + deliveries),
-//   Running (+ running handoffs), Queued (Move to front), Waiting for computer (Move host sheet),
-//   Done today (swipe Dismiss + Toast Undo).
+//   Running, Queued (Move to front), Waiting for computer (Move host sheet), Done today (swipe Dismiss +
+//   Toast Undo), each with the jobs handed to other Bots after its own.
 // - Floating Liquid Glass Not-Done bottom dock (1 item inline with Retry/Restart/Dismiss,
 //   2+ collapsed summary bar -> BotNotDoneSheet).
 // - 7-day grouped history sheet (All / Not done filter, By day / By chat grouping).
@@ -19,6 +19,7 @@ import {
   containsArtifactLink,
   groupDoneBotRequestsByChat,
   groupDoneBotRequestsByDay,
+  isBotRequestInterrupted,
   parseMarkdown,
 } from '@yuyu/kit';
 import type {
@@ -35,6 +36,8 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
+import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -47,7 +50,6 @@ import {
   notDoneSingleSubtitleText,
   relativeTimeText,
   requestEndTs,
-  requestStatusBadge,
   resolveDoneChatOrigin,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -65,6 +67,8 @@ import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 
 // MARK: Task Detail Modal Sheet
 
@@ -245,7 +249,7 @@ export struct BotTaskDetailSheet {
     // 0: Received, 1: Worktree, 2: Work, 3: Self-check, 4: Deliver
     if (req.status === 'delivered') return 4;
     if (req.delivery !== undefined) return 4;
-    if (req.status === 'waiting_user') return 3;
+    if (req.status === 'waiting_user') return isBotRequestInterrupted(req) ? 2 : 3;
     if (req.status === 'running') return 2;
     if (req.branch !== undefined && req.branch.length > 0) return 1;
     return 0;
@@ -350,12 +354,12 @@ export struct BotTaskDetailSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Text(requestStatusBadge(this.liveReq().status, this.palette, this.lang).text)
+          Text(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).text)
             .fontSize(scaledFont(11, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).ink)
+            .fontColor(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).ink)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).tint)
+            .backgroundColor(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).tint)
             .borderRadius(999);
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
@@ -385,6 +389,13 @@ export struct BotTaskDetailSheet {
                 .padding(11)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(12);
+            }
+
+            if (isBotRequestInterrupted(this.liveReq())) {
+              Text(personalAgentCopy(this.lang).interruptedNote)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .width('100%');
             }
 
             this.ProgressTimeline(this.liveReq());
@@ -488,9 +499,9 @@ export struct BotTaskDetailSheet {
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontFamily(MONO_FONT_FAMILY)
                       .fontColor(this.palette.ink3);
-                    Text(requestStatusBadge(att.status, this.palette, this.lang).text)
+                    Text(botWorkStatusBadge(att.status, this.palette, this.lang, att).text)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                      .fontColor(requestStatusBadge(att.status, this.palette, this.lang).ink);
+                      .fontColor(botWorkStatusBadge(att.status, this.palette, this.lang, att).ink);
                     Text(botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
@@ -524,8 +535,8 @@ export struct BotTaskDetailSheet {
                     .height(42)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk)
-                    .backgroundColor(this.palette.primaryBg)
+                    .fontColor(isBotRequestInterrupted(this.liveReq()) ? this.palette.ink : this.palette.primaryInk)
+                    .backgroundColor(isBotRequestInterrupted(this.liveReq()) ? this.palette.subtle : this.palette.primaryBg)
                     .borderRadius(12)
                     .onClick((): void => {
                       const fid = this.fullWorkSessionId();
@@ -555,6 +566,28 @@ export struct BotTaskDetailSheet {
               }
 
               Row({ space: 8 }) {
+                if (isBotRequestInterrupted(this.liveReq())) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('retry')) {
+                        TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      } else {
+                        YuyuIcon({ icon: 'play', iconSize: 13, tint: this.palette.primaryInk });
+                      }
+                      Text(personalAgentCopy(this.lang).resumeAction)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryInk);
+                    }
+                  }
+                    .layoutWeight(1)
+                    .height(40)
+                    .backgroundColor(this.palette.primaryBg)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.isBusy())
+                    .onClick((): void => { void this.runRetry(); });
+                }
+
                 if (this.liveReq().status === 'waiting_host' || this.liveReq().status === 'failed' ||
                   this.liveReq().status === 'expired' || this.liveReq().status === 'approval_timeout') {
                   Button({ type: ButtonType.Normal }) {
@@ -597,7 +630,8 @@ export struct BotTaskDetailSheet {
                       if (this.isSpinning('cancel')) {
                         TurnDots({ phase: 'chase', color: this.palette.dangerStrong, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                       }
-                      Text(botV2Strings(this.lang).stopAction)
+                      Text(isBotRequestInterrupted(this.liveReq())
+                        ? personalAgentCopy(this.lang).cancelTaskAction : botV2Strings(this.lang).stopAction)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.dangerStrong);
                     }
@@ -1221,12 +1255,12 @@ struct BotDoneIssuesSheet {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
-      Text(requestStatusBadge(req.status, this.palette, this.lang).text)
+      Text(botWorkStatusBadge(req.status, this.palette, this.lang, req).text)
         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(requestStatusBadge(req.status, this.palette, this.lang).ink)
+        .fontColor(botWorkStatusBadge(req.status, this.palette, this.lang, req).ink)
         .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-        .backgroundColor(requestStatusBadge(req.status, this.palette, this.lang).tint)
+        .backgroundColor(botWorkStatusBadge(req.status, this.palette, this.lang, req).tint)
         .borderRadius(999);
     }
     .width('100%')
@@ -1237,6 +1271,33 @@ struct BotDoneIssuesSheet {
       this.onDismiss();
       this.onInspect(req);
     });
+  }
+}
+
+/** A component rather than a builder: a builder given several values is not drawn again when they change. */
+@Component
+struct TaskSectionLabel {
+  @Prop title: string;
+  @Prop count: number;
+  @Prop accent: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number;
+
+  build() {
+    Row({ space: 6 }) {
+      Text(this.title)
+        .fontSize(scaledFont(12, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.accent ? this.palette.att : this.palette.ink3);
+      if (this.count > 0) {
+        Text(String(this.count))
+          .fontSize(scaledFont(11, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.accent ? this.palette.att : this.palette.ink3);
+      }
+    }
+    .width('100%')
+    .padding({ left: 4, top: 8, bottom: 3 });
   }
 }
 
@@ -1253,6 +1314,7 @@ export struct BotTasksView {
   @Prop isDark: boolean = false;
 
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
@@ -1306,22 +1368,23 @@ export struct BotTasksView {
     return this.bot.channelReplies ?? [];
   }
 
-  private runningHandoffs(): BotHandoffView[] {
-    return (this.bot.handoffs ?? []).filter((h: BotHandoffView): boolean => h.status === 'running');
+  private handoffs(): BotHandoffTasks {
+    return this.store.botHandoffTasks(this.bot);
   }
 
   private needsYouTotal(): number {
-    return this.grantAsks().length + this.channelReplies().length + this.sections().needsYou.length;
+    return this.grantAsks().length + this.channelReplies().length + this.sections().needsYou.length +
+      this.handoffs().needsYou.length;
   }
 
   private hasAnyLiveContent(): boolean {
     const sec = this.sections();
+    const handoffs = this.handoffs();
     return this.needsYouTotal() > 0 ||
-      sec.running.length > 0 ||
-      this.runningHandoffs().length > 0 ||
-      sec.queued.length > 0 ||
-      sec.waitingHost.length > 0 ||
-      sec.todayDone.length > 0;
+      sec.running.length + handoffs.running.length > 0 ||
+      sec.queued.length + handoffs.queued.length > 0 ||
+      sec.waitingHost.length + handoffs.waitingHost.length > 0 ||
+      sec.todayDone.length + handoffs.todayDone.length > 0;
   }
 
   private async archiveRequestsWithUndo(ids: string[]): Promise<void> {
@@ -1381,6 +1444,22 @@ export struct BotTasksView {
     );
   }
 
+  private async cancelSingle(req: BotRequest): Promise<void> {
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `cancel:${req.id}`,
+      async (): Promise<void> => {
+        await this.store.cancelBotRequest(this.hostId, req.id);
+      },
+      {
+        groupKey: `req:${req.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
+  }
+
   private openSessionForRequest(req: BotRequest): void {
     if (req.sessionId !== undefined && req.sessionId.length > 0) {
       const th = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
@@ -1391,22 +1470,28 @@ export struct BotTasksView {
     }
   }
 
-  @Builder
-  private SectionLabel(title: string, count: number, accent: boolean = false) {
-    Row({ space: 6 }) {
-      Text(title)
-        .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(accent ? this.palette.att : this.palette.ink3);
-      if (count > 0) {
-        Text(String(count))
-          .fontSize(scaledFont(11, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(accent ? this.palette.att : this.palette.ink3);
-      }
+  /**
+   * Who has the job and since when; only when, for a Bot that is no longer there. One that waits for the user
+   * because a restart interrupted it says so first.
+   */
+  private handoffLine(ho: BotHandoffView, waits: boolean): string {
+    const time = relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang);
+    const bot = this.store.botById(this.hostId, ho.toBotId);
+    const line = bot === undefined
+      ? time
+      : botV2Strings(this.lang).handedTo.replace('{name}', bot.name).replace('{time}', time);
+    return waits && isBotHandoffCutOff(this.hostId, ho, this.store.botRequests)
+      ? `${personalAgentCopy(this.lang).statusInterrupted} · ${line}` : line;
+  }
+
+  /** Opens the chat of this Bot that asks for the job, or else the Bot doing it. */
+  private openHandoff(ho: BotHandoffView): void {
+    const chat = botHandoffAskedIn(this.bot, ho, this.store.botRequests);
+    if (chat !== undefined) {
+      this.onOpenChat(this.hostId, this.bot.id, chat.id);
+    } else {
+      this.onOpenBot(this.hostId, ho.toBotId);
     }
-    .width('100%')
-    .padding({ left: 4, top: 8, bottom: 3 });
   }
 
   @Builder
@@ -1449,6 +1534,47 @@ export struct BotTasksView {
       Blank();
     }
     .width('100%');
+  }
+
+  /** What a job a restart interrupted reads as, and what can be done with it. */
+  @Builder
+  private InterruptedActions(req: BotRequest) {
+    Column({ space: 8 }) {
+      Text(`${personalAgentCopy(this.lang).statusInterrupted} · ${personalAgentCopy(this.lang).interruptedNote}`)
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .fontColor(this.palette.att);
+      Row({ space: 8 }) {
+        Row({ space: 4 }) {
+          if (this.isTaskSpinning(`retry:${req.id}`)) {
+            TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+          } else {
+            YuyuIcon({ icon: 'play', iconSize: 12, tint: this.palette.primaryInk });
+          }
+          Text(personalAgentCopy(this.lang).resumeAction)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk);
+        }
+        .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+        .backgroundColor(this.palette.primaryBg)
+        .borderRadius(9)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick((): void => { if (!this.isTaskBusy(`req:${req.id}`)) void this.retrySingle(req); });
+
+        Text(personalAgentCopy(this.lang).cancelTaskAction)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(9)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => { if (!this.isTaskBusy(`req:${req.id}`)) void this.cancelSingle(req); });
+      }
+      .opacity(this.hostOnline() && !this.isTaskBusy(`req:${req.id}`) ? 1 : 0.45);
+    }
+    .padding({ top: 3 })
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
@@ -1499,6 +1625,10 @@ export struct BotTasksView {
           .fontColor(this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
+
+        if (isBotRequestInterrupted(req)) {
+          this.InterruptedActions(req);
+        }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
@@ -1558,6 +1688,53 @@ export struct BotTasksView {
         this.openSessionForRequest(req);
       }
     });
+  }
+
+  /** A job another Bot has, with the mark of the group it is in. */
+  @Builder
+  private HandoffCard(ho: BotHandoffView, group: 'needsYou' | 'running' | 'queued' | 'waitingHost' | 'todayDone') {
+    Row({ space: 9 }) {
+      if (group === 'needsYou') {
+        Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+      } else if (group === 'running') {
+        TurnDots({
+          phase: 'chase',
+          color: this.palette.online,
+          dotGridSize: 12,
+          reduceMotion: this.store.reduceMotion,
+        });
+      } else if (group === 'queued') {
+        YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.ink3 });
+      } else if (group === 'waitingHost') {
+        YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
+      } else {
+        YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
+      }
+      Column({ space: 2 }) {
+        Text(ho.title)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1);
+        Text(this.handoffLine(ho, group === 'needsYou'))
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(this.palette.card)
+    .borderRadius(14)
+    .border({
+      width: group === 'needsYou' ? 1 : 0.5,
+      color: group === 'needsYou' ? this.palette.attRing : this.palette.line,
+    })
+    .onClick((): void => this.openHandoff(ho));
   }
 
   @Builder
@@ -1702,7 +1879,13 @@ export struct BotTasksView {
         // 1. Waiting for you
         if (this.needsYouTotal() > 0) {
           ListItem() {
-            this.SectionLabel(botV2Strings(this.lang).waitingForYou, this.needsYouTotal(), true);
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).waitingForYou,
+              count: this.needsYouTotal(),
+              accent: true,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
 
           ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
@@ -1782,15 +1965,23 @@ export struct BotTasksView {
               this.RequestCard(req, 'none');
             }
           }, (req: BotRequest): string => `ny-${req.id}-${req.updatedAt}`);
+
+          ForEach(this.handoffs().needsYou, (ho: BotHandoffView) => {
+            ListItem() {
+              this.HandoffCard(ho, 'needsYou');
+            }
+          }, (ho: BotHandoffView): string => `ny-ho-${ho.id}`);
         }
 
         // 2. Working
-        if (this.sections().running.length > 0 || this.runningHandoffs().length > 0) {
+        if (this.sections().running.length + this.handoffs().running.length > 0) {
           ListItem() {
-            this.SectionLabel(
-              botV2Strings(this.lang).workingHeader,
-              this.sections().running.length + this.runningHandoffs().length,
-            );
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).workingHeader,
+              count: this.sections().running.length + this.handoffs().running.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
 
           ForEach(this.sections().running, (req: BotRequest) => {
@@ -1799,65 +1990,68 @@ export struct BotTasksView {
             }
           }, (req: BotRequest): string => `rn-${req.id}-${req.updatedAt}`);
 
-          ForEach(this.runningHandoffs(), (ho: BotHandoffView) => {
+          ForEach(this.handoffs().running, (ho: BotHandoffView) => {
             ListItem() {
-              Row({ space: 9 }) {
-                TurnDots({
-                  phase: 'chase',
-                  color: this.palette.online,
-                  dotGridSize: 12,
-                  reduceMotion: this.store.reduceMotion,
-                });
-                Column({ space: 2 }) {
-                  Text(ho.title)
-                    .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1);
-                  Text(relativeTimeText(ho.createdAt, this.lang))
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start);
-              }
-              .width('100%')
-              .padding(12)
-              .backgroundColor(this.palette.card)
-              .borderRadius(14)
-              .border({ width: 0.5, color: this.palette.line });
+              this.HandoffCard(ho, 'running');
             }
-          }, (ho: BotHandoffView): string => `ho-${ho.id}`);
+          }, (ho: BotHandoffView): string => `rn-ho-${ho.id}`);
         }
 
         // 3. Queued
-        if (this.sections().queued.length > 0) {
+        if (this.sections().queued.length + this.handoffs().queued.length > 0) {
           ListItem() {
-            this.SectionLabel(botV2Strings(this.lang).queuedHeader, this.sections().queued.length);
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).queuedHeader,
+              count: this.sections().queued.length + this.handoffs().queued.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().queued, (req: BotRequest) => {
             ListItem() {
               this.RequestCard(req, 'queue');
             }
           }, (req: BotRequest): string => `qd-${req.id}-${req.updatedAt}`);
+
+          ForEach(this.handoffs().queued, (ho: BotHandoffView) => {
+            ListItem() {
+              this.HandoffCard(ho, 'queued');
+            }
+          }, (ho: BotHandoffView): string => `qd-ho-${ho.id}`);
         }
 
         // 4. Waiting for a computer
-        if (this.sections().waitingHost.length > 0) {
+        if (this.sections().waitingHost.length + this.handoffs().waitingHost.length > 0) {
           ListItem() {
-            this.SectionLabel(botV2Strings(this.lang).waitingComputerHeader, this.sections().waitingHost.length);
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).waitingComputerHeader,
+              count: this.sections().waitingHost.length + this.handoffs().waitingHost.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().waitingHost, (req: BotRequest) => {
             ListItem() {
               this.RequestCard(req, 'waiting_host');
             }
           }, (req: BotRequest): string => `wh-${req.id}-${req.updatedAt}`);
+
+          ForEach(this.handoffs().waitingHost, (ho: BotHandoffView) => {
+            ListItem() {
+              this.HandoffCard(ho, 'waitingHost');
+            }
+          }, (ho: BotHandoffView): string => `wh-ho-${ho.id}`);
         }
 
         // 5. Today (with swipe Dismiss + Undo)
-        if (this.sections().todayDone.length > 0) {
+        if (this.sections().todayDone.length + this.handoffs().todayDone.length > 0) {
           ListItem() {
-            this.SectionLabel(botV2Strings(this.lang).todayHeader, this.sections().todayDone.length);
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).todayHeader,
+              count: this.sections().todayDone.length + this.handoffs().todayDone.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().todayDone, (req: BotRequest) => {
             ListItem() {
@@ -1867,6 +2061,12 @@ export struct BotTasksView {
               end: { builder: (): void => { this.DoneSwipeDismiss(req); } },
             });
           }, (req: BotRequest): string => `td-${req.id}-${req.updatedAt}`);
+
+          ForEach(this.handoffs().todayDone, (ho: BotHandoffView) => {
+            ListItem() {
+              this.HandoffCard(ho, 'todayDone');
+            }
+          }, (ho: BotHandoffView): string => `td-ho-${ho.id}`);
         }
 
         // Empty stage when nothing live
@@ -1891,8 +2091,8 @@ export struct BotTasksView {
           Column({ space: 0 }) {
             Row({ space: 8 }) {
               Text(botV2Strings(this.lang).todayAndWorkingSummary
-                .replace('{today}', String(this.bot.todayCount))
-                .replace('{working}', String(this.bot.activeCount)))
+                .replace('{today}', String(this.bot.todayCount + this.handoffs().todayDone.length))
+                .replace('{working}', String(this.store.botPageActiveCount(this.bot))))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .layoutWeight(1);

@@ -112,6 +112,28 @@ class PairingGrantTest {
     }
 
     @Test
+    fun `pairing a saved computer again keeps its name here and its self-hosted relay`() = runBlocking {
+        paired { channel, _, _ ->
+            val dir = Files.createTempDirectory("pairing-grant").toFile()
+            try {
+                val store = KnownHostStore(dir.resolve("hosts.json"))
+                val relay = HostRelay(
+                    id = Relay.hostId(channel.host.publicKey),
+                    urls = emptyList(),
+                    own = OwnRelayEndpoint("https://203.0.113.42:7443", Base64Url.encode(ByteArray(32) { 0x3f })),
+                )
+                store.save(channel.host.copy(displayName = "Desk", relay = relay))
+                val saved = channel.commitPairing(store, null)
+                assertEquals("Desk", saved.effectiveName)
+                assertEquals(relay.own, saved.relay?.own)
+                assertEquals(saved, store.hosts.single())
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun `only removed on the pending session confirms revocation`() = runBlocking {
         for (reason in listOf("removed", "unavailable", "stopping", "rejected", "unknown")) {
             paired { channel, noise, server ->
