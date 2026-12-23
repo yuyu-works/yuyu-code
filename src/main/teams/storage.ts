@@ -155,7 +155,13 @@ export interface StoredTeamState {
   version: 1
   teamChain: StoredChainCommit[]
   projectChains: Record<string, StoredChainCommit[]>
+  /** By `<project id or "team">:<type>:<record id>`. */
   highestVersions: Record<string, StoredVersionWatermark>
+  /**
+   * What the user agreed to go on with after a restored server had only an older version, by the
+   * same names: the newest version known then, and the one that the server had.
+   */
+  acceptedVersions?: Record<string, { known: number; found: number }>
   lockState: TeamScopeLockState
   projectLockStates: Record<string, TeamScopeLockState>
   method4Confirmation: Method4PreviewConfirmation | null
@@ -165,6 +171,8 @@ export interface StoredTeamState {
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
   /** This computer dropped its keys here, so the server may not let it in again on its word. */
   safetyCodeOnly?: boolean
+  /** When the server was last being restored and did not have this account in the team, in ms. */
+  missingInRestoreAt?: number
   cachedTeamName?: string
   cachedMemberNames?: Record<string, string>
 }

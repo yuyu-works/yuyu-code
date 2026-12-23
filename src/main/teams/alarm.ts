@@ -19,6 +19,8 @@ const REASONS: Readonly<Record<string, WireSecurityAlarm['reasonCode'] | undefin
   // The record is not the one that the invite or its preview named.
   anchor_mismatch: 'chain_conflict',
   preview_mismatch: 'chain_conflict',
+  // The server has only older versions of what was published.
+  content_rolled_back: 'invalid_object',
 }
 
 export interface RaisedAlarm {

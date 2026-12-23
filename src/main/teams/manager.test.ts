@@ -24,9 +24,13 @@ import {
   bytesToUuid,
   fromBase64,
   generateUuidV4,
+  restoreStep,
+  restoreWaitsFor,
+  rolledBackItems,
   toBase64,
   uuidToBytes,
   type SigningDevice,
+  type TeamRolledBackItem,
 } from '@shared/teams'
 import type { IdentityCipher } from '../remote-identity'
 import {
@@ -66,6 +70,10 @@ function rejectUnknownFields(body: Record<string, unknown>, allowed: readonly st
   return Object.keys(body).every((k) => set.has(k))
 }
 
+/** Whether what a commit publishes has the number that the server gives it. */
+const follows = (list: readonly unknown[], body: Uint8Array): boolean =>
+  parseCommit(body).ops.some((op) => 'version' in op && op.version === list.length + 1)
+
 type FakeTeam = NonNullable<ReturnType<FakeTeamServer['teams']['get']>>
 
 /**
@@ -86,6 +94,16 @@ class FakeTeamServer {
   envelopePageSize = 500
   inviteChainPageSize = 500
   failWithdrawalFetch = false
+  /** Its administrator is restoring it from a backup, so it takes records back and nothing else. */
+  restoring = false
+  /** How far computers have shown each record to go, and who has compared one to its end. */
+  private shown: Array<{
+    record: string
+    accountId: string
+    seq: number
+    hash: string
+    compared: boolean
+  }> = []
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
@@ -213,6 +231,137 @@ class FakeTeamServer {
     }
   }
 
+  /** Returns what puts the server back to how it is now. */
+  backUp(): () => void {
+    const kept = structuredClone([...this.teams])
+    return () => {
+      this.teams.clear()
+      for (const [id, team] of structuredClone(kept)) this.teams.set(id, team)
+    }
+  }
+
+  /** Goes back to a backup as the instructions say, with every team waiting for its records. */
+  restore(goBack: () => void): void {
+    goBack()
+    this.restoring = true
+    for (const team of this.teams.values()) team.restoreReplayMode = true
+  }
+
+  /** Ends the restore of a team, unless its records are not whole. Then it says which ones. */
+  exitRestore(teamId: string): string[] {
+    const team = this.teams.get(teamId)!
+    const open: string[] = []
+    for (const chain of [team, ...team.projects.values()]) {
+      const shown = this.shown.filter((s) => s.record === `${teamId}/${chain.id}`)
+      const last = chain.commits.length - 1
+      const name = chain === team ? 'team' : (chain as { code: string }).code
+      const came = new Set(shown.filter((s) => s.compared).map((s) => s.accountId))
+      const members = chain === team ? [] : [...(chain as { members: FakeTeam['members'] }).members]
+      const leads = members.filter(([, m]) => (m.role as string) === 'lead').map(([id]) => id)
+      const ownerIn = chain === team || members.some(([id]) => id === team.ownerId)
+      const missing = Math.max(last, ...shown.map((s) => s.seq)) - last
+      if (shown.some((s) => s.seq <= last && chain.commits[s.seq]!.hash !== s.hash)) {
+        open.push(`${name}: conflict`)
+      } else if (missing > 0) {
+        open.push(`${name}: ${missing} missing`)
+      } else if (
+        !(ownerIn && came.has(team.ownerId)) &&
+        (chain === team ||
+          (members.length > 0 && !(leads.length && leads.every((l) => came.has(l)))))
+      ) {
+        open.push(`${name}: not compared`)
+      }
+    }
+    if (open.length === 0) team.restoreReplayMode = false
+    return open
+  }
+
+  /** The team as its record had it after one of its commits. */
+  private teamAt(team: FakeTeam, seq: number): State {
+    const from = { instance: uuidToBytes(this.instanceId), team: uuidToBytes(team.id) }
+    return team.commits
+      .slice(0, seq + 1)
+      .reduce(
+        (state, { body, signature }) =>
+          apply(state, { body: fromBase64(body), signature: fromBase64(signature) }),
+        initial(from, 2),
+      )
+  }
+
+  /**
+   * Adds the commits that a record lacks, all of them or none. How far the record went is noted
+   * even when they are refused, and also which commit contradicts it.
+   */
+  private replay(
+    accountId: string,
+    team: FakeTeam,
+    projectId: string | undefined,
+    list: Array<{ body: string; signature: string; receipt: string }>,
+  ): Response {
+    if (!team.restoreReplayMode) return this.json(409, { error: 'not_in_restore_mode' })
+    if (list.length === 0 || list.length > 500) return this.json(400, { error: 'invalid_request' })
+    const project = projectId ? team.projects.get(projectId)! : undefined
+    const chain = project ?? team
+    const commits = [...chain.commits]
+    let { state } = chain
+    let refused = false
+    const rows = list.map((item) => {
+      const body = fromBase64(item.body)
+      const { seq, ops, teamHead } = parseCommit(body)
+      return { ...item, seq, ops, teamHead, hash: toBase64(digest('commit-hash', body)) }
+    })
+    if (
+      rows.some(
+        (r) => r.receipt !== this.signReceipt(team.id, projectId, r.seq, fromBase64(r.hash)),
+      )
+    ) {
+      return this.json(400, { error: 'invalid_commit' })
+    }
+    const added: typeof rows = []
+    const shown = [rows.at(-1)!]
+    for (const row of rows) {
+      const { seq, hash, body, signature, receipt, teamHead } = row
+      if (commits[seq]?.hash === hash) continue
+      if (commits[seq] || seq !== commits.length) {
+        if (commits[seq]) shown.push(row)
+        refused = true
+        break
+      }
+      const commit = { body: fromBase64(body), signature: fromBase64(signature) }
+      state = apply(state, commit, project && this.teamAt(team, teamHead![0]))
+      commits.push({ seq, hash, body, signature, receipt })
+      added.push(row)
+    }
+    const compared = !refused && list.length < 500
+    for (const { seq, hash } of shown) {
+      const record = `${team.id}/${chain.id}`
+      const whole = compared && seq === commits.length - 1
+      this.shown.push({ record, accountId, seq, hash, compared: whole })
+    }
+    if (refused) return this.json(409, { error: 'chain_conflict' })
+    chain.commits = commits
+    chain.state = state
+    for (const op of added.flatMap((row) => row.ops)) {
+      const id = 'target' in op && op.target ? bytesToUuid(op.target) : ''
+      if (op.code === 2) {
+        team.members.set(id, { accountId: id, role: 'member', status: 'active' })
+      } else if (op.code === 3) {
+        team.members.delete(id)
+        for (const { members } of team.projects.values()) members.delete(id)
+      } else if (op.code === 5) {
+        team.members.get(team.ownerId)!.role = 'member'
+        team.members.get(id)!.role = 'owner'
+        team.ownerId = id
+      } else if (op.code === 22) {
+        project!.members.set(id, { accountId: id, role: op.role === 1 ? 'lead' : 'member' })
+      } else if (op.code === 23) {
+        project!.members.delete(id)
+      }
+    }
+    const { seq, hash } = commits.at(-1)!
+    return this.json(200, { head: { seq, hash }, applied: added.length })
+  }
+
   signReceipt(
     teamId: string,
     projectId: string | undefined,
@@ -320,9 +469,18 @@ class FakeTeamServer {
             policyVersion: 1,
             role: t.members.get(accountId)?.role ?? 'member',
             generation: 1,
-            restoreReplayMode: t.restoreReplayMode,
+            restoreReplayMode: t.restoreReplayMode || this.restoring,
           }))
         return this.json(200, { teams: list })
+      }
+      const waiting = this.teams.get(path.split('/')[4] ?? '')?.restoreReplayMode
+      const writes = method !== 'GET' && !path.startsWith('/api/v1/team-invites/')
+      if (
+        writes &&
+        (this.restoring || waiting) &&
+        !/\/(?:chain\/replay|security-alarms)$/.test(path)
+      ) {
+        return this.json(409, { error: 'restore_replay_mode' })
       }
 
       // Create team (cloud teamInput: id, name, recovery, teamCommit, teamEnvelopes)
@@ -330,6 +488,7 @@ class FakeTeamServer {
         if (!rejectUnknownFields(body, ['id', 'name', 'recovery', 'teamCommit', 'teamEnvelopes'])) {
           return this.json(400, { error: 'invalid_request' })
         }
+        if (!body.id || !body.name) return this.json(400, { error: 'invalid_request' })
         const teamId = String(body.id)
         const name = String(body.name)
         const commitObj = body.teamCommit as { body: string; signature: string }
@@ -706,7 +865,6 @@ class FakeTeamServer {
       }
 
       if (method === 'POST' && sub === '/chain') {
-        if (team.restoreReplayMode) return this.json(409, { error: 'restore_replay_mode' })
         const commitObj = body.commit as { body: string; signature: string }
         const rawBody = fromBase64(commitObj.body)
         const rawSig = fromBase64(commitObj.signature)
@@ -757,27 +915,7 @@ class FakeTeamServer {
       }
 
       if (method === 'POST' && sub === '/chain/replay') {
-        if (!team.restoreReplayMode) return this.json(409, { error: 'not_in_restore_mode' })
-        const list =
-          (body.commits as Array<{ body: string; signature: string; receipt: string }>) ?? []
-        let applied = 0
-        for (const item of list) {
-          const rawBody = fromBase64(item.body)
-          const parsedC = parseCommit(rawBody)
-          if (parsedC.seq < team.commits.length) continue
-          const next = apply(team.state, { body: rawBody, signature: fromBase64(item.signature) })
-          team.state = next
-          team.commits.push({
-            seq: parsedC.seq,
-            hash: toBase64(digest('commit-hash', rawBody)),
-            body: item.body,
-            signature: item.signature,
-            receipt: item.receipt,
-          })
-          applied++
-        }
-        const head = team.commits[team.commits.length - 1]!
-        return this.json(200, { head: { seq: head.seq, hash: head.hash }, applied })
+        return this.replay(accountId, team, undefined, body.commits as never)
       }
 
       // Device enrollment & SAS commitment-reveal
@@ -1161,6 +1299,7 @@ class FakeTeamServer {
           }
           const c = body.commit as { body: string; signature: string }
           const rawBody = fromBase64(c.body)
+          if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
           const next = apply(team.state, { body: rawBody, signature: fromBase64(c.signature) })
           const hash = digest('commit-hash', rawBody)
           const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
@@ -1368,6 +1507,9 @@ class FakeTeamServer {
           })
         }
 
+        if (method === 'POST' && pSub === '/chain/replay') {
+          return this.replay(accountId, team, proj.id, body.commits as never)
+        }
         const mPChain = /^\/chain\/from\/(\d+)$/.exec(pSub)
         if (method === 'GET' && mPChain) {
           const from = Number(mPChain[1])
@@ -1558,6 +1700,7 @@ class FakeTeamServer {
             }
             const c = body.commit as { body: string; signature: string }
             const rawBody = fromBase64(c.body)
+            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
             const next = apply(
               proj.state,
               { body: rawBody, signature: fromBase64(c.signature) },
@@ -1605,6 +1748,7 @@ class FakeTeamServer {
             }
             const c = body.commit as { body: string; signature: string }
             const rawBody = fromBase64(c.body)
+            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
             const next = apply(
               proj.state,
               { body: rawBody, signature: fromBase64(c.signature) },
@@ -1764,6 +1908,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
       wait?: TeamManagerOptions['wait']
+      replayBatch?: number
     },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
@@ -1812,6 +1957,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
       wait: opts?.wait,
+      replayBatch: opts?.replayBatch,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -2414,7 +2560,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     server.rollbackResourceVersion = { resourceId: r1.data.resourceId, version: 1 }
     await owner.syncTeam(server.instanceId, teamId)
     expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('alarm')
-    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.reasonCode).toBe('chain_conflict')
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState).toMatchObject({
+      reasonCode: 'content_rolled_back',
+      rolledBack: [{ kind: 'resource', id: r1.data.resourceId, known: 2, found: 1 }],
+    })
 
     // Missing team withdrawal list raises alarm instead of silently skipping.
     const ownerB = makeManager(secondDevDir, ownerId)
@@ -2443,7 +2592,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     server.failWithdrawalFetch = true
     await ownerB.syncTeam(server.instanceId, teamB)
     expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.level).toBe('alarm')
-    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.reasonCode).toBe('invalid_object')
+    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState).toMatchObject({
+      reasonCode: 'content_rolled_back',
+      rolledBack: [{ kind: 'withdrawals', id: teamB, known: 1, found: 0 }],
+    })
     server.failWithdrawalFetch = false
 
     // Server changing SAS challenge nonce after lock fails safetyCode and triggers alarm.
@@ -4056,5 +4208,326 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     ])
     access = 'closed'
     expect(await earlier.runContent(teamId, projectId)).toBeNull()
+  })
+
+  describe('once the server went back to a backup', () => {
+    const DAY = 24 * 60 * 60_000
+
+    it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId, resourceId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      const publish = (name: string, body: string, id?: string) =>
+        owner.publishResourceVersion({
+          ...{ teamId, scope: 'team', kind: 'skill', name, body },
+          ...(id ? { resourceId: id } : {}),
+        })
+      const withdraw = (version: number) =>
+        owner.withdrawResourceVersion({
+          ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version },
+          ...{ reason: 'security', mode: 'security-stop' },
+        })
+      const newer = await publish('Review', 'v2', resourceId)
+      const added = await publish('Added', 'c')
+      if (!newer.ok || !added.ok) throw new Error('publish failed')
+      const { digestHex } = newer.data
+      const entries = [{ resourceId, scope: 'team' as const, version: 2, digestHex }]
+      const activate = () => owner.activateProjectResources({ teamId, projectId, entries })
+      for (const act of [activate, () => withdraw(1), () => withdraw(2)]) {
+        expect((await act()).ok).toBe(true)
+      }
+      server.restore(goBack)
+      await owner.syncTeam(server.instanceId, teamId)
+      const inTeam = { projectId: null }
+      const wentBack: TeamRolledBackItem[] = [
+        { ...inTeam, kind: 'withdrawals', id: teamId, known: 3, found: 1 },
+        { ...inTeam, kind: 'resource', id: added.data.resourceId, known: 1, found: 0 },
+        { ...inTeam, kind: 'resource', id: resourceId, known: 2, found: 1 },
+        { projectId, kind: 'activations', id: projectId, known: 2, found: 1 },
+      ]
+      const shown = () => owner.snapshot().byTeamId[teamId]!
+      expect(rolledBackItems(shown())).toEqual(wentBack)
+
+      // The records have to be whole first, and then it is up to the user.
+      const refused = (code: string) => ({ ok: false, code })
+      expect(await owner.acceptRolledBack(teamId, wentBack)).toEqual(refused('records_missing'))
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      expect(await owner.resyncScope(teamId)).toEqual(refused('scope_locked'))
+      const some = wentBack.slice(1)
+      expect(await owner.acceptRolledBack(teamId, some)).toEqual(refused('rolled_back_changed'))
+      expect(rolledBackItems(shown())).toEqual(wentBack)
+      expect(await owner.acceptRolledBack(teamId, wentBack)).toEqual({ ok: true, data: undefined })
+
+      for (const manager of [owner, makeManager(ownerDir, ownerId)]) {
+        await manager.syncAllTeams()
+        const { summary, projects } = manager.snapshot().byTeamId[teamId]!
+        expect([summary, ...projects].map((s) => s.lockState.level)).toEqual(['none', 'none'])
+        // What is known to be withdrawn stays so, even if the server does not know it any more.
+        expect(contentOf(manager, teamId).resources).toEqual([
+          { name: 'S', version: 1, active: false, withdrawn: 'block-new' },
+          { name: 'Review', version: 1, active: false, withdrawn: 'security-stop' },
+        ])
+      }
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
+        resources: [{ resource: { version: 1 }, withdrawn: { mode: 'security-stop' } }],
+      })
+      // The new version 2 is another one than the one that was withdrawn.
+      expect(await publish('Review', 'again', resourceId)).toMatchObject({ data: { version: 2 } })
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn: null })
+      expect(await withdraw(1)).toEqual(refused('list_rolled_back'))
+      expect(await activate()).toEqual(refused('list_rolled_back'))
+      expect(rolledBackItems(shown())).toEqual([])
+    })
+
+    it('1 shows no newer version once the user agreed, even if the older one does not open', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId, resourceId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      // The older version was wrapped before this member had any key.
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const newer = await owner.publishResourceVersion({
+        ...{ teamId, scope: 'team', kind: 'skill', name: 'Review', body: 'v2', resourceId },
+      })
+      if (!newer.ok) throw new Error('publish failed')
+      const { digestHex } = newer.data
+      const entries = [{ resourceId, scope: 'team' as const, version: 2, digestHex }]
+      const activated = await owner.activateProjectResources({ teamId, projectId, entries })
+      expect(activated.ok).toBe(true)
+      await member.syncAllTeams()
+
+      server.restore(goBack)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      await member.syncAllTeams()
+      const reviews = () => contentOf(member, teamId).resources?.filter((r) => r.name === 'Review')
+      expect(reviews()).toMatchObject([{ version: 2 }])
+      const wentBack = rolledBackItems(member.snapshot().byTeamId[teamId]!)
+      expect(wentBack.map(({ kind, found }) => [kind, found])).toEqual([
+        ['resource', 1],
+        ['activations', 1],
+      ])
+      const done = { ok: true, data: undefined }
+      expect(await member.acceptRolledBack(teamId, wentBack)).toEqual(done)
+      expect(reviews()).toEqual([])
+      await member.syncAllTeams()
+      expect(reviews()).toEqual([])
+      expect(summaryOf(member, teamId)).toMatchObject({ connection: 'online' })
+    })
+
+    it('2 brings back the team and every project that this computer is in', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const records = () => {
+        const { commits, projects } = server.teams.get(teamId)!
+        return structuredClone([commits, projects.get(projectId)!.commits])
+      }
+      const goBack = server.backUp()
+      await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const later = { teamId, name: 'Later', enableProjectRecovery: false }
+      const made = await owner.createProject(later)
+      if (!made.ok) throw new Error('create failed')
+      const whole = records()
+
+      server.restore(goBack)
+      expect(records()).not.toEqual(whole)
+      const left = [{ projectId: made.data.projectId, reason: 'absent' }]
+      expect(await owner.replayRestoreHistory(teamId)).toEqual({
+        ok: true,
+        data: { applied: 2, left },
+      })
+      expect(records()).toEqual(whole)
+      expect(server.exitRestore(teamId)).toEqual([])
+      expect(contentOf(owner, teamId).projects).toEqual(['Checkout', 'Later'])
+    })
+
+    it('3 compares the records of a server that lacks nothing', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      server.restore(server.backUp())
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBe('compare')
+      expect(server.exitRestore(teamId)).toEqual(['team: not compared', 'P-1: not compared'])
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(nothing)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      expect(await owner.replayRestoreHistory(teamId)).toEqual({ ok: false, code: 'restore_over' })
+    })
+
+    it('4 keeps the keys of someone who joined since until the records are back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const wiped = vi.fn()
+      const leftProject = vi.fn()
+      const member = makeManager(memberDir, memberId, { wiped, leftProject })
+      await member.syncAllTeams()
+      const online = contentOf(member, teamId)
+      const staysWith = async (summary: Record<string, unknown>) => {
+        await member.syncAllTeams()
+        expect(summaryOf(member, teamId)).toMatchObject({ myDeviceStatus: 'approved', ...summary })
+        expect(contentOf(member, teamId)).toEqual(online)
+        expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(
+          projectId,
+        )
+        expect([wiped, leftProject].flatMap((told) => told.mock.calls)).toEqual([])
+      }
+      server.restore(goBack)
+      // At first nobody can tell that the server is being restored.
+      between = async (path, forward) =>
+        path === '/api/v1/teams' && sent.at(-1)!.startsWith('POST')
+          ? Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
+          : forward()
+      await staysWith({ connection: 'offline' })
+      between = null
+      const waiting = { restoreReplayMode: true, missingInRestore: true, connection: 'partial' }
+      await staysWith(waiting)
+      expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
+      // It takes changes again, but this team is not over yet, and it cannot say that here.
+      server.restoring = false
+      await staysWith(waiting)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      await staysWith({ connection: 'online', restoreReplayMode: false })
+      expect(restoreStep(summaryOf(member, teamId)!)).toBeNull()
+    })
+
+    it('4 believes in a removal again when the restore is a week ago', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      await member.syncAllTeams()
+      server.restoring = false
+      for (const [days, status] of [
+        [6, 'approved'],
+        [8, 'removed'],
+      ] as const) {
+        clock = days * DAY
+        await member.syncAllTeams()
+        expect(summaryOf(member, teamId)?.myDeviceStatus).toBe(status)
+      }
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+    })
+
+    it('4 deletes no keys of a team that is missing while the server is being restored', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      server.teams.delete(teamId)
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('team_missing')
+      server.restoring = true
+      const refused = { ok: false, code: 'restore_replay_mode' }
+      expect(await owner.dismissRemovedTeam(teamId)).toEqual(refused)
+      expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    })
+
+    it('4 keeps the keys of a project when the server went back without saying so', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      await addMember(owner, teamId, memberDir, memberId)
+      const goBack = server.backUp()
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      const leftProject = vi.fn()
+      const member = makeManager(memberDir, memberId, { leftProject })
+      await member.syncAllTeams()
+      goBack()
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.restoreReplayMode).toBe(false)
+      expect(leftProject).not.toHaveBeenCalled()
+      expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(projectId)
+    })
+
+    it('5 waits for the owner of now, not for the one that the server has', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const goBack = server.backUp()
+      const { recoveryDraftToken, confirmedGroups } = await newCode(member)
+      const accept = { teamId, recoveryDraftToken, confirmedGroups }
+      expect((await member.prepareTransferAccept(accept)).ok).toBe(true)
+      await owner.syncTeam(server.instanceId, teamId)
+      const transfer = { teamId, newOwnerAccountId: memberId, oldRecoveryCode: ytrkCode }
+      expect((await owner.executeOwnerTransfer(transfer)).ok).toBe(true)
+      await member.syncTeam(server.instanceId, teamId)
+
+      server.restore(goBack)
+      for (const manager of [owner, member]) {
+        await manager.syncTeam(server.instanceId, teamId)
+        const detail = manager.snapshot().byTeamId[teamId]!
+        expect(restoreWaitsFor(detail)).toEqual({ ownerId: memberId, others: [] })
+        expect(detail.members.filter((m) => m.role === 'owner')).toHaveLength(1)
+      }
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual(['team: not compared'])
+      expect((await member.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+    })
+
+    it('6 does not count as compared when it broke off half-way', async () => {
+      const waits: number[] = []
+      const wait = async (ms: number) => void waits.push(ms)
+      const owner = makeManager(ownerDir, ownerId, { replayBatch: 2, wait })
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const onServer = () => server.teams.get(teamId)!.commits.length
+      while (onServer() < 5) await owner.rotateScopeKeys(teamId)
+      server.restore(goBack)
+      between = async (path, forward) => {
+        if (path.endsWith('/chain/replay') && onServer() > 1) throw new TypeError('fetch failed')
+        return forward()
+      }
+      expect(await owner.replayRestoreHistory(teamId)).toMatchObject({ ok: false, code: 'network' })
+      expect(server.exitRestore(teamId)).toEqual(['team: 3 missing'])
+
+      // The next time it goes on from there, and waits after too many requests.
+      sent = []
+      const replays = () => sent.filter((line) => line.endsWith('/chain/replay')).length
+      between = async (path, forward) =>
+        path.endsWith('/chain/replay') && replays() === 2
+          ? Response.json({ error: 'rate_limited', retryAfter: 40 }, { status: 429 })
+          : forward()
+      const all = { ok: true, data: { applied: 3, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(all)
+      expect(waits).toEqual([40_000])
+      // The end once more, and what is missing in two parts, of which the first is sent twice.
+      expect(replays()).toBe(4)
+      expect(server.exitRestore(teamId)).toEqual([])
+    })
+
+    it('6 does not count as compared when another computer brought back more meanwhile', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      const earlier = earlierCopy()
+      await earlier.syncAllTeams()
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      server.restore(goBack)
+      between = async (path, forward) => {
+        if (!path.endsWith('/chain/replay')) return forward()
+        between = null
+        await owner.replayRestoreHistory(teamId)
+        return forward()
+      }
+      const behind = { ok: false, code: 'chain_conflict' }
+      expect(await earlier.replayRestoreHistory(teamId)).toEqual(behind)
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await earlier.replayRestoreHistory(teamId)).toEqual(nothing)
+    })
   })
 })
