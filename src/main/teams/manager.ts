@@ -710,19 +710,15 @@ interface Approval {
   method: number
   approverDeviceId: string
   signer: Keys
-  /** The device that signed has been revoked since. */
-  revoked: boolean
 }
 
 function approvalOf(deviceId: string, replay: VerifiedReplay): Approval | null {
   for (const { commit } of replay.verified) {
     for (const op of commit.ops) {
       if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== deviceId) continue
-      const id = bytesToHex(commit.signer)
-      const signer = replay.statesBySeq.get(commit.seq)?.devices.get(id)
+      const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
       if (!signer) return null
-      const revoked = Boolean(replay.state.devices.get(id)?.revoked)
-      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer, revoked }
+      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer }
     }
   }
   return null
@@ -2103,10 +2099,8 @@ export class TeamManager {
       if (mismatch) fault = 'preview_mismatch'
     }
     if (fault) {
-      // The server hides the answer of a revoked device, so a missing one says nothing.
-      const reason = fault === 'approver_mismatch' && approval?.revoked ? null : fault
       const message = 'The approval of this computer does not match what was checked before.'
-      const alarm = await this.stopRequest(ctx, teamId, local, reason, message, replay.state.head)
+      const alarm = await this.stopRequest(ctx, teamId, local, fault, message, replay.state.head)
       if (alarm) reportAlarm(ctx, teamId, alarm)
       return 'refused'
     }
@@ -2118,14 +2112,14 @@ export class TeamManager {
   }
 
   /**
-   * Ends this computer's request, its keys first. The next one goes by a safety code only.
-   * `reason`: what the alarm says, or null for none. Gives what is left to tell the server.
+   * Ends this computer's request, its keys first, and raises the alarm about it here. The next one
+   * goes by a safety code only. Gives what is left to tell the server.
    */
   private async stopRequest(
     account: TeamAccountContext,
     teamId: string,
     local: LocalTeam,
-    reason: string | null,
+    reason: string,
     message: string,
     head?: Head,
   ): Promise<RaisedAlarm | null> {
@@ -2133,11 +2127,7 @@ export class TeamManager {
     await this.wipe(account, teamId, false)
     local.secrets = null
     localState.safetyCodeOnly = true
-    if (reason) {
-      return this.lockForAlarm(account, teamId, localState, reason, message, undefined, head)
-    }
-    await this.saveState(account, teamId, localState)
-    return null
+    return this.lockForAlarm(account, teamId, localState, reason, message, undefined, head)
   }
 
   /**

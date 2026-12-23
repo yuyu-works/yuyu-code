@@ -847,7 +847,7 @@ class FakeTeamServer {
         if (method === 'GET' && action === '') {
           const revoked = (id: string) => team.state.devices.get(id.replace(/-/g, ''))?.revoked
           const challenges = req.challenges
-            .filter((c) => !revoked(c.approverDeviceId))
+            .filter((c) => req.status === 'approved' || !revoked(c.approverDeviceId))
             .map((c) => ({
               ...c,
               nonce: this.tamperSasChallengeNonce ?? c.nonce,
@@ -4237,6 +4237,18 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe(next)
   })
 
+  it('confirms the code although the computer that approved it was revoked since', async () => {
+    const { owner, computer, teamId, requestId, safetyCode, approve } =
+      await newComputer('my other one')
+    await approve()
+    const { deviceId } = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await computer.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(computer, teamId)).toMatchObject({ safetyCode, expired: false })
+    expect((await computer.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
   it('asks again when the approval was taken back before its code was confirmed', async () => {
     const { owner, computer, teamId, requestId, approve } = await newComputer('my other one')
     await approve()
@@ -4326,6 +4338,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
 
   it.each([
     'no answer',
+    'no answer from one that was revoked since',
     'another answer',
     'an answer for another signing key',
     'an answer for another encryption key',
@@ -4341,8 +4354,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const own = { sign: fromBase64(kept!.signPk), kem: fromBase64(kept!.kemPk) }
     const { sign, kem } = generateDevice()
     expect(kept!.nonce).toBe(toBase64(scanAnswer(code, secret, own)))
+    if (which === 'no answer from one that was revoked since') {
+      expect((await owner.revokeDevice(teamId, kept!.approverDeviceId)).ok).toBe(true)
+    }
     const answer = {
       'no answer': null,
+      'no answer from one that was revoked since': null,
       'another answer': randomBytes(16),
       'an answer for another signing key': scanAnswer(code, secret, { ...own, sign }),
       'an answer for another encryption key': scanAnswer(code, secret, { ...own, kem }),
@@ -4406,7 +4423,18 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(requestsTo('/security-alarms')).toEqual([])
   })
 
-  it('raises no alarm when the computer that approved it was revoked since', async () => {
+  it('lets a computer in when the one that read its code was revoked right after', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    const { deviceId } = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it('lets a computer in when another one revoked the one that approved it', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
     const other = await askingComputer(teamId, memberDir)
@@ -4419,13 +4447,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
     await second.syncTeam(server.instanceId, teamId)
     expect(summaryOf(second, teamId)).toMatchObject({
-      myDeviceStatus: 'pending-enroll',
+      myDeviceStatus: 'approved',
       lockState: { level: 'none' },
     })
-    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
     expect(requestsTo('/security-alarms')).toEqual([])
-    expect((await second.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
-    expect(codeOf(second, teamId)).toBeNull()
   })
 
   it('goes on with an approval by code that was cut off', async () => {
