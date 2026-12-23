@@ -124,6 +124,7 @@ import {
   HomeBlockingSuggestionBody,
   HomeBlockingTaskBody,
   NativeBotDeliveryDetail,
+  StuckTaskLine,
   type AnsweredHold,
 } from './home-blocking-detail'
 import { blockingFactsOf, initialDraftForMessage, type MessageDraft } from './home-helpers'
@@ -136,6 +137,7 @@ import {
   type InboxSuggestionItem,
   type SettledOutcome,
 } from './inbox-model'
+import { runningJobs } from './model'
 import { OverviewAlertStrip } from './overview-alerts'
 import { PanoramaView } from './panorama-view'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
@@ -291,7 +293,8 @@ export default function OverviewPage() {
   const activeTaskRows = useOverviewTaskRows()
   useTaskViews(activeTaskRows)
   const liveBlocking = useInboxRequests(activeTaskRows, i18n.language)
-  const liveJobs = usePanoramaLiveJobs(effectiveHostFilter)
+  const listedJobs = usePanoramaLiveJobs(effectiveHostFilter)
+  const liveJobs = runningJobs(listedJobs)
 
   // Local transient UI state.
   const [drafts, setDrafts] = useState<Record<string, MessageDraft>>({})
@@ -2750,7 +2753,7 @@ export default function OverviewPage() {
             hostFilter={effectiveHostFilter}
             loading={loading}
             reviewCounts={allGrouped.counts}
-            liveJobs={liveJobs}
+            liveJobs={listedJobs}
             onGoToReview={() => setTab('review', true)}
           />
         ) : (
@@ -2986,7 +2989,11 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
           </span>
           <span aria-hidden="true">·</span>
           <span className="truncate" dir="auto">
-            {projectLabel}
+            {item.source === 'task' && item.task.error ? (
+              <StuckTaskLine row={item.row} />
+            ) : (
+              projectLabel
+            )}
           </span>
           {remoteHost && (
             <>
