@@ -191,6 +191,27 @@ struct BotTypesV2Tests {
     #expect(failedStep.stuckStep?.step.kind == .ci)
   }
 
+  /// The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule.
+  @Test func waitsForTheUserOnTheDeliveriesTheComputerCounts() throws {
+    struct Sample: Decodable {
+      let name: String
+      let waits: Bool
+      let delivery: BotDelivery
+    }
+    let samples = try JSONDecoder().decode([Sample].self, from: resource("bot-delivery-waits"))
+    #expect(!samples.isEmpty)
+    for sample in samples {
+      let request = BotRequest(
+        id: "req-1", botId: "b1", title: "Fix the export", status: .delivered, updatedAt: 1000,
+        delivery: sample.delivery)
+      #expect(request.awaitsDeliveryAction == sample.waits, "\(sample.name)")
+      #expect(request.canArchive != sample.waits, "\(sample.name)")
+      let sections = BotTaskSections.build(from: [request], now: Date(timeIntervalSince1970: 1))
+      #expect(sections.needsYou.count == (sample.waits ? 1 : 0), "\(sample.name)")
+      #expect(sections.todayDone.count == (sample.waits ? 0 : 1), "\(sample.name)")
+    }
+  }
+
   @Test func resolvesDynamicDefaultChatAndExcludesChannelChats() throws {
     let channelChat = BotChat(
       id: "c-tg", kind: .channel, sessionId: "s-tg", title: "Telegram DM", archived: false,
