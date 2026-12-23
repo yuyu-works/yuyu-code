@@ -446,7 +446,8 @@ export class Phone {
   /** Tokens, keys and signatures are in the store of secrets and nowhere else. */
   assertSecretsKept() {
     const elsewhere = JSON.stringify([this.states, this.logged, [...this.files]]);
-    assert.doesNotMatch(elsewhere, /ycr_|seed|Yuyu-Session-Proof/i);
+    // By their names: any letters may come up by chance within another token.
+    assert.doesNotMatch(elsewhere, /(?<![\w-])ycr_|"seed\\*":|Yuyu-Session-Proof/i);
     // Access that cannot be renewed is all there is of a sign-in, so only its own file has that.
     const files = [...this.files.values()].filter((file) => JSON.parse(file).renews);
     assert.doesNotMatch(JSON.stringify([this.states, this.logged, files]), /yca_/);
