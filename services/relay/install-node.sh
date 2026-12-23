@@ -377,18 +377,24 @@ healthy() {
 	return 1
 }
 
+# replace <from> <to> is mv, which can refuse two names of one file. That is what they are while
+# nothing took the place of what was kept.
+replace() {
+	if [ "$1" -ef "$2" ]; then rm -f "$1"; else mv -f "$1" "$2"; fi
+}
+
 # Puts what was kept before an upgrade back in place. It can be cut short and run again: the
 # program, whose copy says that there is something to put back, comes last.
 put_back() {
 	[ ! -f "$unit_old" ] || install -m 0644 "$unit_old" "$unit"
 	if [ -f "$launcher.old" ]; then
 		ln -f "$launcher.old" "$launcher.new"
-		mv -f "$launcher.new" "$launcher"
+		replace "$launcher.new" "$launcher"
 	else
 		# The version from before had none.
 		rm -f "$launcher"
 	fi
-	mv -f "$program.old" "$program"
+	replace "$program.old" "$program"
 	rm -f "$unit_old" "$launcher.old"
 	label "$root" "$unit"
 	systemctl daemon-reload
