@@ -1,0 +1,207 @@
+import Foundation
+
+/// The kinds of encrypted objects a team keeps on its server, by the number that says so in their headers.
+public enum TeamObjectKind: UInt64, Codable, Hashable, Sendable {
+  /// A project's name and description.
+  case project = 1
+  case repository = 2
+  /// A version of a skill or a prompt.
+  case resource = 3
+  /// Which versions a project uses.
+  case activations = 4
+  /// Which versions are not to be used any more.
+  case withdrawals = 5
+}
+
+/// The answers of the team API as they come. Ids are lowercase UUIDs and bytes are in padded base64, and nothing in
+/// here has been checked.
+enum TeamWire {
+  struct Team: Decodable, Sendable {
+    var id: String
+    var name: String
+    var recovery: String?
+    var role: String
+    var restoreReplayMode: Bool?
+  }
+
+  struct Teams: Decodable, Sendable {
+    var teams: [Team]
+    enum CodingKeys: CodingKey { case teams }
+    init(from decoder: any Decoder) throws {
+      teams = try decoder.container(keyedBy: CodingKeys.self).list(.teams)
+    }
+  }
+
+  struct Member: Decodable, Sendable {
+    var accountId: String
+    var displayName: String?
+    var role: String
+    var status: String
+    var accountStatus: String?
+  }
+
+  struct Members: Decodable, Sendable {
+    var members: [Member]
+    enum CodingKeys: CodingKey { case members }
+    init(from decoder: any Decoder) throws {
+      members = try decoder.container(keyedBy: CodingKeys.self).list(.members)
+    }
+  }
+
+  struct Project: Decodable, Sendable {
+    var id: String
+    var code: String?
+    var role: String?
+  }
+
+  struct Projects: Decodable, Sendable {
+    var projects: [Project]
+    enum CodingKeys: CodingKey { case projects }
+    init(from decoder: any Decoder) throws {
+      projects = try decoder.container(keyedBy: CodingKeys.self).list(.projects)
+    }
+  }
+
+  struct Device: Decodable, Sendable {
+    var deviceId: String
+    var accountId: String?
+    var kind: Int
+    var revokedSeq: Int?
+    /// Set as soon as the server lets the device do nothing more, before the record says so.
+    var revokedAt: String?
+    var deviceName: String?
+    var deviceModel: String?
+  }
+
+  struct Devices: Decodable, Sendable {
+    var devices: [Device]
+    enum CodingKeys: CodingKey { case devices }
+    init(from decoder: any Decoder) throws {
+      devices = try decoder.container(keyedBy: CodingKeys.self).list(.devices)
+    }
+  }
+
+  struct Request: Decodable, Sendable {
+    var requestId: String
+    var accountId: String
+    var deviceId: String
+    var kind: Int
+    var body: String
+    var signature: String
+    var inviteId: String?
+    var displayName: String?
+    var deviceName: String?
+    var deviceModel: String?
+    var expiresAt: String
+  }
+
+  struct Requests: Decodable, Sendable {
+    var requests: [Request]
+    enum CodingKeys: CodingKey { case requests }
+    init(from decoder: any Decoder) throws {
+      requests = try decoder.container(keyedBy: CodingKeys.self).list(.requests)
+    }
+  }
+
+  struct Rekey: Decodable, Sendable {
+    var id: String
+    var projectId: String?
+    var reason: String
+    var createdAt: String
+  }
+
+  struct Rekeys: Decodable, Sendable {
+    var tasks: [Rekey]
+    enum CodingKeys: CodingKey { case tasks }
+    init(from decoder: any Decoder) throws {
+      tasks = try decoder.container(keyedBy: CodingKeys.self).list(.tasks)
+    }
+  }
+
+  struct Commit: Codable, Equatable, Sendable {
+    var seq: Int
+    var hash: String
+    var body: String
+    var signature: String
+    var receipt: String
+  }
+
+  struct Chain: Decodable, Sendable {
+    var commits: [Commit]
+    var hasMore: Bool
+    enum CodingKeys: CodingKey { case commits, hasMore }
+    init(from decoder: any Decoder) throws {
+      let answer = try decoder.container(keyedBy: CodingKeys.self)
+      commits = try answer.list(.commits)
+      hasMore = try answer.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+    }
+  }
+
+  struct Envelope: Decodable, Sendable {
+    var epoch: Int
+    var senderDeviceId: String?
+    var envelope: String
+  }
+
+  struct Envelopes: Decodable, Sendable {
+    var envelopes: [Envelope]
+    var nextEpoch: Int?
+    enum CodingKeys: CodingKey { case envelopes, nextEpoch }
+    init(from decoder: any Decoder) throws {
+      let answer = try decoder.container(keyedBy: CodingKeys.self)
+      envelopes = try answer.list(.envelopes)
+      nextEpoch = try answer.decodeIfPresent(Int.self, forKey: .nextEpoch)
+    }
+  }
+
+  struct Resource: Decodable, Sendable {
+    var id: String
+    var kind: Int
+    var version: Int
+  }
+
+  struct Resources: Decodable, Sendable {
+    var resources: [Resource]
+    enum CodingKeys: CodingKey { case resources }
+    init(from decoder: any Decoder) throws {
+      resources = try decoder.container(keyedBy: CodingKeys.self).list(.resources)
+    }
+  }
+
+  /// A version of an object, sealed.
+  struct Object: Decodable, Sendable {
+    struct Wrap: Decodable, Sendable {
+      var record: String
+      var signature: String
+    }
+
+    var version: Int
+    var header: String
+    var ciphertext: String
+    var signature: String
+    /// The object's key, sealed again for newer team keys.
+    var wraps: [Wrap]?
+  }
+
+  /// Bytes as the API writes them; nil for anything else.
+  static func bytes(_ text: String) -> Data? {
+    guard let data = Data(base64Encoded: text), data.base64EncodedString() == text else { return nil }
+    return data
+  }
+
+  /// A time as the API writes it, with up to nine digits after the second, which the system's own readers do not
+  /// all take.
+  static func date(_ text: String) -> Date? {
+    guard let parts = text.wholeMatch(of: /(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d{1,9})?(Z|[+-]\d\d:\d\d)/),
+      let whole = try? Date(String(parts.1) + String(parts.3), strategy: .iso8601)
+    else { return nil }
+    return whole.addingTimeInterval(parts.2.flatMap { Double("0" + $0) } ?? 0)
+  }
+}
+
+extension KeyedDecodingContainer {
+  /// A list that has to be there. The server may write an empty one as null.
+  fileprivate func list<Item: Decodable>(_ key: Key) throws -> [Item] {
+    try decodeNil(forKey: key) ? [] : decode([Item].self, forKey: key)
+  }
+}

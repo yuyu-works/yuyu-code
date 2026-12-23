@@ -1,0 +1,196 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+/// Answers requests as a test tells it to, and notes what it was asked.
+private final class Wire: Sendable {
+  enum Answer: Sendable {
+    case json(Int, String, headers: [String: String] = [:])
+    case nothing
+  }
+
+  private let state: Mutex<(answers: [Answer], asked: [URLRequest])>
+
+  init(_ answers: Answer...) { state = Mutex((answers, [])) }
+
+  var asked: [URLRequest] { state.withLock { $0.asked } }
+
+  var fetch: AccountService.Fetch {
+    { [self] request in
+      let answer = state.withLock { state in
+        state.asked.append(request)
+        return state.answers.count > 1 ? state.answers.removeFirst() : state.answers.first ?? .nothing
+      }
+      guard case .json(let status, let text, let headers) = answer else { throw URLError(.cannotConnectToHost) }
+      return (
+        Data(text.utf8),
+        HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+      )
+    }
+  }
+
+  func server(_ access: @escaping @Sendable (String?) async -> TeamServer.Access = { _ in .token("a1") }) -> TeamServer
+  {
+    TeamServer(base: URL(string: "https://yuyu.shanque.example")!, fetch: fetch, access: access)
+  }
+}
+
+private let team = "5a3c0000-0000-4000-8000-000000000002"
+
+private func failure(_ ask: () async throws(TeamServerError) -> some Any) async -> TeamServerError? {
+  do {
+    _ = try await ask()
+    return nil
+  } catch { return error }
+}
+
+struct TeamServerTests {
+  @Test(arguments: [403, 404, 500, 502, 503])
+  func anAnswerWithoutTheServersOwnCodeSaysNothing(_ status: Int) async {
+    for page in ["", "<html>Sign in</html>", #"{"message":"Not Found"}"#, #"{"error":"Not Found"}"#, "[]"] {
+      let server = Wire(.json(status, page)).server()
+      #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
+    }
+  }
+
+  @Test func aPageThatAnswersInItsPlaceIsNoEmptyList() async {
+    for page in ["<html>Maintenance</html>", "{}", #"{"ok":true}"#, #"{"teams":"none"}"#] {
+      let server = Wire(.json(200, page)).server()
+      #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
+    }
+  }
+
+  @Test func theServerMayWriteAnEmptyListAsNull() async throws {
+    #expect(try await Wire(.json(200, #"{"teams":null}"#)).server().teams().isEmpty)
+    #expect(try await Wire(.json(200, #"{"teams":[]}"#)).server().teams().isEmpty)
+  }
+
+  @Test func aRefusalInTheServersOwnWordsCounts() async {
+    let server = Wire(.json(404, #"{"error":"not_found","error_description":"not found"}"#)).server()
+    let error = await failure { () async throws(TeamServerError) in try await server.members(team) }
+    #expect(error == .refused(TeamRefusal(status: 404, code: "not_found")))
+    #expect(TeamRefusal(status: 404, code: "not_found").deniesAccess)
+    #expect(TeamRefusal(status: 403, code: "forbidden").deniesAccess)
+    // These are about the device and the sign-in.
+    #expect(!TeamRefusal(status: 403, code: "device_not_allowed").deniesAccess)
+    #expect(!TeamRefusal(status: 403, code: "reauth_required").deniesAccess)
+    #expect(!TeamRefusal(status: 409, code: "not_initialized").deniesAccess)
+  }
+
+  @Test func itSaysHowLongToWait() async {
+    let server = Wire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "30"])).server()
+    let error = await failure { () async throws(TeamServerError) in try await server.teams() }
+    #expect(error == .refused(TeamRefusal(status: 429, code: "rate_limited", retryAfter: 30)))
+  }
+
+  @Test func accessTheServerDoesNotTakeIsReplacedOnce() async throws {
+    let refusal = Wire.Answer.json(401, #"{"error":"invalid_token"}"#)
+    let wire = Wire(refusal, .json(200, #"{"teams":[]}"#))
+    _ = try await wire.server { $0 == nil ? .token("a1") : .token("a2") }.teams()
+    #expect(wire.asked.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer a1", "Bearer a2"])
+
+    let still = Wire(refusal)
+    let server = still.server { $0 == nil ? .token("a1") : .token("a2") }
+    #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .signInNeeded)
+    #expect(still.asked.count == 2)
+  }
+
+  @Test func withoutAccessNothingGoesOut() async {
+    let wire = Wire(.json(200, #"{"teams":[]}"#))
+    let signedOut = wire.server { _ in .signedOut }
+    #expect(await failure { () async throws(TeamServerError) in try await signedOut.teams() } == .signInNeeded)
+    // Renewing did not work just now, which is no end of the sign-in.
+    let waiting = wire.server { _ in .unavailable }
+    #expect(await failure { () async throws(TeamServerError) in try await waiting.teams() } == .unreached)
+    #expect(wire.asked.isEmpty)
+  }
+
+  @Test func oneSyncGivesUpAfterTwoRequestsWithoutAnAnswer() async throws {
+    let wire = Wire(.nothing)
+    let sync = wire.server().forOneSync()
+    for _ in 0..<5 {
+      #expect(await failure { () async throws(TeamServerError) in try await sync.teams() } == .unreached)
+    }
+    #expect(wire.asked.count == 2)
+
+    let flaky = Wire(.nothing, .json(200, #"{"teams":[]}"#), .nothing, .json(200, #"{"teams":[]}"#))
+    let other = flaky.server().forOneSync()
+    for _ in 0..<2 {
+      #expect(await failure { () async throws(TeamServerError) in try await other.teams() } == .unreached)
+      _ = try await other.teams()
+    }
+  }
+
+  @Test func theServersSamplesRead() throws {
+    struct File: Decodable {
+      struct Sample: Decodable {
+        var name: String
+        var response: JSONValue
+      }
+      var samples: [Sample]
+    }
+    let file = try JSONDecoder().decode(File.self, from: resource("team-mobile"))
+    func answer<Answer: Decodable>(_ name: String, as _: Answer.Type) throws -> Answer {
+      let sample = try #require(file.samples.first { $0.name == name })
+      return try JSONDecoder().decode(Answer.self, from: JSONEncoder().encode(sample.response))
+    }
+    let members = try answer("members", as: TeamWire.Members.self).members
+    #expect(members.map(\.displayName) == ["林晓", "唐棠", "ch***@example.com"])
+    #expect(members.map(\.role) == ["owner", "member", "member"])
+    let devices = try answer("devices", as: TeamWire.Devices.self).devices
+    #expect(devices.map(\.kind) == [1, 2, 1, 3, 1])
+    #expect(devices[1].deviceModel == "iPhone 15" && devices[3].accountId == nil)
+    let requests = try answer("requests", as: TeamWire.Requests.self).requests
+    #expect(requests.map(\.deviceName) == ["唐棠的 iPhone", nil])
+    #expect(requests[1].inviteId != nil && requests[0].inviteId == nil)
+    let expiry = try #require(TeamWire.date(requests[0].expiresAt))
+    #expect(abs(expiry.timeIntervalSince1970 - 1_767_495_845.12) < 0.001)
+  }
+
+  @Test func timesAndBytesReadOnlyAsTheServerWritesThem() {
+    #expect(TeamWire.date("2026-01-02T03:04:05Z") == Date(timeIntervalSince1970: 1_767_323_045))
+    #expect(TeamWire.date("2026-01-02T03:04:05.5Z") == Date(timeIntervalSince1970: 1_767_323_045.5))
+    #expect(TeamWire.date("2026-01-02T11:04:05.500000000+08:00") == Date(timeIntervalSince1970: 1_767_323_045.5))
+    #expect(TeamWire.date("yesterday") == nil)
+    #expect(TeamWire.bytes("AAE=") == Data([0, 1]))
+    // Bits left over, no padding, the other alphabet and a line break.
+    for text in ["AAF=", "AAE", "_-A=", "AAE=\n"] { #expect(TeamWire.bytes(text) == nil) }
+  }
+
+  @Test func discoveryNamesTheReceiptKeys() throws {
+    let current = Data(repeating: 1, count: 32).base64EncodedString()
+    let earlier = Data(repeating: 2, count: 32).base64EncodedString()
+    func keys(_ more: String) throws -> [UInt8?] {
+      let document = """
+        {"schemaVersion":1,"instanceId":"5a3c0000-0000-4000-8000-000000000001","mode":"self-hosted",
+        "name":"Shanque","egress":"internal","recovery":"members-only","minimumClientVersion":"0.1.0",
+        "modules":["account","teams"],"identityProviders":[{"type":"oidc","issuer":"https://sso.shanque.example",
+        "start":"/api/auth/oidc/start"}],"endpoints":{"account":"https://yuyu.shanque.example",
+        "token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"}\(more)}
+        """
+      return try InstanceDiscovery.parse(data: Data(document.utf8), expectedOrigin: "https://yuyu.shanque.example")
+        .receiptKeys.map(\.first)
+    }
+    #expect(try keys(#","receiptPk":"\#(current)","receiptVerifyKeys":["\#(current)","\#(earlier)"]"#) == [1, 2])
+    #expect(try keys(#","receiptPk":"\#(current)""#) == [1])
+    #expect(try keys(#","receiptPk":"AAE=","receiptVerifyKeys":["\#(earlier)",7]"#) == [2])
+    #expect(try keys("").isEmpty)
+  }
+
+  @Test func printingAKeyShowsNothingOfIt() {
+    struct Holder { var key: TeamSecret }
+    let bytes = Data((1...32).map { UInt8($0 * 7) })
+    let device = TeamSuite.generateDevice()
+    var shown = "\(TeamSecret(bytes)) \(Holder(key: TeamSecret(bytes)))"
+    dump(Holder(key: TeamSecret(bytes)), to: &shown)
+    dump(device, to: &shown)
+    shown += "\(device) \(String(reflecting: device))"
+    for secret in [bytes, device.signSeed, device.kemSecret] {
+      #expect(!shown.contains(secret.base64EncodedString()))
+      #expect(!shown.contains(secret.map(String.init).prefix(4).joined(separator: "\n")))
+      #expect(!shown.contains("- \(secret[0])\n"))
+    }
+  }
+}

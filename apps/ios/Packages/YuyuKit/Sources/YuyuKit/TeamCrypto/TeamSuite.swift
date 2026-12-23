@@ -62,6 +62,13 @@ public struct TeamGeneratedDevice: Sendable {
   public var keys: TeamKeys { TeamKeys(sign: signPublicKey, kem: kemPublicKey) }
 }
 
+/// Printing one shows nothing of its private keys.
+extension TeamGeneratedDevice: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "TeamGeneratedDevice" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror { Mirror(self, children: []) }
+}
+
 /// Domain separation labels for signed CBOR bodies.
 public enum TeamSignDomain: String, Sendable {
   case commit = "commit"
