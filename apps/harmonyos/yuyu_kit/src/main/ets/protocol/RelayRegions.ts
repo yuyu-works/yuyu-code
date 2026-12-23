@@ -753,17 +753,52 @@ export function parseRelaySponsorsMessage(value: unknown): RelayRegionsMessage |
   return parseRelayRegionsMessage(value, 'relay.sponsors');
 }
 
-/** A `relay.prefer` (or `relay.prefer-sponsor`): this device's fastest regions and signed list. */
+/** This device's leg to a region: null for one it cannot use now. */
+export interface DeviceLeg {
+  id: string;
+  rtt: number | null;
+}
+
+/**
+ * This device's leg to each active region of `list` it tried to time (`timed` answers undefined for
+ * one it never did), null for one that did not answer or that keeps failing. As in `fastestRegions`,
+ * while every region that answers is cooling down, none is held back.
+ */
+export function deviceLegs(
+  list: RegionList,
+  timed: (region: ListedRegion) => number | null | undefined,
+  isCoolingDown: (region: ListedRegion) => boolean
+): DeviceLeg[] {
+  const active = list.regions.filter((region: ListedRegion): boolean => region.state === 'active');
+  const spared = active.some((region: ListedRegion): boolean =>
+    typeof timed(region) === 'number' && !isCoolingDown(region));
+  const legs: DeviceLeg[] = [];
+  for (const region of active) {
+    const rtt = timed(region);
+    if (rtt !== undefined) {
+      legs.push({ id: region.id, rtt: spared && isCoolingDown(region) ? null : rtt });
+    }
+  }
+  return legs;
+}
+
+/** A `relay.prefer` (or `relay.prefer-sponsor`): this device's fastest regions and signed list, and
+ * with `legs` how far each sponsor node is from it. */
 export function buildPreferMessage(
   regions: string[],
   list: SignedRegionList,
   sponsors: boolean = false,
+  legs?: DeviceLeg[],
 ): Record<string, unknown> {
-  return {
+  const message: Record<string, unknown> = {
     type: sponsors ? 'relay.prefer-sponsor' : 'relay.prefer',
     regions: regions.slice(0, PREFERRED_REGIONS).filter((id) => REGION_ID_RE.test(id)),
     list: { key: list.key, payload: list.payload, signature: list.signature },
   };
+  if (legs !== undefined) {
+    message['rtts'] = legs;
+  }
+  return message;
 }
 
 export interface RelayOwnEndpoint {

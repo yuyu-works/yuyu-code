@@ -142,7 +142,10 @@ describe.each(['en', 'zh-CN'] as const)(
         const view = render(<SettingsContent />, guard.rootOptions)
         const expectedBySection = [
           ['appearance', ['zoom', 'text-size', 'code-size', 'terminal-size']],
-          ['agents', ['started-working', 'started-reports', 'started-unarchived']],
+          [
+            'agents',
+            ['started-working', 'started-reports', 'started-unarchived', 'routine-pause-percent'],
+          ],
           ['workflows', ['workflow-steps', 'bots-max-concurrent']],
           ['devtools', ['autofix-max-failures']],
         ] as const

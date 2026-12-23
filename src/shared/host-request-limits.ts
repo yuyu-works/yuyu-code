@@ -431,6 +431,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.pageAction': AGENT_MS,
   'plugins.pageClose': HOST_MS,
   'plugins.pageMedia': HOST_MS,
+  'plugins.pageMediaRelease': HOST_MS,
   'plugins.pendingJobConsents': HOST_MS,
   'plugins.answerJobConsent': HOST_MS,
   'plugins.jobGet': HOST_MS,

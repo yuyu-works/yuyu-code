@@ -86,7 +86,9 @@
     "publishZipFilter": "压缩包（.zip）",
     "zipArchiveFilter": "ZIP 压缩包",
     "themeFilter": "主题",
-    "themePackageFilter": "主题包（.zip）"
+    "themePackageFilter": "主题包（.zip）",
+    "pluginImages_other": "为 {{plugin}} 选择图片，最多 {{count}} 张",
+    "imagesFilter": "图片"
   },
   "quit": {
     "titleQuit": "退出 {{name}}？",

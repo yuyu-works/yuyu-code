@@ -4,6 +4,8 @@
 // Within version 1 calls are only added, never changed or removed.
 
 import type {
+  PluginFilesPickInput,
+  PluginFilesPickResult,
   PluginJobCancelInput,
   PluginJobCancelResult,
   PluginJobChangedEvent,
@@ -14,11 +16,15 @@ import type {
   PluginJobSnapshot,
   PluginJobSubmitInput,
   PluginJobSubmitResult,
+  PluginMediaRefsInput,
+  PluginMediaRefsResult,
+  PluginMediaReleaseResult,
   PluginPageActionRequest,
   PluginPageActionResult,
   PluginPageClosedEvent,
   PluginPageData,
   PluginPageDataRequest,
+  PluginPageResultEvent,
   PluginPagesInvalidateInput,
   PluginPagesInvalidateResult,
 } from './v2'
@@ -1055,6 +1061,20 @@ export interface KettuCalls {
     args: [options: PluginJobRetryDownloadInput]
     result: PluginJobSubmitResult
   }
+  /**
+   * Desktop trial (`yuyu.files@1`). Needs `yuyu.files.pick`, and answers only an action the user
+   * takes on a page: opens the system's file picker over that page, once for each action. The
+   * chosen images come as references with `yuyu.page.result`.
+   */
+  'yuyu.files.pick': { args: [options?: PluginFilesPickInput]; result: PluginFilesPickResult }
+  /**
+   * Desktop trial (`yuyu.media@1`). What the images behind references are, in the order given. One
+   * that ended, that the script or the user let go of, or that is another plugin's is left out; in
+   * a page action, also one of another page.
+   */
+  'yuyu.media.describe': { args: [options: PluginMediaRefsInput]; result: PluginMediaRefsResult }
+  /** Desktop trial (`yuyu.media@1`). Lets go of images before they end; one that is gone is no error. */
+  'yuyu.media.release': { args: [options: PluginMediaRefsInput]; result: PluginMediaReleaseResult }
 }
 
 export interface ProfileListInput {
@@ -1676,6 +1696,10 @@ export interface KettuEvents {
    * Needs `yuyu.pages`: a window closed or left a platform 2 page instance.
    */
   'yuyu.page.closed': PluginPageClosedEvent
+  /**
+   * Needs `yuyu.pages`: something the user was asked on a page ended, such as a `yuyu.files.pick`.
+   */
+  'yuyu.page.result': PluginPageResultEvent
   /**
    * Needs `yuyu.jobs.submit`: a managed job belonging to this plugin changed state.
    */

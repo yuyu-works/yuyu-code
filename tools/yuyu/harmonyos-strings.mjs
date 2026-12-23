@@ -275,6 +275,11 @@ for (const [key, zh] of [
   ],
   ['providersRemoveConfirmTitle', '移除模型服务商？'],
   ['providersWizardTitle', '添加模型服务商'],
+  ['providersAdd', '添加服务商'],
+  ['providersUsedInSection', '正在使用此服务商的智能体'],
+  ['providersUsedInNone', '当前没有智能体选择此服务商。'],
+  ['providersFinish', '创建服务商'],
+  ['providersNamePlaceholder', '服务商名称'],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:${key}`, zh)
 }

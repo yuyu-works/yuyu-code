@@ -26,6 +26,7 @@ permission fails with `permission_denied`. Every failed call has such a
 | ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | none                                |         | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
 | `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
+| `yuyu.files.pick`                   | caution | `yuyu.files.pick`, and `yuyu.media.describe` and `yuyu.media.release` for the images it brought (desktop, platform 2)                                                                                                                  |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                                                             |
 | `network.custom`                    | high    | Allows `network.fetch`, `network.download`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                               |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session/workflow/AutoFix summary events                                                                                                                                                                  |
@@ -58,6 +59,11 @@ Platform 2 profiles and injected credentials are local to one installation. Use
 [`yuyu.profiles@1`](../../docs/plugins.md#local-profiles-and-secrets) to list public
 metadata or request the protected editor. A script can read only its declared static
 `read` secrets with `yuyu.settings.secret`.
+
+A platform 2 page can ask its user for images with
+[`yuyu.files@1` and `yuyu.media@1`](../../docs/plugins.md#images-the-user-chooses-yuyufiles1-and-yuyumedia1-permission-yuyufilespick).
+The script gets references that work on that page, never a path or the image itself.
+`compat/trial/reference-images/` is a small plugin that does this.
 
 The settings a manifest declares under `sh.kettu.settings` (switches, choices, short texts, URLs and secrets) are
 drawn on the plugin's page in the Marketplace and listed for agents, who may change all but the

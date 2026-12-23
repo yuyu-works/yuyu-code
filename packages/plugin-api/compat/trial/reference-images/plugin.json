@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "reference-images-example",
+  "displayName": "Reference images",
+  "version": "0.1.0",
+  "description": "Keeps the images its user chose for a page.",
+  "license": "MIT",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "api": 1,
+      "script": "./sh.kettu/main.js"
+    },
+    "com.anzhiyu.yuyucode": {
+      "platform": 2,
+      "app": ">=999.0.0",
+      "requires": ["yuyu.manifest@1", "yuyu.pages@1"],
+      "optional": ["yuyu.files@1", "yuyu.media@1"],
+      "permissions": ["yuyu.pages"],
+      "optionalPermissions": ["yuyu.files.pick"],
+      "pages": [{ "id": "references", "title": "References", "icon": "images" }]
+    }
+  }
+}

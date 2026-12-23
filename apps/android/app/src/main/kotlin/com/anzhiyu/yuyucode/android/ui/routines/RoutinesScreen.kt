@@ -148,6 +148,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 // ============================================================================
@@ -1414,9 +1415,12 @@ private fun RoutineRowStatusBadge(
             )
         }
         is Routine.RowStatus.Paused -> {
+            val percent = routine.pausePercent?.roundToInt()
             YuyuTag(
                 text = if (st.reached) {
                     tr(isZh, "Paused · plan limit reached", "已暂停 · 触发套餐限额")
+                } else if (percent != null) {
+                    tr(isZh, "Paused · plan use reached $percent%", "已暂停 · 套餐限额已用到 $percent%")
                 } else {
                     tr(isZh, "Paused", "已暂停")
                 },
@@ -2668,7 +2672,18 @@ private fun RoutineRunRowCard(
 
         // Output summary, skipped reason, or error message
         val skippedSummary = if (run.status == RunStatus.Skipped) {
-            if (run.reason == "plan_limit") {
+            val percent = run.pausePercent?.roundToInt()
+            if (run.reason == "plan_limit" && percent != null) {
+                if (run.count > 1) {
+                    tr(
+                        isZh,
+                        "Skipped ${run.count} times · Plan use reached $percent%",
+                        "已跳过 ${run.count} 次 · 套餐限额已用到 $percent%",
+                    )
+                } else {
+                    tr(isZh, "Paused · plan use reached $percent%", "已暂停 · 套餐限额已用到 $percent%")
+                }
+            } else if (run.reason == "plan_limit") {
                 if (run.count > 1) {
                     YuyuStrings.tf("Skipped %lld times · Paused near plan limit", run.count)
                 } else {

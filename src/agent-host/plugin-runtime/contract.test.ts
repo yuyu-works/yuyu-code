@@ -25,7 +25,13 @@ import {
   PLUGIN_STACK_LIMIT_BYTES,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
 } from '@shared/plugin-host'
+import {
+  PLUGIN_PAGE_OUTCOMES,
+  PLUGIN_PICK_FAILURE_CODES,
+  PLUGIN_PICK_SOURCES,
+} from '@shared/plugin-files'
 import { PLUGIN_JOB_FAILURE_CODES, PLUGIN_JOB_LIMITS } from '@shared/plugin-jobs'
+import { MEDIA_LIMITS, MEDIA_TYPES } from '@shared/plugin-media'
 import { PLUGIN_MEMORY_DEADLINES, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
   PAGE_CELL_STATES,
@@ -193,7 +199,11 @@ describe('the plugin API contract', () => {
         'page.icon': PAGE_ICONS,
         'page.jobState': PAGE_JOB_STATES,
         'page.cellState': PAGE_CELL_STATES,
+        'page.outcome': PLUGIN_PAGE_OUTCOMES,
         'job.failureCode': PLUGIN_JOB_FAILURE_CODES,
+        'files.accept': MEDIA_TYPES,
+        'files.source': PLUGIN_PICK_SOURCES,
+        'files.failureCode': PLUGIN_PICK_FAILURE_CODES,
         'link.template': PLUGIN_LINK_CARD_TEMPLATES,
         'bot.replyMode': BOT_CHANNEL_REPLY_MODES,
         'network.method': METHODS,
@@ -221,6 +231,16 @@ describe('the plugin API contract', () => {
     expect(contract.capabilities['yuyu.jobs@1']).toMatchObject({
       platform: 2,
       type: 'PluginJobSnapshot',
+    })
+    expect(contract.capabilities['yuyu.files@1']).toMatchObject({
+      platform: 2,
+      type: 'PluginFilesPickInput',
+      host: 'desktop',
+    })
+    expect(contract.capabilities['yuyu.media@1']).toMatchObject({
+      platform: 2,
+      type: 'PluginMediaRef',
+      host: 'desktop',
     })
     expect(sorted(Object.keys(contract.components))).toEqual(sorted(PLUGIN_PAGE_COMPONENTS))
     const info = yuyuCalls([], undefined, () => true)['yuyu.api.info']!.run(
@@ -274,6 +294,9 @@ describe('the plugin API contract', () => {
         confirmation: 'perRequest',
         scope: 'originatingAction',
       },
+      'yuyu.files.pick': { confirmation: 'systemPicker', scope: 'originatingAction' },
+      'yuyu.media.describe': { allOf: ['yuyu.files.pick'], scope: 'page' },
+      'yuyu.media.release': { allOf: ['yuyu.files.pick'], scope: 'page' },
     })
   })
 
@@ -347,6 +370,15 @@ describe('the plugin API contract', () => {
       views: PLUGIN_VIEW_LIMITS,
       pages: PLUGIN_PAGE_LIMITS,
       jobs: PLUGIN_JOB_LIMITS,
+      media: {
+        items: MEDIA_LIMITS.items,
+        fileBytes: MEDIA_LIMITS.fileBytes,
+        batchBytes: MEDIA_LIMITS.batchBytes,
+        edge: MEDIA_LIMITS.edge,
+        pixels: MEDIA_LIMITS.pixels,
+        referenceMs: MEDIA_LIMITS.referenceMs,
+        pickMs: MEDIA_LIMITS.pickMs,
+      },
       refs: {
         ...PLUGIN_REF_LIMITS,
         searchMs: PLUGIN_REF_DEADLINE_MS,

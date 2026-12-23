@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { MEDIA_LIMITS } from '@shared/plugin-media'
 import { pageActionFields } from '@shared/plugin-pages'
 import type {
   PageNode,
@@ -17,7 +18,7 @@ import type {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { PageDraft } from './page-draft'
-import { onPluginPageInvalidated } from './page-events'
+import { onPluginPageInvalidated, onPluginPagePick } from './page-events'
 
 export type PageState =
   | { status: 'loading' }
@@ -106,17 +107,34 @@ function promptIds(nodes: readonly PageNode[]): string[] {
   })
 }
 
+/** Images the user chose that are not on the page yet, and the action that asked for them. */
+export interface PagePicking {
+  action: string
+  count: number
+}
+
+/** What the reason for taking none of the chosen images names. */
+const PICK_LIMITS = {
+  each: MEDIA_LIMITS.fileBytes / 1024 ** 2,
+  total: MEDIA_LIMITS.batchBytes / 1024 ** 2,
+  edge: MEDIA_LIMITS.edge,
+  pixels: MEDIA_LIMITS.pixels,
+}
+
 export interface PageHandle {
   state: PageState
   values: PageValues
   /** The action running now, which disables the page's other buttons until it answers. */
   busy: string | null
+  picking: PagePicking | null
   refreshing: boolean
   setValue(id: string, value: Value): void
   discard(nodes: readonly PageNode[]): void
   run(action: string, extra?: { item?: string; values?: PageValues; next?: boolean }): void
   reload(): void
   mediaUrl(ref: string): Promise<string | null>
+  /** Lets go of images the user took off, but for those another field still has. */
+  release(refs: readonly string[]): void
 }
 
 export function usePluginPage(
@@ -129,6 +147,7 @@ export function usePluginPage(
   const [state, setState] = useState<PageState>({ status: 'loading' })
   const [values, setValues] = useState<PageValues>({})
   const [busy, setBusy] = useState<string | null>(null)
+  const [picking, setPicking] = useState<PagePicking | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const instance = useRef<string | null>(null)
   const [draft] = useState(() => new PageDraft())
@@ -140,7 +159,10 @@ export function usePluginPage(
   const onOpen = useRef(options.onOpen)
   const valuesRef = useRef(values)
   const busyRef = useRef(busy)
+  const pickingRef = useRef(picking)
   const media = useRef(new Map<string, Promise<string | null>>())
+  /** Images taken off the page while an action runs, which may still be using them. */
+  const leaving = useRef<string[]>([])
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -155,6 +177,11 @@ export function usePluginPage(
   const replaceValues = useCallback((next: PageValues) => {
     valuesRef.current = next
     setValues(next)
+  }, [])
+
+  const showPicking = useCallback((next: PagePicking | null) => {
+    pickingRef.current = next
+    setPicking(next)
   }, [])
 
   const close = useCallback(
@@ -172,6 +199,8 @@ export function usePluginPage(
         if (fresh) {
           instance.current = null
           media.current.clear()
+          leaving.current = []
+          showPicking(null)
         }
         setRefreshing(!fresh)
         try {
@@ -228,7 +257,7 @@ export function usePluginPage(
         return
       }
     },
-    [hostId, pluginId, pageId, params, close, draft, replaceValues],
+    [hostId, pluginId, pageId, params, close, draft, replaceValues, showPicking],
   )
 
   useEffect(() => {
@@ -258,6 +287,31 @@ export function usePluginPage(
     [hostId, pluginId, pageId, reload],
   )
 
+  useEffect(
+    () =>
+      onPluginPagePick(hostId, (pick) => {
+        if (pick.pluginId !== pluginId || pick.instance !== instance.current) return
+        if (pick.state === 'importing') {
+          showPicking({ action: pick.action, count: pick.count })
+        } else if (pick.state === 'failed') {
+          showPicking(null)
+          toast(t('pick.none'), undefined, {
+            tone: 'warning',
+            description: t(`pick.${pick.problem}`, PICK_LIMITS),
+          })
+        } else if (visible.current) {
+          // The new images take the places kept for them in the same step.
+          void read(false).then(() => {
+            if (mounted.current) showPicking(null)
+          })
+        } else {
+          pending.current = true
+          showPicking(null)
+        }
+      }),
+    [hostId, pluginId, read, showPicking, t],
+  )
+
   useEffect(() => {
     if (options.visible && pending.current) {
       pending.current = false
@@ -284,9 +338,32 @@ export function usePluginPage(
     [draft, replaceValues],
   )
 
+  const letGo = useCallback(() => {
+    const refs = leaving.current.splice(0)
+    const id = instance.current
+    if (!id || refs.length === 0) return
+    for (const ref of refs) media.current.delete(ref)
+    void hostAt(hostId, 'plugins.pageMediaRelease', { pluginId, instance: id, refs })
+      .then(({ released }) => {
+        // The script is told of none that went, so its page is read again.
+        if (released > 0 && instance.current === id) reload()
+      })
+      .catch(() => {})
+  }, [hostId, pluginId, reload])
+
+  const release = useCallback(
+    (refs: readonly string[]) => {
+      const kept = new Set(Object.values(valuesRef.current).flat())
+      leaving.current.push(...refs.filter((ref) => !kept.has(ref)))
+      if (busyRef.current === null) letGo()
+    },
+    [letGo],
+  )
+
   const run = useCallback<PageHandle['run']>(
     (action, extra = {}) => {
-      if (state.status !== 'ready' || state.problem || busyRef.current !== null) return
+      if (state.status !== 'ready' || state.problem) return
+      if (busyRef.current !== null || pickingRef.current) return
       const id = instance.current
       if (!id) return
       const key = `${action}:${extra.item ?? ''}`
@@ -342,9 +419,10 @@ export function usePluginPage(
           if (!mounted.current) return
           busyRef.current = null
           setBusy(null)
+          letGo()
         })
     },
-    [state, hostId, pluginId, draft, read, t],
+    [state, hostId, pluginId, draft, read, letGo, t],
   )
 
   const mediaUrl = useCallback(
@@ -366,12 +444,15 @@ export function usePluginPage(
   return {
     state,
     values,
-    busy,
+    // Images still on their way belong to the action that asked for them.
+    busy: busy ?? (picking && `${picking.action}:`),
+    picking,
     refreshing,
     setValue,
     discard,
     run,
     reload,
     mediaUrl,
+    release,
   }
 }

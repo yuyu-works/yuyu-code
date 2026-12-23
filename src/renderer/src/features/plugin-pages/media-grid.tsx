@@ -42,7 +42,7 @@ function GridCard({ item, openAction }: { item: PageGridItem; openAction?: strin
         : undefined
   const body = (
     <>
-      <MediaThumb media={item} missing={missingNote && <span>{missingNote}</span>}>
+      <MediaThumb media={item} missing={missingNote ? <span>{missingNote}</span> : undefined}>
         {item.state === 'thumbnailMissing' && (
           <span className="kpp-grid__state" data-state="thumbnailMissing">
             {t('grid.thumbnailMissing')}

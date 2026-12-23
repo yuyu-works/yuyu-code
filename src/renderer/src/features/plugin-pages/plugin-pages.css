@@ -1319,6 +1319,12 @@
   cursor: grab;
 }
 
+.kpp-pick__incoming {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+}
+
 .kpp-pick[data-over] .kpp-pick__thumb {
   border-color: var(--danger);
   box-shadow: 0 0 0 1px var(--danger);

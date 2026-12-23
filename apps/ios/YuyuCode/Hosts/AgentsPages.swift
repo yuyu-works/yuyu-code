@@ -2,7 +2,7 @@ import YuyuKit
 import SwiftUI
 
 /// A host's agents in one list, each with its account and plan and its tightest plan window; then
-/// Harnesses, when idle sessions let their agent go, and the Workflow settings.
+/// Harnesses, when idle sessions let their agent go, when routines pause, and the Workflow settings.
 struct AgentsPage: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
@@ -41,6 +41,7 @@ struct AgentsPage: View {
         }
       }
       IdleSessionsSection(host: host)
+      planLimits
       WorkflowSettingsSections(host: host)
     }
     .formPage(Text("Agents"), computer: host, density: .compact)
@@ -51,6 +52,27 @@ struct AgentsPage: View {
             Image(icon: .plus)
           }
           .accessibilityLabel("Add agent")
+        }
+      }
+    }
+  }
+
+  /// The plan use that pauses the computer's routines, which is changed there.
+  @ViewBuilder private var planLimits: some View {
+    if let percent = host.admin.settings?.general.routinePausePercent {
+      Section {
+        LabeledContent {
+          Text(verbatim: UsageFormat.wholePercent(percent))
+        } label: {
+          Text("Pause routines at", tableName: "Yuyu")
+        }
+      } header: {
+        Text("Plan limits")
+      } footer: {
+        FormFootnoteMark {
+          Text(
+            "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on \(host.displayName).",
+            tableName: "Yuyu")
         }
       }
     }

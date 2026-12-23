@@ -320,6 +320,7 @@ class YuyuNodesTest {
     internal fun withProNodes(
         pro: Boolean = true,
         ordinaryMs: Int = 30,
+        sameList: Boolean = false,
         test: suspend (RdTestCatalog, HostRelay) -> Unit,
     ) = runBlocking {
         val fixture = RdTestCatalog("reader").apply {
@@ -330,6 +331,10 @@ class YuyuNodesTest {
             secondRouting = jsonObj("pool" to "sponsor", "pro" to pro)
             val rtts = mapOf(ordinary to 50, secondOrdinary to ordinaryMs, main to 100)
             ping = { rtts[it] }
+            if (sameList) {
+                val signedAt = nowMs()
+                issuedAt = { signedAt }
+            }
         }
         val service = fixture.service
         try {
@@ -381,6 +386,45 @@ class YuyuNodesTest {
         check(true, 30, "premium", "ordinary", "main")
         check(false, 30, "ordinary", "premium", "main")
         check(true, 50, "premium", "ordinary", "main")
+    }
+
+    @Test
+    fun `a host is told how far each sponsor node is, unless the user chose one`() = withProNodes(sameList = true) { f, _ ->
+        val service = f.service
+        suspend fun legs() = service.preferSponsorMessage().arr("rtts")?.associate { it.str("id") to (it as JsonObject)["rtt"] }
+        fun rtts(first: Int?, second: Int?) = mapOf(f.id to JsonPrimitive(first), f.secondId to JsonPrimitive(second))
+        assertEquals(rtts(50, 30), legs())
+
+        // One that keeps failing is not to be used, though it answers. With none left to use instead, it is again.
+        repeat(2) { service.failed(f.ordinary) }
+        assertEquals(rtts(null, 30), legs())
+        repeat(2) { service.failed(f.secondOrdinary) }
+        assertEquals(rtts(50, 30), legs())
+        service.clearTransientCooldowns()
+
+        // The user's choice holds by its place in `regions`, as every host reads it.
+        service.setPreference(RelayPreference.Official(f.secondId))
+        assertEquals(f.secondId, service.preferSponsorMessage().strList("regions").first())
+        assertFalse("rtts" in service.preferSponsorMessage()!!)
+        service.setPreference(RelayPreference.Official("main"))
+        assertEquals(rtts(50, 30), legs())
+
+        f.ping = { if (it == f.ordinary) null else 30 }
+        // A node that is being timed already is passed over, so ask until the new time is in.
+        withTimeoutOrNull(5_000L) { while (legs() != rtts(null, 30)) { service.measureAll(); delay(10L) } }
+        assertEquals(rtts(null, 30), legs())
+    }
+
+    @Test
+    fun `the leg to a node never timed is left out`() {
+        val regions = listOf("s-0", "s-1", "s-2").map { node(it, ProSponsorPool.SPONSOR, pro = false) }
+        val legs = RelayRegions.legs(
+            list = RegionList(serial = 1, regions = regions),
+            isTimed = { it.id != "s-1" },
+            deviceRtt = { if (it.id == "s-0") 20 else null },
+            isCoolingDown = { false },
+        )
+        assertEquals(listOf("s-0" to 20, "s-2" to null), legs)
     }
 
     /** An official node without a pool, else a sponsor's, whose pool only a Pro view tells. */

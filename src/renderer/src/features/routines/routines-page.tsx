@@ -44,7 +44,13 @@ import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/st
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { Notice, SettingsStyles } from './kit'
-import { offRoutines, onRoutines, routineUnseenKind, scheduleWords } from './model'
+import {
+  offRoutines,
+  onRoutines,
+  pausePercentsText,
+  routineUnseenKind,
+  scheduleWords,
+} from './model'
 import { RoutineCard, RoutineCardGroup, RoutineCardsLoading } from './routine-card'
 import { RunAnnouncements } from './run-history'
 import { useWindowRoutines } from './window-routines'
@@ -334,7 +340,9 @@ export default function RoutinesPage() {
             )}
             {body}
             {loaded && routines.length > 0 && (
-              <p className="ui-sg-hint k-rpage__foot">{t('page.footnote')}</p>
+              <p className="ui-sg-hint k-rpage__foot">
+                {t('page.footnote', { percent: pausePercentsText(routines) })}
+              </p>
             )}
           </AwayContent>
         </div>
