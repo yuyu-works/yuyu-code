@@ -207,6 +207,8 @@ export class TaskWorld {
   /** What the company has set on its computers. */
   readonly allowedModelEndpoints: string[] = []
   readonly clock = new WorldClock()
+  /** The alarms that computers had recorded. */
+  readonly alarms: Json[] = []
   /** What was asked, in order, as `POST /tasks/query`. */
   readonly requests: string[] = []
   /** All that was sent with it. */
@@ -468,6 +470,10 @@ export class TaskWorld {
       await this.before(request)
       const body = typeof init?.body === 'string' ? init.body : ''
       this.bodies.push(body)
+      if (pathname === `/api/v1/teams/${this.teamId}/security-alarms`) {
+        this.alarms.push(JSON.parse(body) as Json)
+        return Response.json({ recorded: true })
+      }
       if (pathname === `/api/v1/teams/${this.teamId}/poll`) {
         const { cursor } = JSON.parse(body) as { cursor: number }
         const answer = await this.poll(cursor)
