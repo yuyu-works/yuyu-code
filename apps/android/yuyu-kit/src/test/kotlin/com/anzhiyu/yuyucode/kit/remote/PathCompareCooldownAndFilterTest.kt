@@ -272,15 +272,18 @@ class PathCompareCooldownAndFilterTest {
             withTimeout(3_000L) { channel.connectionState.first { it is ConnectionState.Online } }
             val probesAfterConnect = altProbeCount.get()
 
-            // 先主动对比一次，建立 lastCompareAtMs（冷却计时开始）
-            channel.comparePaths()
-            val probesAfterFirstCompare = altProbeCount.get()
-            assertTrue(probesAfterFirstCompare > probesAfterConnect)
-
-            // 推进时钟触发保活 ping：它变慢后马上再发一次，连着两次都慢，但仍在 60s 冷却期内
+            // 推进时钟触发保活 ping：它变慢后马上再发一次，连着两次都慢，于是对比一次，冷却从这时算起
             monoClock.addAndGet(80L)
             withTimeout(2_000L) {
-                while (pingCount.get() < 3) delay(10L)
+                while (altProbeCount.get() == probesAfterConnect) delay(10L)
+            }
+            val probesAfterFirstCompare = altProbeCount.get()
+
+            // 再慢两次，但仍在 60s 冷却期内
+            val pingsBefore = pingCount.get()
+            monoClock.addAndGet(80L)
+            withTimeout(2_000L) {
+                while (pingCount.get() < pingsBefore + 2) delay(10L)
             }
             // 给一点异步调度时间：因仍在 60s 冷却期内，不得触发新的 altAddr 探测
             delay(120L)

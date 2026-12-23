@@ -2110,6 +2110,23 @@ class RelayRegionService(
             else -> 0
         }
 
+        /** What a round trip takes through the relay to the host, and to the relay alone. */
+        fun roundTrips(ep: RelayEndpoint): Pair<Int?, Int?> {
+            val device: Int?
+            val hostLeg: Int?
+            if (!ep.sendsToken) {
+                device = ownTimes[ep.origin]?.rtt
+                hostLeg = liveOwns.firstOrNull { it.url == ep.origin }?.rtt
+            } else {
+                device = times[ep.origin]?.rtt
+                hostLeg = legsLocked(hostId)?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
+            }
+            return (if (device != null && hostLeg != null) device + hostLeg else null) to device
+        }
+
+        /** Set for a relay that may be moved to, so not for one being drained. */
+        fun knownRtt(ep: RelayEndpoint): Int? = if (healthTier(ep) < 2) roundTrips(ep).first else null
+
         fun scores(ep: RelayEndpoint): Triple<Double?, Double?, Double> {
             val penalty = if (ep.sendsToken) {
                 maxOf(0, verifiedRegionLocked(ep.origin)?.penaltyMs ?: ep.penaltyMs).toDouble()
@@ -2117,17 +2134,7 @@ class RelayRegionService(
                 0.0
             }
             val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(ep.origin, now))
-            val device: Int?
-            val full: Int?
-            if (!ep.sendsToken) {
-                device = ownTimes[ep.origin]?.rtt
-                val pushed = liveOwns.firstOrNull { it.url == ep.origin }?.rtt
-                full = if (device != null && pushed != null) device + pushed else null
-            } else {
-                device = times[ep.origin]?.rtt
-                val hostLeg = legsLocked(hostId)?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
-                full = if (device != null && hostLeg != null) device + hostLeg else null
-            }
+            val (full, device) = roundTrips(ep)
             val handicap = if (ep.startsLate) RelayRegions.SPONSOR_HANDICAP_MS else 0
             val fullScore = full?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
@@ -2166,7 +2173,8 @@ class RelayRegionService(
                 val origin = Relay.origin(ep.origin) ?: ep.origin
                 val isMain = !isOwn && origin == normalizedMain
                 val isPicked = !isOwn && origin == preferredOfficialOrigin
-                Triple(idx, ep.copy(tier = slotTier, coolingDown = hTier > 0, isPicked = isPicked), Pair(hTier, isMain))
+                val ranked = ep.copy(tier = slotTier, coolingDown = hTier > 0, isPicked = isPicked, rttMs = knownRtt(ep))
+                Triple(idx, ranked, Pair(hTier, isMain))
             }.sortedWith { a, b ->
                 val aHealth = a.third.first
                 val bHealth = b.third.first
@@ -2189,7 +2197,7 @@ class RelayRegionService(
         val orderedAuto = candidates.withIndex().sortedWith { lhs, rhs ->
             compareHealthAndScore(lhs.index, lhs.value, rhs.index, rhs.value)
         }.map { (_, ep) ->
-            ep.copy(tier = null, coolingDown = healthTier(ep) > 0)
+            ep.copy(tier = null, coolingDown = healthTier(ep) > 0, rttMs = knownRtt(ep))
         }
 
         when (val pref = preference) {
