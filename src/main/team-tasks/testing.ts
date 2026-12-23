@@ -204,8 +204,9 @@ export class TaskWorld {
   /** Until when somebody whose sign-in ran out may still finish what runs. */
   graceEndsAt: number | null = null
   readonly modelOrigins: WireModelOrigin[] = [{ origin: 'https://models.shanque.example' }]
-  /** What the company has set on its computers. */
-  readonly allowedModelEndpoints: string[] = []
+  /** What the company's settings leave, where a list that is not set allows everything. */
+  allowedModelEndpoints: string[] | undefined
+  allowedGitHosts: string[] | undefined = ['git.shanque.example']
   readonly clock = new WorldClock()
   /** The alarms that computers had recorded. */
   readonly alarms: Json[] = []
@@ -399,7 +400,7 @@ export class TaskWorld {
       egress: 'internal',
       recovery: 'members-only',
       receiptPk: toBase64(this.receiptKeys.at(-1)!),
-      allowedGitHosts: ['git.shanque.example'],
+      allowedGitHosts: this.allowedGitHosts,
       allowedModelEndpoints: this.allowedModelEndpoints,
       accountName: name,
       instanceAdmin: false,

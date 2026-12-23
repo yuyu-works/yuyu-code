@@ -746,6 +746,8 @@
       "internetOnNote": "账号和本地内容与你自己的电脑分开存放。",
       "internetModelsLabel": "模型",
       "internetGitLabel": "代码",
+      "internetNoneInCommon": "两份限制没有共同的地址，现在都不能用",
+      "internetNoneAllowed": "公司没有允许任何地址，现在都不能用",
       "recoveryCardTitle": "谁能恢复团队内容",
       "recoveryMembersBadge": "只有成员",
       "recoveryTeamChoiceBadge": "团队自己选",
