@@ -553,7 +553,9 @@ final class TeamWorld: Sendable {
     SessionTime(
       now: { [self] in origin + .seconds(now.elapsed) },
       date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed + now.drift) },
-      sleep: { [self] until in change { $0.elapsed = max($0.elapsed, (until - origin) / .seconds(1)) } })
+      sleep: { [self] until in change { $0.elapsed = max($0.elapsed, (until - origin) / .seconds(1)) } },
+      // Whole seconds only, which add up to the same however they are counted.
+      random: { 0.5 })
   }
 
   func pass(_ seconds: TimeInterval) { change { $0.elapsed += seconds } }
