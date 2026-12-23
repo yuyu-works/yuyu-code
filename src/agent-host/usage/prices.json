@@ -642,8 +642,8 @@
       "cacheWrite": 0
     },
     "beam-1.0-501b-a23b": {
-      "input": 4e-7,
-      "output": 0.0000012,
+      "input": 2.6e-7,
+      "output": 0.000001,
       "cacheRead": 4e-8,
       "cacheWrite": 0
     },
@@ -2747,14 +2747,14 @@
     },
     "deepseek-v4p1-flash-1214-flex": {
       "input": 7.5e-8,
-      "output": 3e-7,
-      "cacheRead": 1.5e-9,
+      "output": 6e-7,
+      "cacheRead": 0,
       "cacheWrite": 0
     },
     "deepseek-v4p1-flash-1214-flex-spot": {
       "input": 3.75e-8,
-      "output": 1.5e-7,
-      "cacheRead": 7.5e-10,
+      "output": 3e-7,
+      "cacheRead": 0,
       "cacheWrite": 0
     },
     "deepseek-v4p1-flash-1214-spot": {
@@ -5446,8 +5446,8 @@
     },
     "granite-4.2-8b": {
       "input": 6e-8,
-      "output": 2.5e-7,
-      "cacheRead": 0,
+      "output": 1.5e-7,
+      "cacheRead": 1.5e-8,
       "cacheWrite": 0
     },
     "granite-8b-code-instruct-128k": {
@@ -6702,9 +6702,9 @@
       "cacheWrite": 0
     },
     "llama-3.1-8b-instruct": {
-      "input": 2e-8,
-      "output": 5e-8,
-      "cacheRead": 0,
+      "input": 2.2e-7,
+      "output": 2.2e-7,
+      "cacheRead": 2.2e-7,
       "cacheWrite": 0
     },
     "llama-3.1-8b-instruct-fast": {
@@ -8994,9 +8994,9 @@
       "cacheWrite": 0
     },
     "nvidia-nemotron-3.5-lightning-30b-a3b": {
-      "input": 7e-8,
-      "output": 2e-7,
-      "cacheRead": 4e-8,
+      "input": 5e-8,
+      "output": 1.6e-7,
+      "cacheRead": 1e-8,
       "cacheWrite": 0
     },
     "nvidia-nemotron-3.5-lightning-30b-a3b-bf16": {
@@ -10638,9 +10638,9 @@
       "cacheWrite": 0
     },
     "qwen4-35b-a3b": {
-      "input": 5.7e-8,
-      "output": 3.39e-7,
-      "cacheRead": 2.8e-9,
+      "input": 6e-8,
+      "output": 3.6e-7,
+      "cacheRead": 3e-9,
       "cacheWrite": 0
     },
     "qwen4-max": {
