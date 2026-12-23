@@ -1904,6 +1904,11 @@ export function registerIpcHandlers({
     const approverDeviceId = parseUuidField(rawApproverDeviceId, 'approverDeviceId')
     return onTeam(rawTeamId, (teams, teamId) => teams.lockAndRevealSas(teamId, approverDeviceId))
   })
+  handle('teams:device-sas-answer', 3, (_, rawTeamId, rawRequestId, matches) => {
+    if (typeof matches !== 'boolean') throw new TypeError('matches must be a boolean')
+    const requestId = parseUuidField(rawRequestId, 'requestId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.answerSafetyCode(teamId, requestId, matches))
+  })
   handle('teams:device-approve', 1, (_, rawParams) => {
     const params = parseApproveDeviceInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.approveDeviceRequest(params))

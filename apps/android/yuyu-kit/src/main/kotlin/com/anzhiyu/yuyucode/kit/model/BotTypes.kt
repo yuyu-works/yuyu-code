@@ -1224,6 +1224,9 @@ data class BotView(
     /** Looks up a conversation by [chatId]. */
     fun chat(id: String): BotChat? = allChats.firstOrNull { it.id == id }
 
+    /** The conversation a chat screen opened at [id] shows and sends to: the default once that one is gone. */
+    fun shownChat(id: String): BotChat? = chat(id) ?: defaultChat ?: allChats.firstOrNull()
+
     /** Looks up the conversation backed by [sessionId]. */
     fun chatForSessionId(sessionId: String?): BotChat? {
         if (sessionId.isNullOrEmpty()) return null

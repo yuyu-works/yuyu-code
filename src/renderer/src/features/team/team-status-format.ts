@@ -77,7 +77,11 @@ export function ownDeviceText(
   { myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>,
   request?: TeamDetailSnapshot['myPendingEnrollment'],
 ): string {
-  const text = request?.expired || request?.sasTimedOut ? null : DEVICE_STATUS_TEXT[myDeviceStatus]
+  const over = request?.expired || request?.sasTimedOut
+  if (!over && myDeviceStatus === 'waiting-approval' && request?.safetyCode) {
+    if (!request.codeConfirmed) return t('teamWorkspace.common.statusCodeAsked')
+  }
+  const text = over ? null : DEVICE_STATUS_TEXT[myDeviceStatus]
   return t(text ?? 'teamWorkspace.common.statusComputerPending')
 }
 

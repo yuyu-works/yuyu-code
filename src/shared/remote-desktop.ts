@@ -80,6 +80,15 @@ export const REMOTE_DESKTOP_MOUSE_BUTTONS = ['left', 'right', 'middle'] as const
 export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number]
 
 export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick'] as const
+/** Most clicks in a row a `mouseButton` event can stand for. */
+export const REMOTE_DESKTOP_MAX_CLICKS = 9
+/** Takes `clicks` on a `mouseButton` event. */
+export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
+/**
+ * What this host passes on to a plugin that names it in `rd.ready`. A viewer sends nothing named
+ * here before the host has answered with it. Never rename or drop an entry.
+ */
+export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as const
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -284,6 +293,8 @@ export interface RemoteDesktopOpenResult {
   width: number
   height: number
   activeController: RemoteDesktopControllerInfo | null
+  /** What the host and its plugin both take beyond the base protocol. Older hosts leave it out. */
+  capabilities?: string[]
 }
 
 export type RemoteDesktopInputEvent =
@@ -296,6 +307,8 @@ export type RemoteDesktopInputEvent =
       x?: number
       y?: number
       modifiers?: RemoteDesktopModifier[]
+      /** Which click in a row this is, 1 to 9. Only for a host with `input.clicks`. */
+      clicks?: number
     }
   | { kind: 'wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
   | {
@@ -392,6 +405,8 @@ export type RemoteDesktopHostToViewerControl =
       height: number
       activeController?: RemoteDesktopControllerInfo | null
       agentOperator?: RemoteDesktopAgentOperator | null
+      /** As in `RemoteDesktopOpenResult`. */
+      capabilities?: string[]
     }
   | {
       type: 'displays.changed'
@@ -846,6 +861,21 @@ export function isRemoteDesktopDisplay(value: unknown): value is RemoteDesktopDi
   )
 }
 
+function isClickCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= REMOTE_DESKTOP_MAX_CLICKS
+  )
+}
+
+/** The names in an untrusted list of capabilities that this version knows. */
+export function knownRemoteDesktopCapabilities(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return REMOTE_DESKTOP_CAPABILITIES.filter((name) => value.includes(name))
+}
+
 function parseModifiers(value: unknown): RemoteDesktopModifier[] | undefined | null {
   if (value === undefined) return undefined
   if (!Array.isArray(value) || value.length > REMOTE_DESKTOP_MODIFIERS.length) return null
@@ -904,6 +934,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         action: value.action as RemoteDesktopMouseAction,
         ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
+        ...(isClickCount(value.clicks) ? { clicks: value.clicks } : {}),
       }
     }
     case 'wheel': {

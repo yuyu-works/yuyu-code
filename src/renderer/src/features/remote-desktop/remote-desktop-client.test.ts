@@ -24,6 +24,7 @@ import {
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
+  remoteDesktopTakesClicks,
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopKeyEvent,
@@ -34,6 +35,7 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
+import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
 import { computeRemoteDesktopAvailability } from './remote-desktop-availability'
 
 interface EffectSlot {
@@ -1597,6 +1599,83 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       detachRemoteDesktopViewer('host-act')
       expect(activity()).toEqual(before)
     })
+  })
+
+  it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+    attachRemoteDesktopViewer('host-clicks', 'Mac', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    const ready = (capabilities?: string[]): void =>
+      fake.emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          viewerId: 'v-clicks',
+          mode: 'control',
+          codec: 'h264',
+          hardware: true,
+          width: 1920,
+          height: 1080,
+          displays: [],
+          activeDisplayIndex: 0,
+          ...(capabilities ? { capabilities } : {}),
+        },
+      })
+    /** What the browser reports for a double click, in its order. */
+    const doubleClick = (pointerType: string): (RemoteDesktopPress | null)[] => {
+      const presses = new RemoteDesktopMousePresses()
+      const takesClicks = remoteDesktopTakesClicks('host-clicks')
+      return [
+        ...[1, 2].flatMap((detail) => [
+          presses.pointerDown(pointerType, takesClicks),
+          presses.mouseDown(detail),
+          presses.pointerUp(),
+        ]),
+        presses.doubleClick(),
+      ].filter((press) => press !== null)
+    }
+    const uncounted = [
+      { action: 'down' },
+      { action: 'up' },
+      { action: 'down' },
+      { action: 'up' },
+      { action: 'doubleClick' },
+    ]
+
+    // An older host says nothing about capabilities.
+    ready()
+    expect(doubleClick('mouse')).toEqual(uncounted)
+
+    ready(['input.clicks', 'input.later'])
+    expect(doubleClick('mouse')).toEqual([
+      { action: 'down', clicks: 1 },
+      { action: 'up', clicks: 1 },
+      { action: 'down', clicks: 2 },
+      { action: 'up', clicks: 2 },
+    ])
+    expect(doubleClick('touch')).toEqual(uncounted)
+
+    // The host's plugin was replaced by an older one.
+    ready([])
+    expect(doubleClick('mouse')).toEqual(uncounted)
+  })
+
+  it('counts no further than the host takes, and only the press that began at the pointer', () => {
+    const presses = new RemoteDesktopMousePresses()
+    expect(presses.pointerDown('mouse', true)).toBeNull()
+    expect(presses.mouseDown(12)).toEqual({ action: 'down', clicks: 9 })
+    // A second button pressed meanwhile has no pointerdown, and no pointerup would release it.
+    expect(presses.mouseDown(1)).toBeNull()
+    expect(presses.pointerUp()).toEqual({ action: 'up', clicks: 9 })
   })
 
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {

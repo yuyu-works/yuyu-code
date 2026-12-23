@@ -243,6 +243,8 @@ export interface MyPendingEnrollmentView {
   lockedApproverDeviceId: string | null
   revealed: boolean
   safetyCode: string | null
+  /** The user has said that the approver has the same code. */
+  codeConfirmed: boolean
   /** True when the 48-hour enrollment request expired or was withdrawn on the server. */
   expired?: boolean
   /** True when the 10-minute SAS check timed out after locking/revealing. */
@@ -570,6 +572,12 @@ export interface TeamsApi {
     teamId: string,
     approverDeviceId: string,
   ): Promise<TeamActionResult<{ safetyCode: string }>>
+  /** Whether the approver of this computer's request has the code that this computer shows. */
+  answerSafetyCode(
+    teamId: string,
+    requestId: string,
+    matches: boolean,
+  ): Promise<TeamActionResult<void>>
   approveDeviceRequest(params: {
     teamId: string
     requestId: string

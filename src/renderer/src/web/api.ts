@@ -680,6 +680,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
             lockAndRevealSas: (teamId, approverDeviceId) =>
               teams.lockAndRevealSas(teamId, approverDeviceId),
+            answerSafetyCode: (teamId, requestId, matches) =>
+              teams.answerSafetyCode(teamId, requestId, matches),
             approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
             confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
             changeMemberRole: (teamId, accountId, newRole) =>

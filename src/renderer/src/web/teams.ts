@@ -555,6 +555,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   startOwnDeviceEnrollment: TeamsApi['startOwnDeviceEnrollment'] = () => desktopOnly()
   startSasChallenge: TeamsApi['startSasChallenge'] = () => desktopOnly()
   lockAndRevealSas: TeamsApi['lockAndRevealSas'] = () => desktopOnly()
+  answerSafetyCode: TeamsApi['answerSafetyCode'] = () => desktopOnly()
   approveDeviceRequest: TeamsApi['approveDeviceRequest'] = () => desktopOnly()
   confirmMethod4Join: TeamsApi['confirmMethod4Join'] = () => desktopOnly()
   changeMemberRole: TeamsApi['changeMemberRole'] = () => desktopOnly()

@@ -8,6 +8,8 @@ import { create } from 'zustand'
 import {
   avcCodecFromConfig,
   isRemoteDesktopErrorReason,
+  knownRemoteDesktopCapabilities,
+  REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopKeyTracker,
@@ -82,6 +84,8 @@ export interface RemoteDesktopSessionSnapshot {
   idrPerMin: number
   droppedFrames: number
   hostStats: RemoteDesktopSessionStats | null
+  /** What the host takes beyond the base protocol. */
+  capabilities: string[]
   connectedAt: number | null
   pausedAt: number | null
   pauseExpiresAt: number | null
@@ -257,6 +261,7 @@ function createEmptySnapshot(
     idrPerMin: 0,
     droppedFrames: 0,
     hostStats: null,
+    capabilities: [],
     connectedAt: null,
     pausedAt: null,
     pauseExpiresAt: null,
@@ -904,6 +909,7 @@ function startConnection(
       idrPerMin: 0,
       droppedFrames: 0,
       hostStats: null,
+      capabilities: [],
       ...(options?.automatic ? {} : { connectedAt: null }),
       pausedAt: null,
       pauseExpiresAt: null,
@@ -1029,6 +1035,7 @@ function startConnection(
           displays: res.displays,
           activeDisplayIndex: res.activeDisplayIndex,
           activeController: res.activeController,
+          capabilities: knownRemoteDesktopCapabilities(res.capabilities),
           resolution:
             res.width > 0 && res.height > 0 ? { width: res.width, height: res.height } : null,
           phase: 'live',
@@ -1074,6 +1081,7 @@ function startConnection(
           viewerId: msg.viewerId,
           ...(msg.mode ? { mode: msg.mode } : {}),
           codec: msg.codec,
+          capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
           ...(msg.displays.length > 0 ? { displays: msg.displays } : {}),
           activeDisplayIndex: msg.activeDisplayIndex,
           ...(msg.activeController !== undefined ? { activeController: msg.activeController } : {}),
@@ -1274,6 +1282,7 @@ function startConnection(
                 idrPerMin: 0,
                 droppedFrames: 0,
                 hostStats: null,
+                capabilities: [],
                 phase: 'reconnecting-p2p',
               })
               const delay = P2P_AUTO_RECONNECT_DELAYS_MS[attempt]!
@@ -1588,6 +1597,12 @@ export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: bo
       scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
     }
   }
+}
+
+/** Whether the host takes which click in a row a press is. */
+export function remoteDesktopTakesClicks(hostId: string | null): boolean {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  return entry?.snapshot.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY) ?? false
 }
 
 export function sendRemoteDesktopInput(
