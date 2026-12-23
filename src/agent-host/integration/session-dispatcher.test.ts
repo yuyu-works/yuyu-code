@@ -68,6 +68,8 @@ async function callSessionMcpTool(
 async function setupTwoHosts() {
   const hostB = await startTestHost({
     fakeAs: ['claude-code', 'codex', 'gemini'],
+    // A step picks only an agent whose program is there.
+    programVersions: { gemini: '0.68.0' },
     agentEnv: { FAKE_AGENT_EXTRA_MODES: 'bypassPermissions,yolo' },
   })
   hosts.push(hostB)
@@ -242,6 +244,7 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
       '    options:',
       `      host: ${REMOTE_HOST_NAME}`,
       '      project: project',
+      '    next: done',
     ].join('\n')
     const { entry } = await portA.request('workflows.save', { text, approve: true })
     const task = await portA.request('tasks.start', {

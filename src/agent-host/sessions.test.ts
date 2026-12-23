@@ -50676,7 +50676,12 @@ describe('sessions another computer starts beside a prepared session', () => {
 
   const remoteStartedBy = { hostId: 'host-a', hostName: 'Desk', sessionId: 'task-1' }
 
-  it.each([
+  it.each<{
+    agentId: 'gemini' | 'claude-code'
+    full: string
+    opened: boolean
+    options: Record<string, string>
+  }>([
     // How the prepared session came to Full access, and what the step's request says of the mode.
     { agentId: 'gemini', full: 'yolo', opened: false, options: {} },
     { agentId: 'gemini', full: 'yolo', opened: true, options: {} },
@@ -50694,7 +50699,7 @@ describe('sessions another computer starts beside a prepared session', () => {
       opened: true,
       options: { mode: 'default' },
     },
-  ] as const)(
+  ])(
     'runs a step at its own level, not in the prepared Full access session: $agentId, opened in it $opened, $options',
     async ({ agentId, full, opened, options }) => {
       const { sessions, ran } = await preparedHost()
