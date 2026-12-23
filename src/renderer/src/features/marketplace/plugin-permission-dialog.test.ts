@@ -23,6 +23,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isHosted: false,
   hasBand: false,
   platform: 'darwin',
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/components/ui/dialog', () => ({

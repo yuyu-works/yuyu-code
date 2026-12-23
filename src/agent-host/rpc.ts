@@ -139,6 +139,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshRollout',
   'ssh.revokeLease',
   'ssh.stopForward',
+  'ssh.cancelDraftProbe',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */
@@ -395,6 +396,11 @@ export class PortHub {
       if (!this.devices.has(portId) && !this.takes.has(portId)) return true
     }
     return false
+  }
+
+  /** The ports of this computer's app, the main process's own included: no paired device's. */
+  localPorts(): string[] {
+    return [...this.ports.keys()].filter((portId) => !this.devices.has(portId))
   }
 
   /** All open full client ports (desktop windows and paired devices; excludes panel-only ports). */

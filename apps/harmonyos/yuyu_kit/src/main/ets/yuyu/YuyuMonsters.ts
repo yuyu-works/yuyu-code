@@ -1,6 +1,6 @@
 // Yuyu Code's Bot avatar figures: the desktop's own, which tools/yuyu/bot-figures.mjs exports into
 // the entry module's rawfile/bot-figures.json, read here into drawing steps for BotAvatarView.ets,
-// with the palette colors, the names and the corner mark's dots.
+// with the palette colors and the names.
 
 import type { BotAvatarPalette, BotStatus } from '../model/BotModels';
 import { resolveBotAvatarPreset } from '../model/BotModels';
@@ -32,6 +32,11 @@ export function botAvatarSwatchColor(palette: BotAvatarPalette): string {
     case 'plum': return '#9455D0';
     default: return '#FA5615';
   }
+}
+
+/** A palette's swatch let through by `opacity`, as rgba(). */
+export function botAvatarSwatchTint(palette: BotAvatarPalette, opacity: number): string {
+  return withOpacity(hexValue(botAvatarSwatchColor(palette)), opacity);
 }
 
 export function botAvatarTileBg(palette: BotAvatarPalette, isDark: boolean): string {
@@ -101,26 +106,6 @@ export function botAvatarOutfitLabel(outfit: string, chinese: boolean): string {
 export function botAvatarPaletteLabel(palette: string, chinese: boolean): string {
   const name = YUYU_AVATAR_PALETTE_NAMES.get(palette);
   return name === undefined ? palette : yuyuText(name, chinese);
-}
-
-const TURN_DOT_CHASE_ORDER: number[] = [0, 1, 2, 5, 8, 7, 6, 3, 4];
-
-/** 3x3 working indicator dot chase opacity (0..1) matching BotAvatarView corner mark. */
-export function botTurnDotChaseOpacity(cellIndex: number, elapsedMs: number, still: boolean): number {
-  if (still) {
-    return cellIndex === 4 ? 0.92 : 0.48;
-  }
-  const rank = TURN_DOT_CHASE_ORDER.indexOf(cellIndex);
-  if (rank < 0) return 0.3;
-  const periodMs = 900;
-  const phase = ((elapsedMs % periodMs) / periodMs) * TURN_DOT_CHASE_ORDER.length;
-  let dist = Math.abs(phase - rank);
-  if (dist > TURN_DOT_CHASE_ORDER.length / 2) {
-    dist = TURN_DOT_CHASE_ORDER.length - dist;
-  }
-  if (dist <= 1.0) return 0.95 - dist * 0.35;
-  if (dist <= 2.2) return 0.6 - (dist - 1.0) * 0.25;
-  return 0.28;
 }
 
 /** One step of a path: M and L carry a point, C two controls and a point, Z closes. */

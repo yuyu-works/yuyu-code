@@ -1,6 +1,7 @@
 // The text the message outline shows for a user message, the same in the host and the renderer.
 
 import { botOpeningPrompt } from './bot-prompts'
+import { splitSessionMentionsPrompt } from './bot-session-mentions'
 import {
   stripLegacyBotContextFromContent,
   type UserContent,
@@ -15,7 +16,8 @@ const LINE_CHARS = 120
 /** A message's text parts, or the names of what it attached when it has none; cut short. */
 export function outlineText(content: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(content) ?? content
-  const text = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+  const rawText = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+  const text = splitSessionMentionsPrompt(rawText)?.text ?? rawText
   if (text) return text.slice(0, OUTLINE_TEXT)
   return cleaned
     .flatMap((part) => {

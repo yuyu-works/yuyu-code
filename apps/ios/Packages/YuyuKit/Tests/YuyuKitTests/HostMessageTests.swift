@@ -46,7 +46,7 @@ import Testing
       #expect(entry.shownTitle == "连不上 DeepSeek")
       #expect(
         entry.shownDescription
-          == "检查网络或代理后点「重试」。也可以在「设置 › 模型 API › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway")
+          == "检查网络或代理后点「重试」。也可以在「设置 › 模型服务商 › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway")
       #expect(
         link.shownDescription
           == "检查网络或代理后点「重试」。\nhttps://platform.deepseek.com/top_up\nHTTP 502 · Bad gateway")

@@ -12,8 +12,15 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus, AgentTask, LimitsErrorAction, PlanLimit } from '@shared/agent-host'
+import type {
+  AgentAuthMethod,
+  AgentStatus,
+  AgentTask,
+  LimitsErrorAction,
+  PlanLimit,
+} from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
+import { fleetHarnessRowId } from '@shared/fleet-harness-updates'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
@@ -24,7 +31,6 @@ import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-pro
 import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
-import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import {
   balanceLabel,
   calendarDate,
@@ -43,6 +49,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { openSignInPage, usePlanReadings, type StartedSignIn } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
+import { openFleetUpdatesSettings } from './host-sections'
 import { limitsReadable, percent, useAction } from './agent-helpers'
 import {
   CommandLine,
@@ -177,9 +184,7 @@ export function ProblemFixButton({
         <SetButton
           variant={variant}
           onClick={() =>
-            hostId === null && status.cli?.update
-              ? void confirmCliUpdate(status)
-              : openHarnessSettings(status.harnessId)
+            openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
           }
         >
           {t('problem.fix.update')}
@@ -227,6 +232,7 @@ export function MovedAccountsNotice({ status }: { status: AgentStatus }) {
 
 export function SignInNotice({
   status,
+  methods,
   busy,
   started,
   remote,
@@ -239,6 +245,8 @@ export function SignInNotice({
   onCancel,
 }: {
   status: AgentStatus
+  /** The agent's sign-in methods, in the order to offer them. */
+  methods: readonly AgentAuthMethod[]
   busy: boolean
   started: StartedSignIn | null
   /** This window is a device of the agent's host, which sees no browser the agent opens there. */
@@ -322,12 +330,12 @@ export function SignInNotice({
       </Notice>
     )
   }
-  const inTerminal = status.authMethods.filter((m) => m.type === 'terminal' && m.command)
+  const inTerminal = methods.filter((m) => m.type === 'terminal' && m.command)
   const first = codex ? undefined : inTerminal[0]
   // A method that opens a browser where the agent runs cannot be finished from here.
-  const elsewhere = status.authMethods.find((m) => remote && m.type === 'agent' && !m.delegated)
+  const elsewhere = methods.find((m) => remote && m.type === 'agent' && !m.delegated)
   // An `env` method is filled in on the agent's page; the agent has nothing to authenticate.
-  const others = status.authMethods.filter(
+  const others = methods.filter(
     (m) =>
       m !== first &&
       !(codex && m.type === 'agent') &&
@@ -337,12 +345,12 @@ export function SignInNotice({
   )
   const envFallback =
     !first && others.length === 0
-      ? status.authMethods.find((m) => m.type === 'env' && m.description)
+      ? methods.find((m) => m.type === 'env' && m.description)
       : undefined
   const modelProviders = usesModelProviders(status)
   const recovery = resolveSignInRecovery({
     status,
-    methods: status.authMethods,
+    methods,
     remote,
     canRunTerminal: Boolean(onTerminal),
     keyOnly: signsInWithKeyOnly(status.id),

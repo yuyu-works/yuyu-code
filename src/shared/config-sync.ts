@@ -1036,8 +1036,13 @@ export function resolveSyncHandoffDialogView(
     keyInitialized &&
     handoff?.direction === 'outgoing' &&
     handoff.status === 'completed'
-  const role: SyncHandoffDialogRole =
-    !keyInitialized || hasLiveOutgoingCompletion ? 'receive' : 'send'
+  // A device that has a key receives another one only when asked to, or while a request runs.
+  const receives =
+    preferredRole === 'receive' ||
+    (preferredRole === undefined &&
+      handoff?.direction === 'outgoing' &&
+      handoff.status === 'pending')
+  const role: SyncHandoffDialogRole = !keyInitialized || receives ? 'receive' : 'send'
   const pendingIncomingHandoff =
     handoff?.direction === 'incoming' && handoff.status === 'pending' ? handoff : null
   const outgoingHandoff =
@@ -1051,7 +1056,7 @@ export function resolveSyncHandoffDialogView(
     role,
     outgoingHandoff,
     pendingIncomingHandoff,
-    showPeerList: role === 'receive' && !keyInitialized,
+    showPeerList: role === 'receive' && !hasLiveOutgoingCompletion,
     showWaitingNewDeviceHint: role === 'send' && pendingIncomingHandoff === null,
   }
 }

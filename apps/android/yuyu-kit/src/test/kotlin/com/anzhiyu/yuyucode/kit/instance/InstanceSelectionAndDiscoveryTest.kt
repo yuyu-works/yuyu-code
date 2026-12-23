@@ -119,6 +119,37 @@ class InstanceSelectionAndDiscoveryTest {
     }
 
     @Test
+    fun `a server renews sign-ins only where it says so`() {
+        val origin = "https://yuyu.company.example"
+        fun renews(session: String?, mode: String = "self-hosted"): Boolean {
+            val isHosted = mode == "hosted"
+            val body = """
+                {
+                  "schemaVersion": 1,
+                  "instanceId": "4c8e2b91-5a3f-4d1c-9e6a-0f1234567890",
+                  "mode": "$mode",
+                  "name": "Co",
+                  "identityProviders": [${if (isHosted) "" else """{"type":"oidc","issuer":"https://sso.co","start":"/api/auth/oidc/start"}"""}],
+                  "endpoints": {"account":"$origin","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+                  "minimumClientVersion": "0.1.0",
+                  "modules": ["account"],
+                  "egress": "${if (isHosted) "hosted" else "internal"}",
+                  "recovery": "members-only"
+                  ${session?.let { ""","session": $it""" }.orEmpty()}
+                }
+            """.trimIndent()
+            val result = InstanceDiscovery.parse(Json.parseToJsonElement(body), origin)
+            return (result as DiscoveryParseResult.Success).discovery.renewsSignIns
+        }
+        val session = """{"renewal":"idp","accessTtlSeconds":900,"idleTtlSeconds":86400,"maxAgeSeconds":604800}"""
+        assertTrue(renews(session))
+        assertFalse(renews(session, mode = "hosted"))
+        for (other in listOf(null, "null", "{}", "\"idp\"", """{"renewal":null}""", """{"renewal":"none"}""", """{"renewal":1}""")) {
+            assertFalse(renews(other), "$other")
+        }
+    }
+
+    @Test
     fun `rejects discovery documents with bad schema, origin mismatch, hosted company recovery, or missing OIDC`() {
         val origin = "https://yuyu.company.example"
 

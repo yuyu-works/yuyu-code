@@ -14,10 +14,14 @@ export function SponsoredUnderList({ onAdd }: { onAdd: (preset: ProviderPreset) 
   const shown = useSettingsStore((s) => sponsoredPresetsShown(s.settings.general))
   const { presets, providers } = useHostProviders(hostId)
   if (!shown) return null
+  const addedCounts = new Map<string, number>()
+  for (const { presetId } of providers) {
+    if (presetId) addedCounts.set(presetId, (addedCounts.get(presetId) ?? 0) + 1)
+  }
   return (
     <PartnersGroup
       presets={presets?.presets ?? []}
-      addedIds={new Set(providers.map((provider) => provider.presetId))}
+      addedCounts={addedCounts}
       onPickPreset={(preset) => {
         const added = providers.find((provider) => provider.presetId === preset.id)
         if (added) openProviderSettings(added.id)

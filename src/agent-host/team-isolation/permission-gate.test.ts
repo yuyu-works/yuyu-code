@@ -1,4 +1,4 @@
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { intersectTeamPermissions, type TeamPolicyLimits } from '@shared/team-isolation'
@@ -248,5 +248,60 @@ describe('TeamPermissionGate', () => {
     expect(await fourthPromise).toBe(false)
     expect(await gate.handleGateConfirm(rawCmd)).toBe(false)
     expect(asked.length).toBe(4)
+  })
+
+  it('decides on a tool that came while the run was held only once it may go on', async () => {
+    const root = await tempFolder('team-gate-hold-')
+    const workspace = path.join(root, 'workspace')
+    await mkdir(workspace)
+    await writeFile(path.join(root, 'personal.md'), 'personal', 'utf8')
+    await writeFile(path.join(workspace, 'notes.txt'), 'notes', 'utf8')
+    const gate = new TeamPermissionGate({
+      runId: 'run-5',
+      permissionNonce: NONCE,
+      permissions: intersectTeamPermissions({
+        teamPolicy: policy(),
+        projectRole: 'member',
+        userChoice: 'commands',
+        adapterMaxLevel: 'commands',
+      }),
+      hostWorkspacePath: workspace,
+    })
+    const call = (toolName: string, input: object) => {
+      const known = { nonce: NONCE, toolCallId: 'tc', parentToolCallId: null }
+      const answer = { given: null as boolean | null, done: Promise.resolve(false) }
+      answer.done = gate.handleGateConfirm(JSON.stringify({ ...known, toolName, input }))
+      void answer.done.then((given) => (answer.given = given))
+      return answer
+    }
+    const pending = () => gate.pendingRequests().map((request) => request.args)
+    const before = call('bash', { command: 'echo before' })
+    await expect.poll(pending).toEqual([['before']])
+
+    gate.setHold('all')
+    const [first] = gate.pendingRequests()
+    expect(gate.answer(first!.requestId, 'allow_once')).toBe(false)
+    const read = call('read', { path: 'notes.txt' })
+    const asking = call('bash', { command: 'echo during' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect([before.given, read.given, asking.given]).toEqual([null, null, null])
+    expect(pending()).toEqual([['before']])
+
+    // The file is no longer one of the workspace's by the time it may be read.
+    await rm(path.join(workspace, 'notes.txt'))
+    await symlink(path.join(root, 'personal.md'), path.join(workspace, 'notes.txt'))
+    gate.setHold('confirmations')
+    expect(await read.done).toBe(false)
+    await expect.poll(pending).toEqual([['before'], ['during']])
+    expect(gate.answer(first!.requestId, 'allow_once')).toBe(false)
+    gate.setHold('none')
+    expect(gate.answer(first!.requestId, 'allow_once')).toBe(true)
+    expect(await before.done).toBe(true)
+
+    gate.setHold('all')
+    const last = call('read', { path: 'README.md' })
+    gate.close('stopped')
+    expect(await last.done).toBe(false)
+    expect(await asking.done).toBe(false)
   })
 })

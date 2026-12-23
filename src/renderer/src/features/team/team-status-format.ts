@@ -127,13 +127,20 @@ export function formatShortDate(iso: string | number, locale: string): string {
   }
 }
 
+/** Whether the app keeps this sign-in going by itself, which it also does while it waits. */
+export function isKeptSignIn(session: InstanceAccountSession | null | undefined): boolean {
+  return session?.sessionEndsAt != null
+}
+
 export type ServerDisplayStatus =
   | 'computer-offline'
   | 'cert-changed'
   | 'upgrade'
   | 'policy-paused'
   | 'disabled'
+  | 'no-access'
   | 'connecting'
+  | 'unconfirmed'
   | 'unreachable'
   | 'expired'
   | 'signed-out'
@@ -170,6 +177,16 @@ export function resolveServerDisplayStatus(options: {
     return 'connecting'
   }
   if (session?.failure === 'network') {
+    return 'unreachable'
+  }
+  if (session?.failure === 'no-access') {
+    return 'no-access'
+  }
+  if (session?.failure === 'sign-in-unconfirmed') {
+    return 'unconfirmed'
+  }
+  // A server in trouble, which signing in again does not help.
+  if (session?.failure === 'service' && isKeptSignIn(session)) {
     return 'unreachable'
   }
   if (session?.state === 'expired') {

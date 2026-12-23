@@ -311,7 +311,14 @@ export interface UserInput {
 
 export interface AssistantMessage {
   type: 'assistant'
-  message: { id: string; model?: string; content: ContentBlock[]; usage?: ApiUsage }
+  message: {
+    id: string
+    model?: string
+    content: ContentBlock[]
+    usage?: ApiUsage
+    /** `refusal` on the message Claude Code writes itself when safeguards end the turn. */
+    stop_reason?: string | null
+  }
   parent_tool_use_id: string | null
   /** A message of a subagent: its task id. */
   agent_id?: string
@@ -339,6 +346,8 @@ export interface UserMessage {
   tool_use_result?: unknown
   isSynthetic?: boolean
   isReplay?: boolean
+  /** Claude Code's own message that asks the same model again after safeguards cut its reply. */
+  refusal_retry?: boolean
   priority?: 'now' | 'next' | 'later'
   uuid?: string
   session_id: string
@@ -383,6 +392,22 @@ export interface SystemMessage {
   [key: string]: unknown
 }
 
+/** Safeguards refused a request, and another model answers it instead. */
+export interface ModelRefusalFallbackMessage extends SystemMessage {
+  subtype: 'model_refusal_fallback'
+  /** Only `retry` is sent today; the others stay for older CLIs. */
+  direction?: 'retry' | 'revert' | 'sticky'
+  /** `session`, also when absent: the session goes on with that model. `local`: one answer only. */
+  scope?: 'session' | 'local'
+  original_model: string
+  fallback_model: string
+  /** An open set, such as `cyber`; null or absent when the API named none. */
+  api_refusal_category?: string | null
+  api_refusal_explanation?: string | null
+  /** What Claude Code tells the user about it. */
+  content: string
+}
+
 export interface ToolUseSummaryMessage {
   type: 'tool_use_summary'
   summary: string
@@ -403,6 +428,14 @@ export interface PromptSuggestionMessage {
   session_id: string
 }
 
+/** Where a message sent to Claude Code stands: `queued`, `started`, `completed` or `cancelled`. */
+export interface CommandLifecycleMessage {
+  type: 'command_lifecycle'
+  command_uuid: string
+  state: string
+  session_id: string
+}
+
 export type SdkMessage =
   | AssistantMessage
   | UserMessage
@@ -412,6 +445,7 @@ export type SdkMessage =
   | RateLimitEvent
   | ToolUseSummaryMessage
   | PromptSuggestionMessage
+  | CommandLifecycleMessage
   | { type: string; subtype?: string; session_id?: string }
 
 export interface ModelInfo {
@@ -488,6 +522,11 @@ export interface SideQuestionAnswer {
 
 export interface Query extends AsyncIterable<SdkMessage> {
   interrupt(): Promise<void>
+  /**
+   * Takes back a message still in Claude Code's queue; false when it is no longer there. Present in
+   * the SDK Kettu pins, though not in its published types.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>
   setPermissionMode(mode: PermissionMode): Promise<void>
   setModel(model?: string): Promise<void>
   applyFlagSettings(settings: FlagSettings): Promise<void>

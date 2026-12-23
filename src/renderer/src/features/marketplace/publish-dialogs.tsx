@@ -2,7 +2,12 @@
 // withdrawing a version and the files of a version.
 
 import { useEffect, useId, useState, type FormEvent } from 'react'
-import { Globe02Icon, SquareLock02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import {
+  Globe02Icon,
+  SquareLock02Icon,
+  ViewOffSlashIcon,
+  Link01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   publisherNameProblem,
@@ -39,6 +44,7 @@ import './publish-flow.css'
 
 const DETAILS_VISIBILITY_ICON = {
   public: Globe02Icon,
+  link: Link01Icon,
   private: SquareLock02Icon,
   unlisted: ViewOffSlashIcon,
 } as const satisfies Record<ListingVisibility, unknown>
@@ -91,6 +97,7 @@ export function ListingDialogs({
         </SettingsDialogContent>
       </Dialog>
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'delete'}
         onOpenChange={close}
         title={t('published.dialogs.delete.title', { name: listing?.name ?? '' })}
@@ -107,6 +114,7 @@ export function ListingDialogs({
         }}
       />
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'withdraw'}
         onOpenChange={close}
         title={t('published.dialogs.withdraw.title', {

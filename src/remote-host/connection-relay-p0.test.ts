@@ -408,7 +408,8 @@ describe('P0 connection and relay fixes', () => {
     // Pairing with the discovered host dials SH directly with its verified pin (not down MAIN).
     client.pairDiscovered(1, relayId, null, 'MacBook Air')
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('compare')
-    // Owner approves first, before initiator clicks match (both orders supported).
+    // Owner approves first, before initiator clicks match (both orders supported). The device
+    // compares as soon as it sent its hello, so the owner may not be asked yet.
     await expect.poll(() => discovery.answer(1, true, 'Laptop'), POLL).toBe(true)
     client.matchPairing(1, true)
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('added')

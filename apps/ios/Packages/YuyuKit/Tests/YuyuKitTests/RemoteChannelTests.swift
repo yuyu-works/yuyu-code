@@ -889,9 +889,9 @@ final class Recorder: Sendable {
     }
   }
 
-  /// Waits until `condition` holds, for up to two seconds.
-  func until(_ condition: @Sendable (Recorder) -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
+  /// Waits until `condition` holds, for up to `limit`.
+  func until(within limit: Duration = .seconds(2), _ condition: @Sendable (Recorder) -> Bool) async throws {
+    let deadline = ContinuousClock.now + limit
     while !condition(self) {
       guard ContinuousClock.now < deadline else {
         Issue.record("Timed out; states \(states), closings \(closings)")
@@ -902,8 +902,8 @@ final class Recorder: Sendable {
   }
 }
 
-func waitFor(_ condition: @Sendable () async -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(2)
+func waitFor(within limit: Duration = .seconds(2), _ condition: @Sendable () async -> Bool) async throws {
+  let deadline = ContinuousClock.now + limit
   while !(await condition()) {
     guard ContinuousClock.now < deadline else {
       Issue.record("Timed out")
@@ -1563,8 +1563,6 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await setup.host.speak(3)
     var timing = fastTiming
     timing.quiet = .milliseconds(40)
-    // Keep answer short relative to waitFor's 2s deadline so a ping fired during comparePaths()
-    // still allows the next delayed ping within the timeout on slower CI runners.
     timing.answer = .milliseconds(500)
     timing.slowCompareGap = .seconds(120)
     let altProbes = Mutex(0)
@@ -1579,16 +1577,15 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 1. 先执行一次路径比较以进入 2 分钟慢 ping 冷却期
+    // 1. 注入远超中位数 2 倍的慢 ping，触发一次路径比较，随后进入 2 分钟慢 ping 冷却期
     let beforeCompare = altProbes.withLock { $0 }
-    await channel.comparePaths()
-    let afterFirst = altProbes.withLock { $0 }
-    #expect(afterFirst > beforeCompare)
-
-    // 2. 注入远超中位数 2 倍的慢 ping，在 2 分钟冷却期内不应立即再次探测候选路径
     await setup.host.delayPong(.milliseconds(200))
+    try await waitFor { altProbes.withLock { $0 } > beforeCompare }
+    let afterFirst = altProbes.withLock { $0 }
+
+    // 2. 冷却期内接着出现的慢 ping 不应立即再次探测候选路径
     let pingsBefore = await setup.host.pings
-    try await waitFor { await setup.host.pings >= pingsBefore + 1 }
+    try await waitFor { await setup.host.pings >= pingsBefore + 2 }
     try await Task.sleep(for: .milliseconds(260))
     #expect(altProbes.withLock { $0 } == afterFirst)
 
@@ -1609,13 +1606,13 @@ private var shortSessionTiming: RemoteChannel.Timing {
     timing.quiet = .milliseconds(30)
     // Keep answer well below waitFor's 2s timeout while leaving ample headroom above delayPong.
     timing.answer = .milliseconds(500)
-    // 使用 250ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
-    timing.slowCompareGap = .milliseconds(250)
-    let altProbes = Mutex(0)
+    // 使用 800ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
+    timing.slowCompareGap = .milliseconds(800)
+    let altProbes = Mutex<[ContinuousClock.Instant]>([])
     let host = setup.host
     let channel = setup.channel(timing: timing) { address in
       if address == alt {
-        altProbes.withLock { $0 += 1 }
+        altProbes.withLock { $0.append(.now) }
         throw TransportError.closed
       }
       return await host.connect()
@@ -1623,12 +1620,16 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
+    // 主动比较不占用慢 ping 的冷却：之后出现的慢 ping 立即触发比较
     await channel.comparePaths()
-    let afterFirst = altProbes.withLock { $0 }
-
-    // 产生一次慢 ping：冷却期间不立即探测，等待满 250ms 后自动触发比较
+    let before = altProbes.withLock { $0.count }
     await setup.host.delayPong(.milliseconds(200))
-    try await waitFor { altProbes.withLock { $0 } > afterFirst }
+    try await waitFor { altProbes.withLock { $0.count } > before }
+
+    // 再出现的慢 ping 在冷却期间不立即探测，满 800ms 后自动触发比较
+    try await waitFor { altProbes.withLock { $0.count } > before + 1 }
+    let probes = altProbes.withLock { $0 }
+    #expect(probes[before + 1] - probes[before] > .milliseconds(700))
     await channel.stop()
   }
 

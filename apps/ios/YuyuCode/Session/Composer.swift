@@ -34,6 +34,8 @@ struct ComposerArea: View {
   /// Stable global top Y of `ComposerTray` so expanding/collapsing the queue above it never
   /// feeds back into its own height calculation.
   @State private var trayTop: CGFloat = 0
+  /// Global bottom edge of the limit card, from which its height is limited.
+  @State private var limitCardBottom: CGFloat = 0
   @State private var controlTop: CGFloat = 0
   @State private var caret = 0
   @State private var moveCaret: Int?
@@ -348,8 +350,22 @@ struct ComposerArea: View {
           )
           .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if !running, let limit = RateLimitCard.resolve(model, session) {
-          RateLimitCard(model: model, session: session, resolved: limit)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+          let cardMaxHeight = FloatingMenuLayout.dockedCardMaxHeight(
+            cardBottom: limitCardBottom, containerTop: menuSafeTop, finding: model.finding)
+          MenuMaxHeightCapLayout(maxHeight: cardMaxHeight) {
+            RateLimitCard(model: model, session: session, resolved: limit)
+          }
+          // Without room it stays in place unseen, so that its bottom edge is still measured.
+          .opacity(cardMaxHeight > 0 ? 1 : 0)
+          .allowsHitTesting(cardMaxHeight > 0)
+          .onGeometryChange(for: CGFloat?.self) {
+            let frame = $0.frame(in: .global)
+            return GeometrySafety.isValidRect(frame) ? frame.maxY : nil
+          } action: { bottom in
+            guard let bottom, GeometrySafety.valueChangedMeaningfully(from: limitCardBottom, to: bottom) else { return }
+            limitCardBottom = bottom
+          }
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         // Also under those: a limit pauses the queue, and what waits in it goes on with its Resume.
         if !displayedQueue.isEmpty {

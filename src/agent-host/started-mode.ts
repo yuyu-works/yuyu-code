@@ -27,7 +27,11 @@ import type { DelegateModeOption } from '@shared/agent-host'
 import type { HostTemplateKey } from '@shared/message-templates'
 import type { ConfigOption } from '@shared/thread'
 import { availableModes, isClaudeMode } from './claude/config'
-import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES } from './codex/config'
+import {
+  DEFAULT_MODE as CODEX_DEFAULT,
+  MODES as CODEX_MODES,
+  modeOf as codexModeOf,
+} from './codex/config'
 import {
   DEFAULT_PRESET as DSH_DEFAULT,
   MODE_KEYS as DSH_KEYS,
@@ -348,7 +352,7 @@ function modeKeys(
         ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
         : null
     case 'codex': {
-      const known = CODEX_MODES.find((each) => each.id === mode)?.id
+      const known = codexModeOf(mode)?.id
       return known
         ? { name: `codex.mode.${known}.name`, description: `codex.mode.${known}.description` }
         : null

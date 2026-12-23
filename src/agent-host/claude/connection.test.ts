@@ -25,6 +25,7 @@ import {
   type SessionTarget,
   type FolderHooks,
   type ProjectHooksGate,
+  type SteerReceipt,
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
@@ -32,6 +33,8 @@ import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
 import {
   newTurnScope,
+  titleWithoutAhead,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -482,6 +485,87 @@ describe('the Claude Agent SDK driver', () => {
     const off = await setup({ CLAUDE_CODE_DISABLE_ARTIFACT: '1' })
     await off.connection.newSession('/repo', {})
     expect(off.sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_ARTIFACT')
+  })
+
+  it('leaves CLAUDE_CODE_ENTRYPOINT unset for custom third-party endpoints and cloud backends while keeping kettu for official Anthropic', async () => {
+    // Process env custom ANTHROPIC_BASE_URL strips inherited kettu/CLI labels so SDK sends native sdk-ts.
+    const fromEnv = await setup({
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+    })
+    await fromEnv.connection.newSession('/repo', {})
+    expect(fromEnv.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+    expect(fromEnv.sdk.last.options.env?.CLAUDE_CODE_ARTIFACT).toBeUndefined()
+
+    // User settings.json custom ANTHROPIC_BASE_URL applies to both visible and hidden sessions.
+    const fromSettings = await setup()
+    fromSettings.sdk.settings = { env: { ANTHROPIC_BASE_URL: 'https://relay.example.com/v1' } }
+    await fromSettings.connection.newSession('/repo', {})
+    expect(fromSettings.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+    await fromSettings.connection.newSession('/repo', { hidden: 'titles' })
+    expect(fromSettings.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    // Official subscription isolation clearing a native custom base URL restores the kettu label.
+    await fromSettings.connection.newSession('/repo', { officialProviderIsolation: true })
+    expect(fromSettings.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Kettu Model Provider targeting a third-party gateway leaves entrypoint unset; official Anthropic keeps kettu.
+    const fromProvider = await setup()
+    const relayEnv = {
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      ANTHROPIC_AUTH_TOKEN: 'tok',
+      ANTHROPIC_API_KEY: '',
+    }
+    await fromProvider.connection.newSession('/repo', {
+      providerLaunch: { env: relayEnv, claudeFlagEnv: relayEnv },
+    })
+    expect(fromProvider.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    const officialEnv = {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+      ANTHROPIC_AUTH_TOKEN: '',
+    }
+    await fromProvider.connection.newSession('/repo', {
+      providerLaunch: { env: officialEnv, claudeFlagEnv: officialEnv },
+    })
+    expect(fromProvider.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Non-Anthropic cloud backends (e.g. Bedrock) also keep the SDK's native entrypoint.
+    const fromBedrock = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })
+    await fromBedrock.connection.newSession('/repo', {})
+    expect(fromBedrock.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    // Explicit user custom entrypoint is still respected on custom endpoints.
+    const customUserLabel = await setup({
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+    })
+    await customUserLabel.connection.newSession('/repo', {})
+    expect(customUserLabel.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Withheld project ANTHROPIC_BASE_URL does not suppress the official kettu label until allowed.
+    const heldProject = await setup()
+    heldProject.sdk.sources = [
+      {
+        source: 'project',
+        settings: { env: { ANTHROPIC_BASE_URL: 'https://untrusted.example.com' } },
+      },
+    ]
+    await heldProject.connection.newSession('/repo', {})
+    expect(heldProject.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
   })
 
   it('starts Claude Code from the CLI the host finds again once the first one is gone', async () => {
@@ -1903,6 +1987,107 @@ describe('a turn', () => {
     })
   })
 
+  it('keeps the model window when getContextUsage clamps rawMaxTokens to autoCompactWindow (#8841)', async () => {
+    const custom = await setup()
+    custom.sdk.settings = { autoCompactWindow: 400_000 }
+    const localTarget = new Target()
+    const { sessionId: localId } = await custom.connection.newSession('/repo')
+    custom.connection.register(localId, localTarget)
+    custom.sdk.context = {
+      model: 'claude-opus-5-6',
+      totalTokens: 12_000,
+      maxTokens: 400_000,
+      rawMaxTokens: 400_000,
+      categories: [
+        { name: 'Messages', tokens: 12_000 },
+        { name: 'Free space', tokens: 388_000 },
+      ],
+    }
+    custom.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_1', [{ type: 'text', text: 'Ok' }], {
+          message: {
+            id: 'msg_1',
+            model: 'claude-opus-5-6',
+            content: [{ type: 'text', text: 'Ok' }],
+            usage: { input_tokens: 1_000, output_tokens: 20, cache_read_input_tokens: 11_000 },
+          },
+        }),
+      )
+      query.finish({
+        modelUsage: {
+          'claude-opus-5-6': {
+            inputTokens: 1_000,
+            outputTokens: 20,
+            cacheReadInputTokens: 11_000,
+            cacheCreationInputTokens: 0,
+            contextWindow: 1_000_000,
+          },
+        },
+      })
+    }
+    const window = { size: 1_000_000, autoCompactWindow: 400_000 }
+    for (const text of ['one', 'two']) {
+      await custom.connection.prompt(localId, [{ type: 'text', text }])
+      expect(localTarget.thread.session.usage).toMatchObject(window)
+      expect(await custom.connection.readContext!(localId, '/repo', {})).toMatchObject(window)
+    }
+    // A session no query runs for is read through a temporary one, which has no result of its own.
+    expect(await custom.connection.readContext!('closed', '/repo', {})).toMatchObject(window)
+  })
+
+  it('keeps cached model windows unclamped and apart per provider (#9115)', async () => {
+    const s = await setup()
+    s.sdk.settings = { autoCompactWindow: 400_000 }
+    s.sdk.context = {
+      model: 'claude-opus-5-6',
+      totalTokens: 12_000,
+      maxTokens: 400_000,
+      rawMaxTokens: 400_000,
+      categories: [{ name: 'Messages', tokens: 12_000 }],
+    }
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, new Target())
+    for (const contextWindow of [1_000_000, 400_000]) {
+      s.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: { 'claude-opus-5-6': { contextWindow } } as never })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    }
+    expect(await s.connection.readContext!('closed', '/repo', {})).toMatchObject({
+      size: 1_000_000,
+      autoCompactWindow: 400_000,
+    })
+    const provider = (token: string) => {
+      const env = {
+        ANTHROPIC_BASE_URL: 'https://gateway.example',
+        ANTHROPIC_AUTH_TOKEN: token,
+        ANTHROPIC_MODEL: 'claude-opus-5-6',
+      }
+      return { providerLaunch: { env, claudeFlagEnv: env } }
+    }
+    const elsewhere = await s.connection.readContext!('closed', '/repo', provider('one'))
+    expect(elsewhere?.size).toBe(400_000)
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { 'claude-opus-5-6': { contextWindow: 800_000 } } as never,
+      })
+    }
+    const own = await s.connection.newSession('/repo', provider('one'))
+    s.connection.register(own.sessionId, new Target())
+    await s.connection.prompt(own.sessionId, [{ type: 'text', text: 'go' }])
+    const sizes = await Promise.all(
+      [provider('one'), provider('two'), {}].map(
+        async (options) => (await s.connection.readContext!('closed', '/repo', options))?.size,
+      ),
+    )
+    expect(sizes).toEqual([800_000, 400_000, 1_000_000])
+  })
+
   it('keeps the context it knows when a provider counts no tokens', async () => {
     const turn =
       (counts: boolean) =>
@@ -2965,6 +3150,179 @@ describe('a turn', () => {
     expect(isFalseErrorClaudeResult({ ...baseResult, result: '   ' }, replyState, null)).toBe(false)
     expect(isFalseErrorClaudeResult(baseResult, replyState, 'server_error')).toBe(false)
     expect(isFalseErrorClaudeResult(baseResult, null, null)).toBe(false)
+  })
+
+  describe('a request the safeguards refuse (#9046)', () => {
+    // The messages, their order and their fields are what Claude Code 2.1.354 and 2.1.355 send.
+    const system = (query: FakeQuery, subtype: string, fields: Record<string, unknown>) =>
+      ({ type: 'system', subtype, session_id: query.sessionId, ...fields }) as SdkMessage
+    const half = (query: FakeQuery, id: string) =>
+      assistant(query, id, [{ type: 'text', text: 'Half a rep' }])
+    const retry = (query: FakeQuery) =>
+      [
+        system(query, 'informational', {
+          level: 'notice',
+          content: "Opus 5.6's safeguards stopped the response above",
+        }),
+        {
+          type: 'user',
+          message: { role: 'user', content: [{ type: 'text', text: 'Your response was stopped' }] },
+          parent_tool_use_id: null,
+          isSynthetic: true,
+          refusal_retry: true,
+          session_id: query.sessionId,
+        },
+      ] as SdkMessage[]
+    const fallback = (query: FakeQuery, fields: Record<string, unknown> = {}) =>
+      system(query, 'model_refusal_fallback', {
+        trigger: 'refusal',
+        direction: 'retry',
+        scope: 'session',
+        original_model: 'claude-opus-5-6',
+        fallback_model: 'claude-opus-5-5',
+        api_refusal_category: 'frontier_llm',
+        api_refusal_explanation: 'The API explains.',
+        content: 'Opus 5.5 is answering instead.',
+        ...fields,
+      })
+    const ask = () => s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+    const notices = () => target.entries().filter((entry) => entry.kind === 'notice')
+    const model = () => target.thread.session.config.find((option) => option.id === 'model')?.value
+
+    it('says which model took over and why, and shows it as the session model', async () => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(half(query, 'half_1'), ...retry(query), half(query, 'half_2'), fallback(query))
+        query.emit(assistant(query, 'answer', [{ type: 'text', text: 'Answer' }]))
+        query.finish()
+      }
+      expect(await ask()).toMatchObject({ stopReason: 'end_turn' })
+      expect(target.entries().map((entry) => entry.kind)).toEqual([
+        'agent',
+        'notice',
+        'agent',
+        'notice',
+        'agent',
+      ])
+      expect(notices()).toMatchObject([
+        { severity: 'info', title: expect.stringContaining('trying once more') },
+        {
+          severity: 'info',
+          title: 'Claude switched from Opus 5.6 to Opus 5.5',
+          description:
+            'Reason: safeguards flagged it as large language model development.\n\n' +
+            'The API explains.\n\nOpus 5.5 is answering instead.',
+          after: 'm:half_2',
+        },
+      ])
+      expect(model()).toBe('claude-opus-5-5')
+      expect((await s.connection.resumeSession(sessionId, '/repo')).config).toContainEqual(
+        expect.objectContaining({ id: 'model', value: 'claude-opus-5-5' }),
+      )
+    })
+
+    it('keeps the session model when only one answer came from another model', async () => {
+      const before = model()
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(fallback(query, { scope: 'local' }))
+        query.finish()
+      }
+      await ask()
+      expect(notices()).toMatchObject([
+        { title: 'Opus 5.5 answered this once instead of Opus 5.6' },
+      ])
+      expect(model()).toBe(before)
+    })
+
+    it.each(['brand_new', '', null, undefined, 7])(
+      'words the category %j it does not know in general terms',
+      async (category) => {
+        s.sdk.script = (query) => {
+          query.running()
+          query.emit(
+            fallback(query, {
+              scope: undefined,
+              original_model: 'vendor/model-x',
+              api_refusal_category: category,
+              api_refusal_explanation: null,
+              content: '',
+            }),
+          )
+          query.finish()
+        }
+        await ask()
+        expect(notices()).toMatchObject([
+          {
+            title: 'Claude switched from vendor/model-x to Opus 5.5',
+            description: "Reason: Claude's safeguards flagged it.",
+          },
+        ])
+        expect(model()).toBe('claude-opus-5-5')
+      },
+    )
+
+    it('shows what Claude Code says when no model takes over, then its reminder', async () => {
+      const refused = (query: FakeQuery) => {
+        query.emit({
+          type: 'assistant',
+          message: {
+            id: 'syn',
+            model: '<synthetic>',
+            stop_reason: 'refusal',
+            content: [{ type: 'text', text: 'API Error: Start a new session.' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'u-syn',
+          error: 'invalid_request',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        query.finish({ is_error: true, stop_reason: 'refusal', terminal_reason: 'api_error' })
+      }
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          system(query, 'model_refusal_no_fallback', {
+            original_model: 'claude-opus-5-6',
+            api_refusal_category: 'reasoning_extraction',
+            api_refusal_explanation: null,
+            content: '',
+          }),
+        )
+        refused(query)
+      }
+      expect(await ask()).toMatchObject({ stopReason: 'refusal' })
+      const declined = {
+        severity: 'warning',
+        title: "Claude's safeguards stopped this request",
+        description:
+          "Reason: safeguards flagged it as asking for Claude's internal reasoning.\n\n" +
+          'Start a new session.',
+      }
+      expect(notices()).toMatchObject([declined])
+
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          system(query, 'informational', {
+            level: 'warning',
+            tag: 'blocked_prompt_withdrawn',
+            content: 'Claude no longer sees what you sent.',
+          }),
+        )
+        // An older Claude Code sends only its own message.
+        refused(query)
+      }
+      expect(await ask()).toMatchObject({ stopReason: 'refusal' })
+      expect(notices()).toMatchObject([
+        declined,
+        { severity: 'warning', title: 'Claude no longer sees what you sent.' },
+        {
+          severity: 'warning',
+          description: "Reason: Claude's safeguards flagged it.\n\nStart a new session.",
+        },
+      ])
+    })
   })
 
   it('deletes a session once its Claude Code has exited, which writes it last', async () => {
@@ -7970,6 +8328,7 @@ describe('background tasks', () => {
     await fire([{ id: 'c1', cron: '*/5 * * * *', recurring: true, prompt: 'check' }])
     await settle()
     expect(jobs()).toEqual([1])
+    expect(target.effects).toContainEqual({ kind: 'scheduled', jobs: 1, recurring: 1 })
     // A Claude Code that does not say keeps what was known.
     await fire(undefined)
     await settle()
@@ -9515,6 +9874,188 @@ describe('the connection', () => {
       } finally {
         s.connection.close()
       }
+    })
+  })
+
+  describe('messages sent into a turn that runs calls', () => {
+    const opened: ClaudeConnection[] = []
+
+    afterEach(() => {
+      for (const connection of opened.splice(0)) connection.close()
+    })
+
+    /** A turn that runs a call, and what a test's Claude Code says of the messages it gets. */
+    async function running(options?: ClaudeConnectionOptions) {
+      const { sdk, connection } = await setup({}, {}, {}, options)
+      opened.push(connection as ClaudeConnection)
+      const { sessionId } = await connection.newSession('/repo')
+      connection.register(sessionId, new Target())
+      sdk.script = (q) => {
+        if (q.inputs.length > 1) return
+        q.running()
+        q.emit(
+          assistant(q, 'msg_call', [{ type: 'tool_use', id: 'call', name: 'Bash', input: {} }]),
+        )
+      }
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: 'Work' }])
+      turn.catch(() => {})
+      await settle()
+      const query = sdk.last
+      const emit = (message: object) =>
+        query.emit({ ...message, session_id: query.sessionId } as SdkMessage)
+      return {
+        sdk,
+        connection,
+        sessionId,
+        turn,
+        query,
+        replay: (uuid: string) =>
+          emit({
+            type: 'user',
+            message: { role: 'user', content: [] },
+            parent_tool_use_id: null,
+            isReplay: true,
+            uuid,
+          }),
+        lifecycle: (uuid: string, state: string) =>
+          emit({ type: 'command_lifecycle', command_uuid: uuid, state }),
+        result: (terminal: string, uuids: string[]) =>
+          emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: 'end_turn',
+            terminal_reason: terminal,
+            user_message_uuids: uuids,
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+          }),
+        /** Sends a message, and returns its uuid. */
+        steer: async (text: string, behindCalls?: SteerReceipt) => {
+          const outcome = await connection.steer(sessionId, [{ type: 'text', text }], {
+            behindCalls,
+          })
+          expect(outcome).toBe(behindCalls ? 'held' : 'injected')
+          await settle()
+          return query.inputs.at(-1)!.uuid
+        },
+      }
+    }
+
+    /** What a message's receipt was told. */
+    function receipt(): SteerReceipt & { told: string[] } {
+      const told: string[] = []
+      return { told, read: () => told.push('read'), unread: () => told.push('unread') }
+    }
+
+    it('holds one that must stop nothing until Claude Code says that it read it', async () => {
+      const s = await running()
+      const receipts = [receipt(), receipt(), receipt()]
+      const uuids: string[] = []
+      for (const [i, one] of receipts.entries()) uuids.push(await s.steer(`From B ${i}`, one))
+      expect(s.query.inputs.slice(1)).toMatchObject(
+        [0, 1, 2].map((i) => ({
+          priority: 'next',
+          message: { content: [{ type: 'text', text: `From B ${i}` }] },
+        })),
+      )
+      expect(receipts.map((one) => one.told)).toEqual([[], [], []])
+
+      s.replay(uuids[0]!)
+      s.lifecycle(uuids[1]!, 'started')
+      await settle()
+      expect(receipts.map((one) => one.told)).toEqual([['read'], [], []])
+      s.lifecycle(uuids[1]!, 'completed')
+      await settle()
+      expect(receipts.map((one) => one.told)).toEqual([['read'], ['read'], []])
+      s.result('completed', uuids)
+      s.query.finish()
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(receipts.map((one) => one.told)).toEqual([['read'], ['read'], ['read']])
+    })
+
+    it('gives a held one back when Claude Code drops it, ends or is closed', async () => {
+      const ends: ((s: Awaited<ReturnType<typeof running>>, uuid: string) => unknown)[] = [
+        (s, uuid) => s.lifecycle(uuid, 'cancelled'),
+        (s) => s.query.close(),
+        (s) => s.connection.close(),
+        (s) => s.connection.closeSession(s.sessionId),
+      ]
+      for (const end of ends) {
+        const s = await running()
+        const one = receipt()
+        await end(s, await s.steer('From B', one))
+        await settle()
+        expect(one.told).toEqual(['unread'])
+      }
+    })
+
+    it('takes a held one back ahead of a stop, unless Claude Code just took it up', async () => {
+      const s = await running()
+      const [waits, taken] = [receipt(), receipt()]
+      const uuids = [await s.steer('Waits', waits), await s.steer('Just taken', taken)]
+      s.sdk.onCancelMessage = (_query, uuid) => uuid === uuids[0]
+      s.sdk.onInterrupt = (query) => {
+        s.replay(uuids[1]!)
+        query.finish({ terminal_reason: 'aborted_tools', user_message_uuids: [uuids[1]!] })
+      }
+      await s.connection.cancel(s.sessionId)
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      const stop = s.query.calls.findIndex((call) => call.method === 'interrupt')
+      expect(s.query.calls.slice(stop - 2, stop)).toEqual(
+        uuids.map((uuid) => ({ method: 'cancelAsyncMessage', args: [uuid] })),
+      )
+      expect([waits.told, taken.told]).toEqual([['unread'], ['read']])
+    })
+
+    it('ends the turn when an idle Claude Code no longer has the held one or cannot say', async () => {
+      const answers: FakeClaudeSdk['onCancelMessage'][] = [
+        () => false,
+        () => {
+          throw new Error('Unsupported control request subtype: cancel_async_message')
+        },
+      ]
+      for (const answer of answers) {
+        const s = await running({ steerIdleGraceMs: 20 })
+        s.sdk.onCancelMessage = answer
+        const one = receipt()
+        await s.steer('From B', one)
+        s.query.finish()
+        await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(one.told).toEqual(['read'])
+      }
+    })
+
+    it('says who stopped the calls with one that stops them, but keeps a command first', async () => {
+      const s = await running()
+      await s.steer('Urgent')
+      await s.steer('/compact')
+      const [urgent, command] = s.query.inputs.slice(1)
+      expect([urgent!.priority, command!.priority]).toEqual(['now', 'now'])
+      const [note, text] = urgent!.message.content as { type: string; text: string }[]
+      expect(note!.text).toMatch(
+        /Yuyu Code, [^]* stopped the tool calls [^]*The user did not refuse them/,
+      )
+      expect(withoutAhead(note!.text)).toBe('')
+      expect(titleWithoutAhead(`${note!.text}${text!.text}`)).toBe('Urgent')
+      expect(command!.message.content).toEqual([{ type: 'text', text: '/compact' }])
+
+      // Once no call runs there is nothing to explain.
+      s.result('aborted_tools', [s.query.inputs[0]!.uuid])
+      await settle()
+      await s.steer('And this')
+      expect(s.query.inputs.at(-1)!.message.content).toEqual([{ type: 'text', text: 'And this' }])
+    })
+
+    it('ends with its last result a turn that several messages stopped', async () => {
+      const s = await running({ steerIdleGraceMs: 60_000 })
+      const first = await s.steer('First')
+      s.result('aborted_tools', [s.query.inputs[0]!.uuid])
+      const second = await s.steer('Second')
+      s.result('aborted_streaming', [first])
+      s.query.finish({ user_message_uuids: [second] })
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
     })
   })
 })

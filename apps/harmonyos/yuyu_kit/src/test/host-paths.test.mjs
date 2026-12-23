@@ -340,7 +340,8 @@ test('desktop cloud control allows status only and cannot follow a relay change'
   assert.deepEqual(f.received, []);
   f.preferred = f.connected[0].host.relay.urls[1];
   f.available.push(f.preferred);
-  f.link.relayChanged();
+  // Only a relay picked by hand moves the connection under an open desktop.
+  f.link.relayChanged(true);
   await until(() => f.connected.length === 2);
   assert.equal(ended, 1);
   assert.ok(binding.options.signal.aborted);

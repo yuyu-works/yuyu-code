@@ -5,6 +5,7 @@ import { PROVIDER_PROTOCOLS, type ProviderAuthKind, type ProviderProtocol } from
 import {
   isTeamPermissionLevel,
   isTeamProjectRole,
+  TEAM_RUN_HOLDS,
   type TeamApprovedPromptInput,
   type TeamApprovedSkillInput,
   type TeamCheckSupportParams,
@@ -15,10 +16,12 @@ import {
   type TeamPreviewManifestParams,
   type TeamProjectRole,
   type TeamRevokeTarget,
+  type TeamRunHold,
   type TeamStartRunParams,
   type TeamTaskScope,
   type TeamToolConfirmationDecision,
 } from '@shared/team-isolation'
+import { PROVIDER_ID_RE } from '@shared/providers'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { invalidParams } from '../errors'
 import { isAbsolutePath } from '../paths'
@@ -33,6 +36,8 @@ const MAX_ORIGINS = 64
 const MAX_HARNESSES = 32
 const MAX_SKILLS = 32
 const MAX_PROMPTS = 16
+/** A run's ID names its folder. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const AUTH_KINDS = new Set<ProviderAuthKind>(['bearer', 'x-api-key', 'none'])
 const CREDENTIAL_SOURCES = new Set<TeamModelCredentialSource>([
@@ -227,6 +232,13 @@ function validateModelDestination(
       throw invalidParams('modelDestination.localApiKey is invalid')
     }
   }
+  let localProviderId: string | undefined
+  if (allowApiKey && o.localProviderId !== undefined) {
+    localProviderId = reqString(o, 'localProviderId', MAX_ID)
+    if (!PROVIDER_ID_RE.test(localProviderId) || headers || localApiKey !== undefined) {
+      throw invalidParams('modelDestination.localProviderId is invalid')
+    }
+  }
   return {
     providerName: reqString(o, 'providerName', MAX_NAME),
     protocol: protocol as ProviderProtocol,
@@ -236,6 +248,7 @@ function validateModelDestination(
     credentialSource: credentialSource as TeamModelCredentialSource,
     ...(headers ? { headers } : {}),
     ...(localApiKey !== undefined ? { localApiKey } : {}),
+    ...(localProviderId !== undefined ? { localProviderId } : {}),
   }
 }
 
@@ -330,6 +343,7 @@ export function validateTeamPreviewManifest(
   }
   const expectedRemoteUrl =
     o.expectedRemoteUrl === null ? null : optString(o, 'expectedRemoteUrl', MAX_URL)
+  const remoteName = optString(o, 'remoteName', MAX_NAME)
   const projectMaxLevel = optLevel(o, 'projectMaxLevel')
   const localBindingMaxLevel = optLevel(o, 'localBindingMaxLevel')
   const skills = validateSkills(o.skills)
@@ -340,6 +354,7 @@ export function validateTeamPreviewManifest(
     sourceRepoPath,
     boundRepoId: reqString(o, 'boundRepoId', MAX_ID),
     ...(expectedRemoteUrl !== undefined ? { expectedRemoteUrl } : {}),
+    ...(remoteName !== undefined ? { remoteName } : {}),
     baseCommit: reqString(o, 'baseCommit', 128),
     teamPolicy: validatePolicy(o.teamPolicy),
     projectRole: reqRole(o),
@@ -369,13 +384,25 @@ export function validateTeamStartRun(params: unknown, platform: Platform): TeamS
     }
     confirmationTimeoutMs = o.confirmationTimeoutMs
   }
+  const runId = optString(o, 'runId', MAX_ID)
+  if (runId !== undefined && !RUN_ID.test(runId)) throw invalidParams('runId must be a UUID')
+  const endWhenDone = o.endWhenDone === undefined ? undefined : reqBool(o, 'endWhenDone')
   return {
     ...base,
     modelDestination: validateModelDestination(o.modelDestination, true),
     ...(initialPrompt !== undefined ? { initialPrompt } : {}),
     ...(confirmWrites !== undefined ? { confirmWrites } : {}),
     ...(confirmationTimeoutMs !== undefined ? { confirmationTimeoutMs } : {}),
+    ...(runId !== undefined ? { runId } : {}),
+    ...(endWhenDone !== undefined ? { endWhenDone } : {}),
   }
+}
+
+export function validateTeamHold(params: unknown): { runId: string; hold: TeamRunHold } {
+  const o = asObject(params, 'params')
+  const hold = TEAM_RUN_HOLDS.find((value) => value === o.hold)
+  if (!hold) throw invalidParams('hold must be none, confirmations or all')
+  return { runId: reqString(o, 'runId', MAX_ID), hold }
 }
 
 export function validateTeamRunId(params: unknown): { runId: string } {

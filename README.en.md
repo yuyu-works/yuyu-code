@@ -143,9 +143,3 @@ Thank you to everyone helping shape Yuyu Code, whether through merged changes, a
 </p>
 
 <!-- contributors:end -->
-
-### Brand assets
-
-The Yuyu Code name, logos, app icons, mascot, and original brand illustrations, including assets derived from the brand source files, are outside the scope of AGPL-3.0. You may not use them to establish another product’s brand identity. Third-party assets and upstream brands belong to their respective rights holders.
-
-If you distribute an independent fork, replace the Yuyu Code branding with your own. These branding restrictions do not affect your rights to copy, modify, and redistribute the code under AGPL-3.0.

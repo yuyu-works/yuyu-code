@@ -95,6 +95,8 @@ function OverlayPage() {
           lastScrollHeldAt.current = 0
           clear()
           setPointer(null)
+          // Unmounted ripples never end their animation, so they would play again on hand back.
+          setClicks([])
         }
         return
       }
@@ -270,6 +272,7 @@ function OverlayPage() {
             at={act.at}
             radius={state.radius > 0 ? `0 0 ${state.radius}px ${state.radius}px` : 0}
             paused={!hostFocused}
+            resizing={state.resizing}
           />
         )}
       </AnimatePresence>
