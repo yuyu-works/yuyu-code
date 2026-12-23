@@ -5,10 +5,15 @@ public struct HostClient: Sendable {
   public let channel: any HostChannel
   /// Per-host cache and request coalescer for artifact lists, version metadata, and immutable files.
   public let artifactCache: ArtifactCache
+  /// The pictures this device sent to the host or fetched from it.
+  public let pictures: PictureCache
 
-  public init(channel: any HostChannel, artifactCache: ArtifactCache = ArtifactCache()) {
+  public init(
+    channel: any HostChannel, artifactCache: ArtifactCache = ArtifactCache(), pictures: PictureCache = PictureCache()
+  ) {
     self.channel = channel
     self.artifactCache = artifactCache
+    self.pictures = pictures
   }
 
   func call<T: Decodable>(_ method: String, _ params: JSONValue = .null, as type: T.Type = T.self) async throws
@@ -95,7 +100,9 @@ public struct HostClient: Sendable {
     // A role to start as, by its `ref`; hosts before roles drop it.
     if let role { params["role"] = .string(role) }
     if let provider { params["provider"] = provider.json }
-    return try await call("sessions.create", .object(params))
+    let session: SessionSummary = try await call("sessions.create", .object(params))
+    sent(prompt, to: session.id)
+    return session
   }
 
   /// Opens this connection's prepared session: the one New session's first message will use, so
@@ -179,6 +186,7 @@ public struct HostClient: Sendable {
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let comments { params["comments"] = try JSONValue(encoding: comments) }
     let result = try await channel.request("sessions.queue", .object(params))
+    sent(content, to: sessionId)
     return result["itemId"]?.stringValue
   }
 
@@ -286,7 +294,9 @@ public struct HostClient: Sendable {
   public func fork(_ sessionId: String, entryId: String? = nil) async throws -> SessionSummary {
     var params: JSONObject = ["sessionId": .string(sessionId)]
     if let entryId { params["entryId"] = .string(entryId) }
-    return try await call("sessions.fork", .object(params))
+    let fork: SessionSummary = try await call("sessions.fork", .object(params))
+    pictures.copied(sessionId, to: fork.id)
+    return fork
   }
 
   /// Takes the session back to before `entryId`, one of the user's messages: the turns from it on
@@ -345,6 +355,7 @@ public struct HostClient: Sendable {
     if summarize { params["summarize"] = .bool(true) }
     if let provider { params["provider"] = provider.json }
     try await send("sessions.switchAgent", .object(params))
+    sent(content, to: sessionId)
   }
 
   /// Answers an agent's request to use a mobile device. One answered already, here or elsewhere,

@@ -420,7 +420,9 @@ extension HostClient {
     if let mode { params["mode"] = .string(mode) }
     if let title { params["title"] = .string(title) }
     if let language { params["language"] = .string(language) }
-    return try await call("sessions.delegate", .object(params))
+    let session: SessionSummary = try await call("sessions.delegate", .object(params))
+    sent(content, to: session.id)
+    return session
   }
 
   /// Records a cross-host delegation notice or report in the origin session (`sessions.recordRemoteDelegation`).

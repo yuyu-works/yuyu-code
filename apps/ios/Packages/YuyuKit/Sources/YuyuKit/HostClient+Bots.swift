@@ -178,7 +178,9 @@ extension HostClient {
     ]
     if let content { params["content"] = try JSONValue(encoding: content) }
     if let start { params["start"] = try JSONValue(encoding: start) }
-    return try await call("bots.sendChat", .object(params))
+    let result: BotSendMainResult = try await call("bots.sendChat", .object(params))
+    sent(content, to: result.sessionId)
+    return result
   }
 
   /// Sends a message to a Bot's main chat, creating the main session lazily when needed (`bots.sendMain`).
@@ -195,7 +197,9 @@ extension HostClient {
     if let sourceSessionId { params["sourceSessionId"] = .string(sourceSessionId) }
     if let sourceHostId { params["sourceHostId"] = .string(sourceHostId) }
     if let start { params["start"] = try JSONValue(encoding: start) }
-    return try await call("bots.sendMain", .object(params))
+    let result: BotSendMainResult = try await call("bots.sendMain", .object(params))
+    sent(content, to: result.sessionId)
+    return result
   }
 
   /// 归档 Bot 对话（平权模型 X：支持归档默认对话，必要时自动由最近活跃个人对话接任，`bots.archiveChat`）。
