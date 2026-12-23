@@ -1035,10 +1035,12 @@ private final class Screen: Sendable {
     phone.time.pass(715)
     await until { phone.company.renewals.count == 3 && phone.time.nextWake == .seconds(2) }
     await app.pass(2)
-    // And then the company's sign-in service needs longer than the app would have waited by itself.
+    // And then the company's sign-in service needs longer than the app would have waited by itself, or a proxy does.
     phone.company.fail(.refusal(503, "idp_unavailable", retryAfter: 100))
     for seconds in [715, 99, 1] { await app.pass(seconds) }
-    #expect(phone.company.renewals.map(\.at) == [715, 755, 1470, 1472, 2187, 2287])
+    phone.company.fail(.refusal(404, "not_found", retryAfter: 100))
+    for seconds in [715, 99, 1] { await app.pass(seconds) }
+    #expect(phone.company.renewals.map(\.at) == [715, 755, 1470, 1472, 2187, 2287, 3002, 3102])
     #expect(phone.company.good == [phone.record?.refreshToken])
     #expect(screen.renewals == [SignInRenewal()])
   }
