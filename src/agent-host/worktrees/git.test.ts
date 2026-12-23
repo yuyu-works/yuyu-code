@@ -1105,24 +1105,29 @@ describe('createWorktreeGit', () => {
       await others.back()
     })
 
-    it.each<[string, true | undefined]>([
-      ['git dropped its entry and left some of the folder', undefined],
-      ['an earlier removal left some of the folder', true],
-    ])('drops no entry of others when %s', async (_name, finishLeftover) => {
+    it.each<[string, true | undefined, boolean]>([
+      ['git dropped its entry and left some of the folder', undefined, false],
+      ['an earlier removal left some of the folder', true, false],
+      ['an earlier removal left some of a task folder', true, true],
+    ])('drops no entry of others when %s', async (_name, finishLeftover, ofTwo) => {
       const others = await leaveOthers()
-      const record = await cut('left in part')
-      const expected = await worktrees.inspect(repo, record)
+      const project = ofTwo ? dir : repo
+      const record = ofTwo
+        ? await cutBoth('left in part', await makeRepo('other'))
+        : await cut('left in part')
+      const { path: folder } = record.repositories?.[0] ?? record
+      const expected = await worktrees.inspect(project, record)
       const leaveSome = async () => {
-        git(repo, 'worktree', 'remove', record.path)
-        await mkdir(record.path)
-        await writeFile(path.join(record.path, '.git'), 'gitdir: gone\n')
+        git(repo, 'worktree', 'remove', folder)
+        await mkdir(folder)
+        await writeFile(path.join(folder, '.git'), 'gitdir: gone\n')
       }
       if (finishLeftover) await leaveSome()
       const busy = createWorktreeGit({
         exec: async (file, args, options) => {
-          if (args.at(-1) !== record.path) return exec(file, args, options)
+          if (args.at(-1) !== folder) return exec(file, args, options)
           await leaveSome()
-          const stderr = `error: failed to delete '${record.path}': Directory not empty\n`
+          const stderr = `error: failed to delete '${folder}': Directory not empty\n`
           return { stdout: '', stderr, failure: null, message: '', code: 255 }
         },
         platform: PLATFORM,
@@ -1130,7 +1135,7 @@ describe('createWorktreeGit', () => {
         removeRetryDelaysMs: [],
       })
       expect(
-        await busy.remove(repo, record, {
+        await busy.remove(project, record, {
           ...settled,
           ...(finishLeftover ? { finishLeftover } : {}),
           expected,

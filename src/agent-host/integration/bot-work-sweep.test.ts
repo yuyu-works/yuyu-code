@@ -952,6 +952,22 @@ describe.each([
     expect(listed(project)).toEqual(branches([pinned, unmerged]))
   })
 
+  it('stays while its repositories are away, although its own folder is gone', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const work = await heldWork(h, project)
+    await commitWork({ ...work, folder: checkout(project, work) }, { push: false })
+    await rm(work.folder, { recursive: true })
+    const repos = project.repos.map((name) => path.join(project.repo, name))
+    const plugIn = await Promise.all(repos.map(unplug))
+    await h.round(DAY)
+    await h.round(DAY)
+    for (const back of plugIn) await back()
+    expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
+    expect(h.sessions.worktreeState(work.sessionId)).toBe('active')
+    expect(listed(project)).toEqual(project.repos.map(() => [work.branch]))
+  })
+
   it('goes when someone deleted its folder, and git keeps its entries for the others', async () => {
     const project = await make()
     const h = await startHost(project)
@@ -988,21 +1004,6 @@ describe.each([
       expect(h.left(work)).toEqual(GONE)
     },
   )
-})
-
-it('stays while one of its several repositories is away, though its worktrees are gone', async () => {
-  const project = await makeProjectOfTwo()
-  const h = await startHost(project)
-  const work = await heldWork(h, project)
-  await commitWork({ ...work, folder: path.join(work.folder, 'api') }, { push: false })
-  await rm(work.folder, { recursive: true })
-  const plugIn = await unplug(path.join(project.repo, 'api'))
-  await h.round(DAY)
-  await h.round(DAY)
-  await plugIn()
-  expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
-  expect(h.sessions.worktreeState(work.sessionId)).toBe('active')
-  expect(listed(project)).toEqual([[work.branch], [work.branch]])
 })
 
 describe('finished work whose worktree is gone', () => {
