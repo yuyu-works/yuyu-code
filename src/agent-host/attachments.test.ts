@@ -932,6 +932,26 @@ describe('animated GIF preservation and link delivery (#6688)', () => {
     await store.flush()
   })
 
+  it('keeps an uploaded image as it came and names the sent one by the SHA-256 of its bytes', async () => {
+    const { store } = await makeStore()
+    // The bytes and the name of `theHostNamesASentPictureByWhatThisDeviceSent` in the iOS app's
+    // PictureCacheTests, which opens a picture it sent from its own copy because of this.
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+    const added = await store.add(
+      { bytes: toArrayBuffer(gif), mimeType: 'image/gif', name: 'Image 1' },
+      'data:image/webp;base64,AAAA',
+    )
+    expect(added).toMatchObject({ type: 'image', size: 42, blob: null })
+    expect(Buffer.from((await store.read(added.id)).bytes)).toEqual(gif)
+
+    const sent = await sendAttachment(store, store.get(added.id), fullPrompt)
+    expect(sent.changes.blob).toBe(
+      'ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629',
+    )
+    expect(Buffer.from(sent.blob!.data)).toEqual(gif)
+    await store.flush()
+  })
+
   it('keeps static 1-frame GIF inline image delivery unchanged and handles legacy animated records without flag', async () => {
     const { root, userDataPath, store } = await makeStore()
     const staticGif = makeGifBuffer(1)
