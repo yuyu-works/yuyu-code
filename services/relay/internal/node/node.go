@@ -365,6 +365,7 @@ func (n *Node) Run(ctx context.Context) error {
 	results := make(chan error, 2)
 	go func() { results <- server.ServeTLS(listener, "", "") }()
 	go func() { results <- n.live(ctx, code) }()
+	n.updates.sweep()
 	watched := make(chan struct{})
 	go func() { n.watch(ctx); close(watched) }()
 	n.opts.Logf("yuyu-relay %s node listening on %s, pin %s", n.opts.Version, n.opts.Listen, n.pin)

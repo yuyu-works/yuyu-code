@@ -35,11 +35,13 @@ func TestReasons(t *testing.T) {
 	for want, errs := range map[string][]error{
 		noSpace: {
 			errNoSpace, &fs.PathError{Op: "write", Err: syscall.ENOSPC}, &downloadError{&fs.PathError{Op: "write", Err: syscall.EDQUOT}},
+			fmt.Errorf("%w: %w", errBlocked, &fs.PathError{Op: "write", Err: syscall.ENOSPC}),
 		},
 		noDownload:   {&downloadError{io.ErrUnexpectedEOF}, &downloadError{&url.Error{Op: "Get", Err: syscall.ECONNREFUSED}}},
 		badSignature: {fmt.Errorf("x: %w", launch.ErrSignature)},
 		badChecksum:  {launch.ErrChecksum},
 		cannotRun:    {errors.New("exit status 1"), &fs.PathError{Op: "fork/exec", Err: syscall.EACCES}},
+		blocked:      {fmt.Errorf("%w: %w", errBlocked, launch.ErrCrowded)},
 	} {
 		for _, err := range errs {
 			if got := reason(err); got != want {

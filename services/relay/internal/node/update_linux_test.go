@@ -411,12 +411,10 @@ func TestAHandOverThatFails(t *testing.T) {
 	w := newWorld(t, "sponsor")
 	shelf := w.updating()
 	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
-	// Nothing can be put into a file.
-	in := filepath.Join(w.dir, "versions")
-	if err := os.WriteFile(in, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	w.joined()
+	// From here on the node's state cannot be written. It is, now and then, so this may take a few tries.
+	state := filepath.Join(w.dir, stateFile)
+	wait(t, "a folder in its place", func() bool { os.Remove(state); return os.Mkdir(state, 0o700) == nil })
 	w.order("0.3.0", true)
 	w.waitSaid("the switch to fail", `{"launcher":1,"enabled":true,"problem":{"version":"0.3.0","reason":"cannot_run"}}`)
 	wait(t, "the node to take clients again", w.taking)
@@ -425,19 +423,139 @@ func TestAHandOverThatFails(t *testing.T) {
 	if w.isOver() || !w.taking() {
 		t.Error("it goes on trying")
 	}
+	if got := w.names("versions"); got != "" {
+		t.Errorf("versions holds %s", got)
+	}
+}
+
+// inUse has the node run from the versions folder, as a version with these marks, and not as the one
+// that came with the launcher.
+func (w *world) inUse(shelf *shelf, marks ...string) (dir string) {
+	w.t.Helper()
+	dir = filepath.Join(w.dir, "versions", w.version)
+	shelf.signer.Release(w.t, w.version, says(w.version)).Write(w.t, dir)
+	version, _ := launch.ParseVersion(w.version)
+	if err := shelf.key.Unpack(dir, version); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, mark := range marks {
+		if err := os.WriteFile(filepath.Join(dir, mark), nil, 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	w.updates.Program = filepath.Join(dir, launch.Program)
+	return dir
+}
+
+// stuff adds names to the versions folder until it holds this many.
+func (w *world) stuff(count int) {
+	w.t.Helper()
+	dir := filepath.Join(w.dir, "versions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	for i := 0; ; i++ {
+		if names, _ := os.ReadDir(dir); len(names) >= count {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, "x"+strconv.Itoa(i)), nil, 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+// launched is what the launcher would try, in that order.
+func (w *world) launched() string {
+	versions, err := launch.Versions(w.dir)
+	var all []string
+	for _, v := range versions {
+		if v.Bad == "" {
+			all = append(all, v.Version.String())
+		}
+	}
+	if err != nil {
+		all = append(all, err.Error())
+	}
+	return strings.Join(all, " ")
+}
+
+// The launcher looks at nothing in a folder that holds more than a node puts there, and starts the
+// version that it came with. Until that one clears the folder, every switch would lead back to it.
+func TestAStuffedFolderIsCleared(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	shelf := w.updating()
+	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
+	versionsIn(t, w.dir, map[string]string{"0.9.0": "bad.exited"})
+	w.stuff(65)
+	w.joined()
+	wait(t, "all of it to be gone", func() bool { return w.names("versions")+w.names("trash") == "" })
+	w.waitSaid("nothing to be left of it", idle)
+	w.order("0.3.0", true)
+	w.waitOver()
+	if got := w.launched(); got != "0.3.0" {
+		t.Errorf("the launcher comes to %s", got)
+	}
+}
+
+// Clients are not sent away for a switch that would only lead back here.
+func TestNoSwitchThatTheLauncherWouldNotSee(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	shelf := w.updating()
+	w.timing.UpdateRetry = 20 * time.Millisecond
+	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
+	w.inUse(shelf, "good")
+	w.joined()
+	_, device, accept := w.pair(w.api.Token(region, "alice"), w.api.Token(region, "alice"))
+	w.order("0.3.0", false)
+	w.waitSaid("the version to be ready", `{"launcher":1,"enabled":true,"ready":"0.3.0"}`)
+	asked := func() (n int) { shelf.set(func() { n = len(shelf.asked) }); return n }
+	before := asked()
+
+	// The running version is in there, so it does not clear the folder.
+	const blocked = `{"launcher":1,"enabled":true,"problem":{"version":"0.3.0","reason":"blocked"}}`
+	w.stuff(65)
+	w.order("0.3.0", true)
+	w.waitSaid("a folder with too much in it", blocked)
+	os.Remove(filepath.Join(w.dir, "versions", "x0"))
+	w.beat()
+	// The launcher takes 64, and the new version makes one more.
+	w.waitSaid("a folder without room for another", blocked)
+	if w.isOver() || !w.taking() || asked() != before {
+		t.Errorf("it went ahead: over %v, taking clients %v, asked for %d files", w.isOver(), w.taking(), asked())
+	}
+	// Nobody was told to leave.
+	w.pass(accept, device, 1000)
+	os.Remove(filepath.Join(w.dir, "versions", "x1"))
+	w.waitOver()
+	if got := w.launched(); got != "0.3.0 0.2.0" {
+		t.Errorf("the launcher comes to %s", got)
+	}
+}
+
+func TestTheLauncherComesToTheNewVersionFirst(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	shelf := w.updating()
+	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
+	// It passed over these, or none of them would let the program from beside it run.
+	versionsIn(t, w.dir, map[string]string{"0.6.0": "good", "0.5.0": "good", "0.4.0": "good", "0.3.5": "bad.exited", "0.2.5": "good"})
+	w.joined()
+	w.order("0.3.0", false)
+	w.waitSaid("the version to be ready", `{"launcher":1,"enabled":true,"ready":"0.3.0","failed":{"version":"0.3.5","reason":"exited"}}`)
+	if got := w.launched(); got != "0.6.0 0.5.0 0.4.0 0.2.5" {
+		t.Errorf("before the word to switch, the launcher comes to %s", got)
+	}
+	w.order("0.3.0", true)
+	w.waitOver()
+	if got := w.launched(); got != "0.3.0 0.2.5" {
+		t.Errorf("the launcher comes to %s", got)
+	}
 }
 
 func TestAVersionOnTrialTakesNoOrders(t *testing.T) {
 	w := newWorld(t, "sponsor")
 	shelf := w.updating()
 	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
-	own := filepath.Join(w.dir, "versions", w.version)
-	shelf.signer.Release(t, w.version, says(w.version)).Write(t, own)
-	version, _ := launch.ParseVersion(w.version)
-	if err := shelf.key.Unpack(own, version); err != nil {
-		t.Fatal(err)
-	}
-	w.updates.Program = filepath.Join(own, launch.Program)
+	own := w.inUse(shelf)
 	w.joined()
 	w.order("0.3.0", true)
 	w.beat()

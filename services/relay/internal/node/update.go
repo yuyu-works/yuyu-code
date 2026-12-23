@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +28,8 @@ const (
 	// stagedDir holds a version that is downloaded and not switched to yet. The launcher does not
 	// look there, so a restart in between changes nothing.
 	stagedDir = "staged"
+	// trashDir holds what is being deleted.
+	trashDir = "trash"
 	// beforeFile is the node's state from before it switched to the version it lies beside.
 	beforeFile = "before.json"
 
@@ -50,6 +51,7 @@ const (
 	badSignature = "signature"
 	badChecksum  = "checksum"
 	cannotRun    = "cannot_run"
+	blocked      = "blocked"
 )
 
 // Updates is what a node needs to update itself. The zero value is for one that does not: it says
@@ -90,7 +92,10 @@ type updater struct {
 	dir     string
 	running launch.Version
 	// installed is set when this program is the one that came with the launcher, and not one from dir.
-	installed  bool
+	installed bool
+	// proven is set once the launcher was found to have seen the running version work.
+	proven     bool
+	trash      trash
 	from       string
 	client     *http.Client
 	logf       func(string, ...any)
@@ -122,6 +127,7 @@ func newUpdater(opts Options) *updater {
 		return nil
 	}
 	u := &updater{Updates: opts.Updates, dir: opts.Dir, from: downloads, client: downloadClient(), logf: opts.Logf, retryAfter: opts.Timing.UpdateRetry}
+	u.trash.dir = filepath.Join(u.dir, trashDir)
 	u.ctx, u.stop = context.WithCancel(context.Background())
 	if at, err := url.Parse(opts.Account); err == nil && link.Loopback(at.Hostname()) {
 		// An account service on this computer is one under test, and brings its own releases.
@@ -147,10 +153,14 @@ func sameFile(a, b string) bool {
 	return err == nil && os.SameFile(one, other)
 }
 
-// tidy deletes the versions that nothing will start again.
+// tidy puts the versions away that nothing will start again. sweep deletes them once the node is up.
 func (u *updater) tidy() {
-	err := os.RemoveAll(filepath.Join(u.dir, stagedDir))
+	err := u.trash.put(filepath.Join(u.dir, stagedDir))
 	versions, readErr := launch.Versions(u.dir)
+	if errors.Is(readErr, launch.ErrCrowded) && u.installed {
+		// The launcher looks at none of them any more.
+		readErr = u.trash.put(launch.VersionsDir(u.dir))
+	}
 	err = errors.Join(err, readErr)
 	kept := false
 	for _, v := range versions {
@@ -158,14 +168,16 @@ func (u *updater) tidy() {
 		case age == 0 && !u.installed:
 		case age > 0 && v.Bad != "":
 			// Its marks keep it from being tried again, and it may hold the state to go back to.
-			err = errors.Join(err, removeRelease(v))
+			for _, name := range []string{launch.Sums, launch.Signature, launch.Archive(v.Version), launch.Program} {
+				err = errors.Join(err, u.trash.put(filepath.Join(v.Dir, name)))
+			}
 		case age > 0 && v.Good:
 			// The launcher could not start it just now. It may the next time.
 		case age < 0 && v.Good && !kept && !u.installed:
 			// The one to go back to. The launcher starts none that is older than its own.
 			kept = true
 		default:
-			err = errors.Join(err, os.RemoveAll(v.Dir))
+			err = errors.Join(err, u.trash.put(v.Dir))
 		}
 	}
 	if err != nil {
@@ -173,14 +185,17 @@ func (u *updater) tidy() {
 	}
 }
 
-func removeRelease(v launch.Installed) error {
-	var all error
-	for _, name := range []string{launch.Sums, launch.Signature, launch.Archive(v.Version), launch.Program} {
-		if err := os.Remove(filepath.Join(v.Dir, name)); !errors.Is(err, fs.ErrNotExist) {
-			all = errors.Join(all, err)
-		}
+// sweep deletes in the background what was put away.
+func (u *updater) sweep() {
+	if u != nil {
+		u.busy.Go(func() { u.empty(u.ctx) })
 	}
-	return all
+}
+
+func (u *updater) empty(ctx context.Context) {
+	if err := u.trash.empty(ctx); err != nil && ctx.Err() == nil {
+		u.logf("could not delete everything that was put away: %v", err)
+	}
 }
 
 // before is the state from before a switch to a version that failed, newest first; false for none.
@@ -208,7 +223,7 @@ func (u *updater) report() *updaterReport {
 	}
 	r := &updaterReport{Launcher: u.Launcher, Enabled: !u.Off}
 	versions, _ := launch.Versions(u.dir)
-	r.Trial = !u.installed && !u.proven(versions)
+	r.Trial = u.onTrial(versions)
 	for _, v := range versions {
 		if v.Bad != "" && v.Version.Compare(u.running) > 0 {
 			r.Failed = &note{v.Version.String(), v.Bad}
@@ -224,15 +239,13 @@ func (u *updater) report() *updaterReport {
 	return r
 }
 
-// proven reports whether the launcher has found the running version to work. What cannot be read
-// counts as not yet.
-func (u *updater) proven(versions []launch.Installed) bool {
+// onTrial reports whether the launcher has yet to see the running version work. What cannot be read
+// counts as such.
+func (u *updater) onTrial(versions []launch.Installed) bool {
 	for _, v := range versions {
-		if v.Version == u.running {
-			return v.Good
-		}
+		u.proven = u.proven || (v.Version == u.running && v.Good)
 	}
-	return false
+	return !u.installed && !u.proven
 }
 
 // take follows the answer to a heartbeat. An order holds until the next answer, so one that names
@@ -253,7 +266,7 @@ func (u *updater) take(raw json.RawMessage) {
 		order.Version = ""
 	}
 	versions, _ := launch.Versions(u.dir)
-	if !u.installed && !u.proven(versions) {
+	if u.onTrial(versions) {
 		// This version may have to give way itself.
 		order.Version = ""
 	}
@@ -323,7 +336,10 @@ type downloadError struct{ error }
 
 func (e *downloadError) Unwrap() error { return e.error }
 
-var errNoSpace = errors.New("there is too little free space")
+var (
+	errNoSpace = errors.New("there is too little free space")
+	errBlocked = errors.New("the launcher would not come to it")
+)
 
 func reason(err error) string {
 	var download *downloadError
@@ -334,6 +350,8 @@ func reason(err error) string {
 		return badSignature
 	case errors.Is(err, launch.ErrChecksum):
 		return badChecksum
+	case errors.Is(err, errBlocked):
+		return blocked
 	case errors.As(err, &download):
 		return noDownload
 	}
@@ -343,7 +361,13 @@ func reason(err error) string {
 // stage downloads a version and returns once the launcher would take it.
 func (u *updater) stage(ctx context.Context, v launch.Version) error {
 	staged := filepath.Join(u.dir, stagedDir)
-	if err := os.RemoveAll(staged); err != nil {
+	err := u.clear()
+	if err == nil {
+		err = u.trash.put(staged)
+	}
+	// What was put away takes room until it is deleted. The next try may need it too.
+	u.empty(ctx)
+	if err != nil {
 		return err
 	}
 	dir := filepath.Join(staged, v.String())
@@ -446,6 +470,53 @@ func (u *updater) get(ctx context.Context, from, to string, limit int64) error {
 	return err
 }
 
+// clear makes sure that the launcher will look at the versions folder with one more version in it.
+// Where it would not, a switch would only send clients away and lead back to the version that came
+// with the launcher, time and again. When that is the one running, it needs nothing in the folder.
+func (u *updater) clear() error {
+	versions := launch.VersionsDir(u.dir)
+	err := makeFolder(versions)
+	if err == nil {
+		err = launch.Room(u.dir)
+	}
+	if errors.Is(err, launch.ErrCrowded) && u.installed {
+		if err = u.trash.put(versions); err == nil {
+			err = makeFolder(versions)
+		}
+	}
+	if err == nil {
+		// The last step of a switch, with an empty file.
+		const probe = "probe"
+		err = store{u.dir}.write(filepath.Join(launch.VersionsDir(""), probe), nil)
+		if err == nil {
+			err = os.Remove(filepath.Join(versions, probe))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errBlocked, err)
+	}
+	return nil
+}
+
+// makeFirst puts away what the launcher would come to before the version that is ready. It could not
+// start any of that, or this program would not be running.
+func (u *updater) makeFirst() error {
+	ready, _ := launch.ParseVersion(u.ready)
+	away := []string{filepath.Join(launch.VersionsDir(u.dir), u.ready)}
+	versions, _ := launch.Versions(u.dir)
+	for _, v := range versions {
+		if v.Bad == "" && v.Version.Compare(ready) > 0 {
+			away = append(away, v.Dir)
+		}
+	}
+	for _, path := range away {
+		if err := u.trash.put(path); err != nil {
+			return fmt.Errorf("%w: %w", errBlocked, err)
+		}
+	}
+	return nil
+}
+
 // due reports whether the last heartbeat's answer asked for a switch to the version that is ready.
 // It says so once for each answer: a version that starts while the account service is out of reach
 // would be taken for one that does not work.
@@ -457,7 +528,19 @@ func (u *updater) due() bool {
 	defer u.mu.Unlock()
 	change := u.change
 	u.change = false
-	return change && u.ready != "" && u.ready == u.named
+	if !change || u.ready == "" || u.ready != u.named {
+		return false
+	}
+	// Whatever is in the way shows before clients are sent away.
+	err := u.clear()
+	if err == nil {
+		err = u.makeFirst()
+	}
+	if err != nil {
+		u.ready = ""
+		u.failed(err)
+	}
+	return err == nil
 }
 
 // commit puts the version that is ready where the launcher looks, with the state that save writes
@@ -478,13 +561,6 @@ func (u *updater) commit(save func() error) error {
 			return err
 		}
 		versions := launch.VersionsDir(u.dir)
-		if err := os.MkdirAll(versions, 0o700); err != nil {
-			return err
-		}
-		// One of that name is there only if the launcher could not start it.
-		if err := os.RemoveAll(filepath.Join(versions, u.ready)); err != nil {
-			return err
-		}
 		for _, dir := range []string{staged, versions, u.dir} {
 			if err := launch.SyncDir(dir); err != nil {
 				return err

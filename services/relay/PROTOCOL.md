@@ -405,7 +405,7 @@ leaves both out for a node without `updater`, which would ignore them.
 | `trial` | `true` while the running version has yet to prove itself. Omit otherwise. |
 | `ready` | The version that is downloaded, checked and found to run here. Omit for none. |
 | `failed` | `{"version","reason"}` of the newest version above the running one that failed on this node and is never tried again: `no_heartbeat`, `exited`, `stopped` or `not_started`. Omit for none. |
-| `problem` | `{"version","reason"}`: why the version named by the service is not ready. `not_newer` and `failed` stay; `download`, `no_space`, `signature`, `checksum` and `cannot_run` are tried again after 5 minutes, and after twice as long each time, up to 6 hours. Omit for none. |
+| `problem` | `{"version","reason"}`: why the version named by the service is not ready. `not_newer` and `failed` stay; `download`, `no_space`, `signature`, `checksum`, `cannot_run` and `blocked` are tried again after 5 minutes, and after twice as long each time, up to 6 hours. `blocked`: what else is in the node's data would keep the launcher from starting that version, and the node cannot clear it away. Omit for none. |
 
 Each answer says everything anew: what it leaves out no longer holds.
 
