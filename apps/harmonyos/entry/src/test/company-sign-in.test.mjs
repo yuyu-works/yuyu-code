@@ -52,6 +52,10 @@ const PAGES = {
     ['连不上 Shanque', '再试一次', '', '连不上'],
     ['Can’t connect to Shanque', 'Try again', '', 'Can’t connect'],
   ],
+  wrongServer: [
+    ['没登录成功', '再试一次', '', '登录没完成'],
+    ['Couldn’t sign in', 'Try again', '', 'Sign-in didn’t finish'],
+  ],
 };
 
 function pageOf({ clock, phone }, language, personalAllowed = true) {
@@ -133,6 +137,11 @@ for (const [what, fail, whileAccessLasts, afterwards] of [
       assertShows(at, afterwards);
     }));
 }
+
+test('says so when another server answered a sign-in', () => withPhone(async (at) => {
+  await at.phone.session.completeSignIn(await at.phone.openSignIn({ named: ['https://yuyu.other.example'] }));
+  assertShows(at, 'wrongServer');
+}));
 
 test('offers no way back to computers the company does not allow here', () => withPhone(async (at) => {
   await at.phone.signIn();

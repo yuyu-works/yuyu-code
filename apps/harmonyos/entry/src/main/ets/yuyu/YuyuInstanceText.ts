@@ -168,6 +168,8 @@ export interface YuyuInstanceCopy {
   signInTimedOutBody: string;
   signInFailedTitle: string;
   signInServerRejectedBody: string;
+  signInWrongServerTitle: string;
+  signInWrongServerBody: string;
   signInNotNow: string;
   signInBrowserOpenFailedTitle: string;
   signInBrowserOpenFailedBody: string;
@@ -417,6 +419,8 @@ const ZH: YuyuInstanceCopy = {
   signInTimedOutBody: '等了 10 分钟，没等到浏览器回来。',
   signInFailedTitle: '登录没完成',
   signInServerRejectedBody: '{server}没收下这次登录。再试一次，还不行就找 IT。',
+  signInWrongServerTitle: '没登录成功',
+  signInWrongServerBody: '再试一次。',
   signInNotNow: '先不登录',
   signInBrowserOpenFailedTitle: '打不开浏览器',
   signInBrowserOpenFailedBody: '把这个地址复制到浏览器里打开。',
@@ -663,6 +667,8 @@ const EN: YuyuInstanceCopy = {
   signInTimedOutBody: 'Your browser didn’t come back within 10 minutes.',
   signInFailedTitle: 'Sign-in didn’t finish',
   signInServerRejectedBody: '{server} didn’t accept this sign-in. Try again, and ask IT if it keeps happening.',
+  signInWrongServerTitle: 'Couldn’t sign in',
+  signInWrongServerBody: 'Try again.',
   signInNotNow: 'Not now',
   signInBrowserOpenFailedTitle: 'Couldn’t open your browser',
   signInBrowserOpenFailedBody: 'Copy this address into your browser.',
@@ -963,7 +969,8 @@ export function resolveCompanyServerStatus(
       input.accountError === 'signed_out_by_admin') {
       return { text: c.serverStatusSignInExpired, isAlert: true, icon: 'alert' };
     }
-    if (input.accountError === 'provider_failed' || input.accountError === 'service') {
+    if (input.accountError === 'provider_failed' || input.accountError === 'service' ||
+      input.accountError === 'wrong_server') {
       return { text: c.serverStatusSignInFailed, isAlert: true, icon: 'alert' };
     }
     if (input.accountStatus === 'signedIn') {
@@ -1207,6 +1214,17 @@ export function resolveCompanyAccountPageState(
       primaryActionLabel: c.accountCompanySignInButton,
     };
   }
+  if (input.accountError === 'wrong_server') {
+    return {
+      isSignedIn: false,
+      showSignOutButton: false,
+      tone: 'danger',
+      title: c.signInWrongServerTitle,
+      body: c.signInWrongServerBody,
+      primaryActionKind: 'signIn',
+      primaryActionLabel: c.actionTryAgain,
+    };
+  }
   if (input.accountError === 'provider_failed' || input.accountError === 'service') {
     return {
       isSignedIn: false,
@@ -1410,6 +1428,22 @@ export function resolveStep3SignInView(
       secondaryAction: input.hasBrowserUrl ? 'tryAgain' : 'notNow',
       secondaryLabel: input.hasBrowserUrl ? c.actionTryAgain : c.signInNotNow,
       showCopyUrlButton: input.hasBrowserUrl,
+      allowBrowserHelpToggle: false,
+    };
+  }
+  if (input.accountError === 'wrong_server') {
+    return {
+      iconKind: 'danger',
+      title: c.signInWrongServerTitle,
+      body: c.signInWrongServerBody,
+      reassuranceNote: '',
+      bodyIsError: true,
+      primaryAction: 'tryAgain',
+      primaryIsSecondaryStyle: false,
+      primaryLabel: c.actionTryAgain,
+      secondaryAction: 'notNow',
+      secondaryLabel: c.signInNotNow,
+      showCopyUrlButton: false,
       allowBrowserHelpToggle: false,
     };
   }
