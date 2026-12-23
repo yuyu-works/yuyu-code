@@ -259,19 +259,7 @@ jobs:
       # The walk opens no terminal, so node-pty stays uncompiled; Electron itself is still needed.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm exec install-electron
-      # The build depends on every file but these, so a rerun or a change to tests alone reuses it.
-      - name: Name the build by what goes into it
-        id: inputs
-        run: |
-          inputs=$(git ls-tree -r HEAD | grep -vE '\s(\.github/|tools/gui-smoke/|apps/(android|harmonyos)/|services/|.*\.test\.tsx?$)')
-          echo "hash=$(sha256sum <<< "$inputs" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        id: build
-        with:
-          path: out
-          key: app-${{ runner.os }}-${{ steps.inputs.outputs.hash }}
       - name: Build the app
-        if: steps.build.outputs.cache-hit != 'true'
         run: pnpm build:only
       # The runner has no Chinese font, and the screenshots would show boxes. The walk needs none.
       - name: Install a Chinese font
