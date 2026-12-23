@@ -134,7 +134,10 @@ enum class SignedOutReason(val rawValue: String) {
     EXPIRED("expired"),
 
     /** 服务端不再认识该登录态（如账号已注销）。 */
-    INVALID("invalid");
+    INVALID("invalid"),
+
+    /** The company lets this account use its server no more (`group_not_allowed`). */
+    NO_ACCESS("no-access");
 
     companion object {
         fun fromServiceReason(serviceReason: String?): SignedOutReason = when (serviceReason) {
@@ -147,6 +150,28 @@ enum class SignedOutReason(val rawValue: String) {
         }
     }
 }
+
+/** Why a company sign-in that is still good gives no access for now. */
+sealed interface RenewalTrouble {
+    /** The company server does not answer. */
+    data object Unreachable : RenewalTrouble
+
+    data object ServerError : RenewalTrouble
+
+    /** The company server cannot reach the company's own sign-in service. */
+    data object Unconfirmed : RenewalTrouble
+
+    /** The company server serves only newer versions of the app; [minimum] is the oldest, where it says so. */
+    data class UpdateRequired(val minimum: String?) : RenewalTrouble
+}
+
+/** What there is to say of a company sign-in that is renewed. Nothing at all, most of the time. */
+data class SignInRenewal(
+    /** Set only while it keeps the user from something: access that still lasts hides it. */
+    val trouble: RenewalTrouble? = null,
+    /** When the browser is needed again whatever happens, once that is less than an hour away. */
+    val endsSoonAtMs: Long? = null,
+)
 
 /** 登录流程失败原因分类。 */
 enum class SignInFailure(val rawValue: String) {
@@ -178,7 +203,10 @@ enum class SignInFailure(val rawValue: String) {
     NOT_ALLOWED("not-allowed"),
 
     /** The company's own sign-in service did not vouch for the user (`provider_failed`). */
-    PROVIDER_FAILED("provider-failed");
+    PROVIDER_FAILED("provider-failed"),
+
+    /** Something is wrong at the company server, so no sign-in was begun there. */
+    SERVER_ERROR("server-error");
 
     companion object {
         fun fromError(error: Throwable): SignInFailure = when (error) {
@@ -512,6 +540,17 @@ data class TokenSet(
         get() = !refreshToken.isNullOrEmpty()
 }
 
+/** What a company server that renews sign-ins gives for a code or a refresh token. */
+internal class SessionTokens(
+    val accessToken: String,
+    /** Null when the server does not renew this sign-in. */
+    val refreshToken: String?,
+    /** How long the access lasts. */
+    val lifetimeMs: Long,
+    /** How long until the user has to sign in with the browser again, whatever happens. */
+    val endsInMs: Long?,
+)
+
 /** 账号服务返回的结构化业务错误（携带稳定错误码、HTTP 状态码与可选 reason / 设备限额详情）。 */
 class AccountServiceException(
     val code: String,
@@ -520,7 +559,37 @@ class AccountServiceException(
     val reason: String? = null,
     val devices: Int? = null,
     val maxDevices: Int? = null,
-) : Exception(message)
+    /** How long the service asks to wait before another try. */
+    val retryAfterMs: Long? = null,
+    /** The service's clock in seconds since 1970, with a proof it refused for its time. */
+    val serverTime: Long? = null,
+    /** The oldest version of the app the server takes, with `client_upgrade_required`. */
+    val minimumClientVersion: String? = null,
+    /** How the server's own log calls the request. */
+    val requestId: String? = null,
+    /**
+     * Nothing in the answer was the service's own, as from a proxy on the way, so what became of the
+     * request is unknown.
+     */
+    val isUnread: Boolean = false,
+) : Exception(message) {
+    /**
+     * What a log may say of it: codes and the id of the request, which no token looks like. Anything
+     * else a server says can hold secrets.
+     */
+    internal val forLog: String
+        get() {
+            fun code(text: String) = if (CODE.matches(text)) text else "?"
+            val why = reason?.let { " (${code(it)})" }.orEmpty()
+            val id = requestId?.let { ", request ${if (REQUEST_ID.matches(it)) it else "?"}" }.orEmpty()
+            return "$status ${code(code)}$why$id"
+        }
+
+    private companion object {
+        val CODE = Regex("[a-z0-9_]{1,40}")
+        val REQUEST_ID = Regex("[A-Za-z0-9-]{1,64}")
+    }
+}
 
 /** 代签发 daemon 凭证的请求模式：`NEW` 严格校验设备额度，`EXISTING` 用于存量已配对设备平滑补登。 */
 enum class DaemonDelegationMode(val rawValue: String) {
@@ -669,6 +738,10 @@ data class AccountClientInfo(
     val normalizedOs: String = cut(os, 40)
     val normalizedArch: String = cut(arch, 40)
     val normalizedVersion: String? = version?.take(40)
+
+    /** What a company server gets to hear, which refuses versions below the oldest it takes. */
+    internal val versionForServer: String
+        get() = normalizedVersion?.takeIf { it.isNotBlank() } ?: "0.0.0"
 
     /** 序列化为网页授权参数 `client_info` 的 JSON 字符串。 */
     val json: String

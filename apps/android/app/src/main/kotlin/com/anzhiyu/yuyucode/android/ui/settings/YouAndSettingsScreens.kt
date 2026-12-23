@@ -391,6 +391,7 @@ internal fun SignInFailure.localizedNotice(): String = when (this) {
     SignInFailure.POLICY_BLOCKED,
     SignInFailure.NOT_ALLOWED,
     SignInFailure.PROVIDER_FAILED,
+    SignInFailure.SERVER_ERROR,
     -> YuyuInstanceStrings.t("Sign-in didn’t finish")
 }
 
@@ -402,7 +403,9 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
         SignedOutReason.DISABLED -> "该账号当前已被停用。"
         SignedOutReason.REUSED -> "检测到刷新令牌异常，为保护安全已自动退出，请重新登录。"
         SignedOutReason.EXPIRED -> "登录已过期，请重新登录。"
-        SignedOutReason.INVALID -> "登录态已失效，请重新登录。"
+        SignedOutReason.INVALID,
+        SignedOutReason.NO_ACCESS,
+        -> "登录态已失效，请重新登录。"
     }
 } else {
     when (this) {
@@ -411,7 +414,9 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
         SignedOutReason.DISABLED -> "This account has been disabled."
         SignedOutReason.REUSED -> "Signed out automatically to protect your account. Please sign in again."
         SignedOutReason.EXPIRED -> "Your sign-in expired. Please sign in again."
-        SignedOutReason.INVALID -> "Your sign-in is no longer valid. Please sign in again."
+        SignedOutReason.INVALID,
+        SignedOutReason.NO_ACCESS,
+        -> "Your sign-in is no longer valid. Please sign in again."
     }
 }
 
