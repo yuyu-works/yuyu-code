@@ -259,6 +259,23 @@ internal class TeamApi(
         }
     }
 
+    /**
+     * Whether the server is being put back from a backup. It refuses all changes meanwhile, so it is asked
+     * for a team without a name, of which nothing comes at any other time either.
+     */
+    suspend fun isRestoring(): Boolean {
+        val status = try {
+            call("/teams", "POST", JsonObject(emptyMap())) { }
+            null
+        } catch (e: TeamCallException.Refused) {
+            if (e.code == TeamCallException.RESTORING) return true
+            if (e.status == 400) return false
+            e.status
+        }
+        // Any other answer is one to something else.
+        throw TeamCallException.Unreachable(status)
+    }
+
     suspend fun members(team: String): List<MemberRow> = get("${TeamPlace(team).path}/members") { answer ->
         answer.rows("members").map { row ->
             val status = row.text("status")

@@ -39,29 +39,35 @@ class ServerTeamsTest {
     @TempDir
     lateinit var folder: File
 
-    private val world = TeamWorld()
+    /** Whether the server is the service that came with the app, and not a company's. */
+    private var isHosted = false
+    private val world by lazy { TeamWorld(mode = if (isHosted) 1 else 2) }
     private val lin = Person("Lin Xiao")
     private val tang = Person("Tang Tang")
 
     /** In no team. */
     private val zhou = Person("Zhou Yuan")
     private val desk = Gear(lin)
-    private val team = world.team("Payments", desk)
-    private val other = world.team("Studio", desk)
+    private val team by lazy { world.team("Payments", desk) }
+    private val other by lazy { world.team("Studio", desk) }
     private val phone = Gear(tang, kind = 2, model = "Pixel 9")
     private val secrets = MemorySecretStore()
-    private val instanceId = TeamIds.text(world.instance)
-    private val server = ServerInstance(
-        key = ServerInstance.deriveCompanyKey(TeamWorld.ORIGIN, instanceId),
-        instanceId = instanceId,
-        origin = TeamWorld.ORIGIN,
-        mode = InstanceMode.SELF_HOSTED,
-        name = "Shanque",
-    )
+    private val instanceId by lazy { TeamIds.text(world.instance) }
+    private val server by lazy {
+        if (isHosted) return@lazy ServerInstance.official().copy(origin = TeamWorld.ORIGIN)
+        ServerInstance(
+            key = ServerInstance.deriveCompanyKey(TeamWorld.ORIGIN, instanceId),
+            instanceId = instanceId,
+            origin = TeamWorld.ORIGIN,
+            mode = InstanceMode.SELF_HOSTED,
+            name = "Shanque",
+        )
+    }
 
     /** The whole server: its teams, what it says it is, and a sign-in for whoever its code names. */
     private inner class Server : AccountHttpFetcher {
         var asked = 0
+        var says = document(server.mode)
 
         override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
             fun answer(body: String) = AccountHttpResponse(200, body.toByteArray())
@@ -70,14 +76,15 @@ class ServerTeamsTest {
                     val person = listOf(lin, tang, zhou).single { "code=${it.account}" in request.body!!.decodeToString() }
                     val token = "token-${UUID.randomUUID()}"
                     world.tokens[token] = person
-                    answer("""{"access_token":"$token","expires_in":900}""")
+                    answer("""{"access_token":"$token","refresh_token":"next-$token","expires_in":900}""")
                 }
                 "/api/v1/me" -> {
                     val person = world.tokens.getValue(request.headers.getValue("Authorization").removePrefix("Bearer "))
-                    answer("""{"instanceId":"$instanceId","account":{"id":"${person.account}"}}""")
+                    val account = """{"id":"${person.account}","email":"${person.account}@example.com"}"""
+                    answer("""{"instanceId":"$instanceId","account":$account,"subscription":{"status":"none"}}""")
                 }
                 "/api/oauth/revoke" -> answer("{}")
-                "/api/v1/instance" -> answer(document())
+                "/api/v1/instance" -> answer(says)
                 else -> {
                     asked++
                     world.fetch(request)
@@ -86,17 +93,17 @@ class ServerTeamsTest {
         }
     }
 
-    private fun document() = """
+    private fun document(mode: InstanceMode) = """
         {
           "schemaVersion": 1,
           "instanceId": "$instanceId",
-          "mode": "self-hosted",
+          "mode": "${mode.rawValue}",
           "name": "Shanque",
           "identityProviders": [{"type":"oidc","issuer":"https://sso.example","start":"/api/auth/oidc/start"}],
           "endpoints": {"account":"${TeamWorld.ORIGIN}","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
           "minimumClientVersion": "0.1.0",
           "modules": ["account"],
-          "egress": "internal",
+          "egress": "${if (mode == InstanceMode.HOSTED) "hosted" else "internal"}",
           "recovery": "members-only",
           "receiptPk": "${TeamBytes.encode(world.server.receiptKeys.last())}"
         }
@@ -107,8 +114,8 @@ class ServerTeamsTest {
             service = AccountService(
                 baseUrl = TeamWorld.ORIGIN,
                 fetcher = reached,
-                instanceMode = InstanceMode.SELF_HOSTED,
-                expectedInstanceId = instanceId,
+                instanceMode = server.mode,
+                expectedInstanceId = instanceId.takeUnless { isHosted },
                 oidcStartPath = "/api/auth/oidc/start",
             ),
             store = AccountStore(MemorySecretStore()),
@@ -184,6 +191,27 @@ class ServerTeamsTest {
         assertEquals(lin.account, restarted.directory.value?.account)
         assertEquals(3, restarted.names()?.size)
         assertNotNull(store.keys(tang.account, team.id))
+    }
+
+    @Test
+    fun `the service that came with the app has teams as well`() = runTest {
+        isHosted = true
+        settle()
+        val reached = Server()
+        reached.says = document(InstanceMode.SELF_HOSTED)
+        val line = line(reached)
+        val following = follow(line)
+        line.account.signInAs(tang)
+        // It says that it is somebody else's.
+        assertEquals(TeamReach.UNREACHABLE, teams.reach())
+        assertTrue(teams.directory.value!!.state.value.teams.none { it.standing == TeamStanding.APPROVED })
+
+        reached.says = document(InstanceMode.HOSTED)
+        teams.directory.value!!.refresh()
+        assertEquals(TeamReach.ANSWERED, teams.reach())
+        assertEquals(listOf("Payments", "Studio"), teams.names())
+        assertTrue(teams.directory.value!!.state.value.teams.all { it.standing == TeamStanding.APPROVED })
+        following.cancelAndJoin()
     }
 
     @Test

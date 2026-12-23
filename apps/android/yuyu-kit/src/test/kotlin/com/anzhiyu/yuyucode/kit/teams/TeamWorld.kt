@@ -100,6 +100,12 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** Whether everybody signed in too long ago for what the service wants to have confirmed that way. */
     var isSignInOld = false
 
+    /** Whether it is being put back from a backup, and takes no changes. */
+    var isRestoring = false
+
+    /** Stands in for what it says when it is asked for a team without a name. */
+    var toNoName: AccountHttpResponse? = null
+
     /** The keys its receipts are signed with, the one in use last. */
     private val receiptSeeds = arrayListOf(TeamSuite.randomBytes(32))
 
@@ -148,6 +154,8 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** What a member writes. */
     private fun write(person: Person, request: AccountHttpRequest, path: String, body: JsonObject?): AccountHttpResponse {
         val method = request.method
+        if (isRestoring && !path.endsWith("/security-alarms")) return toNoName ?: refusal(409, "restore_replay_mode")
+        if (path == "/teams" && body!!.isEmpty()) return toNoName ?: refusal(400, "invalid_request")
         val parts = path.split('/').drop(2)
         if (path.startsWith("/team-invites/")) return invitation(person, parts.single(), body!!)
         val rest = parts.drop(1)
@@ -178,7 +186,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                         put("id", team.id)
                         put("name", team.name)
                         put("role", "member")
-                        put("restoreReplayMode", team.isRestoring)
+                        put("restoreReplayMode", isRestoring || team.isRestoring)
                     }
                 }
             }

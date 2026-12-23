@@ -71,7 +71,9 @@ stops the team, or only the project it is about, until `TeamDirectory.resync` fi
 could not be read is told apart from what is not there: a view says so with `isRepositoryRead`,
 `areResourcesRead` and `lacksTexts`. What was checked stays in `TeamStore`, encrypted, so that a team can be
 read without its server. The keys are in a store of their own for each server. Neither is part of a backup
-(`CredentialBackupTest`).
+(`CredentialBackupTest`). Both are cleared when the checked records say that this phone is out of the team, and
+when the server has no such team for this account. In the second case `TeamDirectory` first asks whether the
+server is being put back from a backup, and keeps everything while it is.
 
 What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
 comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
