@@ -1,8 +1,8 @@
 import SwiftUI
 import YuyuKit
 
-/// About: the fox, Kettu for iPhone with its version and build, the website, the source on GitHub
-/// with Star, privacy, acknowledgements, and a copyable non-sensitive diagnostics block.
+/// About: the fox, Kettu for iPhone with its version and build, the ICP filing, the website, the source
+/// on GitHub with Star, privacy, acknowledgements, and a copyable non-sensitive diagnostics block.
 struct AboutView: View {
   @Environment(AppModel.self) private var app
   @AppStorage("appearance") private var appearance = Appearance.system
@@ -34,6 +34,25 @@ struct AboutView: View {
         .padding(.bottom, 14)
         .formBareRow()
         .accessibilityElement(children: .combine)
+        // Shown to everyone: on a company server too, where the public links below are not.
+        if let filing = ICPFiling(number: YuyuBrand.icpNumber) {
+          Link(destination: ICPFiling.registry) {
+            VStack(spacing: 2) {
+              Text("ICP filing number \(filing.number)", tableName: "Yuyu")
+              HStack(spacing: 5) {
+                Text("MIIT filing system \(ICPFiling.registryHost)", tableName: "Yuyu")
+                Image(icon: .external).font(Typography.icon(13))
+              }
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .multilineTextAlignment(.center)
+            .padding(.bottom, 14)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .formBareRow()
+        }
       }
 
       Section {

@@ -937,6 +937,30 @@
         }
       }
     },
+    "ICP filing number %@": {
+      "comment": "About: the number of the app's ICP filing in mainland China",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ICP 备案号 %@"
+          }
+        }
+      }
+    },
+    "MIIT filing system %@": {
+      "comment": "About: the site the filing can be looked up on, under its number",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工信部备案系统 %@"
+          }
+        }
+      }
+    },
     "Third-party notices": {
       "extractionState": "manual",
       "localizations": {
