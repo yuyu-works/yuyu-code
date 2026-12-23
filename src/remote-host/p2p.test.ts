@@ -281,6 +281,7 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
   return {
     relays,
     client,
+    hostPeers,
     knownHost,
     acceptedViaList,
     punchEvents,
@@ -413,6 +414,27 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
 
     await videoStream.cancel()
     await openedControl.stream.cancel()
+  }, 20_000)
+
+  it('knows that the last punch came to nothing, until this computer wakes elsewhere', async () => {
+    const env = await setupOfficialRelayP2pEnv({ hostP2p: true, clientP2p: true })
+    const { id } = env.knownHost
+    const failed = (): boolean => env.client.hostRouteInfo(id).punchFailed === true
+    const punch = () => env.client.connectDataLane(id, 'p2p', new AbortController().signal, true)
+    const create = env.hostPeers!.create
+    env.hostPeers!.create = () => {
+      throw new Error('No peers')
+    }
+    expect(failed()).toBe(false)
+    await expect(punch()).rejects.toThrow()
+    expect(failed()).toBe(true)
+    env.client.resume()
+    expect(failed()).toBe(false)
+    await expect(punch()).rejects.toThrow()
+    expect(failed()).toBe(true)
+    env.hostPeers!.create = create
+    await punch()
+    expect(failed()).toBe(false)
   }, 20_000)
 
   it('fails closed with zero official relay fallback when P2P is unavailable on host', async () => {

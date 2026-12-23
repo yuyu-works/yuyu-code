@@ -53,6 +53,10 @@ export interface ViewerSessionOptions {
     },
   ): ReturnType<ConnectWay>
   params: RemoteDesktopBinaryViewerOpenParams
+  /** Whether the session with the host runs over a relay. */
+  relayed: boolean
+  /** Whether the last punch to the host came to nothing, on the network this computer is on. */
+  punchFailed: boolean
   consent: ViewerConsent
   send(message: RemoteDesktopViewerInbound): void
   /** Told once, after the last message. */
@@ -183,6 +187,8 @@ export class ViewerSession {
       fresh: params.bypassP2pBackoff === true,
       last: wayOf(params.lastRoute),
       avoidPunch: params.avoidP2p === true,
+      relayed: options.relayed,
+      punchFailed: options.punchFailed,
     })
     void this.race.relaysTurn.then(() => {
       const node = this.race.attempts.get('node')
@@ -648,9 +654,10 @@ export class ViewerSession {
   /** How each way went by now, for the log. */
   private ways(): string {
     return [...this.race.attempts.values()]
-      .map(({ way, path, error, startedAt, settledAt }) => {
-        if (settledAt === null) return `${way} under way`
-        const took = `after ${Math.round(settledAt - startedAt)} ms`
+      .map(({ way, path, error, startedAt, settledAt, steps }) => {
+        const by = steps.length > 0 ? ` (${steps.join(', ')})` : ''
+        if (settledAt === null) return `${way} under way${by}`
+        const took = `after ${Math.round(settledAt - startedAt)} ms${by}`
         return path ? `${way} through ${took}` : `${way} ${wordFor(error)} ${took}`
       })
       .join(', ')

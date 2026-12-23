@@ -1024,6 +1024,8 @@ class HostLink {
   private activePeer: PeerOffer | null = null
   /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
   private readonly p2pBackoff: P2pBackoff
+  /** The last punch came to nothing, on the network this computer is still on. */
+  private punchFailed = false
   /** Active keepalive / non-systemd daemon supervisor for a local WSL 2 host. */
   private wslKeepalive: WslKeepalive | null = null
   /** Previously stopped keepalive instances that still have exiting child processes. */
@@ -1162,6 +1164,7 @@ class HostLink {
    */
   wake(): void {
     this.p2pBackoff.reset()
+    this.punchFailed = false
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
@@ -2957,6 +2960,7 @@ class HostLink {
       onOfficialRelay: onCloudRelay,
       onBlockedRdRelay,
       routeKind,
+      punchFailed: this.punchFailed,
     }
   }
 
@@ -3035,6 +3039,7 @@ class HostLink {
       }
       this.activePeer = offer
       this.p2pBackoff.recordSuccess()
+      this.punchFailed = false
       this.client.options.punched?.(true)
       return { transport }
     } catch (error) {
@@ -3045,6 +3050,7 @@ class HostLink {
       }
       const reason: P2pFailureReason = error instanceof P2pPunchError ? error.reason : 'ice_failed'
       this.p2pBackoff.recordFailure(reason)
+      this.punchFailed = true
       this.client.options.punched?.(false, reason)
       throw error instanceof P2pPunchError ? error : new P2pPunchError(reason)
     } finally {
@@ -7288,15 +7294,11 @@ export class HostClient {
 
   /**
    * A connection to a host through a relay marked for Remote Desktop, outside the pool and for one
-   * viewer alone. Nothing reaches the relay before `allowed`. It ends with `signal`, and with the
-   * host's session rather than the connection of it that it was asked for on.
+   * viewer alone. It ends with `signal`, and with the host's session rather than the connection of
+   * it that it was asked for on.
    */
-  async openRdRelay(
-    hostId: string,
-    viewerId: string,
-    signal: AbortSignal,
-    allowed: (nodeName: string, signal: AbortSignal) => Promise<boolean>,
-  ): Promise<RdRelayPath> {
+  async openRdRelay(hostId: string, options: OpenRdRelayOptions): Promise<RdRelayPath> {
+    const { viewerId, signal, allowed, comesBack, reached } = options
     const relay = this.options.rdRelay
     const host = this.options.hosts.get(hostId)
     const link = this.links.get(hostId)
@@ -7318,9 +7320,10 @@ export class HostClient {
       throw new RdRelayFailure('unavailable')
     const [session, grant] = await Promise.all([
       link.connected(signal),
-      relay.catalog.rdGrant().catch(() => null),
+      relay.pick(comesBack).catch(() => null),
     ])
     if (!session?.welcome || !grant || signal.aborted) throw new RdRelayFailure('unavailable')
+    reached('listed')
     const nodeName = this.options.rdNodeName?.(grant) ?? grant.name
     const { message } = portError('restricted', 'remoteDesktop.officialRelayRestricted')
     const diagnostic = (
@@ -7352,7 +7355,8 @@ export class HostClient {
       const binding = { viewerId, regionId: grant.id, generation: grant.generation }
       for (let attempt = 0; ; attempt++) {
         try {
-          const joined = await this.joinRdRelay(link, { hostKey, relay, grant, binding, active })
+          const join = { hostKey, relay, grant, binding, active, reached }
+          const joined = await this.joinRdRelay(link, join)
           // Without one the session moved to another connection, and is asked again there.
           if (!joined && attempt < 2) continue
           if (!joined) throw new RdRelayFailure('failed')
@@ -7393,9 +7397,10 @@ export class HostClient {
       grant: RdRelayGrant
       binding: RdRelayBinding
       active: AbortSignal
+      reached(step: string): void
     },
   ): Promise<{ lane: ClientDataLane; left: { why: RdRelayReason | null } } | null> {
-    const { hostKey, relay, grant, binding, active } = options
+    const { hostKey, relay, grant, binding, active, reached } = options
     const session = await link.connected(active)
     const relayId = this.options.hosts.get(link.id)?.relay?.id
     if (!session || !relayId) throw new RdRelayFailure('failed')
@@ -7409,14 +7414,20 @@ export class HostClient {
     const timeout = setTimeout(end, RD_RELAY_JOIN_MS)
     try {
       active.throwIfAborted()
-      await session.rd.prepare(binding, ended.signal, (msg) => session.send(msg))
-      ended.signal.addEventListener('abort', () => link.tell({ type: 'rd.cancel', ...binding }), {
-        once: true,
-      })
-      const transport = await relay.connect(relayId, grant, ended.signal, (reason) => {
+      const there = session.rd
+        .prepare(binding, ended.signal, (msg) => session.send(msg))
+        .then(() => {
+          reached('host there')
+          const cancel = (): void => link.tell({ type: 'rd.cancel', ...binding })
+          ended.signal.addEventListener('abort', cancel, { once: true })
+        })
+      there.catch(() => {})
+      const lost = (reason: RdRelayReason): void => {
         left.why = reason
         end()
-      })
+      }
+      const transport = await relay.connect(relayId, grant, ended.signal, lost, there)
+      reached('met')
       const { opened } = await startDeviceChannel({
         transport,
         hostKey,
@@ -8481,6 +8492,17 @@ export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
   return dataLaneRelayPolicy(target) !== 'any'
 }
 
+export interface OpenRdRelayOptions {
+  viewerId: string
+  signal: AbortSignal
+  /** Nothing reaches the relay before this says yes. */
+  allowed(nodeName: string, signal: AbortSignal): Promise<boolean>
+  /** The picture ran through a relay until now, and goes on through that one. */
+  comesBack: boolean
+  /** Notes for the log how far it got by now. */
+  reached(step: string): void
+}
+
 /** A connection to a host through a relay marked for Remote Desktop. */
 export interface RdRelayPath {
   lane: ClientDataLane
@@ -8497,6 +8519,8 @@ export interface HostRouteInfo {
   onOfficialRelay: boolean
   onBlockedRdRelay: boolean
   routeKind: DataLaneRouteKind | null
+  /** The last punch to it came to nothing, on the network this computer is still on. */
+  punchFailed?: boolean
 }
 
 /** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */

@@ -277,6 +277,7 @@ function open(
   plan: Plan,
   params: RemoteDesktopBinaryViewerOpenParams = {},
   agreed: boolean | ((signal: AbortSignal) => Promise<boolean>) = true,
+  known: { relayed?: boolean; punchFailed?: boolean } = {},
 ) {
   const host = new Host()
   const begunAt = performance.now()
@@ -287,6 +288,9 @@ function open(
   const log: string[] = []
   let ended = 0
   const session = new ViewerSession({
+    relayed: false,
+    punchFailed: false,
+    ...known,
     params: { mode: 'control', ...params },
     consent: {
       given: async () => agreed === true,
@@ -295,7 +299,7 @@ function open(
         return typeof agreed === 'function' ? agreed(signal) : agreed
       },
     },
-    connect: async (way, { signal, allowed }) => {
+    connect: async (way, { signal, allowed, reached }) => {
       const attempt = { at: now(), way, signal, line: null as Line | null }
       tried.push(attempt)
       if (way === 'node') {
@@ -313,7 +317,11 @@ function open(
           data: { officialRelayRestricted: true, p2pReason: way === 'p2p' ? 'timeout' : undefined },
         })
       }
-      await passing(step.at)
+      if (way === 'node') {
+        await passing(step.at / 2)
+        reached('host there')
+        await passing(step.at / 2)
+      } else await passing(step.at)
       attempt.line = new Line(host, ROUTES[way])
       if (step.but) attempt.line[step.but] = true
       return { lane: attempt.line, ...(way === 'node' ? { nodeName: 'Bluebird' } : {}) }
@@ -401,9 +409,15 @@ describe('which way a picture takes', () => {
     ],
     [
       'the relay it ran over before, at once',
-      { direct: { failsAt: 50 }, p2p: null, node: { at: 500 } },
+      { direct: null, p2p: null, node: { at: 500 } },
       { lastRoute: 'rd-relay' },
-      `rd-relay at ${550 + OPENING}`,
+      `rd-relay at ${500 + OPENING}`,
+    ],
+    [
+      'the punch it ran over before, without waiting for the host itself',
+      { direct: null, p2p: { at: 200 } },
+      { lastRoute: 'p2p' },
+      `p2p at ${200 + OPENING}`,
     ],
     [
       'a relay rather than a punch that dropped just now',
@@ -419,6 +433,31 @@ describe('which way a picture takes', () => {
     ],
   ])('uses %s', async (_name, plan, params, live) => {
     const t = open(plan, params)
+    await passed(4_000)
+    expect(t.lives()).toEqual([live])
+  })
+
+  it.each<[string, Plan, { relayed?: boolean; punchFailed?: boolean }, string]>([
+    [
+      'the punch at once for a host whose session needs a relay',
+      { direct: null, p2p: { at: 200 }, node: { at: 100 } },
+      { relayed: true },
+      `p2p at ${200 + OPENING}`,
+    ],
+    [
+      'a relay at once where the last punch came to nothing',
+      { direct: { failsAt: 50 }, p2p: null, node: { at: 500 } },
+      { punchFailed: true },
+      `rd-relay at ${550 + OPENING}`,
+    ],
+    [
+      'the punch there all the same when it is through first',
+      { direct: { failsAt: 50 }, p2p: { at: 300 }, node: { at: 500 } },
+      { punchFailed: true },
+      `p2p at ${350 + OPENING}`,
+    ],
+  ])('uses %s', async (_name, plan, known, live) => {
+    const t = open(plan, {}, true, known)
     await passed(4_000)
     expect(t.lives()).toEqual([live])
   })
@@ -447,7 +486,7 @@ describe('which way a picture takes', () => {
     await passed(5_000)
     expect(reached.log).toEqual([
       'picture after 3300 ms over rd-relay; direct restricted after 50 ms, p2p under way, ' +
-        'relay restricted after 0 ms, node through after 500 ms',
+        'relay restricted after 0 ms, node through after 500 ms (host there 250)',
     ])
     expect(failed.log).toEqual([
       'no picture after 950 ms (timeout); direct restricted after 50 ms, p2p timeout after 900 ms, ' +

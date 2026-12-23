@@ -72,12 +72,21 @@ function agentFor(url: URL, pin: string): PinnedAgent {
   return agent
 }
 
-/** Opens a WebSocket to a relay: a standard one, or one through the pin when there is one. */
-export function openRelaySocket(url: string, pin?: string): WebSocket {
+/**
+ * Opens a WebSocket to a relay: a standard one, or one through the pin when there is one. A `warm`
+ * one goes over a connection that reading from the relay left open, which saves two round trips.
+ */
+export function openRelaySocket(url: string, pin?: string, warm = false): WebSocket {
   if (!pin) return new WebSocket(url)
+  const agent = warm ? agentFor(new URL(url.replace(/^wss:/, 'https:')), pin) : null
+  const left = Object.values(agent?.freeSockets ?? {}).flatMap((sockets) => sockets ?? [])
   const socket = new WsWebSocket(url, {
-    createConnection: ((options: tls.ConnectionOptions) =>
-      pinnedConnect(options, pin)) as unknown as typeof net.createConnection,
+    ...(agent && left.some((one) => !one.destroyed)
+      ? { agent }
+      : {
+          createConnection: ((options: tls.ConnectionOptions) =>
+            pinnedConnect(options, pin)) as unknown as typeof net.createConnection,
+        }),
     perMessageDeflate: false,
     maxPayload: MAX_RELAY_MESSAGE,
     handshakeTimeout: 15_000,

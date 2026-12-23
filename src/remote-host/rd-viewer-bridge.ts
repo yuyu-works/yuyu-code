@@ -110,13 +110,16 @@ export function attachRemoteDesktopViewerPort(
     type: 'phase',
     phase: (info.onBlockedRdRelay ?? info.onOfficialRelay) ? 'p2p' : 'connecting',
   })
+  const comesBack = params?.lastRoute === 'rd-relay'
   session = new ViewerSession({
     params: params ?? {},
+    relayed: info.routeKind?.endsWith('-relay') === true,
+    punchFailed: info.punchFailed === true,
     consent,
-    connect: async (way, { viewerId, signal, fresh, allowed }) =>
+    connect: async (way, { fresh, ...options }) =>
       way === 'node'
-        ? client.openRdRelay(hostId, viewerId, signal, allowed)
-        : { lane: await client.connectDataLane(hostId, way, signal, fresh) },
+        ? client.openRdRelay(hostId, { ...options, comesBack })
+        : { lane: await client.connectDataLane(hostId, way, options.signal, fresh) },
     send: (message) => {
       const unavailable = message.type === 'error' && message.error.code === 'unavailable'
       if (unavailable && fallBack(client.hostRouteInfo(hostId))) return

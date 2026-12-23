@@ -22,6 +22,8 @@ export interface ViewerConnect {
   signal: AbortSignal
   /** Tries now, however lately it failed. */
   fresh: boolean
+  /** Notes for the log how far it got by now. */
+  reached(step: string): void
 }
 
 export type ConnectWay = (way: ViewerWay, options: ViewerConnect) => Promise<ViewerPath>
@@ -43,6 +45,7 @@ export class Attempt {
   error: unknown = null
   /** When it got through or failed. */
   settledAt: number | null = null
+  readonly steps: string[] = []
   readonly settled: Promise<void>
   private readonly giving = new AbortController()
 
@@ -53,7 +56,10 @@ export class Attempt {
     fresh: boolean,
   ) {
     const given = AbortSignal.any([signal, this.giving.signal])
-    this.settled = connect(way, { viewerId: this.viewerId, signal: given, fresh }).then(
+    const reached = (step: string): void => {
+      this.steps.push(`${step} ${Math.round(performance.now() - this.startedAt)}`)
+    }
+    this.settled = connect(way, { viewerId: this.viewerId, signal: given, fresh, reached }).then(
       (path) => {
         if (given.aborted) return this.fail(null)
         this.path = path
@@ -87,6 +93,10 @@ export interface WayRaceOptions {
   last?: ViewerWay
   /** A punch took over from a relay and dropped soon after: used only when nothing else is there. */
   avoidPunch?: boolean
+  /** The host's own addresses did not do for its session either. */
+  relayed: boolean
+  /** The last punch to the host came to nothing. */
+  punchFailed: boolean
 }
 
 export class WayRace {
@@ -97,8 +107,11 @@ export class WayRace {
   readonly relaysTurn: Promise<void>
   private callRelays!: () => void
   private readonly wakeups = new Set<() => void>()
+  /** The host's own addresses get a head start, unless there is little hope that they answer. */
+  private readonly directFirst: boolean
 
   constructor(private readonly options: WayRaceOptions) {
+    this.directFirst = (options.last ?? 'direct') === 'direct' && !options.relayed
     this.relaysTurn = new Promise((resolve) => (this.callRelays = resolve))
     this.start('direct')
   }
@@ -141,7 +154,8 @@ export class WayRace {
     const since = performance.now() - direct.startedAt
     if (!this.attempts.has('p2p')) {
       if (direct.path) return Infinity
-      if (direct.trying && since < OTHERS_AFTER_MS) return OTHERS_AFTER_MS - since
+      const wait = this.directFirst ? OTHERS_AFTER_MS - since : 0
+      if (direct.trying && wait > 0) return wait
       this.start('p2p')
       this.start('relay')
       this.start('node')
@@ -153,24 +167,26 @@ export class WayRace {
       else return PUNCH_AGAIN_MS - rested
     }
     const waits = [
-      ...(direct.trying ? [DIRECT_FIRST_MS - since] : []),
+      ...(direct.trying && this.directFirst ? [DIRECT_FIRST_MS - since] : []),
       ...(punch.trying ? [PUNCH_FIRST_MS - (performance.now() - punch.startedAt)] : []),
     ].filter((wait) => wait > 0)
     return Math.min(...waits)
   }
 
   private best(): Attempt | null {
-    const { last, avoidPunch } = this.options
+    const { last, avoidPunch, punchFailed } = this.options
     const [direct, punch, relay, node] = (['direct', 'p2p', 'relay', 'node'] as const).map((way) =>
       this.attempts.get(way),
     )
     const now = performance.now()
     if (direct!.path) return direct!
-    if (!punch || (direct!.trying && now - direct!.startedAt < DIRECT_FIRST_MS)) return null
+    const first = direct!.trying && this.directFirst && now - direct!.startedAt < DIRECT_FIRST_MS
+    if (!punch || first) return null
     const others = [relay!, node!]
     const relaysLeft = others.some((one) => one.trying || one.path)
     if (punch.path && !(avoidPunch && relaysLeft)) return punch
-    const waits = punch.trying && now - punch.startedAt < PUNCH_FIRST_MS && !avoidPunch
+    const patient = !avoidPunch && !punchFailed && now - punch.startedAt < PUNCH_FIRST_MS
+    const waits = punch.trying && patient
     if (!waits && !relay!.trying && !relay!.path) this.callRelays()
     return others.find((one) => one.path && (!waits || one.way === last)) ?? null
   }
