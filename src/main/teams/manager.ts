@@ -165,6 +165,7 @@ import {
   type WireEnvelopeRecord,
   type WireInviteRecord,
   type WireMemberRecord,
+  type WireModelOrigin,
   type WireObjectRecord,
   type WireRekeyTask,
   type WireTeamSummary,
@@ -284,6 +285,8 @@ export interface TeamRunContent {
   /** The version of the activation table in force, which a rollback may have made an older one. */
   table: number
   latest: TeamListVersions
+  /** The model services that the team allows, as the server gave them. Null when unread. */
+  modelOrigins: WireModelOrigin[] | null
   resources: TeamRunResource[]
   /** All that was withdrawn, by `resourceKey`. */
   withdrawn: ReadonlyMap<string, TeamResourceWithdrawalInfo>
@@ -309,6 +312,8 @@ export interface TeamManagerOptions {
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
   now?: () => number
+  /** Waits before another try. */
+  wait?: (ms: number) => Promise<void>
 }
 
 interface RecoveryDraft {
@@ -376,9 +381,21 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
 }
 
-function isServerRefusal(err: TeamHttpError): boolean {
-  return err.fromServer && (err.status === 403 || err.status === 404)
+/** The server wants this computer enrolled or its user signed in again, whatever was asked for. */
+const REFUSED_COMPUTER = ['device_not_allowed', 'reauth_required'] as const
+
+function computerRefusal(err: TeamHttpError): (typeof REFUSED_COMPUTER)[number] | null {
+  return (err.fromServer && REFUSED_COMPUTER.find((code) => code === err.errorCode)) || null
 }
+
+/** Whether the server says that what was asked for is not there, or not for this account. */
+function isServerRefusal(err: TeamHttpError): boolean {
+  return err.fromServer && (err.status === 403 || err.status === 404) && !computerRefusal(err)
+}
+
+const isShutOut = (err: TeamHttpError) => computerRefusal(err) === 'device_not_allowed'
+const isSignInOver = (err: TeamHttpError) =>
+  err.fromServer && (err.status === 401 || err.errorCode === 'reauth_required')
 
 type TeamFailure = Extract<TeamActionResult, { ok: false }>
 
@@ -394,6 +411,8 @@ function mapHttpError(err: TeamHttpError): TeamFailure {
   if (err.errorCode === 'last_lead') {
     return { ok: false, code: 'last_lead', projectIds: err.projectIds, message: err.message }
   }
+  const refusal = computerRefusal(err)
+  if (refusal) return { ok: false, code: refusal, message: err.message }
   if (err.status === 401 || err.status === 403 || err.errorCode === 'commit_forbidden') {
     return { ok: false, code: 'unauthorized', message: err.message }
   }
@@ -407,6 +426,11 @@ function mapDeviceError(err: TeamHttpError): TeamFailure {
   if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
   if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
   return mapHttpError(err)
+}
+
+/** The server says only that something is full. What was asked for tells what that is. */
+function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
+  return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
 }
 
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
@@ -1555,7 +1579,7 @@ export class TeamManager {
         teamCommit: encodeEnvelopeJson(genesis),
         teamEnvelopes: envelopeMapToWire(genesis.envelopes),
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapQuotaError(res, 'team_limit')
 
       const teamChain: StoredChainCommit[] = [
         {
@@ -1772,8 +1796,10 @@ export class TeamManager {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const out = isServerRefusal(pulled) && teams !== null && !meta
       if (!out) {
-        const signedOut = pulled.fromServer && pulled.status === 401
-        return asSaved(signedOut ? 'signed-out' : 'offline', mapHttpError(pulled))
+        const failure = mapHttpError(pulled)
+        if (isSignInOver(pulled)) return asSaved('signed-out', failure)
+        if (!computerRefusal(pulled)) return asSaved('offline', failure)
+        return { detail: this.savedDetail(account, teamId, local, 'partial', true), failure }
       }
       const { secrets, keysUnread } = local
       const saved = secrets || keysUnread || localState.teamChain.length > 0
@@ -1835,6 +1861,25 @@ export class TeamManager {
     }
     await this.saveState(ctx, teamId, localState)
     return this.readTeam({ ctx, http, teamId, local, replay, teams, resync, checking, whole })
+  }
+
+  /**
+   * Whether this account's last place in a project was that of a plain member, by the checked
+   * record. The keys that a lead holds may be the only ones left, and so may those of a project
+   * whose record says nothing.
+   */
+  private async wasOnlyMember(
+    ctx: TeamTransportContext,
+    teamId: string,
+    projectId: string,
+    localState: StoredTeamState,
+  ): Promise<boolean> {
+    if (isLocked(localState, projectId)) return false
+    const { project } = await this.savedProject(ctx, teamId, projectId, localState)
+    if (!project) return false
+    const me = bytesToHex(uuidToBytes(ctx.accountId))
+    const place = [...project.statesBySeq.values()].findLast((state) => state.members.has(me))
+    return place !== undefined && place.members.get(me)!.role !== 1
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
@@ -2098,7 +2143,8 @@ export class TeamManager {
           ? mapHttpError(missing[0])
           : { ok: false, code: 'scope_locked' }
       const connection = missing.length > 0 ? 'partial' : 'online'
-      const detail = this.savedDetail(ctx, teamId, local, connection)
+      const shutOut = missing.some(isShutOut)
+      const detail = this.savedDetail(ctx, teamId, local, connection, shutOut)
       return { detail, failure, behind: pass.behind }
     }
     // The record of a project is closed to who was taken out of it, so only the list tells them.
@@ -2108,7 +2154,12 @@ export class TeamManager {
       const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
       const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
       for (const projectId of Object.keys(localState.projectChains)) {
-        if (!listed.has(projectId)) leftProject?.(teamId, projectId, dir)
+        if (listed.has(projectId)) continue
+        leftProject?.(teamId, projectId, dir)
+        const held = secrets?.projectKeys[projectId]
+        if (held && (await this.wasOnlyMember(ctx, teamId, projectId, localState))) {
+          delete secrets.projectKeys[projectId]
+        }
       }
     }
     let resources = last?.resources ?? []
@@ -2145,7 +2196,7 @@ export class TeamManager {
     const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
     const { state } = replay
     const kind5 = [...state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
-    const connection = missing.some((err) => err.status === 401)
+    const connection = missing.some(isSignInOver)
       ? 'signed-out'
       : missing.length > 0 || pass.behind
         ? 'partial'
@@ -2176,6 +2227,7 @@ export class TeamManager {
         restoreReplayMode: restoring,
         pendingApprovalsCount: enrollmentRequests.length,
         connection,
+        ...(missing.some(isShutOut) ? { deviceNotAllowed: true } : {}),
         syncedAt: connection === 'online' ? this.now() : (last?.summary.syncedAt ?? this.now()),
       },
       members: people.members,
@@ -2368,6 +2420,7 @@ export class TeamManager {
     teamId: string,
     local: LocalTeam,
     connection: TeamConnection,
+    deviceNotAllowed = false,
   ): TeamDetailSnapshot {
     const { secrets, localState } = local
     if (localState.removedInfo) return this.removedDetail(account, teamId, localState)
@@ -2383,6 +2436,7 @@ export class TeamManager {
           instanceName: account.name,
           method4Confirmation: localState.method4Confirmation,
           connection,
+          deviceNotAllowed: deviceNotAllowed || undefined,
         },
         myPendingEnrollment: pending ? this.pendingView(pending, last.myPendingEnrollment) : null,
         postRemovalChecklists: localState.postRemovalChecklists,
@@ -3787,16 +3841,27 @@ export class TeamManager {
     }
   }
 
+  /** Sends once more after the second that the server asks for when it was only busy. */
+  private async unlessBusy<T>(send: () => Promise<TeamHttpResult<T>>): Promise<TeamHttpResult<T>> {
+    const res = await send()
+    const busy = !res.ok && res.errorCode === 'rate_limited' && res.body?.retryAfter === 1
+    if (!busy) return res
+    await (this.options.wait ?? sleep)(1_000)
+    return send()
+  }
+
   /** Creates a single-use team invite; for directed invites, keeps verification secret `v` strictly local. */
   async createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>> {
     const team = await this.openToSign(input.teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
 
-    const res = await http.createInvite(input.teamId, {
-      ...(input.targetAccountId ? { accountId: input.targetAccountId } : {}),
-      ...(input.projectId ? { projectId: input.projectId } : {}),
-    })
+    const res = await this.unlessBusy(() =>
+      http.createInvite(input.teamId, {
+        ...(input.targetAccountId ? { accountId: input.targetAccountId } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      }),
+    )
     if (!res.ok) return mapHttpError(res)
 
     const inviteId = res.data.id
@@ -4722,18 +4787,20 @@ export class TeamManager {
           if (params.method !== 'admin-sas') {
             return { ok: false, code: 'unauthorized' }
           }
-          const confirmRes = await http.confirmOpenInvite(params.teamId, matchingOpenInvite.id, {
-            accountId: reqAccountId,
-            teamCommit: encodeEnvelopeJson(built),
-            teamEnvelopes: envelopeMapToWire(built.envelopes),
-            ...(projectGrant
-              ? {
-                  projectCommit: projectGrant.commit,
-                  projectEnvelopes: projectGrant.envelopes,
-                }
-              : {}),
-          })
-          if (!confirmRes.ok) return mapHttpError(confirmRes)
+          const confirmRes = await this.unlessBusy(() =>
+            http.confirmOpenInvite(params.teamId, matchingOpenInvite.id, {
+              accountId: reqAccountId,
+              teamCommit: encodeEnvelopeJson(built),
+              teamEnvelopes: envelopeMapToWire(built.envelopes),
+              ...(projectGrant
+                ? {
+                    projectCommit: projectGrant.commit,
+                    projectEnvelopes: projectGrant.envelopes,
+                  }
+                : {}),
+            }),
+          )
+          if (!confirmRes.ok) return mapQuotaError(confirmRes, 'device_limit')
         } else {
           const res = await http.approveDeviceRequest(params.teamId, params.requestId, {
             teamCommit: encodeEnvelopeJson(built),
@@ -5802,7 +5869,7 @@ export class TeamManager {
         projectEnvelopes: envelopeMapToWire(built.envelopes),
         publishCommit: encodeEnvelopeJson(built.metadataCommit),
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapQuotaError(res, 'project_limit')
 
       secrets.projectKeys[projectId] = { '1': toBase64(built.epochKey) }
       await writeTeamSecrets(
@@ -6698,8 +6765,9 @@ export class TeamManager {
       const listed = await http.listTeams()
       if (!listed.ok) return null
       const { teams } = listed.data
-      const policyVersion = teams.find((team) => team.id === teamId)?.policyVersion
-      if (!policyVersion) return null
+      const listedVersion = teams.find((team) => team.id === teamId)?.policyVersion
+      if (!listedVersion) return null
+      const allowed = await http.getModelOrigins(teamId)
       const synced = await this.syncTeam(account.instanceId, teamId, teams)
       if (!synced.ok) return null
       const { secrets, localState } = await this.readLocal(account, teamId)
@@ -6726,7 +6794,8 @@ export class TeamManager {
       }
       const table = publishedAt(project, 4, projectId)
       return {
-        policyVersion,
+        policyVersion: allowed.ok ? allowed.data.policyVersion : listedVersion,
+        modelOrigins: allowed.ok ? allowed.data.modelOrigins : null,
         table: Math.max(0, ...(table?.inForce ?? [])),
         latest: {
           activations: table?.latest.version ?? 0,

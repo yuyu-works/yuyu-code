@@ -104,7 +104,7 @@ export interface TeamTasksOptions {
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
   changed(change: TeamTasksChange): void
   /** The member is no longer in the project. It may be said more than once. */
-  left(teamId: string, projectId: string): void
+  left(teamDir: string, projectId: string): void
   /** What the others may know of this computer. */
   standing(account: TeamAccount): Promise<DeviceStanding>
   log: TeamTaskLog
@@ -337,7 +337,10 @@ export class TeamTasks {
   inbox(): Promise<TeamTaskResult<TeamTaskInbox>> {
     return this.guarded(async () => {
       const accounts = this.options.listAccounts()
-      for (const { teamId, instanceId } of this.options.teams.snapshot().teams) {
+      const { teams, byTeamId } = this.options.teams.snapshot()
+      for (const { teamId, instanceId } of teams) {
+        // Only the notice of its removal is left.
+        if (byTeamId[teamId]?.summary?.myDeviceStatus === 'removed') continue
         const account = accounts.find((a) => a.instanceId === instanceId)
         if (account?.access === 'open') this.watch(account, teamId)
       }
@@ -514,7 +517,7 @@ export class TeamTasks {
       const opened = opening.data
       const blocked = this.blocked(opened)
       if (blocked) return blocked
-      const { scope, store } = opened
+      const { store } = opened
       const outbox = await this.outbox(store)
       let sent = outbox.get(asked.requestId)
       if (sent && sent.stored.wish !== asked.wish) {
@@ -537,7 +540,7 @@ export class TeamTasks {
       if (!sent) {
         const plan = this.planned(opened, saved, asked)
         if (!('body' in plan)) return plan
-        const signed = this.signed(scope, ref, saved, plan)
+        const signed = this.signed(opened.scope, ref, saved, plan)
         if (!signed.ok) return signed
         const { requestId, command, wish } = asked
         const since = this.now()
@@ -566,7 +569,7 @@ export class TeamTasks {
         return fail('unconfirmed', answer.ok ? 'Not among the steps' : answer.message)
       }
       await this.forget(store, outbox, sent)
-      if (answer.errorCode === 'rekey_pending') this.renewTeam(scope.account, ref.teamId)
+      if (answer.errorCode === 'rekey_pending') this.renewTeam(opened.scope.account, ref.teamId)
       const stale = answer.errorCode === 'chain_conflict' || answer.errorCode === 'stale_epoch'
       if (!stale) return failureOf(answer)
     }
@@ -955,7 +958,7 @@ export class TeamTasks {
     const store = this.storeOf(teamDir)
     if (scope.access === 'no_access' && hasLeft(scope)) {
       await this.leaveProject(teamId, projectId, teamDir)
-      this.options.left(teamId, projectId)
+      this.options.left(teamDir, projectId)
     }
     return ok({
       ...{ scope, knownAccess, store },
@@ -980,6 +983,7 @@ export class TeamTasks {
 
   /** The team's folder was emptied, its keys included. Nothing of its tasks is left behind. */
   leftTeam(teamId: string, teamDir: string): void {
+    this.polls.get(teamId)?.abort()
     this.afterwards(`${teamId}/`, async () => {
       const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
       this.stores.delete(teamDir)

@@ -37,6 +37,7 @@ import {
   type SigningDevice,
   type TeamTaskStatus,
 } from '@shared/teams'
+import type { WireModelOrigin } from '../teams/http'
 import type {
   TeamAccount,
   TeamProjectScope,
@@ -202,7 +203,9 @@ export class TaskWorld {
   lists = { activations: 0, teamWithdrawals: 0, projectWithdrawals: 0 }
   /** Until when somebody whose sign-in ran out may still finish what runs. */
   graceEndsAt: number | null = null
-  readonly allowedModelEndpoints = ['https://models.shanque.example']
+  readonly modelOrigins: WireModelOrigin[] = [{ origin: 'https://models.shanque.example' }]
+  /** What the company has set on its computers. */
+  readonly allowedModelEndpoints: string[] = []
   readonly clock = new WorldClock()
   /** What was asked, in order, as `POST /tasks/query`. */
   readonly requests: string[] = []

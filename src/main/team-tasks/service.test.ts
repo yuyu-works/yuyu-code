@@ -63,7 +63,12 @@ function computer(
   let known: TeamProjectScope | null = null
   /** Those that the server had when it was last asked for them. */
   let { receiptKeys } = world
-  const state = { online: true, namesKeys: true, changes: {} as Partial<TeamProjectScope> }
+  const state = {
+    online: true,
+    namesKeys: true,
+    changes: {} as Partial<TeamProjectScope>,
+    summary: {},
+  }
   const tasks = new TeamTasks({
     enabled: true,
     teams: {
@@ -88,7 +93,10 @@ function computer(
       snapshot: () => {
         const { teamId, instanceId } = world
         const projects = [{ projectId: world.projectId }]
-        return { teams: [{ teamId, instanceId }], byTeamId: { [teamId]: { projects } } } as never
+        return {
+          teams: [{ teamId, instanceId }],
+          byTeamId: { [teamId]: { summary: state.summary, projects } },
+        } as never
       },
     },
     listAccounts: () => [world.account(name)],
@@ -665,7 +673,7 @@ describe('who may do what', () => {
         await world.leaveProject('ann')
         ann.state.changes = { access: 'no_access' }
         await ann.tasks.recheck(ask(task))
-        expect(ann.left).toHaveBeenCalledWith(world.teamId, world.projectId)
+        expect(ann.left).toHaveBeenCalledWith(ann.dir, world.projectId)
       } else if (what === 'team') {
         rmSync(join(ann.dir, 'tasks'), { recursive: true })
         ann.tasks.leftTeam(world.teamId, ann.dir)
@@ -827,6 +835,39 @@ describe('lists', () => {
     done(await ann.tasks.list(project()))
     await vi.waitFor(() => expect(ann.renewed).toEqual([world.teamId]))
     expect(waited).not.toHaveBeenCalled()
+  })
+
+  it('follows a team no longer once it was taken off this computer', async () => {
+    world.poll = () => new Promise(() => {})
+    const signals: AbortSignal[] = []
+    const { resolveTransport } = online('ann')
+    const ann = computer('ann', undefined, {
+      resolveTransport: async () => {
+        const ctx = (await resolveTransport())!
+        const fetcher: typeof ctx.fetcher = (url, init) => {
+          if (url.endsWith('/poll')) signals.push(init!.signal!)
+          return ctx.fetcher(url, init)
+        }
+        return { ...ctx, fetcher }
+      },
+    })
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    ann.tasks.leftTeam(world.teamId, ann.dir)
+    expect(signals[0]!.aborted).toBe(true)
+  })
+
+  it('does not follow a team of which only the notice of a removal is left', async () => {
+    const ann = computer('ann', undefined, online('ann'))
+    ann.state.summary = { myDeviceStatus: 'removed' }
+    done(await ann.tasks.inbox())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(world.requests.filter((request) => request.endsWith('/poll'))).toEqual([])
+    ann.state.summary = { myDeviceStatus: 'approved' }
+    done(await ann.tasks.inbox())
+    await vi.waitFor(() =>
+      expect(world.requests.filter((request) => request.endsWith('/poll'))).toHaveLength(1),
+    )
   })
 
   it('does not ask at once for what the server tells everybody', async () => {
