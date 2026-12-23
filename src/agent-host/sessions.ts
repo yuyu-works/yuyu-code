@@ -543,9 +543,9 @@ import {
 } from './attention'
 import {
   formatAgentInboxAnswerNote,
-  isAgentInboxAnswerNote,
   type AgentInboxCardRef,
   type AgentInboxKind,
+  withAgentInboxAnswerNote,
 } from '@shared/agent-inbox'
 import {
   buildAutoTurnFailure,
@@ -8705,15 +8705,19 @@ export class SessionManager {
       deliveredAt: this.now(),
       newer: this.deps.agentInbox?.postedAfter?.(sessionId, answeredAt) ?? [],
     })
-    // An answer that went back to the queue unsent still carries the note of its first try.
+    // In the answer's own text part: agents join the text parts of a message when they replay it, and
+    // its origin is found again only by the same text.
     const last = item.content.at(-1)
-    const content =
-      item.content.length > 1 && last?.type === 'text' && isAgentInboxAnswerNote(last.text)
-        ? item.content.slice(0, -1)
-        : item.content
+    const content: UserContent[] =
+      last?.type === 'text'
+        ? [
+            ...item.content.slice(0, -1),
+            { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+          ]
+        : [...item.content, { type: 'text', text: note }]
     return {
       ...item,
-      content: [...content, { type: 'text', text: `\n\n${note}` }],
+      content,
       from: { ...item.from, event: { ...event, answeredAt } },
     }
   }

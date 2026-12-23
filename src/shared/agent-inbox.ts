@@ -886,7 +886,7 @@ export function formatAgentInboxAnswerNote(params: {
     const rest = newer.length - named.length
     lines.push(
       `This session posted newer Overview cards after the user answered: ${named
-        .map((card) => `"${card.title}" (${card.id})`)
+        .map((card) => `"${card.title.replace(/\s+/g, ' ')}" (${card.id})`)
         .join(', ')}${rest > 0 ? `, and ${rest} earlier` : ''}. ` +
         'The user had not seen them yet, so do not take this as an answer to them.',
     )
@@ -894,9 +894,15 @@ export function formatAgentInboxAnswerNote(params: {
   return lines.join('\n')
 }
 
-/** Whether `text` is the note `formatAgentInboxAnswerNote` writes. */
-export function isAgentInboxAnswerNote(text: string): boolean {
-  return text.trimStart().startsWith(ANSWER_NOTE_START)
+/** The note at the end of an answer, whole, so that one the user quotes in a reply is not taken. */
+const ANSWER_NOTE_AT_END = new RegExp(
+  `\\n\\n${ANSWER_NOTE_START}the user answered at \\S+\\.` +
+    '(?:\\nThis answer waited [^\\n]*)?(?:\\nThis session posted newer [^\\n]*)?$',
+)
+
+/** `text` ending with `note`, in place of the note an earlier try to send it left there. */
+export function withAgentInboxAnswerNote(text: string, note: string): string {
+  return `${text.replace(ANSWER_NOTE_AT_END, '')}\n\n${note}`
 }
 
 /** Formats the Kettu follow-up message injected into the session when an inbox answer wakes it. */

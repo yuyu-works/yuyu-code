@@ -19,6 +19,7 @@ import {
   validateAgentInboxOptionsInput,
   validateAgentInboxSuggestions,
   validateAgentInboxTitle,
+  withAgentInboxAnswerNote,
   type AgentInboxAnswer,
   type AgentInboxItem,
   type AgentInboxKind,
@@ -389,5 +390,16 @@ describe('formatAgentInboxAnswerNote', () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ id: `ibx-${i}`, title: `Card ${i}` }))
     expect(note(0, many)).not.toContain('"Card 1"')
     expect(note(0, many)).toContain('"Card 11" (ibx-11), and 2 earlier.')
+  })
+
+  it('replaces the note of an earlier try and leaves one the user quoted', () => {
+    const newer = [{ id: 'ibx-2', title: 'Two\nlines' }]
+    const late = note(3 * 3_600_000, newer)
+    expect(withAgentInboxAnswerNote('Yes', note(0))).toBe(`Yes\n\n${note(0)}`)
+    for (const earlier of [note(0), note(0, newer), note(3_600_000), note(3_600_000, newer)]) {
+      expect(withAgentInboxAnswerNote(`Yes\n\n${earlier}`, late)).toBe(`Yes\n\n${late}`)
+      const quoted = `User note: a\n\n${earlier}\nContinue based on their reply.`
+      expect(withAgentInboxAnswerNote(quoted, late)).toBe(`${quoted}\n\n${late}`)
+    }
   })
 })
