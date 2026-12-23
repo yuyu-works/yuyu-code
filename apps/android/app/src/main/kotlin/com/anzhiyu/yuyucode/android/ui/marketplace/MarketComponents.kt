@@ -79,6 +79,7 @@ import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.ListingVisibility
 import com.anzhiyu.yuyucode.kit.model.McpCheck
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -1057,6 +1058,17 @@ internal fun MarketGroupHeader(
             trailing()
         }
     }
+}
+
+/** Marks a long description shown in English for want of a translation. */
+@Composable
+internal fun MarketEnglishOriginalTag() {
+    val colors = Palette.colors
+    YuyuTag(
+        text = YuyuServiceText.englishOriginal(YuyuStrings.isChinese()),
+        color = colors.ink2,
+        background = colors.subtle,
+    )
 }
 
 /** Small 34dp pill tonal button used on Discover and Needs attention rows. */
