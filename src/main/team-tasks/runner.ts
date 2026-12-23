@@ -84,7 +84,7 @@ export class TeamTaskRunner {
   private readonly now: () => number
   private readonly wait: (ms: number) => Promise<void>
   private readonly known = new Map<string, Known>()
-  private readonly folders = new Map<string, Promise<void>>()
+  private readonly folders = new Map<string, Promise<boolean>>()
   private readonly shown = new Map<string, Shown>()
   private readonly starts = new Once<TeamTaskRun>()
   /** Gives the computer back, by the account that has it. */
@@ -165,16 +165,14 @@ export class TeamTaskRunner {
 
   inspectWorktree({ runId }: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>> {
     return this.guarded(async () => {
-      await this.load()
-      if (!this.known.has(runId)) return fail('not_found')
+      if (!(await this.find(runId))) return fail('not_found')
       return ok(await this.host.request('teamIsolation.inspectWorktree', { runId }))
     })
   }
 
   openWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
     return this.guarded(async () => {
-      await this.load()
-      if (!this.known.has(runId)) return fail('not_found')
+      if (!(await this.find(runId))) return fail('not_found')
       await this.host.request('teamIsolation.openWorktree', { runId })
       return ok(undefined)
     })
@@ -182,8 +180,7 @@ export class TeamTaskRunner {
 
   removeWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
     return this.guarded(async () => {
-      await this.load()
-      const run = this.known.get(runId)
+      const run = await this.find(runId)
       if (!run) return fail('not_found')
       if (run.live && !run.live.over) return fail('not_allowed', 'The run goes on')
       await this.host.request('teamIsolation.cleanupWorktree', { runId, confirmed: true })
@@ -238,14 +235,13 @@ export class TeamTaskRunner {
     for (const pause of [0, 2_000, 10_000, 30_000]) {
       if (pause) await this.wait(pause)
       if (this.closed) return
-      // The others are known all the same when one team's folder cannot be read.
-      const [read] = await Promise.allSettled([this.load()])
+      const all = await this.load()
       const open = theirs().filter(({ stored }) => stored.launched && !stored.locked)
-      const locked = await Promise.allSettled(open.map((run) => this.lock(run)))
-      const failed = [read, ...locked].filter((result) => result.status === 'rejected')
-      if (!failed.length) return
-      for (const { reason } of failed) {
-        this.options.log.warn('What a run left could not be locked', reason)
+      try {
+        await Promise.all(open.map((run) => this.lock(run)))
+        if (all) return
+      } catch (error) {
+        this.options.log.warn('What a run left could not be locked', error)
       }
     }
   }
@@ -442,19 +438,36 @@ export class TeamTaskRunner {
   // What is known of runs
   // -------------------------------------------------------------------------------------------
 
-  /** Reads what earlier runs of the app have left, once for each team. */
-  private async load(): Promise<void> {
-    await Promise.all(
+  private async find(runId: string): Promise<Known | null> {
+    const all = await this.load()
+    const run = this.known.get(runId) ?? null
+    if (!run && !all) throw new Error('It may be among the runs that could not be read')
+    return run
+  }
+
+  /**
+   * Reads what earlier runs of the app have left, once for each team, and says whether that was
+   * all. A team's folder that could not be read is read again the next time.
+   */
+  private async load(): Promise<boolean> {
+    const read = await Promise.all(
       this.options.teams.teamDirs().map((dir) => {
         let loading = this.folders.get(dir)
         if (!loading) {
-          loading = this.loadFolder(new TaskStore(dir))
+          loading = this.loadFolder(new TaskStore(dir)).then(
+            () => true,
+            (error: unknown) => {
+              this.folders.delete(dir)
+              this.options.log.warn('The runs of a team could not be read', error)
+              return false
+            },
+          )
           this.folders.set(dir, loading)
-          loading.catch(() => this.folders.delete(dir))
         }
         return loading
       }),
     )
+    return !read.includes(false)
   }
 
   private async loadFolder(store: TaskStore): Promise<void> {

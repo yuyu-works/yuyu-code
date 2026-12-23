@@ -188,6 +188,15 @@ async function begun(ann: Desk, task: FakeTask): Promise<TeamTaskRun> {
   await world.clock.until(() => last(ann).phase === 'running')
   return run
 }
+/** Another team with one run, as a later version of the app would write it. Returns its ID. */
+function unreadable({ state }: Desk): string {
+  const [dir, runId] = [mkdtempSync(join(tmpdir(), 'yuyu-runs-')), generateUuidV4()]
+  dirs.push(dir)
+  mkdirSync(join(dir, 'task-runs'))
+  writeFileSync(join(dir, 'task-runs', `${runId}.json`), '{"version":2}')
+  state.folders.push(dir)
+  return runId
+}
 const last = ({ shown }: Desk) => shown.at(-1)!
 const attempt = (task: FakeTask) => task.attempts.at(-1)!
 const journal = ({ dir }: Desk) => {
@@ -857,6 +866,16 @@ describe('after the app was gone', () => {
     ])
   })
 
+  it('shows what the others left when the runs of one team cannot be read', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    const unread = unreadable(ann)
+    expect(done(await ann.runner.runs())).toMatchObject([{ attemptId }])
+    done(await ann.runner.openWorktree({ runId: attemptId }))
+    // It is not known that there is none.
+    expect(failed(await ann.runner.openWorktree({ runId: unread })).code).toBe('service')
+  })
+
   it('gives back what it had asked for and never began', async () => {
     const task = await given()
     const before = desk()
@@ -900,12 +919,7 @@ describe('somebody who was taken out', () => {
   it('has their run ended although what another team left cannot be read', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
-    const other = mkdtempSync(join(tmpdir(), 'yuyu-runs-'))
-    dirs.push(other)
-    mkdirSync(join(other, 'task-runs'))
-    // As a later version of the app would write it.
-    writeFileSync(join(other, 'task-runs', `${generateUuidV4()}.json`), '{"version":2}')
-    ann.state.folders.push(other)
+    unreadable(ann)
     const leaving = ann.runner.left(world.teamId)
     // By now no file was read.
     await Promise.resolve().then(() => {})
@@ -953,6 +967,22 @@ describe('somebody who was taken out', () => {
     starting = false
     await world.clock.during(leaving)
     expect(later.host.did('lockWorktree')).toEqual([{ runId: attemptId }, { runId: attemptId }])
+  })
+
+  it('has what earlier runs left locked once it can be read', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    const newer = join(ann.dir, 'task-runs', `${generateUuidV4()}.json`)
+    writeFileSync(newer, '{"version":2}')
+    const warn = vi.fn()
+    const later = desk('ann', ann.dir, { log: { warn, error: () => {} } })
+    const leaving = later.runner.left(world.teamId)
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    rmSync(newer)
+    await world.clock.during(leaving)
+    expect(later.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
   })
 })
 
