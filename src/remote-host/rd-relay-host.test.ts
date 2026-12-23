@@ -4,6 +4,8 @@ import type { PortChannel } from '@shared/port-channel'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  RemoteDesktopControlDecoder,
+  encodeRemoteDesktopControlMessage,
 } from '@shared/remote-desktop'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { generateKeyPair } from '@shared/remote/noise'
@@ -512,7 +514,24 @@ async function watch(options: Partial<RemoteServerOptions> = {}, pongs = true) {
     await received(standby, expect.objectContaining({ type: 'welcome' }))
     return standby
   }
-  return { env, log, main, agents, control, lane, flows, ended, drop, token, resume, join, promote }
+  const open = () => !signal!.aborted
+  return {
+    env,
+    log,
+    main,
+    agents,
+    control,
+    lane,
+    fromDevice,
+    open,
+    flows,
+    ended,
+    drop,
+    token,
+    resume,
+    join,
+    promote,
+  }
 }
 
 type Watched = Awaited<ReturnType<typeof watch>>
@@ -717,5 +736,95 @@ describe('an open picture while its session changes connection', () => {
     const t = await watch({}, false)
     await vi.advanceTimersByTimeAsync(30_000)
     await t.ended('by this computer (device stopped answering)')
+  })
+})
+
+describe('a picture this computer ends itself', () => {
+  const here = 'by this computer (canceled here)'
+  const goodbye = { type: 'session.closed', viewerId: binding.viewerId, reason: 'kicked_by_owner' }
+
+  /** Main's side of ending a viewer: it says so, then closes both streams without waiting. */
+  const end = ({ main }: Watched, order: readonly number[] = [1, 0]) => {
+    const data = encodeRemoteDesktopControlMessage(goodbye as never)
+    main[0]!.send({ type: 'lane.data', data })
+    for (const i of order) {
+      main[i]!.send({ type: 'lane.close', error: { code: 'unavailable', message: 'Closed' } })
+      main[i]!.close()
+    }
+  }
+  const heard = ({ lane }: Watched): unknown[] => {
+    const decoder = new RemoteDesktopControlDecoder()
+    return (lane.streams.get(1)?.parts ?? []).flatMap((part) => {
+      const decoded = decoder.push(part)
+      return decoded.ok ? decoded.messages : []
+    })
+  }
+  /** The device takes no more control bytes, so the goodbye cannot leave this computer. */
+  const stuck = async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true })
+    const t = await watch()
+    t.main[0]!.send({ type: 'lane.data', data: new Uint8Array(262_144) })
+    await vi.waitFor(() => expect(t.lane.streams.get(1)?.received).toBe(262_144), patiently)
+    const since = Date.now()
+    end(t)
+    await vi.advanceTimersByTimeAsync(100)
+    return { t, since }
+  }
+
+  it.each([
+    ['picture', [1, 0]],
+    ['control', [0, 1]],
+  ] as const)('tells the device why before it closes, %s stream first', async (_first, order) => {
+    const t = await watch()
+    end(t, order)
+    await t.ended(here)
+    expect(heard(t)).toEqual([goodbye])
+    // A viewer told of a closed stream first would take it for a lost connection.
+    expect(t.lane.cancels).toEqual([])
+  })
+
+  it('closes in time when the device takes nothing', async () => {
+    const { t, since } = await stuck()
+    expect(t.open()).toBe(true)
+    await vi.advanceTimersByTimeAsync(Math.max(0, since + 500 - Date.now()))
+    expect(t.open()).toBe(false)
+    await t.ended(here)
+    expect(t.lane.streams.get(1)!.received).toBe(262_144)
+  })
+
+  it.each<[string, (t: Watched) => unknown]>([
+    ['the relay is withdrawn', ({ env }) => env.server.resetRdRelay(binding)],
+    ['the device is unpaired', ({ env }) => env.server.removeDevice(env.device.id)],
+    [
+      'the host changes account',
+      ({ env }) => {
+        env.server.options.account = () => 'another-account'
+        env.server.accountChanged()
+      },
+    ],
+    ['remote access is turned off', ({ env }) => env.server.stop('remote_off')],
+  ])('does not wait once %s', async (_cause, revoke) => {
+    const { t } = await stuck()
+    expect(t.open()).toBe(true)
+    // No clock may run on from here: only the revocation can close it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    void revoke(t)
+    for (let i = 0; i < 200 && t.open(); i++) await new Promise((next) => setImmediate(next))
+    expect(t.open()).toBe(false)
+  })
+
+  it('takes no more input or picture while it says goodbye', async () => {
+    const t = await watch()
+    t.main[1]!.send({ type: 'lane.data', data: new Uint8Array(262_144 + 100) })
+    await vi.waitFor(() => expect(t.lane.streams.get(3)?.received).toBe(262_144), patiently)
+    // Main's two ports are not ordered between them, so the picture's close can come first.
+    t.main[1]!.send({ type: 'lane.close' })
+    await new Promise((next) => setTimeout(next, 50))
+    expect(t.open()).toBe(true)
+    await t.lane.send({ type: 'lane.credit', stream: 3, addBytes: 1000 })
+    await t.lane.sendBytes(1, Uint8Array.of(9))
+    await t.ended(here)
+    expect(t.fromDevice[0]).toEqual([])
+    expect(t.lane.streams.get(3)!.received).toBe(262_144)
   })
 })
