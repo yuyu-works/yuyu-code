@@ -916,7 +916,8 @@ function batchOf(value: unknown): Batch | null {
  * Events whose newest one says all their kind does, of the agent host's and the host's own. Not
  * these, which clients compare with the one before: `host.load` adds to a graph, `host.shortage`
  * ends a dismissal once there is room, `bot.request` tells the user of work that just ended, and an
- * error in `migration.progress` does not name its step.
+ * error in `migration.progress` does not name its step. Nor a `providers.changed` with `moved`,
+ * which later ones do not repeat.
  */
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
@@ -988,6 +989,7 @@ function stateKey(value: unknown): string | null {
       unknown
     >
   const kind = fields.type
+  if (kind === 'providers.changed' && fields.moved) return null
   switch (kind) {
     case 'session.summary':
       return idKey('session', of('summary').id)

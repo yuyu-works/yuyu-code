@@ -1154,4 +1154,16 @@ describe('States waiting for a slow device', () => {
     for (const n of [1, 2, 3]) for (const state of states(n)) await outbox.push(state)
     expect(release()).toEqual(states(3))
   })
+
+  it('keeps word of a moved provider ahead of later provider changes', async () => {
+    const { outbox, release } = await heldUp()
+    const moved = json({
+      type: 'event',
+      event: { type: 'providers.changed', moved: { fromId: 'before', toId: 'after' } },
+    })
+    const plain = json({ type: 'event', event: { type: 'providers.changed' } })
+    await outbox.push(moved)
+    for (let i = 0; i < 3; i++) await outbox.push(plain)
+    expect(release()).toEqual([moved, plain])
+  })
 })
