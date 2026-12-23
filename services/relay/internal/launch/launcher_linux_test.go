@@ -243,10 +243,16 @@ func TestStartsOnlyWhatWasSigned(t *testing.T) {
 	c := newComputer(t)
 	other := launchtest.NewSigner(t)
 	for name, spoil := range map[string]func(dir string){
-		"a changed program":   func(dir string) { c.write(filepath.Join(dir, Program), says+"echo evil >>\"$OUT\"\n") },
-		"a program added to":  func(dir string) { c.write(filepath.Join(dir, Program), says+"echo 0.3.0 >>\"$OUT\"\n\n") },
-		"no program":          func(dir string) { os.Remove(filepath.Join(dir, Program)) },
-		"an empty program":    func(dir string) { c.write(filepath.Join(dir, Program), "") },
+		"a changed program":  func(dir string) { c.write(filepath.Join(dir, Program), says+"echo evil >>\"$OUT\"\n") },
+		"a program added to": func(dir string) { c.write(filepath.Join(dir, Program), says+"echo 0.3.0 >>\"$OUT\"\n\n") },
+		"no program":         func(dir string) { os.Remove(filepath.Join(dir, Program)) },
+		"an empty program":   func(dir string) { c.write(filepath.Join(dir, Program), "") },
+		"a program and its archive": func(dir string) {
+			evil := says + "echo evil >>\"$OUT\"\n"
+			archive := c.signer.Release(t, "0.3.0", evil)[launchtest.ArchiveName("0.3.0")]
+			c.write(filepath.Join(dir, launchtest.ArchiveName("0.3.0")), string(archive))
+			c.write(filepath.Join(dir, Program), evil)
+		},
 		"another's signature": func(dir string) { other.Release(t, "0.3.0", says+"echo 0.3.0 >>\"$OUT\"\n").Write(t, dir) },
 		"no signature":        func(dir string) { os.Remove(filepath.Join(dir, Signature)) },
 		"an older version": func(dir string) {

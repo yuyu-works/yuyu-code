@@ -270,6 +270,23 @@ func TestVersionsThatAreNotTaken(t *testing.T) {
 	w.waitSaid("the running version", idle)
 }
 
+func TestAVersionThatFailedIsNotTakenAgain(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	shelf := w.updating()
+	versionsIn(t, w.dir, map[string]string{"0.3.0": "bad.exited"})
+	shelf.put("0.3.0", shelf.signer.Release(t, "0.3.0", says("0.3.0")))
+	shelf.put("0.3.1", shelf.signer.Release(t, "0.3.1", says("0.3.1")))
+	w.joined()
+	w.order("0.3.0", true)
+	w.waitSaid("the one that failed", `{"launcher":1,"enabled":true,"failed":{"version":"0.3.0","reason":"exited"},"problem":{"version":"0.3.0","reason":"failed"}}`)
+	w.beat()
+	if len(shelf.asked) != 0 || w.isOver() {
+		t.Errorf("it asked for %q", shelf.asked)
+	}
+	w.order("0.3.1", false)
+	w.waitSaid("the next one", `{"launcher":1,"enabled":true,"ready":"0.3.1","failed":{"version":"0.3.0","reason":"exited"}}`)
+}
+
 func TestADownloadThatIsCutShortIsTriedAgain(t *testing.T) {
 	w := newWorld(t, "sponsor")
 	shelf := w.updating()
@@ -308,6 +325,23 @@ func TestTheOwnerTurnsUpdatesOff(t *testing.T) {
 	}
 	if shelf.beats.Load() == 0 {
 		t.Error("the launcher hears of no heartbeats")
+	}
+}
+
+// The launcher takes a heartbeat it hears of for a sign that this version works.
+func TestTheLauncherHearsOfNoRefusedHeartbeat(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	shelf := w.updating()
+	_, stop := w.joined()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Refused = w.version })
+	before := shelf.beats.Load()
+	w.start()
+	wait(t, "some heartbeats to be refused", func() bool { return w.api.Update(nodeID, nil).Refusals > 2 })
+	if got := shelf.beats.Load() - before; got != 0 {
+		t.Errorf("it hears of %d", got)
 	}
 }
 

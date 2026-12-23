@@ -79,8 +79,10 @@ type Node struct {
 	Update, Tuning any
 	// HeartbeatSeconds is the interval a node is told when it joins, 0 for 60.
 	HeartbeatSeconds int64
-	// Refused is a version that no heartbeat is taken from, "" for none.
-	Refused string
+	// Refused is a version that no heartbeat is taken from, "" for none, and Refusals how many were
+	// not.
+	Refused  string
+	Refusals int
 	// Version and Updater are what the last heartbeat said, Updater nil for one that says nothing
 	// about updates.
 	Version string
@@ -469,6 +471,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		return
 	}
 	if n.Refused != "" && in.Version == n.Refused {
+		n.Refusals++
 		refuse(w, 503, "unavailable")
 		return
 	}

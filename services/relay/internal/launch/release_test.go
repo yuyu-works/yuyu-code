@@ -163,6 +163,9 @@ func TestUnpack(t *testing.T) {
 		},
 		"a changed signature": func(r launchtest.Release) { r["SHA256SUMS.sig"][20] ^= 1 },
 		"no signature":        func(r launchtest.Release) { delete(r, "SHA256SUMS.sig") },
+		"another archive of the version": func(r launchtest.Release) {
+			r[launchtest.ArchiveName("1.2.3")] = signer.Release(t, "1.2.3", "another program")[launchtest.ArchiveName("1.2.3")]
+		},
 		"an older one of the name": func(r launchtest.Release) {
 			r[launchtest.ArchiveName("1.2.3")] = signer.Release(t, "1.2.2", "old")[launchtest.ArchiveName("1.2.2")]
 		},
