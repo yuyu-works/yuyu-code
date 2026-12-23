@@ -586,6 +586,8 @@ test('direct drag presses at its origin and releases before a pinch, ignoring th
   const { g, events, wait } = setup(t, false);
   g.touch([center], true);
   g.touch([point(300, 200)], false);
+  // Too late for the second finger to make it one of two from the start.
+  wait(100);
   g.touch(fingers(30), true);
   g.touch(fingers(60), false);
   g.touch([center], false);
@@ -594,7 +596,8 @@ test('direct drag presses at its origin and releases before a pinch, ignoring th
   assert.deepEqual(events.map(e => e.action ?? e.kind), ['mouseMove', 'down', 'mouseMove', 'up']);
   assert.equal(events[1].x, 0.5);
   assert.equal(events[3].x, 0.75);
-  assert.equal(g.viewport.zoom, 2);
+  // From 10 vp further apart, where it was clear that they pinch.
+  assert.equal(g.viewport.zoom, 120 / 70);
 });
 
 for (const counts of [true, false]) {
@@ -665,23 +668,25 @@ test('trackpad drag presses and releases target the cursor, including cancellati
 
 test('the page follows two fingers, at the pointer or where they are with direct touch', t => {
   const { g, events } = setup(t);
-  const scroll = (from, to) => {
+  g.mac = true;
+  g.screenWidth = 1600;
+  const scroll = to => {
     events.length = 0;
-    g.touch(fingers(30, from), true);
+    g.touch(fingers(30), true);
     g.touch(fingers(30, to), false);
     g.touch([], false);
   };
   g.remote(0.125, 0.75);
   // Up shows what is further down, which a wheel counts as positive.
-  scroll(240, 200);
-  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 54, x: 0.125, y: 0.75 }]);
+  scroll(160);
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 120, x: 0.125, y: 0.75 }]);
   g.mode(false, true, false);
-  scroll(160, 200);
-  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: -54, x: 0.5, y: 0.5 }]);
+  scroll(240);
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: -120, x: 0.5, y: 0.5 }]);
 });
 
 test('the keyboard moves the picture up for the pointer, but not under the finger that points at it', t => {
-  const { g } = setup(t);
+  const { g, wait } = setup(t);
   const shown = () => g.cursor().y - g.lift;
   // The keyboard leaves 200 of 400, and its row of keys takes 56 of those.
   g.remote(0.5, 0);
@@ -694,6 +699,7 @@ test('the keyboard moves the picture up for the pointer, but not under the finge
   const { lift } = g;
   g.touch([point(200, 40)], true);
   g.touch([point(200, 90)], false);
+  wait(100);
   g.raise(200);
   assert.equal(g.lift, lift);
   assert.equal(shown(), 90);
@@ -720,6 +726,8 @@ test('a zoomed picture fills the screen, and each of its edges can be moved clea
   wait(330);
   const { x, y } = events.at(-1);
   assert.deepEqual([x, y.toFixed(4)], [0.5, '0.1889']);
+  // Without control two fingers move the picture instead of the page.
+  g.mode(false, false, false);
   const edges = to => {
     g.touch(fingers(30), true);
     g.touch(fingers(30, to), false);
@@ -768,7 +776,7 @@ test('two fingers distinguish right-click, wheel and gradual pinch, without clic
   for (let r = 51; r <= 80; r++) g.touch(fingers(r), false);
   g.touch([], false);
   wait(500);
-  assert.equal(g.viewport.zoom.toFixed(2), '1.60');
+  assert.equal(g.viewport.zoom.toFixed(2), '1.45');
   assert.deepEqual(events.map(e => e.button ?? e.kind), ['right', 'wheel']);
   assert.ok(events[1].deltaY < 0);
 });
