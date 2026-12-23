@@ -276,6 +276,7 @@ import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
 import { rendererPage } from './renderer'
+import { SESSION_PAGES_DIR, SessionPages } from './session-pages'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
@@ -2098,12 +2099,28 @@ async function start(): Promise<void> {
       broadcast('account:changed', status)
       sharingKettuChanged?.()
       accountChanged()
+      sessionPagesAccountChanged()
       agentHost.pushMarketAccount(marketAccount())
       teams?.accountsChanged()
     },
     log: accountLog,
   })
   accountRef = account
+  const sessionPages = new SessionPages({
+    dir: join(userDataPath, SESSION_PAGES_DIR),
+    cipher: identityCipher,
+    log: createLogger('session-pages'),
+  })
+  // Only from an account to none is a sign-out: none at launch may be a file that was not read.
+  let pagesAccount: string | null = null
+  function sessionPagesAccountChanged(): void {
+    const now = account.signedIn()?.id ?? null
+    if (now === pagesAccount) return
+    if (pagesAccount !== null) void sessionPages.signedOutOf(pagesAccount)
+    if (now !== null) void sessionPages.signedIn(now)
+    pagesAccount = now
+  }
+  sessionPagesAccountChanged()
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */
   function activeAccountId(): string | null {
@@ -2521,6 +2538,7 @@ async function start(): Promise<void> {
         })),
     )
     if (currentHosts !== null) {
+      void sessionPages.hostsChanged(currentHosts)
       trayHostAgents?.syncHosts(currentHosts.filter((host) => !host.removed).map((host) => host.id))
       if (lastRemoteHostNames !== null) {
         for (const renamed of diffHostDisplayNames(lastRemoteHostNames, currentHosts)) {
@@ -3217,6 +3235,7 @@ async function start(): Promise<void> {
           { name: 'browser-origins', flush: () => browserOrigins.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'sign-ins', flush: () => signIns.store.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'site-icons', flush: () => siteIcons.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'session-pages', flush: () => sessionPages.flush() },
           { name: 'app-icon', flush: () => flushAppIconSync() },
         ],
         log,
@@ -3782,6 +3801,7 @@ async function start(): Promise<void> {
       void readComputerModel()
       return hostsStatus()
     },
+    sessionPages,
     computerModel: readComputerModel,
     updater,
     betaVerification,

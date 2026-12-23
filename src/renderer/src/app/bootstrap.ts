@@ -20,6 +20,7 @@ import {
 import { boot } from '@renderer/boot/boot'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
+import { initSessionPages } from '@renderer/app/session-pages'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
@@ -1158,10 +1159,12 @@ export function bootstrap(): Promise<unknown> {
     initFleetUpdates()
     initBrowserExtensionUpdates()
     void loadHosts()
+    const pages = initSessionPages()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       connected: (hostId) => rewatchHost(hostId),
       opened: (hostId) => {
+        pages?.opened(hostId)
         draftReportHostOpened(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
@@ -1191,6 +1194,7 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        pages?.closed(hostId)
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)

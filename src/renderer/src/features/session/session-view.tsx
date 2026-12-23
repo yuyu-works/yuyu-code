@@ -243,6 +243,10 @@ function SessionBody({
   const sessionId = summary.id
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
   const replicaError = useThreadsStore((s) => s.replicas[sessionId]?.error ?? null)
+  // What this computer kept shows until the host answers, and only a failure to is told.
+  const showsKept = useThreadsStore(
+    (s) => s.replicas[sessionId]?.kept === true && s.replicas[sessionId]?.status === 'loading',
+  )
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
   const renderersReady = useRenderersReady()
@@ -451,7 +455,7 @@ function SessionBody({
     ) : null
   // One state at a time, the one that most stands in the way first.
   const stateRow =
-    session && replicaStatus !== 'ready' && !away ? (
+    session && replicaStatus !== 'ready' && !showsKept && !away ? (
       <StaleRow
         reason={replicaError}
         error={actionError}

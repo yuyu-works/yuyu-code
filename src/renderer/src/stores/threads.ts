@@ -9,6 +9,7 @@ import {
   isValidEntryId,
   prependEntries,
   replacePrefixBefore,
+  threadFromSnapshot,
   UnknownEntryError,
   type ContentRef,
   type OlderPage,
@@ -115,6 +116,11 @@ export interface Replica {
   writingStalled: boolean
   /** Milliseconds to add to the host's times to read them on this computer's clock. */
   clockOffset?: number
+  /**
+   * The state is what this computer kept of the thread, shown until a snapshot takes its place: no
+   * patch follows on it and no page joins it.
+   */
+  kept?: true
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -144,6 +150,21 @@ interface ThreadsStore {
 }
 
 export const useThreadsStore = create<ThreadsStore>()(() => ({ replicas: {} }))
+
+/** What keeps the latest pages of other hosts' threads on this computer. */
+export interface KeptPages {
+  /** A session's page, fit to show, or null for none. */
+  read(sessionId: string): Promise<SessionSnapshot | null>
+  /** The session is about to leave memory, while its replica is still there. */
+  leaving(sessionId: string): void
+}
+
+let keptPages: KeptPages | null = null
+const keptReads = new Set<string>()
+
+export function followKeptPages(pages: KeptPages | null): void {
+  keptPages = pages
+}
 
 /** 最近查看并保持观察的会话数：桌面端提升至 8 以覆盖多并发切换，并额外豁免运行中会话（硬上限 12）。 */
 const KEEP_WATCHED_DESKTOP = 8
@@ -483,7 +504,9 @@ function clockOffsetOf(snapshot: SessionSnapshot): number {
 }
 
 function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: number): void {
-  const previous = useThreadsStore.getState().replicas[sessionId]
+  const held = useThreadsStore.getState().replicas[sessionId]
+  // What was kept may miss what the host took back since, so the page takes its place whole.
+  const previous = held?.kept ? undefined : held
   bumpWindowEpoch(sessionId)
   const joined = joinLatestPage(previous, snapshot, rereads.get(sessionId))
   let { state, older, gap } = joined
@@ -725,7 +748,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     const replica = (next ?? replicas)[batch.sessionId]
     // The snapshot that waits its turn holds what this batch changes.
     if (!replica || awaitingTurn.has(batch.sessionId)) continue
-    if (!replica.state || currentSnapshotInFlight(batch.sessionId)) {
+    if (!replica.state || replica.kept || currentSnapshotInFlight(batch.sessionId)) {
       if (pendingOverflow.has(batch.sessionId)) continue
       const list = pending.get(batch.sessionId) ?? []
       if (list.length >= MAX_PENDING_BATCHES) {
@@ -1037,7 +1060,7 @@ export function loadOlder(sessionId: string, now = false): Promise<boolean> | un
   const pending = pagesInFlight.get(sessionId)
   if (pending) return pending
   const replica = useThreadsStore.getState().replicas[sessionId]
-  if (!replica?.state || replica.older === null || replica.loadingOlder) return
+  if (!replica?.state || replica.kept || replica.older === null || replica.loadingOlder) return
   if (currentSnapshotInFlight(sessionId)) return
   if (!now && replica.olderFailure && performance.now() < replica.olderFailure.retryAt) return
   return requestPage(sessionId, replica, replica.older)
@@ -1061,7 +1084,7 @@ export async function loadThrough(
     }
     if (stopWhen?.()) return true
     const replica = useThreadsStore.getState().replicas[sessionId]
-    if (!replica?.state) return false
+    if (!replica?.state || replica.kept) return false
     if (replica.older === null || replica.older <= pos) return true
     const boundedFrom = Math.max(pos, replica.older - JUMP_STEP_LIMIT)
     if (!(await requestPage(sessionId, replica, replica.older, boundedFrom))) return false
@@ -1121,6 +1144,7 @@ export async function loadForJump(
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state) return { ok: false }
   if (target.entryId && target.entryId in replica.state.byId) return { ok: true }
+  if (replica.kept) return { ok: false }
   if (replica.older === null && replica.gap === null) return { ok: true }
 
   // Close backward jump from an existing jumped window: extend the prefix upward without dropping it.
@@ -1720,6 +1744,7 @@ function dropUnwatched(): void {
     const sessionId = watched[i]!
     if (!dropped.has(sessionId)) continue
     watched.splice(i, 1)
+    keptPages?.leaving(sessionId)
     invalidateReplica(sessionId)
     void host('sessions.unwatch', { sessionId }).catch(() => {})
     clearSessionBuffers(sessionId)
@@ -1766,7 +1791,61 @@ export function focusSession(sessionId: string): Promise<void> {
   } else if (replica.status === 'error') {
     setReplica(sessionId, { ...replica, status: 'loading', error: null })
   }
-  return fetchSnapshot(sessionId, replica?.state ? 'sessions.snapshot' : 'sessions.open')
+  if (!replica?.state) void showKept(sessionId)
+  const loaded = replica?.state && !replica.kept
+  return fetchSnapshot(sessionId, loaded ? 'sessions.snapshot' : 'sessions.open')
+}
+
+/** Shows what this computer kept of another host's thread, unless a snapshot was there first. */
+async function showKept(sessionId: string): Promise<void> {
+  if (!keptPages || sessionHost(sessionId) === null || keptReads.has(sessionId)) return
+  keptReads.add(sessionId)
+  try {
+    const page = await keptPages.read(sessionId)
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    if (!page || !replica || replica.state) return
+    setReplica(sessionId, {
+      ...replica,
+      state: withSending(sessionId, threadFromSnapshot(page)),
+      older: page.older,
+      plan: page.plan,
+      kept: true,
+    })
+  } catch (error) {
+    console.warn(`Could not read what was kept of ${sessionId}: ${errorMessage(error)}`)
+  } finally {
+    keptReads.delete(sessionId)
+  }
+}
+
+/** The latest page of a thread as its replica has it, or null while no snapshot vouches for it. */
+export function latestPage(sessionId: string): SessionSnapshot | null {
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  if (!replica?.state || replica.kept || replica.status !== 'ready') return null
+  const { session, order, byId } = replica.state
+  let from = 0
+  let { older, plan } = replica
+  if (replica.gap) {
+    from = order.indexOf(replica.gap.beforeEntryId)
+    if (from < 0) return null
+    older = replica.gap.before
+  } else {
+    for (const boundary of pageBoundaries.get(sessionId) ?? []) {
+      const at = order.indexOf(boundary.entryId)
+      if (at > from) {
+        from = at
+        older = boundary.older
+      }
+    }
+    const before = order.slice(0, from).findLast((id) => byId[id]?.kind === 'plan')
+    const entry = before === undefined ? undefined : byId[before]
+    if (entry?.kind === 'plan') plan = entry
+  }
+  const entries = order
+    .slice(from)
+    .filter((id) => !isOptimisticSendingId(id))
+    .map((id) => byId[id]!)
+  return { session, entries, seq: replica.seq, older, plan }
 }
 
 /**

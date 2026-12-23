@@ -50,7 +50,7 @@ function observe(sessionId: string, state: ThreadState): void {
 
 useThreadsStore.subscribe((s) => {
   for (const [sessionId, replica] of Object.entries(s.replicas)) {
-    if (replica.state) observe(sessionId, replica.state)
+    if (replica.state && !replica.kept) observe(sessionId, replica.state)
   }
   // A session no longer watched starts over when it comes back, as if loaded for the first time.
   for (const sessionId of bySession.keys()) {

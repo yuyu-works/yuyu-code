@@ -198,6 +198,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/sent-messages.test.ts',
+  'src/renderer/src/stores/session-pages.test.ts',
   'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',

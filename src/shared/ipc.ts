@@ -102,6 +102,7 @@ import type {
   WslManageResult,
   WslStartupMode,
 } from './remote/hosts'
+import type { KeptPageInfo, PageToKeep, SessionPagesApi } from './session-pages'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
@@ -1118,6 +1119,10 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
+  'session-pages:list': { args: [hostId: string]; result: KeptPageInfo[] }
+  'session-pages:read': { args: [hostId: string, sessionId: string]; result: string | null }
+  'session-pages:save': { args: [hostId: string, page: PageToKeep]; result: boolean }
+  'session-pages:remove': { args: [hostId: string, sessionIds: string[]]; result: void }
   'hosts:answer-add': { args: [answer: AddDecision]; result: boolean }
   'hosts:answer-reapproval': { args: [answer: ReapprovalDecision]; result: boolean }
   'hosts:request-two-way': { args: [target: TwoWayTarget]; result: TwoWayResult }
@@ -1965,6 +1970,8 @@ export interface YuyuApi {
   }
   /** 工作环境配置 E2EE 云同步。 */
   configSync: ConfigSyncApi
+  /** What this computer keeps of other hosts' sessions; absent from the web client. */
+  sessionPages?: SessionPagesApi
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
@@ -2040,6 +2047,12 @@ export interface YuyuApi {
       method: HostMethod | HostAdminMethod | TerminalMethod | RemoteDesktopRemoteMethod,
       params: unknown,
     ): Promise<unknown>
+    /** `request` for a caller that may give it up; absent from the web client. */
+    cancellable?(
+      hostId: string,
+      method: HostMethod,
+      params: unknown,
+    ): { answer: Promise<unknown>; cancel(): void }
     /** Each host's events, and whether its session opened, ended or must be read again. */
     onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void
   }

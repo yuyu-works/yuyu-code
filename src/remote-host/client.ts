@@ -1402,6 +1402,11 @@ class HostLink {
     return true
   }
 
+  /** Gives up a request `sendDirectRequest` took. */
+  cancelDirectRequest(id: number): void {
+    this.requests.cancel(id)
+  }
+
   /** A port on this computer that reaches `forward` on the host; null without its session. */
   forward(
     sessionId: string,
@@ -7178,6 +7183,11 @@ export class HostClient {
   ): boolean {
     if (this.stopped) return false
     return this.links.get(hostId)?.sendDirectRequest(message) ?? false
+  }
+
+  /** Gives up a request `sendDirectRequest` took, whose window no longer waits for it. */
+  cancelDirectRequest(hostId: string, id: number): void {
+    this.links.get(hostId)?.cancelDirectRequest(id)
   }
 
   /** A port on this computer that reaches a dev server on a host; null when none can. */
