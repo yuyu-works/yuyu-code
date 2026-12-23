@@ -481,18 +481,33 @@ class TeamJoiningTest {
         val invite = team.send()
         assertNull(join(invite.webLink()))
         val id = request.id
+        suspend fun assertKept() {
+            for (read in listOf<suspend () -> Unit>({ phone.app.refresh() }, ::look)) {
+                read()
+                assertWaiting(id)
+                assertTrue(view.isRestoring)
+            }
+            assertEquals(TeamTrouble.RESTORING, phone.app.ask(team.id))
+            assertWaiting(id)
+            assertNotNull(phone.store.request(tang.account, team.id))
+        }
+
+        // It has yet to hear of the invitation again, and says so with another team or when it is asked.
+        team.invites.remove(invite.id)
         val other = world.team("Membership", desk)
         other.people[tang.account] = tang
         other.isRestoring = true
-        // It has yet to hear of the invitation again.
-        team.invites.remove(invite.id)
-        phone.app.refresh()
-        assertWaiting(id)
+        assertKept()
+        world.teams.remove(other.id)
+        world.isRestoring = true
+        assertKept()
+
+        world.isRestoring = false
+        team.invites[invite.id] = invite
         look()
         assertWaiting(id)
-        assertNotNull(phone.store.request(tang.account, team.id))
-
-        other.isRestoring = false
+        assertFalse(view.isRestoring)
+        team.invites.remove(invite.id)
         look()
         assertEquals(TeamEnding.INVITE_OVER, view.ending)
     }
@@ -754,6 +769,55 @@ class TeamJoiningTest {
         look()
         assertIn()
         assertFalse(old.sign.contentEquals(phone.keys(team)!!.device!!.sign))
+    }
+
+    @Test
+    fun `an invitation brings back whom a restore left out`() = runTest {
+        settle()
+        val before = records.rows.size
+        val first = team.send(tang)
+        assertNull(join(team.appLink(first)))
+        team.approveByLink(request.id, first)
+        look()
+        assertIn()
+        val old = phone.keys(team)!!
+        fun assertKept() {
+            assertEquals(TeamStanding.APPROVED to true, view.standing to view.isRestoring)
+            assertArrayEquals(old.device!!.sign, phone.keys(team)!!.device!!.sign)
+            assertEquals(old.team.keys, phone.keys(team)!!.team.keys)
+        }
+
+        // The server went back to a time before that, and is invited to by somebody who is there.
+        records.loseFrom(before)
+        team.people.remove(tang.account)
+        val second = team.send(tang)
+        val link = team.appLink(second)
+        val seen = preview(link)
+        world.isRestoring = true
+        phone.app.refresh()
+        assertKept()
+        assertEquals(TeamTrouble.RESTORING, join(link, seen))
+        assertKept()
+
+        // Until it was taken up the team may still come back by itself.
+        world.isRestoring = false
+        world.instead = { path -> TeamWorld.foreign(502).takeIf { path.endsWith("/claim") } }
+        assertEquals(TeamTrouble.UNREACHABLE, join(link, seen))
+        assertKept()
+        world.instead = { null }
+        second.isRevoked = true
+        assertEquals(TeamTrouble.GONE, join(link, seen))
+        assertKept()
+
+        second.isRevoked = false
+        assertNull(join(link, seen))
+        assertEquals(TeamStanding.NOT_APPROVED to false, view.standing to view.isRestoring)
+        assertNull(phone.keys(team))
+        assertFalse(request.canBeScanned)
+        team.approveByLink(request.id, second)
+        look()
+        assertIn()
+        assertFalse(old.device!!.sign.contentEquals(phone.keys(team)!!.device!!.sign))
     }
 
     @Test

@@ -122,7 +122,7 @@ class TeamDirectory internal constructor(
         fun isApproved() = session.device != null || session.request?.let(asking::isApproved) == true
         val before = session.request
         if (before != null) {
-            if (!readRequest(session)) return TeamTrouble.GONE
+            if (!readRequest(session)) return if (session.saved.view.isRestoring) TeamTrouble.RESTORING else TeamTrouble.GONE
             if (session.trouble != null) return TeamTrouble.STORAGE
             if (!isApproved() && session.request?.id == before.id && !asking.takeBack(before)) {
                 // The records that have it are only a moment behind, unless they do not pass.
@@ -187,14 +187,15 @@ class TeamDirectory internal constructor(
         if (!readKept()) return@doing TeamTrouble.STORAGE
         val team = preview.team
         val former = sessions[team]
+        var isAwaited = false
         if (former != null) {
             if (!finishClearing(former)) return@doing TeamTrouble.STORAGE
             // Nobody is invited to a team they are in, so what is kept is of the time before.
-            if (former.isIn) leave(former, api.teams())
-            if (former.isIn) return@doing if (former.isStateLost) TeamTrouble.STOPPED else TeamTrouble.ALREADY
+            if (former.isIn) isAwaited = leave(former, api.teams())
+            if (former.isIn && !isAwaited) return@doing if (former.isStateLost) TeamTrouble.STOPPED else TeamTrouble.ALREADY
         }
         val invited = TeamJoining.kept(invitation, preview)
-        val session = former?.takeIf { it.isLive } ?: begin(preview, invited)
+        var session = former?.takeIf { it.isLive } ?: begin(preview, invited)
         val taken = try {
             joining.claim(invitation, team, isGuest = session === former)
         } catch (e: TeamCallException) {
@@ -204,6 +205,11 @@ class TeamDirectory internal constructor(
         } catch (e: TeamTroubleException) {
             if (session !== former) putBack(team, former)
             throw e
+        }
+        if (isAwaited) {
+            // This phone is somebody new there now, and the team as it was does not come back.
+            if (!guarded(session) { clear(session, TeamEnding.REMOVED) }) return@doing TeamTrouble.STORAGE
+            session = begin(preview, invited)
         }
         note(session, invited, taken.isIn)
         publish()
@@ -708,9 +714,7 @@ class TeamDirectory internal constructor(
             publish()
         }
         val listed = rows.mapTo(HashSet()) { it.id }
-        for (session in sessions.values.filter { it.id !in listed }) {
-            if (!session.isGuest) leave(session, rows) else if (rows.none { it.isRestoring }) visit(session)
-        }
+        for (session in sessions.values.filter { it.id !in listed }) if (session.isGuest) visit(session, rows) else leave(session, rows)
     }
 
     /** Reads what became of this phone's request in a team. False when the server has no such team for this account. */
@@ -722,26 +726,31 @@ class TeamDirectory internal constructor(
                 session.takeIn()
                 readTeam(session, row.isRestoring, TeamSync.Depth.REQUEST) != false
             }
-            session.isGuest && rows.none { it.isRestoring } -> visit(session)
+            session.isGuest -> visit(session, rows)
             else -> false
         }
     }
 
     /**
      * Reads a team that this account was invited to and has not been taken in to, as far as the server lets it.
-     * False when it does not any more, as nothing comes of the invitation then.
+     * False when it does not any more. Nothing comes of the invitation then, unless the server is being put back
+     * from a backup and may not have it yet.
      */
-    private suspend fun visit(session: TeamSession): Boolean {
+    private suspend fun visit(session: TeamSession, rows: List<TeamRow>): Boolean {
         val invited = session.saved.invited!!
-        when (readTeam(session, isRestoring = false, TeamSync.Depth.REQUEST)) {
-            true -> if (!invited.isClaimed) session.saved = session.saved.copy(invited = invited.copy(isClaimed = true))
-            false -> {
-                if (invited.isClaimed) guarded(session) { clear(session, TeamEnding.INVITE_OVER) } else drop(session)
-                return false
-            }
-            null -> Unit
+        var isRestoring = rows.any { it.isRestoring }
+        if (!isRestoring) {
+            val isRead = readTeam(session, isRestoring = false, TeamSync.Depth.REQUEST)
+            if (isRead == true && !invited.isClaimed) session.saved = session.saved.copy(invited = invited.copy(isClaimed = true))
+            if (isRead != false) return true
+            isRestoring = api.isRestoring()
         }
-        return true
+        when {
+            isRestoring -> session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true))
+            invited.isClaimed -> guarded(session) { clear(session, TeamEnding.INVITE_OVER) }
+            else -> drop(session)
+        }
+        return false
     }
 
     /** The server has the account in the team by now. */
@@ -915,16 +924,16 @@ class TeamDirectory internal constructor(
         }
     }
 
-    /** A team that the server's list, [rows], does not have any more. */
-    private suspend fun leave(session: TeamSession, rows: List<TeamRow>) {
-        if (!finishClearing(session) || session.saved.view.ending?.isOfAccount == true) return
-        if (!guarded(session) { session.open(store, account) }) return
+    /** A team that the server's list, [rows], does not have any more. True while it may still come back after a restore. */
+    private suspend fun leave(session: TeamSession, rows: List<TeamRow>): Boolean {
+        if (!finishClearing(session) || session.saved.view.ending?.isOfAccount == true) return false
+        if (!guarded(session) { session.open(store, account) }) return false
         // The list and the team itself have to agree.
         try {
             api.chain(TeamPlace(session.id), session.ledger?.size ?: 0)
-            return
+            return false
         } catch (e: TeamCallException.Refused) {
-            if (!e.isNotThere) return
+            if (!e.isNotThere) return false
         }
         val isOwners = session.ledger?.state?.owner == me && session.device != null
         // A server that is being put back does not know yet who came after the backup.
@@ -935,7 +944,7 @@ class TeamDirectory internal constructor(
         session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = isAwaited))
         if (isAwaited) {
             if (!session.isStateLost) guardedSave(session)
-            return
+            return true
         }
         // Nobody can take the owner out, and a phone of the owner may hold the only keys there are.
         if (isOwners) {
@@ -946,9 +955,10 @@ class TeamDirectory internal constructor(
                 )
             }
             if (!session.isStateLost) guardedSave(session)
-            return
+            return false
         }
         guarded(session) { clear(session, TeamEnding.REMOVED) }
+        return false
     }
 
     /** Clears the keys and the content of a team that is over for this phone. */

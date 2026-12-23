@@ -73,14 +73,16 @@ could not be read is told apart from what is not there: a view says so with `isR
 read without its server. The keys are in a store of their own for each server. Neither is part of a backup
 (`CredentialBackupTest`). Both are cleared when the checked records say that this phone is out of the team, and
 when the server has no such team for this account. In the second case `TeamDirectory` first asks whether the
-server is being put back from a backup, and keeps everything while it is.
+server is being put back from a backup, and keeps everything while it is. It goes on waiting for the team for a
+week after that, or until this account has taken up another invitation to it.
 
 What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
 comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
 `TeamTrouble` that stood in its way, and pages then show what the records say rather than what was asked for.
-The phone's own request (`OwnRequest`) is kept with the keys before the server hears of it. `TeamWork` keeps
-what was begun while pages come and go, and goes on once the server answers, the user has signed in or the
-team has its new keys.
+The phone's own request (`OwnRequest`) is kept with the keys before the server hears of it, and it compares
+digits with one other device only. A phone hands over the keys it still owes to devices it let in before it takes
+itself out. `TeamWork` keeps what was begun while pages come and go, and goes on once the server answers, the
+user has signed in or the team has its new keys.
 
 In the app, `AppTeams` holds what the user is about to do as a `TeamErrand`, and `TeamErrandPages` shows it over
 everything else. Joining has a route of its own (`JoinPages`), as an invitation can also be opened before

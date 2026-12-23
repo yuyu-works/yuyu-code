@@ -585,9 +585,9 @@ private fun ReviewPages(place: JoinPlace, server: ServerInstance, invitation: Te
             app.openJoinedTeam(preview.team)
         }
     }
-    // Asked for with another invitation, or on another device, before.
+    // Asked for with another invitation, or on another device, before. A restore can leave the user out of the team again.
     val isIn = joining == null && app.teamsOn(server)?.teams
-        ?.any { it.id == preview?.team && it.ending == null && it.standing == TeamStanding.APPROVED } == true
+        ?.any { it.id == preview?.team && it.ending == null && it.standing == TeamStanding.APPROVED && !it.isRestoring } == true
     when {
         answer is InviteAnswer.Stuck -> JoinTrouble(place, server, invitation, answer.trouble, place.open::forgetAnswer)
         preview == null -> LoadingPage(place, server)
