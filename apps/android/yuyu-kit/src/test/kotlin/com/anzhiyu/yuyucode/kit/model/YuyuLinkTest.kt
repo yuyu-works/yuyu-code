@@ -66,6 +66,44 @@ class YuyuLinkTest {
     }
 
     @Test
+    fun `opens the same content from a link in the app's own scheme`() {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        for (path in listOf("artifact/$id", "artifact/$id/frame/hero", "artifact/$id/section/overview/3-key-metrics", "session/sess_123")) {
+            assertTrue(YuyuLink.isYuyuUri("yuyu://$path"))
+            assertEquals(YuyuLink.parse("kettu://$path"), YuyuLink.parse("yuyu://$path"))
+            assertEquals(YuyuLink.parse("kettu://$path"), YuyuLink.parse(" YUYU://$path "))
+        }
+        assertEquals(
+            YuyuLink.InvalidReason.INVALID_ARTIFACT_PLACE,
+            (YuyuLink.parse("yuyu://artifact/$id/unknown/foo") as YuyuLink.Invalid).reason,
+        )
+    }
+
+    @Test
+    fun `leaves pairing and sign-in links in a reply alone`() {
+        for (link in listOf("yuyu://pairing#code", "yuyu://callback?code=a", "yuyu://provider/import?preset=x", "yuyu://")) {
+            assertFalse(YuyuLink.isYuyuUri(link))
+            assertNull(YuyuLink.parse(link))
+        }
+    }
+
+    @Test
+    fun `ends an artifact's address where the sentence goes on`() {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        for (scheme in listOf("kettu", "yuyu")) {
+            for (path in listOf("", "/frame/hero", "/section/%E6%A6%82%E8%BF%B0", "/range/Q3%20(draft)/B2:D10")) {
+                val address = "$scheme://artifact/$id$path"
+                for (after in listOf("", "。", "，再看", ".", ")", "** ", "`", "看")) {
+                    assertEquals(2 + address.length, YuyuLink.artifactAddressEnd("见 $address$after", 2), address + after)
+                }
+            }
+            assertNull(YuyuLink.artifactAddressEnd("$scheme://artifact/$id/unknown/foo", 0))
+            assertNull(YuyuLink.artifactAddressEnd("$scheme://artifact/", 0))
+            assertNull(YuyuLink.artifactAddressEnd("$scheme://session/sess_123", 0))
+        }
+    }
+
+    @Test
     fun `rejects malformed artifact IDs, traversal file paths, and non-HTML artifact file places`() {
         val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
 

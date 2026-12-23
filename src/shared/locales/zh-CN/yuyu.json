@@ -382,6 +382,15 @@
     "simulator": "模拟器 {{name}}",
     "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
   },
+  "damaged": {
+    "sessions_other": "有 {{count}} 个会话没能读出来",
+    "sessionList": "会话列表没能读出来",
+    "jobs_other": "有 {{count}} 条 Bot 工作记录没能读出来",
+    "jobList": "Bot 的工作记录没能读出来",
+    "kept": "内容都没删，原来的文件也留了一份",
+    "keptOn": "内容都没删，原来的文件在“{{host}}”上留了一份",
+    "show": "查看文件"
+  },
   "agentInstall": {
     "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
     "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",
@@ -2710,5 +2719,9 @@
     "unsureNote": "这是 {{agent}} 可加载内容的大小。有的模型每次请求都会带上这些 MCP 工具。",
     "turnOff": "关掉不用的工具",
     "pageNote": "Codex 接它不认识的模型时，每次请求会带上更多，具体多少看会话的上下文用量。"
+  },
+  "artifactLink": {
+    "unknown": "产物",
+    "elsewhere": "没有找到。它可能在现在连不上的电脑上：{{names}}。"
   }
 }

@@ -64,6 +64,7 @@ import {
   botQueueKey,
   botRequestChatSession,
   holdsBotSlot,
+  isHeldInLine,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
@@ -1807,6 +1808,7 @@ function TaskRow({
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
   const choosing = outcome?.kind === 'choose'
+  const held = isHeldInLine(request)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const hasUsableSession = hasUsableBotSession(request)
   const openPrimary = () => (hasUsableSession ? actions.open(request) : onOpen())
@@ -1827,11 +1829,13 @@ function TaskRow({
         : t('delivery.waitsTitle', { project: request.projectName })
       : request.title
     const minutes = approvalMinutesLeft(request, now)
-    const desc = interruptedWaiting
-      ? t('tasks.interruptedMeta')
-      : choosing
-        ? request.delivery?.summary || request.title
-        : (waitingWords(request) ?? t('tasks.approvalWaitingHint'))
+    const desc = held
+      ? botErrorOneLine(request)
+      : interruptedWaiting
+        ? t('tasks.interruptedMeta')
+        : choosing
+          ? request.delivery?.summary || request.title
+          : (waitingWords(request) ?? t('tasks.approvalWaitingHint'))
 
     return (
       <div
@@ -1860,9 +1864,11 @@ function TaskRow({
             <NeedsYouBadge>
               {choosing
                 ? t('needsYou.kinds.delivery')
-                : interruptedWaiting
-                  ? t('needsYou.kinds.interrupted')
-                  : t('needsYou.kinds.waiting')}
+                : held
+                  ? t('tasks.needsYou')
+                  : interruptedWaiting
+                    ? t('needsYou.kinds.interrupted')
+                    : t('needsYou.kinds.waiting')}
             </NeedsYouBadge>
             {minutes !== null && !interruptedWaiting && !choosing ? (
               <span>{t('tasks.expiresIn', { count: minutes })}</span>
@@ -1918,7 +1924,7 @@ function TaskRow({
                     disabled={busy}
                     onClick={() => actions.restart(request)}
                   >
-                    {t('tasks.resumeShort')}
+                    {t(held ? 'tasks.startAnyway' : 'tasks.resumeShort')}
                   </Button>
                   <Button
                     type="button"
@@ -2402,9 +2408,10 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   let code = ''
 
   if (interruptedWaiting) {
+    const held = isHeldInLine(request)
     tone = 'warn'
-    label = t('tasks.interruptedTitle')
-    hint = t('tasks.interruptedHint')
+    label = t(held ? 'tasks.heldTitle' : 'tasks.interruptedTitle')
+    hint = t(held ? 'tasks.heldHint' : 'tasks.interruptedHint')
     code = said
   } else if (status === 'waiting_user') {
     tone = 'warn'
@@ -2500,6 +2507,7 @@ function TaskDetail({
   const ended = BOT_TERMINAL_STATUSES.has(status)
   const live = status === 'running' || status === 'received'
   const released = isReleasedRequest(request)
+  const held = isHeldInLine(request)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
@@ -2545,10 +2553,10 @@ function TaskDetail({
     stateText = t('tasks.state.running', {
       time: minutesSince(request.startedAt ?? request.createdAt, now, t),
     })
-  } else if (interruptedWaiting) {
+  } else if (interruptedWaiting && !held) {
     stateTone = 'warn'
     stateText = t('tasks.interrupted')
-  } else if (approvalWaiting || choosing) {
+  } else if (approvalWaiting || choosing || held) {
     stateTone = 'attn'
     stateText = t('tasks.needsYou')
   } else if (status === 'approval_timeout') {
@@ -2632,17 +2640,19 @@ function TaskDetail({
           ? 'run'
           : 'bad'
   const workingWarn = status === 'waiting_user' || released
-  const workingDetail = interruptedWaiting
-    ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
-    : approvalWaiting || released
-      ? (waitingWords(request) ?? t('tasks.steps.waitingAnswer'))
-      : sessionLost
-        ? t('tasks.stepSessionLost')
-        : status === 'failed' || status === 'cancelled' || status === 'expired'
-          ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
-          : awaited
-            ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : [agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')
+  const workingDetail = held
+    ? t('tasks.heldTitle')
+    : interruptedWaiting
+      ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
+      : approvalWaiting || released
+        ? (waitingWords(request) ?? t('tasks.steps.waitingAnswer'))
+        : sessionLost
+          ? t('tasks.stepSessionLost')
+          : status === 'failed' || status === 'cancelled' || status === 'expired'
+            ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
+            : awaited
+              ? t('tasks.steps.waitingFor', { title: awaited.title })
+              : [agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')
   steps.push({
     state: workingState,
     warn: workingWarn,
@@ -2858,7 +2868,7 @@ function TaskDetail({
             onClick={() => actions.restart(request)}
           >
             {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} data-icon="inline-start" />}
-            <span>{t('tasks.resume')}</span>
+            <span>{t(held ? 'tasks.startAnyway' : 'tasks.resume')}</span>
           </Button>
           <Button
             type="button"

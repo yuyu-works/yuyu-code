@@ -513,6 +513,7 @@ import type {
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
+import type { ArtifactTitles } from './ArtifactTitles';
 import {
   MediaAvailabilityCache,
   MediaReadParams,
@@ -1083,6 +1084,10 @@ export class AppStore {
   artifactLoading: string[] = [];
   artifactFailures: string[] = [];
   private artifactRequests: Map<string, number> = new Map();
+  /** The computers whose lists of artifacts are read and have not changed since. */
+  private artifactHostsRead: Set<string> = new Set();
+  // What links in replies take the titles of artifacts from. Null in isolated unit tests.
+  private artifactTitles: ArtifactTitles | null = null;
   private libraryVisible: boolean = false;
   publishedArtifacts: Map<string, PublishedArtifactMark[]> = new Map();
   sessionViewers: Record<string, SessionViewer[]> = {};
@@ -1148,16 +1153,33 @@ export class AppStore {
       if (!current() || live.artifacts === undefined) return;
       this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(live.artifacts);
       this.artifactsRevision++;
+      this.shareArtifactTitles();
       this.saveListsToCache(hostId);
       const deleted = await client.call(client.wire.listArtifacts(true));
       if (!current() || deleted.artifacts === undefined) return;
       this.deletedArtifacts = this.deletedArtifacts.filter(a => a.hostId !== hostId).concat(deleted.artifacts);
+      this.shareArtifactTitles();
+      this.artifactHostsRead.add(hostId);
       this.artifactFailures = this.artifactFailures.filter(id => id !== hostId);
     } catch {
       if (current() && !this.artifactFailures.includes(hostId)) this.artifactFailures = this.artifactFailures.concat(hostId);
     } finally {
       if (current()) this.artifactLoading = this.artifactLoading.filter(id => id !== hostId);
     }
+  }
+
+  attachArtifactTitles(titles: ArtifactTitles): void {
+    this.artifactTitles = titles;
+    titles.setReader((): void => {
+      for (const host of this.hosts) {
+        if (this.artifactHostsRead.has(host.id) || this.artifactLoading.includes(host.id)) continue;
+        void this.refreshArtifacts(host.id);
+      }
+    });
+  }
+
+  private shareArtifactTitles(): void {
+    this.artifactTitles?.update(this.deletedArtifacts.concat(this.artifacts));
   }
 
   private artifactClient(art: ArtifactSummary): HostSessions {
@@ -1257,6 +1279,7 @@ export class AppStore {
       if (live.artifacts === undefined) return { status: 'error' };
       this.artifacts = this.artifacts.filter((a: ArtifactSummary): boolean => a.hostId !== hostId).concat(live.artifacts);
       this.artifactsRevision++;
+      this.shareArtifactTitles();
       const foundLive = live.artifacts.find((a: ArtifactSummary): boolean => a.id === artifactId);
       if (foundLive !== undefined) {
         return { status: 'found', artifact: foundLive, inTrash: false };
@@ -1266,6 +1289,7 @@ export class AppStore {
       this.deletedArtifacts = this.deletedArtifacts
         .filter((a: ArtifactSummary): boolean => a.hostId !== hostId)
         .concat(deleted.artifacts);
+      this.shareArtifactTitles();
       const foundDeleted = deleted.artifacts.find((a: ArtifactSummary): boolean => a.id === artifactId);
       if (foundDeleted !== undefined) {
         return { status: 'found', artifact: foundDeleted, inTrash: true };
@@ -8513,7 +8537,9 @@ export class AppStore {
     this.workflowsErrorByHost = {};
     this.artifacts = [];
     this.deletedArtifacts = [];
+    this.artifactHostsRead.clear();
     this.artifactsRevision++;
+    this.shareArtifactTitles();
     this.agentInboxState = createEmptyAgentInboxState();
     this.agentInboxUnsupportedHosts.clear();
     this.agentInboxRevision++;
@@ -8598,7 +8624,9 @@ export class AppStore {
     }
     if (update.artifactsChanged) {
       this.artifactsRevision++;
-      if (this.libraryVisible || this.activeSessionId?.startsWith(hostId + '/')) {
+      this.artifactHostsRead.delete(hostId);
+      if (this.libraryVisible || this.activeSessionId?.startsWith(hostId + '/') || this.artifactTitles?.needed() ||
+        this.artifactLoading.includes(hostId)) {
         void this.refreshArtifacts(hostId);
       }
     }
@@ -10936,7 +10964,8 @@ export class AppStore {
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
     }
-    if (this.libraryVisible || this.activeSessionId?.startsWith(host.id + '/')) {
+    this.artifactHostsRead.delete(host.id);
+    if (this.libraryVisible || this.activeSessionId?.startsWith(host.id + '/') || this.artifactTitles?.needed()) {
       void this.refreshArtifacts(host.id);
       if (this.libraryVisible) void this.readSharing(host.id);
     }
@@ -11035,7 +11064,10 @@ export class AppStore {
     if (cached.taskSessions && !this.taskSessions.some((s: SessionSummary): boolean => s.hostId === hostId)) {
       this.taskSessions = this.taskSessions.concat(cached.taskSessions);
     }
-    if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
+    if (cached.artifacts) {
+      this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
+      this.shareArtifactTitles();
+    }
     if (cached.bots && !this.bots.some((b: BotView): boolean => b.hostId === hostId)) {
       this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
       for (let i = 0; i < cached.bots.length; i++) {
@@ -11360,6 +11392,8 @@ export class AppStore {
     this.artifactFailures = this.artifactFailures.filter(id => id !== hostId);
     this.artifacts = this.artifacts.filter(a => a.hostId !== hostId);
     this.deletedArtifacts = this.deletedArtifacts.filter(a => a.hostId !== hostId);
+    this.artifactHostsRead.delete(hostId);
+    this.shareArtifactTitles();
     this.sessionViewers = recordDropPrefix(this.sessionViewers, hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');

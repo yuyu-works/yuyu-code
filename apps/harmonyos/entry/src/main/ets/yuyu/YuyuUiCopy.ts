@@ -8,6 +8,8 @@ export interface YuyuUiCopy {
   imageFallback: string;
   // Bots
   scopePlaceholder: string;
+  discardChangeTitle: string;
+  discardChangeBody: string;
   // Git & session PR / token telemetry
   prChecksCompact: string;
   prChecksSummary: string;
@@ -70,6 +72,8 @@ const EN: YuyuUiCopy = {
   versionNumber: 'Version {n}',
   imageFallback: 'Image',
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
+  discardChangeTitle: 'Discard this change?',
+  discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
   prChecksCompact: '{passed} passed / {failed} failed',
   prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
   tokensLabel: 'Tokens',
@@ -128,6 +132,8 @@ const ZH: YuyuUiCopy = {
   versionNumber: '第 {n} 版',
   imageFallback: '图片',
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
+  discardChangeTitle: '丢弃这次改动？',
+  discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
   tokensLabel: 'Token 数',

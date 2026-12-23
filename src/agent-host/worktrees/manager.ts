@@ -365,8 +365,9 @@ export class WorktreeManager {
   }
 
   /**
-   * Makes the worktree again from its branch, with the project's local files copied in as at its
-   * first start; the setup command is the user's to run again, since it may take long.
+   * Makes the worktree again from its branch, or has git know it again when it is still there, with
+   * the project's local files copied in as at its first start; the setup command is the user's to
+   * run again, since it may take long.
    */
   async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
     if (record.externalWorktree === true) {
@@ -386,9 +387,14 @@ export class WorktreeManager {
     await this.copyLocalFiles(projectPath, record)
   }
 
-  prune(projectPath: string, record?: WorktreeRecord): Promise<void> {
-    if (record?.externalWorktree === true) return Promise.resolve()
+  prune(projectPath: string, record: WorktreeRecord): Promise<void> {
+    if (record.externalWorktree === true) return Promise.resolve()
     return this.deps.git.prune(projectPath, record)
+  }
+
+  /** Whether the worktree's folder is gone for sure, not only out of reach as on a drive. */
+  isGone(projectPath: string, record: WorktreeRecord): Promise<boolean> {
+    return this.deps.git.isGone ? this.deps.git.isGone(projectPath, record) : Promise.resolve(true)
   }
 
   /** Verifies that every repository root in `record` retains valid `.git` worktree metadata. */

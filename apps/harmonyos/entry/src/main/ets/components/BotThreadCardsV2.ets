@@ -12,8 +12,7 @@
 
 import {
   botChatForSessionId,
-  botDeliveryAwaitsChoice,
-  botDeliveryIsUnfinished,
+  botDeliveryAwaitsAction,
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessRequestedLevel,
@@ -300,8 +299,7 @@ export struct BotDeliveryCard {
   }
 
   private needsAttention(): boolean {
-    const del = this.liveDelivery();
-    return botDeliveryAwaitsChoice(del) || botDeliveryIsUnfinished(del);
+    return botDeliveryAwaitsAction(this.liveDelivery());
   }
 
   private async runAction(action: BotDeliveryAction): Promise<void> {

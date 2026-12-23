@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   artifactLink,
+  copiedArtifactLink,
   headingSlug,
   parseArtifactLink,
   resolvePlace,
@@ -35,10 +36,15 @@ describe('links to a place in an artifact', () => {
   ])('read back as they were written: %j', (place, link) => {
     expect(artifactLink(ID, place)).toBe(link)
     expect(parseArtifactLink(link)).toEqual({ artifactId: ID, place })
+    const copied = link.replace('kettu://', 'yuyu://')
+    expect(copiedArtifactLink(ID, place)).toBe(copied)
+    expect(parseArtifactLink(copied)).toEqual({ artifactId: ID, place })
   })
 
   it.each([
     'https://example.com',
+    `other://artifact/${ID}`,
+    `kettu://session/${ID}`,
     'kettu://artifact/art_nope',
     `kettu://artifact/${ID}/frame`,
     `kettu://artifact/${ID}/frame/a/b`,
@@ -61,6 +67,7 @@ describe('links to a place in an artifact', () => {
     `kettu://artifact/${ID}/section/risks/2/3`,
   ])('refuse anything else: %s', (link) => {
     expect(parseArtifactLink(link)).toBeNull()
+    expect(parseArtifactLink(link.replace('kettu://', 'yuyu://'))).toBeNull()
   })
 
   it('find their place again in a later version', () => {

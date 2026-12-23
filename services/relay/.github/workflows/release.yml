@@ -35,10 +35,15 @@ jobs:
             mkdir -p "build/$name"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
               -ldflags "-s -w -X main.version=${version}" -o "build/$name/$bin" ./cmd/yuyu-relay
+            if [ "$os" = linux ]; then
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+                -ldflags "-s -w -X main.version=${version}" -o "build/$name/yuyu-node-launcher" ./cmd/yuyu-node-launcher
+            fi
             cp LICENSE THIRD_PARTY_NOTICES.txt README.md README.en.md "build/$name/"
             mkdir "build/$name/docs" && cp docs/deploy.md docs/deploy.zh-CN.md "build/$name/docs/"
             if [ "$os" != windows ]; then
-              mkdir "build/$name/deploy" && cp deploy/yuyu-relay.service deploy/yuyu-node.service "build/$name/deploy/"
+              mkdir "build/$name/deploy"
+              cp deploy/yuyu-relay.service deploy/yuyu-node.service deploy/yuyu-node-launcher.service "build/$name/deploy/"
             fi
             if [ "$os" = windows ]; then
               (cd build && zip -qr "../dist/$name.zip" "$name")

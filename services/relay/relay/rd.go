@@ -84,6 +84,18 @@ func (r *Relay) SetRDPolicy(p RDPolicy) {
 	r.setRDPolicy(p)
 }
 
+// EndIdleRD ends the lease on the dedicated listener when no desktop is being watched through it,
+// and reports whether none was. No other can begin until the next SetRDPolicy.
+func (r *Relay) EndIdleRD() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rd.stats.Streams > 0 {
+		return false
+	}
+	r.setRDPolicy(RDPolicy{})
+	return true
+}
+
 func (r *Relay) setRDPolicy(p RDPolicy) {
 	rd := &r.rd
 	old := rd.policy
