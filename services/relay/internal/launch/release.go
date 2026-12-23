@@ -141,26 +141,25 @@ func (k Key) archive(dir string, v Version) ([]byte, error) {
 	return data, nil
 }
 
-// unpack copies the program out of an archive.
-func unpack(archive []byte, v Version, to io.Writer) error {
+// unpack copies the program out of an archive, and returns its size.
+func unpack(archive []byte, v Version, to io.Writer) (int64, error) {
 	unzipped, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	files := tar.NewReader(unzipped)
 	for {
 		file, err := files.Next()
 		if err != nil {
-			return fmt.Errorf("no program in %s: %w", Archive(v), err)
+			return 0, fmt.Errorf("no program in %s: %w", Archive(v), err)
 		}
 		if file.Name != Folder(v)+"/"+Program || file.Typeflag != tar.TypeReg {
 			continue
 		}
 		if file.Size > maxProgram {
-			return errors.New("the program is too large")
+			return 0, errors.New("the program is too large")
 		}
-		_, err = io.Copy(to, files)
-		return err
+		return io.Copy(to, files)
 	}
 }
 
@@ -174,7 +173,7 @@ func (k Key) Unpack(dir string, v Version) error {
 	if err != nil {
 		return err
 	}
-	err = unpack(archive, v, file)
+	_, err = unpack(archive, v, file)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -192,10 +191,12 @@ func (k Key) Open(dir string, v Version) (*Checked, error) {
 		return nil, err
 	}
 	want := sha256.New()
-	if err := unpack(archive, v, want); err != nil {
+	size, err := unpack(archive, v, want)
+	if err != nil {
 		return nil, err
 	}
-	file, err := open(filepath.Join(dir, Program), maxProgram)
+	// A longer file is another one, and reading it would only take time.
+	file, err := open(filepath.Join(dir, Program), size)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +240,12 @@ func read(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	// It may have grown since.
-	return io.ReadAll(io.LimitReader(file, limit))
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// io.ReadAll would take about three times the memory. The file may have grown since open looked.
+	data := make([]byte, min(info.Size(), limit))
+	_, err = io.ReadFull(file, data)
+	return data, err
 }

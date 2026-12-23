@@ -10,7 +10,10 @@ import (
 	"syscall"
 )
 
-const openFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+const (
+	openFlags   = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	folderFlags = syscall.O_NOFOLLOW | syscall.O_DIRECTORY
+)
 
 // Checked is a program that was checked and cannot have changed since. It stays open under a read
 // lease: the kernel gives none while anyone has the file open for writing, and takes it back before

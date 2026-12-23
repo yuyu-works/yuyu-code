@@ -9,7 +9,7 @@ import (
 	"os/exec"
 )
 
-const openFlags = 0
+const openFlags, folderFlags = 0, 0
 
 // Checked needs a way to keep a file from changing between its check and its start, which only
 // Linux has a lease for. Elsewhere no version is ever started from the data folder.

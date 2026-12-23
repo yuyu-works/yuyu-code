@@ -17,6 +17,11 @@ const (
 	// StoppedForGood is the exit status of a node that is not to be started again. The service file
 	// names it too.
 	StoppedForGood = 78
+
+	// candidates is how many versions one start looks into at most. A node has the one it switched
+	// to, the one before and the one before that; checking and judging any number of others would
+	// keep the node down meanwhile.
+	candidates = 3
 )
 
 // Launcher runs one version of the program to its end and judges it while it is new here.
@@ -46,10 +51,12 @@ func (l Launcher) Run() int {
 		if err != nil {
 			l.Logf("some versions cannot be read and are left alone: %v", err)
 		}
+		left := candidates
 		for _, v := range versions {
-			if v.Bad != "" || v.Version.Compare(own) <= 0 {
+			if v.Bad != "" || v.Version.Compare(own) <= 0 || left == 0 {
 				continue
 			}
+			left--
 			if status, ran := l.start(&v); ran {
 				return status
 			}

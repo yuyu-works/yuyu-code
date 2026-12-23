@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -310,15 +311,121 @@ func TestGoesBackFromOneThatCannotStart(t *testing.T) {
 
 func TestATryThatCannotBeNoted(t *testing.T) {
 	c := newComputer(t)
-	if os.Getuid() == 0 {
-		t.Skip("root writes anywhere")
-	}
 	dir := c.add("0.3.0", "echo 0.3.0 >>\"$OUT\"\n")
 	os.Chmod(dir, 0o500)
 	defer os.Chmod(dir, 0o700)
+	if os.Getuid() == 0 {
+		c.lookAsNobody()
+	}
 	c.expect("a disk that takes nothing", c.Run(), 3, "bundled")
-	if marks(dir) != "" {
-		t.Errorf("marks %q", marks(dir))
+	if versions, err := Versions(c.Data); err != nil || len(versions) != 1 || versions[0].tried != 0 || versions[0].Bad != "" {
+		t.Errorf("it is left as %+v, %v", versions, err)
+	}
+}
+
+// lookAsNobody has the rest of a test that root runs go by the modes of files, which do not bind
+// root. That is up to the thread, and what it starts is root's again.
+func (c *computer) lookAsNobody() {
+	c.t.Helper()
+	const nobody = 65534
+	home := filepath.Dir(c.Data)
+	err := filepath.WalkDir(home, func(path string, _ os.DirEntry, err error) error {
+		return errors.Join(err, os.Lchown(path, nobody, nobody))
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	// The folders above may let nobody through.
+	c.t.Chdir(home)
+	c.Data, c.Bundled, c.out = "data", filepath.Join("bin", Program), "out"
+	runtime.LockOSThread()
+	if err := syscall.Setfsuid(nobody); err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() {
+		syscall.Setfsuid(0)
+		runtime.UnlockOSThread()
+	})
+}
+
+// Whatever the node's user puts there, the program that came with the launcher starts, and soon.
+func TestAStuffedFolderIsLeftAlone(t *testing.T) {
+	c := newComputer(t)
+	dir := c.add("0.3.0", "echo 0.3.0 >>\"$OUT\"\nexit 4\n", "good")
+	var said []string
+	c.Logf = func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }
+	leftAlone := func(what string) {
+		t.Helper()
+		said = nil
+		c.expect(what, c.Run(), 3, "bundled")
+		if len(said) != 2 {
+			t.Errorf("%s: %d lines in the log: %q", what, len(said), said)
+		}
+	}
+	for what, folder := range map[string]string{"versions": VersionsDir(c.Data), "a version": dir} {
+		names, _ := os.ReadDir(folder)
+		for i := len(names); i < 64; i++ {
+			c.write(filepath.Join(folder, strconv.Itoa(i)), "")
+		}
+		c.expect("as many names in "+what+" as there may be", c.Run(), 4, "0.3.0")
+		c.write(filepath.Join(folder, "one more"), "")
+		leftAlone("one more in " + what)
+		os.Remove(filepath.Join(folder, "one more"))
+
+		// Many file systems keep a folder as large as it ever was, and read all of it.
+		for i := range 400 {
+			os.Remove(filepath.Join(folder, strconv.Itoa(i)))
+			c.write(filepath.Join(folder, strings.Repeat("x", 200)+strconv.Itoa(i)), "")
+		}
+		for i := range 400 {
+			os.Remove(filepath.Join(folder, strings.Repeat("x", 200)+strconv.Itoa(i)))
+		}
+		if info, err := os.Stat(folder); err != nil || info.Size() > 64<<10 {
+			leftAlone("much more once in " + what)
+			// A new one takes its place.
+			os.Rename(folder, folder+".old")
+			os.CopyFS(folder, os.DirFS(folder+".old"))
+			os.RemoveAll(folder + ".old")
+		}
+		c.expect("what is left in "+what, c.Run(), 4, "0.3.0")
+	}
+
+	versions := VersionsDir(c.Data)
+	os.Rename(versions, versions+".real")
+	for what, put := range map[string]func() error{
+		"a file": func() error { return os.WriteFile(versions, nil, 0o600) },
+		"a pipe": func() error { return syscall.Mkfifo(versions, 0o600) },
+		"a link": func() error { return os.Symlink("versions.real", versions) },
+	} {
+		if err := put(); err != nil {
+			t.Fatal(err)
+		}
+		leftAlone(what + " in its place")
+		os.Remove(versions)
+	}
+}
+
+func TestOneStartLooksIntoAFewVersions(t *testing.T) {
+	c := newComputer(t)
+	var dirs []string
+	for _, v := range []string{"0.6.0", "0.5.0", "0.4.0", "0.3.0"} {
+		dir := c.add(v, "echo "+v+" >>\"$OUT\"\n")
+		c.write(filepath.Join(dir, Program), "x")
+		dirs = append(dirs, dir)
+	}
+	c.expect("broken versions", c.Run(), 3, "bundled")
+	for i, dir := range dirs {
+		want := "bad." + NotStarted
+		if i == 3 {
+			want = ""
+		}
+		if marks(dir) != want {
+			t.Errorf("%s: marks %q, not %q", dir, marks(dir), want)
+		}
+	}
+	c.expect("the start after that", c.Run(), 3, "bundled")
+	if marks(dirs[3]) != "bad."+NotStarted {
+		t.Errorf("the last one has marks %q", marks(dirs[3]))
 	}
 }
 

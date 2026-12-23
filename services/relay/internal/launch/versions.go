@@ -2,6 +2,8 @@ package launch
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,6 +28,19 @@ const (
 	NotStarted  = "not_started"
 )
 
+const (
+	// maxNames is the most the versions folder may hold, and each version's in it. A node has a
+	// handful in either.
+	maxNames = 64
+	// maxFolder is the most such a folder may take on disk. Many file systems never shrink one that
+	// held more, and read all of it to find what is left.
+	maxFolder = 64 << 10
+)
+
+// ErrCrowded is for a versions folder with more in it than a node puts there. The node's user can
+// write anything there, so reading on could take the launcher forever or all its memory.
+var ErrCrowded = errors.New("there is more in it than a node puts there")
+
 // VersionsDir is the folder of a node's data that holds the versions it switched to, one folder each.
 func VersionsDir(data string) string { return filepath.Join(data, "versions") }
 
@@ -41,10 +56,35 @@ type Installed struct {
 	tried int
 }
 
+// list reads one of these folders, and nothing but a folder.
+func list(path string) ([]fs.DirEntry, error) {
+	folder, err := os.OpenFile(path, os.O_RDONLY|folderFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	info, err := folder.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxFolder {
+		return nil, fmt.Errorf("%s: %w", path, ErrCrowded)
+	}
+	names, err := folder.ReadDir(maxNames + 1)
+	if len(names) > maxNames {
+		return nil, fmt.Errorf("%s: %w", path, ErrCrowded)
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return names, err
+}
+
 // Versions lists what is in the versions folder, the newest first. The error is for what could not
-// be read and is missing from the list; no folder at all is no error.
+// be read and is missing from the list; no folder at all is no error. With ErrCrowded there is no
+// list.
 func Versions(data string) ([]Installed, error) {
-	folders, err := os.ReadDir(VersionsDir(data))
+	folders, err := list(VersionsDir(data))
 	if errors.Is(err, fs.ErrNotExist) {
 		err = nil
 	}
@@ -56,7 +96,10 @@ func Versions(data string) ([]Installed, error) {
 			continue
 		}
 		v := Installed{Version: version, Dir: filepath.Join(VersionsDir(data), folder.Name())}
-		files, err := os.ReadDir(v.Dir)
+		files, err := list(v.Dir)
+		if errors.Is(err, ErrCrowded) {
+			return nil, err
+		}
 		if err != nil {
 			unread = append(unread, err)
 			continue
@@ -76,6 +119,22 @@ func Versions(data string) ([]Installed, error) {
 	}
 	slices.SortFunc(all, func(a, b Installed) int { return b.Version.Compare(a.Version) })
 	return all, errors.Join(unread...)
+}
+
+// Room is why the launcher would not look at the versions folder with one more version in it, nil
+// when it would.
+func Room(data string) error {
+	names, err := list(VersionsDir(data))
+	if err != nil {
+		return err
+	}
+	if len(names) == maxNames {
+		return fmt.Errorf("%s with another version: %w", VersionsDir(data), ErrCrowded)
+	}
+	if _, err := Versions(data); errors.Is(err, ErrCrowded) {
+		return err
+	}
+	return nil
 }
 
 func (v *Installed) try() string { return filepath.Join(v.Dir, markTried+strconv.Itoa(v.tried)) }
