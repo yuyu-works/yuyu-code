@@ -404,8 +404,12 @@ struct SteadyPings: Sendable {
     if answeredAt == nil { answeredAt = now }
   }
 
-  /// A ping went, this one or another.
-  mutating func pinged() { answeredAt = nil }
+  /// A ping is to go now, this one or another. False while the last one waits for its answer, which
+  /// does for both.
+  @discardableResult mutating func pinged() -> Bool {
+    defer { answeredAt = nil }
+    return answeredAt != nil
+  }
 
   /// When the next one goes; nil while the last ping has no answer.
   func due(after quiet: Duration) -> ContinuousClock.Instant? { answeredAt.map { $0 + quiet } }

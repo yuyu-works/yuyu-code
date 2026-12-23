@@ -3181,14 +3181,16 @@ public actor RemoteChannel: HostChannel {
       next = nextCheckAt(for: session, waiting: waiting)
     } else {
       pingedAt = now
-      steadyPings.pinged()
-      pings?.pinged(at: now)
       let limit = waiting ? activeWaitingAnswer(for: session) : timing.answer
       let early = activeEarlyCompareLimit(for: session, waiting: waiting, answerLimit: limit)
       pingAnswerLimit = limit
       pingEarlyCompareLimit = early
       pingEarlyCompared = false
-      sendJSON(["type": "ping"])
+      // The last one may have gone before the app was suspended when this check comes late.
+      if steadyPings.pinged() || late {
+        pings?.pinged(at: now)
+        sendJSON(["type": "ping"])
+      }
       next = now + (early ?? limit)
     }
     aliveDue = next

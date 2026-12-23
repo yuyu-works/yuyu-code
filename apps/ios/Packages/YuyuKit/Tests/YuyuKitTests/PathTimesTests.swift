@@ -681,8 +681,8 @@ private final class SlowingSession {
   }
 
   private func ping() {
+    guard steady.pinged() else { return }
     pinged.append(sinceBegan)
-    steady.pinged()
     pings.pinged(at: clock.now)
     send()
   }
@@ -751,11 +751,15 @@ private final class SlowingSession {
     #expect(session.pinged.count == 6)
   }
 
-  @Test func pingsAnIdleHostNoMoreOftenThanItLooksForASignOfLife() {
+  /// Also when an answer comes a moment after the host was quiet for long enough to be asked.
+  @Test(arguments: [50, 60])
+  func pingsAnIdleHostNoMoreOftenThanItLooksForASignOfLife(ms: Int) {
     let session = SlowingSession(50, beside: 50)
-    session.clock.pass(.seconds(600))
+    session.clock.pass(.seconds(1))
+    session.ms = ms
+    session.clock.pass(.seconds(599))
     // Each goes ten seconds after the answer to the one before.
-    #expect(session.pinged == (0..<59).map { 10_000 + $0 * 10_050 })
+    #expect(session.pinged == (0..<59).map { 10_000 + $0 * (10_000 + ms) })
   }
 
   @Test func givesUpAHostThatStopsWhileItSendsAsSoonAsAnyOther() {
