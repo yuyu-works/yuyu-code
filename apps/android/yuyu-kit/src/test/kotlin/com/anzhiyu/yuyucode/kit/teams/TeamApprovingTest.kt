@@ -111,6 +111,15 @@ class TeamApprovingTest {
         return shown
     }
 
+    /** This phone compares its digits with [other]. */
+    private suspend fun WorldPhone.compareWith(other: Gear) {
+        team.check(request.id, other)
+        look()
+        assertNull(app.showDigits(team.id, TeamIds.text(other.id)))
+        look()
+        assertEquals(3, digits.size)
+    }
+
     private suspend fun approve(request: String, digits: List<String>, project: String? = null): TeamTrouble? =
         phone.app.approve(team.id, request, digits, project)
 
@@ -309,10 +318,7 @@ class TeamApprovingTest {
         // The same when the other phone compares its digits with another device.
         val second = asking()
         val code = second.code
-        team.check(second.request.id, desk)
-        second.look()
-        second.app.showDigits(team.id, TeamIds.text(desk.id))
-        second.look()
+        second.compareWith(desk)
         assertEquals(TeamTrouble.CHECK_STARTED, phone.app.approve(code))
         assertUntouched(rows)
     }
@@ -326,8 +332,10 @@ class TeamApprovingTest {
         assertEquals(TeamTrouble.UNREACHABLE, phone.app.approve(new.code))
         world.instead = { null }
         phone.look()
-        assertEquals(TeamTrouble.TIMED_OUT, start(new.request.id))
-        assertTrue(checkOf(new.request.id).isOver)
+        assertEquals(TeamTrouble.CODE_ANSWERED, start(new.request.id))
+        world.now += Asking.CHECK_MS
+        assertEquals(TeamTrouble.CODE_ANSWERED, start(new.request.id))
+        assertNull(waiting(new.request.id).check)
         assertUntouched(rows)
         // The code itself still counts.
         assertNull(phone.app.approve(new.code))
@@ -656,24 +664,71 @@ class TeamApprovingTest {
     @Test
     fun `a request that settled on another device has no digits here`() = runTest {
         settle()
-        for (isBegun in listOf(true, false)) {
-            val new = asking()
+        val new = asking()
+        val id = new.request.id
+        phone.look()
+        assertNull(start(id))
+        new.compareWith(desk)
+        // The digits of the other device are not the ones that this phone comes to.
+        assertNull(phone.app.lookAtCheck(team.id, id))
+        assertEquals(TeamTrouble.WRONG_DIGITS, approve(id, new.digits))
+    }
+
+    @Test
+    fun `it is said who compares digits with a device already`() = runTest {
+        settle()
+        val admin = Gear(he)
+        team.admit(admin)
+        team.promote(he)
+        phone.app.refresh()
+
+        suspend fun assertElsewhere(new: WorldPhone, other: OtherCheck) {
             val id = new.request.id
+            val mark = world.asked.size
+            assertEquals(TeamTrouble.ELSEWHERE, start(id))
+            // Nothing is put in any more once a device has shown its digits.
+            assertEquals(0, askedSince(mark, "/sas"))
             phone.look()
-            if (isBegun) assertNull(start(id))
-            team.check(id, desk)
-            new.look()
-            new.app.showDigits(team.id, TeamIds.text(desk.id))
-            new.look()
-            if (isBegun) {
-                // The digits of the other device are not the ones that this phone comes to.
-                assertNull(phone.app.lookAtCheck(team.id, id))
-                assertEquals(TeamTrouble.WRONG_DIGITS, approve(id, new.digits))
-            } else {
-                assertEquals(TeamTrouble.TIMED_OUT, start(id))
-                assertEquals(1, team.requests.getValue(id).checks.size)
+            assertEquals(other to null, waiting(id).run { otherCheck to check })
+        }
+        val own = asking()
+        own.compareWith(desk)
+        assertElsewhere(own, OtherCheck(isByMe = true))
+        val theirs = asking(tang)
+        theirs.compareWith(admin)
+        assertElsewhere(theirs, OtherCheck(byName = "Su He"))
+
+        // Two others began, and the server does not say which of them the device chose.
+        val chosen = asking(Person("Zhou Yuan"))
+        team.check(chosen.request.id, desk)
+        chosen.compareWith(admin)
+        assertElsewhere(chosen, OtherCheck())
+
+        // Once their time is over as well, it takes a new request.
+        world.now += Asking.CHECK_MS
+        assertEquals(TeamTrouble.TIMED_OUT, start(own.request.id))
+        assertTrue(checkOf(own.request.id).isOver)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a device can settle on another one just before a check begins`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        phone.look()
+        var isSettled = false
+        world.waits = { _, path ->
+            if (path.endsWith("/sas") && !isSettled) {
+                isSettled = true
+                new.compareWith(desk)
             }
         }
+        assertEquals(TeamTrouble.ELSEWHERE, start(id))
+        assertEquals(OtherCheck(isByMe = true) to null, waiting(id).run { otherCheck to check })
+        assertEquals(TeamTrouble.ELSEWHERE, start(id))
+        assertEquals(1, team.requests.getValue(id).checks.size)
+        assertUntouched(records.rows.size)
     }
 
     @Test
@@ -856,7 +911,7 @@ class TeamApprovingTest {
         val digits = compare(id)
         val rows = records.rows.size
         // The user has to be told about the project before.
-        assertEquals(TeamTrouble.CHANGED, approve(id, digits))
+        assertEquals(TeamTrouble.OTHER_PROJECT, approve(id, digits))
         assertUntouched(rows)
         assertNull(approve(id, digits, project.id))
         assertTrue(invite.isConfirmed)

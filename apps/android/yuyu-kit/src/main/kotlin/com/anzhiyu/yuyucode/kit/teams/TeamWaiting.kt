@@ -113,6 +113,7 @@ internal class TeamWaiting(
         val isMine = person == me
         val project = invite?.project
         val projectState = project?.let { session.projects[it]?.state }
+        val before = view.waiting.firstOrNull { it.request == id }
         return WaitingDevice(
             request = id,
             account = TeamIds.text(asked.account),
@@ -134,7 +135,8 @@ internal class TeamWaiting(
             askedAtMs = expiresAtMs - REQUEST_LIFETIME_MS,
             // An invitation that runs out takes the request with it.
             expiresAtMs = minOf(expiresAtMs, invite?.expiresAtMs ?: expiresAtMs),
-            check = view.waiting.firstOrNull { it.request == id }?.check,
+            check = before?.check,
+            otherCheck = before?.otherCheck,
         )
     }
 

@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.teams
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,8 +21,8 @@ import com.anzhiyu.yuyucode.android.ui.common.StepFact
 import com.anzhiyu.yuyucode.android.ui.common.StepFacts
 import com.anzhiyu.yuyucode.android.ui.common.StepPage
 import com.anzhiyu.yuyucode.android.ui.common.StepRemark
-import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.teams.ApprovalCheck
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
 import com.anzhiyu.yuyucode.kit.teams.JoinedBy
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceView
@@ -54,6 +53,7 @@ internal fun LetInPages(place: ErrandPlace, request: String) {
     val troubles = listOf(place.progressOf(TeamTask.Kind.CHECK, request), approving)
         .mapNotNull { (it as? TeamProgress.Stuck)?.trouble }
     val check = waiting?.check
+    val isApprovedByMe = handled?.let { it.isApproved && it.isByMe } == true
     val end = state.end ?: when {
         TeamTrouble.DIFFERENT in troubles -> LettingInEnd.OTHER_DEVICE
         TeamTrouble.TIMED_OUT in troubles || check?.isOver == true -> LettingInEnd.TIMED_OUT
@@ -62,7 +62,7 @@ internal fun LetInPages(place: ErrandPlace, request: String) {
     val newer = view.waiting.filter { it.account == device.account && it.kind == device.kind && it.askedAtMs > device.askedAtMs }
 
     when {
-        approving is TeamProgress.Done || handled?.let { it.isApproved && it.isByMe } == true ->
+        approving is TeamProgress.Done || (approving != null && isApprovedByMe) ->
             ApprovedPages(place, device, text = device.afterDigits(view))
         end != null -> {
             // This phone can do nothing more about it, so only this page still speaks of it.
@@ -75,10 +75,12 @@ internal fun LetInPages(place: ErrandPlace, request: String) {
         }
         declining is TeamProgress.Done || handled?.let { !it.isApproved && it.isByMe } == true ->
             if (device.isMine) NotMinePage(place) else LaunchedEffect(Unit) { app.teams.leave() }
-        handled != null -> AlreadyApprovedPage(place, handled.byName)
+        handled != null -> AlreadyApprovedPage(place, handled)
         !device.isMine && (!view.isManagedByMe || TeamTrouble.NOT_ALLOWED in troubles) -> NotAllowedPage(place)
         waiting == null -> newer.maxByOrNull { it.askedAtMs }?.let { AskedAgainPage(place, it) } ?: GonePage(place)
         waiting.needsLead || TeamTrouble.NEEDS_LEAD in troubles -> LeadNeededPage(place, waiting)
+        TeamTrouble.ELSEWHERE in troubles -> CheckedElsewherePage(place, waiting)
+        TeamTrouble.CODE_ANSWERED in troubles -> CodeAnsweredPage(place, waiting)
         check == null -> StartPage(place, waiting)
         !check.isReady -> AwaitDigitsPage(place, waiting, check)
         else -> TypingPage(place, waiting, check, state)
@@ -170,20 +172,22 @@ internal val WaitingDevice.isPhone: Boolean get() = kind == TeamDeviceKind.PHONE
 @Composable
 internal fun DeviceFacts(place: ErrandPlace, device: WaitingDevice) {
     val t = YuyuTeamStrings::t
-    val account by place.app.account.status.collectAsState()
-    val project = device.project?.let { id -> place.view.projects.firstOrNull { it.id == id }?.name }
-    val me = (account as? AccountStatus.SignedIn)?.account?.profile?.name
+    val me = place.view.members.firstOrNull { it.isMe }?.name
     StepFacts(
         listOfNotNull(
             StepFact(t("Kind"), device.kind.label),
             StepFact(t("Account"), YuyuTeamStrings.tf("%@ (%@)", personName(me), t("You"))).takeIf { device.isMine },
             device.joinedBy?.let { StepFact(t("Joined with"), it.label) },
-            project?.let { StepFact(YuyuTeamStrings.invitedProject, it) },
+            place.view.projectName(device)?.let { StepFact(YuyuTeamStrings.invitedProject, it) },
             StepFact(t("Requested"), momentText(device.askedAtMs)),
             fingerprintFact(device.fingerprint),
         ),
     )
 }
+
+/** The project that comes with the invitation of [device], for who may know of it. */
+private fun TeamView.projectName(device: WaitingDevice): String? =
+    device.project?.let { id -> projects.firstOrNull { it.id == id }?.name }
 
 /** This phone has begun, and the other device has yet to show its digits. */
 @Composable
@@ -313,6 +317,12 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
             },
             isWrong = wrong != null,
         )
+        if (approving == TeamProgress.Stuck(TeamTrouble.OTHER_PROJECT)) {
+            StepFacts(
+                listOf(StepFact(YuyuTeamStrings.invitedProject, view.projectName(device) ?: t("None"))),
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
     }
 }
 
@@ -477,10 +487,14 @@ internal fun NotMinePage(place: ErrandPlace) = EndedPage(
 )
 
 @Composable
-private fun AlreadyApprovedPage(place: ErrandPlace, byName: String?) = EndedPage(
+private fun AlreadyApprovedPage(place: ErrandPlace, handled: HandledDevice) = EndedPage(
     place,
     device = null,
-    title = YuyuTeamStrings.tf("%@ already approved it", (byName ?: YuyuTeamStrings.t("an admin")).asStart),
+    title = if (handled.isByMe) {
+        YuyuTeamStrings.t("You already approved it on another device")
+    } else {
+        YuyuTeamStrings.tf("%@ already approved it", (handled.byName ?: YuyuTeamStrings.t("an admin")).asStart)
+    },
     text = null,
     reach = Reach.Done,
 )
@@ -492,6 +506,43 @@ internal fun GonePage(place: ErrandPlace) = EndedPage(
     title = YuyuTeamStrings.t("This request is gone"),
     text = YuyuTeamStrings.t("It was withdrawn, or it expired."),
 )
+
+/** The device compares its digits with somebody else, or with another device of the user's. */
+@Composable
+private fun CheckedElsewherePage(place: ErrandPlace, device: WaitingDevice) = EndedPage(
+    place,
+    device,
+    title = when {
+        device.isMine -> YuyuTeamStrings.t("You’re already checking it on another device")
+        device.otherCheck?.isByMe == true ->
+            YuyuTeamStrings.tf("You’re already checking with %@ on another device", device.who)
+        else -> YuyuTeamStrings.tf(
+            "%@ is already checking with %@",
+            (device.otherCheck?.byName ?: YuyuTeamStrings.t("an admin")).asStart,
+            device.who,
+        )
+    },
+    text = null,
+    button = YuyuTeamStrings.t("Got it"),
+    reach = Reach.Asking,
+)
+
+/** This phone read the code of the device before, and can only go on with that. */
+@Composable
+private fun CodeAnsweredPage(place: ErrandPlace, device: WaitingDevice) {
+    val t = YuyuTeamStrings::t
+    val app = place.app
+    StepPage(
+        reach = Reach.Cut,
+        marks = YuyuIcon.Phone to device.kind.icon,
+        title = t("This phone can’t check a code with it any more"),
+        lead = t("Scan its code to go on, or request again on the new device."),
+        primary = StepAction(t("Scan"), icon = YuyuIcon.Scan) {
+            app.teams.begin(TeamErrand.Scan(place.view.id, device.request))
+        },
+        secondary = notNow(app),
+    )
+}
 
 @Composable
 private fun NotAllowedPage(place: ErrandPlace) = EndedPage(

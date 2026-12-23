@@ -498,6 +498,14 @@ object YuyuTeamStrings {
         "Someone used your company account to add a device. Change your company password, then tell your IT." to
             "有人用你的公司账号申请了一台新设备。先改公司账号的密码，再告诉公司 IT。",
         "%@ already approved it" to "%@已经核准了",
+        "You already approved it on another device" to "你在另一台设备上核准过了",
+        "You’re already checking it on another device" to "你正在另一台设备上核对它",
+        "You’re already checking with %@ on another device" to "你正在另一台设备上和%@核对",
+        "%@ is already checking with %@" to "%@正在和%@核对",
+        "This phone can’t check a code with it any more" to "这台手机不能再和它核对安全码了",
+        "Scan its code to go on, or request again on the new device." to "扫它的码接着核准，或者在新设备上重新申请。",
+        "The project this person would join has changed, so nothing was approved. Check the one shown now, then approve again." to
+            "要加入的项目和刚才写的不一样了，所以没有核准。看清楚现在写的项目，再核准一次。",
         "This request is gone" to "这条申请已经没了",
         "It was withdrawn, or it expired." to "对方撤回了，或者过期了。",
         "You can’t approve devices any more" to "你不能核准设备了",

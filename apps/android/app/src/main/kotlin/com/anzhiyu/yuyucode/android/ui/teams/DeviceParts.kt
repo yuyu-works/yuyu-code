@@ -233,6 +233,8 @@ internal fun troubleText(trouble: TeamTrouble): String = YuyuTeamStrings.t(
         TeamTrouble.STOPPED -> "Team actions are paused for safety"
         TeamTrouble.TOO_OFTEN -> "That was too quick. Try again in a bit."
         TeamTrouble.CHANGED -> "Someone else just changed the team. Try once more."
+        TeamTrouble.OTHER_PROJECT ->
+            "The project this person would join has changed, so nothing was approved. Check the one shown now, then approve again."
         TeamTrouble.STORAGE -> "This phone can’t store team keys right now"
         else -> "This can’t be done right now. Try again in a bit, and ask your company’s IT if it keeps happening."
     },

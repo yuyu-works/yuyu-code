@@ -111,9 +111,12 @@ internal class TeamApproving(
         requireAllowed(asked)
         val own = asked.checkOf(phone)
         val kept = session.saved.checks[id]
-        // The device has settled on another one, or what this phone put in is of no more use.
-        val isSpent = if (own == null) asked.answer.revealed != null else kept == null || own.isOver
-        if (isSpent) runOut(asked)
+        when {
+            own == null -> if (asked.answer.revealed != null) elsewhere(asked)
+            // What this phone put in was the answer to the code.
+            kept == null -> stuck(TeamTrouble.CODE_ANSWERED)
+            own.isOver -> runOut(asked)
+        }
         val check = kept ?: SavedCheck(TeamBytes.encode(TeamSuite.randomBytes(16)), asked.digest)
         requireSame(check, asked)
         session.saved = session.saved.copy(checks = session.saved.checks + (id to check))
@@ -122,7 +125,8 @@ internal class TeamApproving(
             api.check(team, id, phone, TeamBytes.decode(check.nonce)!!)
         } catch (e: TeamCallException.Refused) {
             if (e.code != TeamCallException.CONFLICT) throw e.explained(asked, TeamTrouble.NOT_ALLOWED)
-            runOut(pending(id) ?: return)
+            val now = pending(id) ?: return
+            if (now.checkOf(phone) == null && now.answer.revealed != null) elsewhere(now) else runOut(now)
         }
         show(asked, ApprovalCheck(expiresAtMs))
     }
@@ -159,6 +163,19 @@ internal class TeamApproving(
         digits.remove(asked.id)
         show(asked, ApprovalCheck(asked.checkOf(phone)?.expiresAtMs ?: nowMs(), isOver = true))
         stuck(TeamTrouble.TIMED_OUT)
+    }
+
+    /** The device compares digits with another one. When there is no time left for that either, it has to ask anew. */
+    private fun elsewhere(asked: Asked): Nothing {
+        val others = asked.answer.checks.filterNot { it.isOver }
+            .groupBy { state.devices[TeamIds.hex(it.deviceId)]?.account }
+        if (others.isEmpty()) runOut(asked)
+        // Which one the device chose is only known when there is just one that it could be.
+        val only = others.entries.singleOrNull()
+        val by = only?.key
+        val name = by?.let { session.saved.names[TeamIds.textOfHex(it)] } ?: only?.value?.firstNotNullOfOrNull { it.name }
+        put(shown(asked).copy(otherCheck = OtherCheck(isByMe = by == me, byName = name.takeUnless { by == me })))
+        stuck(TeamTrouble.ELSEWHERE)
     }
 
     /**
@@ -298,7 +315,7 @@ internal class TeamApproving(
         if (invite?.project != project) {
             // The user has to know what else comes with it.
             show(asked, view.waiting.firstOrNull { it.request == asked.id }?.check, invite)
-            stuck(TeamTrouble.CHANGED)
+            stuck(TeamTrouble.OTHER_PROJECT)
         }
         val written = writer(state).addMember(new.account, new.keys(), new.kind, new.request)
         val granted = project?.let { granted(it, asked, written.state) }

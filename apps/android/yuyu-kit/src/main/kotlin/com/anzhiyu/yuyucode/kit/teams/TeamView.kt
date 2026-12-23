@@ -227,6 +227,14 @@ data class ApprovalCheck(
     val isOver: Boolean = false,
 )
 
+/** Somebody comparing digits with a waiting device in place of this phone. */
+@Serializable
+data class OtherCheck(
+    /** Whether it is this account, with another device. Otherwise [byName] is who it is, as far as that is known. */
+    val isByMe: Boolean = false,
+    val byName: String? = null,
+)
+
 /** A device that waits to be let in. */
 @Serializable
 data class WaitingDevice(
@@ -249,6 +257,8 @@ data class WaitingDevice(
     val askedAtMs: Long,
     val expiresAtMs: Long,
     val check: ApprovalCheck? = null,
+    /** Set once this phone wanted to compare digits as well. */
+    val otherCheck: OtherCheck? = null,
 )
 
 /** A device that does not wait any more, and what became of it. */
@@ -452,6 +462,15 @@ enum class TeamTrouble {
 
     /** The digits are being compared already, so the code does not count for this phone any more. */
     CHECK_STARTED,
+
+    /** This phone answered the code already, so it cannot compare digits with the same request. */
+    CODE_ANSWERED,
+
+    /** The device compares digits with another one, and does that with one only. */
+    ELSEWHERE,
+
+    /** The invitation brings another project than the one the user was told of. */
+    OTHER_PROJECT,
 
     /** Somebody else changed the team at the same time, twice in a row. */
     CHANGED,
