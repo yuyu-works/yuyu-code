@@ -85,6 +85,7 @@ import {
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
+import { startNewBotChat } from '@renderer/features/bots/open-bot-chat'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -100,7 +101,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { setBotOrder } from '@renderer/stores/bot-order'
 import { openBotColumn } from '@renderer/stores/bot-panel'
-import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { requestsOfBot, useBotsStore, waitsForNewChat } from '@renderer/stores/bots'
 import {
   isHostOnline,
   useOtherHost,
@@ -134,7 +135,6 @@ import { countBotRunningSessions } from './bot-group-model'
 import { useBotImportHost, useGlobalBots, useHostBots } from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
 import { BotMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
-import { startNewBotChat } from './bot-menu-model'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
@@ -735,6 +735,7 @@ const BotRow = memo(function BotRow({
   )
   const expanded = useViewStore((s) => s.expandedBots[bot.id] === true)
   const shownChatId = useBotsStore((s) => s.chatShown?.[bot.id] ?? null)
+  const startingChat = useBotsStore((s) => waitsForNewChat(s, bot.id)) && !away
   const storedHome = useBotsStore((s) => s.homes[bot.id] ?? null)
   const home = hostId !== undefined ? hostId : (hostOfScopedBotId(bot.id) ?? storedHome)
   const otherHost = useOtherHost(home)
@@ -861,7 +862,9 @@ const BotRow = memo(function BotRow({
   )
   const visibleChats = useMemo(() => orderedChats.slice(0, MAX_EXPANDED_CHATS), [orderedChats])
   const defaultChatId = botDefaultChat(bot)?.id ?? null
-  const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
+  const activeChatId = startingChat
+    ? null
+    : (shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null)
   const visibleRunningChatCount = useMemo(
     () =>
       showSubchats

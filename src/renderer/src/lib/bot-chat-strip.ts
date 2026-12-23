@@ -74,8 +74,8 @@ export interface PlanBotChatStripInput<T extends BotChatStripItem> {
   chats: readonly T[]
   /** 默认对话 ID；若存在于 `chats` 中，常规模式下固定排在首位。 */
   defaultChatId: string | null
-  /** 当前活跃（正在查看）的对话 ID，必须保证出现在可见列表中。 */
-  shownChatId: string
+  /** 当前活跃（正在查看）的对话 ID，必须保证出现在可见列表中；新对话正在创建时为 null。 */
+  shownChatId: string | null
   /** 对话条容器当前实测宽度（px）；未测量或非正值时回退到默认可见数。 */
   containerWidth: number | null
 }

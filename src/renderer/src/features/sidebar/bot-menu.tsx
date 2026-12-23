@@ -33,6 +33,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
+import { startNewBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
   useHostSupportsPersonalAgent,
   usePersonalBotId,
@@ -49,7 +50,6 @@ import {
   botSubChatMenuGroups,
   isBotMenuItemDisabled,
   isBotSubChatMenuItemDisabled,
-  startNewBotChat,
   type BotMenuItem,
   type BotSubChatMenuItem,
 } from './bot-menu-model'

@@ -15121,7 +15121,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
 
     // On a slow connection an answer overtakes the updates queued before it.
-    describe('states of a Bot from before the answer to a click (#1113)', () => {
+    describe('clicks on a Bot over a slow connection (#1113)', () => {
       const BOT_ID = 'bot-busy-1113'
       const BOT_KEY = mockBotKey(HOST_B, BOT_ID)
 
@@ -15424,6 +15424,111 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(page.openIds()).toEqual(['main', 'side', 'later'])
         page.push(botAt(2_600, [MAIN, later]))
         expect(page.openIds()).toEqual(['main', 'later'])
+      })
+
+      describe('while a new chat is on its way', () => {
+        const OVERVIEW = { kind: 'overview' }
+        const BOT_PAGE = { kind: 'bot', botId: BOT_KEY }
+
+        const openApp = async (chats?: BotChat[]) => {
+          const page = await openBotPage(chats)
+          const { waitsForNewChat } = await import('./bots')
+          const view = await import('./view')
+          const { startNewBotChat } = await import('@renderer/features/bots/open-bot-chat')
+          const made = deferred<{ chatId: string; bot: BotView }>()
+          hostAtMock.mockReturnValue(made.promise)
+          view.openOverview()
+          return {
+            ...page,
+            view,
+            main: () => view.useViewStore.getState().main,
+            waits: () => waitsForNewChat(page.bots(), BOT_KEY),
+            pick: (picked: BotChat) => page.bots().showChat(BOT_KEY, picked.id),
+            click: () => startNewBotChat(BOT_KEY),
+            answer: async () => {
+              made.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+              await vi.advanceTimersByTimeAsync(0)
+            },
+            fail: async () => {
+              made.reject(new Error('Not connected'))
+              await vi.advanceTimersByTimeAsync(0)
+            },
+          }
+        }
+
+        it('waits on the page of the Bot, and makes one chat for several clicks', async () => {
+          const app = await openApp()
+          app.pick(SIDE)
+          app.click()
+          expect(app.main()).toEqual(BOT_PAGE)
+          expect(app.waits()).toBe(true)
+          app.click()
+          app.push(botAt(3_100, [MAIN, SIDE]))
+          expect(app.waits()).toBe(true)
+
+          await app.answer()
+          expect(hostAtMock).toHaveBeenCalledTimes(1)
+          expect(app.waits()).toBe(false)
+          expect(app.shown().id).toBe(BLANK.id)
+        })
+
+        it.each([
+          { from: 'another page', page: OVERVIEW },
+          { from: 'the page of the Bot', page: BOT_PAGE },
+        ])('returns to $from when the chat cannot be made', async ({ page }) => {
+          const app = await openApp()
+          app.pick(SIDE)
+          if (page === BOT_PAGE) app.view.openBot(BOT_KEY)
+          app.click()
+          app.click()
+          await app.fail()
+          expect(toastMock).toHaveBeenCalledTimes(1)
+          expect(toastMock).toHaveBeenCalledWith('Not connected', undefined, { tone: 'warning' })
+          expect(app.main()).toEqual(page)
+          expect(app.waits()).toBe(false)
+          expect(app.shown().id).toBe(SIDE.id)
+        })
+
+        it.each(['answer', 'fail'] as const)(
+          'leaves the user where they went meanwhile (%s)',
+          async (end) => {
+            const away = await openApp()
+            away.pick(SIDE)
+            away.click()
+            away.view.openArtifacts()
+            const page = away.main()
+            await away[end]()
+            expect(away.main()).toEqual(page)
+            expect(away.shown().id).toBe(end === 'answer' ? BLANK.id : SIDE.id)
+          },
+        )
+
+        it.each(['answer', 'fail'] as const)(
+          'leaves the user on the chat they picked meanwhile (%s)',
+          async (end) => {
+            const app = await openApp()
+            app.pick(SIDE)
+            app.click()
+            // The one shown before the click is a choice too.
+            app.pick(SIDE)
+            expect(app.waits()).toBe(false)
+            await app[end]()
+            expect(app.main()).toEqual(BOT_PAGE)
+            expect(app.shown().id).toBe(SIDE.id)
+          },
+        )
+
+        it('keeps a blank chat in view, which its computer gives again', async () => {
+          const app = await openApp([MAIN, SIDE, BLANK])
+          app.pick(BLANK)
+          app.type('Half a sentence')
+          app.click()
+          expect(app.waits()).toBe(false)
+          expect(app.typed()).toBe('Half a sentence')
+          await app.answer()
+          expect(app.shown().id).toBe(BLANK.id)
+          expect(app.typed()).toBe('Half a sentence')
+        })
       })
     })
   })

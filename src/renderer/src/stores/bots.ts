@@ -348,6 +348,8 @@ interface BotsStore {
   emptyStart: Record<string, BotEmptyComposerStart>
   /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
   chatShown: Record<string, string>
+  /** Bots whose page waits for a new chat, until it comes or the user picks another one. */
+  startingChat: Record<string, true>
   /** Configured default Personal Agent Bot ID per host (`''` for this computer), or null when unset. */
   personalBotByHost: Record<string, string | null>
   /** Configured Personal Agent routing mode per host (`''` for this computer). */
@@ -387,14 +389,19 @@ interface BotsStore {
   /** Reassigns a Bot work request or handoff to another Bot or to self work. */
   reassign(params: BotReassignParams & { homeHostId?: string | null }): Promise<BotReassignResult>
   resetMain(botId: string): Promise<BotView>
-  /** Shows one of a Bot's chats on its page. */
+  /** Shows one of a Bot's chats on its page, which then waits for no other. */
   showChat(botId: string, chatId: string): void
+  /** Has a Bot's page wait for a new chat in place of the one it shows, or ends the wait. */
+  waitForChat(botId: string, waits: boolean): void
   /** 持久化空对话的手动起始模型/权限模式覆写。 */
   setEmptyStart(chatKey: string, start: BotEmptyComposerStart): void
   /** 清理单个空对话的手动起始配置覆写。 */
   clearEmptyStart(chatKey: string): void
-  /** Opens a new chat (or the empty one already open) and shows it. */
-  newChat(botId: string): Promise<string>
+  /**
+   * Opens a new chat (or the empty one already open) and shows it; one the Bot's page awaited,
+   * only while it still does.
+   */
+  newChat(botId: string, options?: { awaited?: boolean }): Promise<string>
   /** Sends into a chat other than the main one; its first message can pick its agent. */
   sendChat(
     botId: string,
@@ -823,6 +830,22 @@ export function shownBotChatSession(botId: string): string | null {
   return resolveShownBotChatSession(state.byId[botId], state.chatShown)
 }
 
+/**
+ * Whether a Bot's page shows that a new chat is on its way in place of the chat it showed. A blank
+ * chat stays in view, since the Bot's computer gives that one again.
+ */
+export function waitsForNewChat(
+  state: Pick<BotsStore, 'byId' | 'chatShown' | 'pendingChat' | 'startingChat'>,
+  botId: string,
+): boolean {
+  const bot = state.byId[botId]
+  if (!bot || !(botId in state.startingChat)) return false
+  const open = botChats(bot).filter((chat) => !chat.archived)
+  const shown = open.find((chat) => chat.id === state.chatShown[botId]) ?? open[0]
+  const blank = shown?.kind === 'user' && shown.sessionId === null
+  return !blank || shown.id in state.pendingChat
+}
+
 /** Stable signature of Bot IDs whose project work sessions default to shown in the project sidebar. */
 export function shownProjectBotIdsKey(
   byId: Readonly<Record<string, Pick<BotView, 'showWorkInProjects'>>>,
@@ -1057,6 +1080,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   pendingChat: {},
   emptyStart: {},
   chatShown: {},
+  startingChat: {},
   personalBotByHost: {},
   routingModeByHost: {},
   loaded: false,
@@ -1429,6 +1453,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ? state
         : { chatShown: { ...state.chatShown, [botId]: chatId } },
     )
+    get().waitForChat(botId, false)
+  },
+
+  waitForChat(botId, waits) {
+    set((state) => {
+      if (botId in state.startingChat === waits) return state
+      const startingChat = { ...state.startingChat }
+      if (waits) startingChat[botId] = true
+      else delete startingChat[botId]
+      return { startingChat }
+    })
   },
 
   setEmptyStart(chatKey, start) {
@@ -1456,12 +1491,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 
-  async newChat(botId) {
+  async newChat(botId, { awaited = false } = {}) {
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.newChat', { botId })
     const bot = scopeBotView(home, res.bot)
     get().receiveBot(bot, home)
-    get().showChat(botId, res.chatId)
+    if (!awaited || botId in get().startingChat) get().showChat(botId, res.chatId)
     return res.chatId
   },
 
