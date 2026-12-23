@@ -7339,6 +7339,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const line = { bytesPerSecond, freeAt: 0 }
       /** Methods whose next request times out. */
       const failing = new Set<string>()
+      /** The sessions watched on this connection, the only ones whose changes come over it. */
+      const watching = new Set<string>()
+      /** What is asked while there is no connection, and goes out in order once one opens. */
+      let held: (() => void)[] | null = null
       let snapshots = 0
       const most = { snapshots: 0 }
       const thread = (id: string): Thread => {
@@ -7394,6 +7398,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         return undefined
       }
       hostMock.mockImplementation((method: string, params: Record<string, unknown> = {}) => {
+        const waiting = held
+        if (waiting) {
+          return new Promise((resolve) => waiting.push(() => resolve(hostMock(method, params))))
+        }
+        if (method === 'sessions.watch') watching.add(params.sessionId as string)
         const isSnapshot = method === 'sessions.snapshot' || method === 'sessions.open'
         if (method.startsWith('sessions.') && !method.endsWith('watch')) {
           asked.push({ method, ...params } as (typeof asked)[number])
@@ -7430,7 +7439,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         asked,
         line,
         failing,
+        watching,
         most,
+        /** The connection goes, and with it what was watched on it. */
+        disconnect() {
+          watching.clear()
+          held = []
+        },
+        /** The next one opens: what waited for it goes out before the window hears of it. */
+        connect() {
+          const waited = held ?? []
+          held = null
+          for (const send of waited) send()
+        },
         seq: (id: string) => thread(id).seq,
         /** Puts entries at the thread's end, `skip` positions after its last. */
         add(id: string, entries: ThreadEntry[], skip = 0) {
@@ -7966,6 +7987,105 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       await view.readAll('after')
       expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    describe('asked for while the other computer connects (#1212)', () => {
+      type Host = ReturnType<typeof farHost>
+      type View = Awaited<ReturnType<typeof shown>>
+
+      /** Says something there, which the window hears of only while it watches the session. */
+      const say = (host: Host, view: View, id: string): void => {
+        const entries = texts(id, 0, 1)
+        host.add('S', entries)
+        if (!host.watching.has('S')) return
+        const patches = entries.map((entry) => ({ op: 'entry.add' as const, entry }))
+        view.receive(host.seq('S'), host.seq('S'), patches)
+      }
+
+      /** Connects, with something said before the window hears of that and something later. */
+      const connect = async (host: Host, view: View): Promise<void> => {
+        host.asked.length = 0
+        host.connect()
+        say(host, view, 'soon')
+        view.threads.rewatchHost('mac')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().at(-1)).toBe('soon0')
+        say(host, view, 'later')
+        expect(view.order().at(-1)).toBe('later0')
+        const pages = host.asked.filter(({ method }) => /\.(open|snapshot)$/.test(method))
+        expect(pages).toHaveLength(1)
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      }
+
+      it('follows a session that Retry asked for', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 10))
+        sessionHosts.set('S', 'mac')
+        host.failing.add('sessions.open')
+        const view = await shown('S', 1)
+        expect(view.replica()).toMatchObject({ status: 'error', state: null })
+
+        host.disconnect()
+        void view.threads.reloadSession('S')
+        await connect(host, view)
+      })
+
+      it.each([
+        ['more changes than it keeps', null, 1001],
+        ['an edit of an entry not loaded', 'e10', 1],
+      ] as const)(
+        'follows a session its window comes back to after %s',
+        async (_, edited, added) => {
+          const host = farHost()
+          host.add('S', texts('e', 0, 100))
+          sessionHosts.set('S', 'mac')
+          const view = await shown('S', 1)
+          // A window in the background runs no frames, so what comes waits there.
+          const frames: FrameRequestCallback[] = []
+          vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) =>
+            frames.push(frame),
+          )
+          vi.stubGlobal('cancelAnimationFrame', () => {})
+          const from = host.seq('S') + 1
+          const patches: Patch[] = []
+          if (edited) {
+            host.rewind('S', edited)
+            patches.push({ op: 'thread.truncate', id: edited })
+          }
+          const entries = texts('new', 0, added)
+          host.add('S', entries)
+          for (const entry of entries) patches.push({ op: 'entry.add', entry })
+          view.threads.receiveBatch({ sessionId: 'S', from, seq: host.seq('S'), patches })
+
+          host.disconnect()
+          for (const frame of frames.splice(0)) frame(16)
+          await connect(host, view)
+        },
+      )
+
+      it('follows a session whose page failed on the new connection, once Retry reads it', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 10))
+        sessionHosts.set('S', 'mac')
+        host.failing.add('sessions.open')
+        const view = await shown('S', 1)
+
+        host.disconnect()
+        void view.threads.reloadSession('S')
+        host.failing.add('sessions.open')
+        host.connect()
+        view.threads.rewatchHost('mac')
+        view.threads.rewatchHost('mac', { failed: true })
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica()).toMatchObject({ status: 'error', state: null })
+
+        await view.run(view.threads.reloadSession('S'))
+        expect(view.held()).toEqual(host.entries('S'))
+        say(host, view, 'later')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
     })
   })
 
