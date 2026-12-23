@@ -670,10 +670,10 @@ public actor TeamSync {
     publish()
   }
 
-  /// Shows that a team could not be read, and why.
+  /// Shows that a team could not be read, and why. One that was not asked for any more is not out of reach.
   private func show(_ held: Held, _ error: TeamServerError, _ look: Look) {
     look.missed(nil, error)
-    show(held.saved.detail.id, reach: TeamReach(error))
+    show(held.saved.detail.id, reach: look.api.isSpent ? .current : TeamReach(error))
   }
 
   private func publish() {

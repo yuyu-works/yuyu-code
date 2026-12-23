@@ -990,6 +990,67 @@ struct TeamSyncTests {
     #expect(await phone.start().load() == [team])
   }
 
+  // MARK: - Several teams
+
+  /// A server where `person` is in both teams, the first of which comes first in their list.
+  private static func server(_ first: TeamWorld, _ second: TeamWorld, for person: TeamWorld.Person) -> TeamServer {
+    second.change { ($0.people[person.id], $0.standing[person.id]) = (person, "active") }
+    let request = TeamIDs.bytes(TeamWorld.id(99))!
+    second.commit([
+      .memberJoin(account: person.account),
+      .addDevice(account: person.account, keys: person.device.keys, kind: 1, method: 4, request: request),
+    ])
+    let keys = second.receiptKeys
+    first.change { $0.olderReceiptKeys = keys }
+    let fetch: AccountService.Fetch = { request in
+      let path = request.url!.path()
+      guard path.hasSuffix("/teams") else {
+        return try await (path.contains(second.id) ? second : first).fetch(request)
+      }
+      let lists = [try await first.fetch(request), try await second.fetch(request)]
+      var teams: [JSONValue] = []
+      for (list, _) in lists {
+        if case .array(let rows)? = try JSONDecoder().decode(JSONValue.self, from: list)["teams"] { teams += rows }
+      }
+      return (try JSONEncoder().encode(["teams": .array(teams)] as JSONValue), lists[0].1)
+    }
+    return TeamServer(base: TeamWorld.url, fetch: fetch) { _ in .token(person.id) }
+  }
+
+  @Test func aTeamThatIsNotAskedForAnyMoreIsNotOutOfReach() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let sync = phone.start(Self.server(first, second, for: setting.tang))
+    // The texts of the first team take all that is asked for in one go.
+    let rows = (1000..<1100).map { ["id": .string(TeamWorld.id($0)), "kind": 1, "version": 1] as JSONValue }
+    first.change { $0.instead["resources"] = .json(200, ["resources": .array(rows)]) }
+    #expect(await sync.refresh(open: first.id) == .read)
+    let teams = await sync.load()
+    #expect(teams.map(\.reach) == [.current, .current] && teams.last?.readAt == nil)
+    #expect(second.now.asked == ["GET "])
+    first.change { $0.instead = [:] }
+    _ = try await phone.look(sync)
+    #expect(await sync.load().map { $0.readAt != nil } == [true, true])
+  }
+
+  @Test func aTeamThatShutsThisPhoneOutHoldsUpNoOther() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let sync = phone.start(Self.server(first, second, for: setting.tang))
+    await sync.refresh(open: first.id)
+    let before = await sync.load()
+    let keys = try phone.keys
+    // The record does not say so yet.
+    first.change { $0.instead["resources"] = .refusal(403, "device_not_allowed") }
+    _ = second.join("何佳")
+    await sync.refresh(open: first.id)
+    let teams = await sync.load()
+    #expect(teams.first == before.first && teams.last?.people.count == 3)
+    #expect(try keys != nil && phone.keys == keys)
+  }
+
   // MARK: - Signing out and other accounts
 
   /// As the app is built now. Whatever it shows of teams comes from a `TeamAccount`.
