@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import {
   DialogList,
   DialogListItem,
@@ -22,16 +23,19 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { NewBranchForm } from '@renderer/features/git/git-dialogs'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeRemoval,
+  looseIn,
   removalChoice,
   removeWorktree,
   useWorktreeRemoval,
   type Inspected,
+  type LooseAt,
   type RemovalQuestion,
 } from './remove-worktree-model'
 
@@ -69,6 +73,9 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   const [failure, setFailure] = useState<Failure | null>(null)
   const [stopOthers, setStopOthers] = useState(false)
   const [doing, setDoing] = useState<'keep' | 'delete' | null>(null)
+  const [branching, setBranching] = useState(false)
+  // Where the new branch starts, which stays drawn while its dialog closes.
+  const [start, setStart] = useState<LooseAt | null>(null)
   const keep = useRef<HTMLButtonElement>(null)
   const others = useSessionsStore(
     useShallow((s) =>
@@ -135,6 +142,9 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
 
   if (!worktree) return null
   const choice = inspected ? removalChoice(inspected) : null
+  // The host keeps the worktree while it has these, so a branch comes before the removal.
+  const loose = inspected ? looseIn(inspected, worktree.path) : []
+  const onBranch = (inspected?.unpushed ?? 0) - loose.reduce((sum, at) => sum + at.count, 0)
   const shared = others.length > 0
   const busy = doing !== null
   // A conflict needs a fresh look before anything is removed.
@@ -196,12 +206,14 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
               </ul>
             </div>
           </DialogNote>
-          <DialogOption
-            checked={stopOthers}
-            onCheckedChange={setStopOthers}
-            disabled={busy}
-            label={t('worktree.stopOthers', { count: others.length })}
-          />
+          {loose.length === 0 && (
+            <DialogOption
+              checked={stopOthers}
+              onCheckedChange={setStopOthers}
+              disabled={busy}
+              label={t('worktree.stopOthers', { count: others.length })}
+            />
+          )}
         </>
       )}
 
@@ -218,12 +230,23 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
                 />
               </span>
             )}
-            {inspected.unpushed > 0 && !inspected.merged && (
+            {loose.map((at) => (
+              <span key={at.path} className="block">
+                <Trans
+                  t={t}
+                  i18nKey={inspected.repositories ? 'worktree.looseIn' : 'worktree.loose'}
+                  count={at.count}
+                  values={{ repo: basename(hostPath(at.path)) }}
+                  components={{ files: <b className="font-semibold text-primary" /> }}
+                />
+              </span>
+            ))}
+            {onBranch > 0 && !inspected.merged && (
               <span className="block">
                 <Trans
                   t={t}
                   i18nKey="worktree.unpushed"
-                  count={inspected.unpushed}
+                  count={onBranch}
                   components={{ files: <b className="font-semibold text-primary" /> }}
                 />
               </span>
@@ -269,7 +292,18 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
             {t('worktree.checkAgain')}
           </Button>
         )}
-        {failure?.kind !== 'conflict' && readError === null && (
+        {failure?.kind !== 'conflict' && loose[0] && (
+          <Button
+            size="md"
+            onClick={() => {
+              setStart(loose[0]!)
+              setBranching(true)
+            }}
+          >
+            {t('worktree.newBranch')}
+          </Button>
+        )}
+        {failure?.kind !== 'conflict' && readError === null && loose.length === 0 && (
           <Button
             size="md"
             variant="destructive"
@@ -285,6 +319,23 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           </Button>
         )}
       </AlertDialogFooter>
+
+      <Dialog open={branching} onOpenChange={setBranching}>
+        <DialogContent finalFocus={keep}>
+          {start && (
+            <NewBranchForm
+              status={{
+                projectPath: start.path,
+                head: { branch: null, oid: start.head, detached: true },
+              }}
+              onClose={() => {
+                setBranching(false)
+                checkAgain()
+              }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </AlertDialogContent>
   )
 }
