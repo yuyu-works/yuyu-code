@@ -71,6 +71,28 @@ export function hasOtherLaterFields(a: unknown, b: unknown): boolean {
   return mine !== theirs
 }
 
+/** yuyu: An item on its way, with the fields above beside it. */
+export interface SentItem {
+  value: unknown
+  laterFields?: Record<string, unknown>
+}
+
+/**
+ * yuyu: An item as it goes out. With the fields above in it, an earlier version would take what it
+ * leaves out for a change, and send the item back without them.
+ */
+export function sentItem(value: unknown): SentItem {
+  const { rest, later } = splitLaterFields(value)
+  return rest === value ? { value } : { value: rest, laterFields: later }
+}
+
+/** yuyu: The item that came in, whole again. */
+export function receivedItem({ value, laterFields }: SentItem): unknown {
+  if (!laterFields || typeof value !== 'object' || value === null) return value
+  const { kind } = value as { kind?: string }
+  return { ...value, ...splitLaterFields({ ...laterFields, kind }).later }
+}
+
 /** 单个标量偏好字段的 LWW 版本记录。 */
 export interface ScalarFieldRecord {
   value: unknown

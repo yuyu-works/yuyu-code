@@ -84,12 +84,15 @@ import {
   mergeCollectionItem,
   mergeScalarFields,
   pruneExpiredTombstones,
+  receivedItem,
+  sentItem,
   SyncBackupStore,
   withoutLaterFields,
   type CollectionItemRecord,
   type ScalarFieldMap,
   type MergeScalarFieldsResult,
   type ScalarFieldRecord,
+  type SentItem,
 } from './merge'
 import {
   assertNoSensitiveLeak,
@@ -595,10 +598,9 @@ function readConflictNotice(
   return { id, sourceDeviceId, targetDeviceId }
 }
 
-interface SyncedCollectionItemPayload {
+interface SyncedCollectionItemPayload extends SentItem {
   kind: 'collection_item'
   itemId: string
-  value: unknown
   lamport: number
   updatedAt: number
   deviceId: string
@@ -730,7 +732,7 @@ type SyncUpsert = SyncApplyBatch['upserts'][number]
 /** Before the key of a client preference in `held`, which differs from the setting of that key. */
 const HELD_PREF = 'prefs:'
 
-/** What versions before 0.2.8 had for settings that are in px now, which `held` may still note. */
+/** What earlier versions had for settings that are in px now, which `held` may still note. */
 const EARLIER_VALUES: Readonly<Record<string, readonly unknown[]>> = {
   'appearance.textSize': ['small', 'default', 'large'],
   'appearance.codeSize': ['small', 'default', 'large'],
@@ -3566,6 +3568,7 @@ export class ConfigSyncManager {
       fetched,
     )
     if (!decrypted) return 'undecryptable'
+    decrypted.value = receivedItem(decrypted)
     // The content names its full ID, which is checked against the hashed or unencoded one.
     const payloadItemId =
       typeof decrypted.itemId === 'string' && decrypted.itemId.length > 0 ? decrypted.itemId : null
@@ -4815,7 +4818,8 @@ export class ConfigSyncManager {
       fetched,
     )
     if (!payload || (payload.itemId && payload.itemId !== itemId)) return null
-    const { value, lamport, updatedAt, deviceId, baseChecksum } = payload
+    const { lamport, updatedAt, deviceId, baseChecksum } = payload
+    const value = receivedItem(payload)
     if (domain === 'optional' && omitLegacyHeaders(value)) {
       ;(round.state.legacyProviderHeaders ??= {})[itemId] = true
     }
@@ -5751,7 +5755,7 @@ export class ConfigSyncManager {
         payload: () => ({
           kind: 'collection_item',
           itemId,
-          value: entry.record.value,
+          ...sentItem(entry.record.value),
           lamport: entry.record.lamport,
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
@@ -5762,7 +5766,7 @@ export class ConfigSyncManager {
           ...(presetOrigins ? { presetOrigins } : {}),
         }),
         isSame: (remote) =>
-          computeSyncChecksum((remote as SyncedCollectionItemPayload).value) ===
+          computeSyncChecksum(receivedItem(remote as SyncedCollectionItemPayload)) ===
             entry.record.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),

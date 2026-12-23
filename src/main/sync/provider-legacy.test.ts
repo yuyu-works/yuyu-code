@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import * as probe from '../../agent-host/providers/probe'
+import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { computeSyncChecksum, withoutLaterFields } from './merge'
 import { manager, removeDevices } from './test-devices'
@@ -646,6 +647,35 @@ describe('a provider of a preset that 0.2.6 synced, without the fields added sin
       expect(a.providers().get(ID)).toMatchObject({ name: 'DeepSeek', endpoints: { chat: OTHER } })
     },
   )
+
+  it('goes out as 0.2.6 keeps it, with the later fields beside it', async () => {
+    const gateway = new FakeSyncGateway()
+    const a = await host(gateway, 'dev-a', undefined, DOMAINS)
+    const b = await host(gateway, 'dev-b', a, DOMAINS)
+    await a.providers().create({
+      id: ID,
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: OTHER },
+      modelsPicked: true,
+    })
+    await a.sync.sync()
+
+    // 0.2.6 takes what it leaves out for a change of its user's and sends the item back, which the
+    // next change here would then meet as a conflict.
+    const { masterKey } = (await a.device.keys.loadKey('acc'))!
+    const { schemaVersion, itemId, blob } = gateway.item('acc', 'model-provider')
+    const at = { masterKey, accountId: 'acc', domain: 'optional', schemaVersion, itemId } as const
+    const { value } = decryptSyncJson<{ value: unknown }>({ ...at, ciphertext: blob })
+    expect(value).toMatchObject({ name: 'DeepSeek', presetId: 'deepseek' })
+    expect(value).toEqual(withoutLaterFields(value))
+
+    await b.sync.sync()
+    expect(b.providers().get(ID)).toMatchObject({ endpointsModified: true, modelsPicked: true })
+    for (const each of [b, a]) {
+      expect(await each.sync.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+    }
+  })
 
   it('keeps a change made here after the update when the other computer only updated', async () => {
     const { gateway, a, b } = await synced()

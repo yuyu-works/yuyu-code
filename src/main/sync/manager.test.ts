@@ -5078,7 +5078,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     const resend = async (
       domain: ConfigSyncDomain,
       logicalId: string,
-      change: (value: Record<string, unknown>) => void,
+      change: (payload: { value: Record<string, unknown>; laterFields?: object }) => void,
     ) => {
       const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
       const stored = vault.stored(domain, logicalId)!
@@ -5088,7 +5088,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         ...at,
         ciphertext: stored.ciphertext!,
       })
-      change(payload.value)
+      change(payload)
       const { vaultGeneration } = vault
       const { ciphertext } = encryptSyncJson({
         ...at,
@@ -5113,17 +5113,16 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     }
 
     // An earlier version sends the provider back without the fields it does not know.
-    await resend('optional', PROVIDER, (value) => {
-      for (const field of ['endpointsModified', 'routeId']) {
-        expect(value).toHaveProperty(field)
-        delete value[field]
-      }
+    await resend('optional', PROVIDER, (payload) => {
+      expect(payload.value).not.toHaveProperty('endpointsModified')
+      expect(payload.laterFields).toEqual({ endpointsModified: true, routeId: 'cn' })
+      delete payload.laterFields
     })
     await settle()
 
     // Another one says in the key itself what this one has beside it, which goes unanswered too.
     const newKey = 'key-a-000000000002'
-    await resend('secrets', PROVIDER_KEY, (value) => {
+    await resend('secrets', PROVIDER_KEY, ({ value }) => {
       expect(value).not.toHaveProperty('addresses')
       Object.assign(value, { apiKey: newKey, addresses: [url] })
     })

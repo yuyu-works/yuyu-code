@@ -1865,7 +1865,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       const now = this.now()
       const sentRoute =
         typeof item.routeId === 'string' && PROVIDER_ID_RE.test(item.routeId) ? item.routeId : null
-      // yuyu: versions before 0.2.8 do not say whose addresses these are, so new ones are compared.
+      // yuyu: earlier versions do not say whose addresses these are, so new ones are compared.
       // The same ones keep what is known here, such as that the user removed one of the preset's.
       const origin =
         current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
