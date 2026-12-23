@@ -168,12 +168,19 @@ export class PluginFilePicks {
     else void this.settle(id, { outcome: 'expired' })
   }
 
-  /** A page closed, as it also does when its plugin stops: no one is left to tell. */
+  /**
+   * A page closed, as it also does when its plugin stops: no script is left to tell. A window that
+   * still shows the page reads it again, and keeps no places for images that never come.
+   */
   close(origin: MediaOrigin): void {
     for (const [id, pick] of this.pending) {
       if (!sameOrigin(pick.origin, origin)) continue
-      if (pick.opening) this.fail(id, 'unavailable')
-      else this.forget(id)
+      if (pick.opening) {
+        this.fail(id, 'unavailable')
+      } else {
+        this.forget(id)
+        this.deps.show(origin, pick.action, { state: 'done' })
+      }
     }
   }
 

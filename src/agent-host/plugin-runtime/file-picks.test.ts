@@ -245,14 +245,15 @@ describe('images a user chooses for a page', () => {
     expect(told).toEqual([])
   })
 
-  it('tells no one of an import the page closed under', async () => {
-    const { picks, media, told, read, answer, open } = fixture()
+  it('tells no script of an import the page closed under, and its window that it is over', async () => {
+    const { picks, media, told, shown, read, answer, open } = fixture()
     await open()
     answer({ state: 'chosen', paths: ['/chosen/0'] })
     picks.close(origin)
     media.close(origin)
     await expect(read.mock.results[0]!.value).rejects.toMatchObject(denied)
     expect(told).toEqual([])
+    expect(shown).toEqual([{ state: 'importing', count: 1 }, { state: 'done' }])
     expect(media.full('photo')).toBe(false)
   })
 
