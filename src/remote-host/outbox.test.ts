@@ -1365,14 +1365,79 @@ describe('What a slow line carries first', () => {
   })
 
   /**
+   * What a device gets once it is back, in order, of what was on its way when its connection went
+   * and of what came since.
+   */
+  it.each<{
+    rule: string
+    lost: [ChannelMessage, OutboxTrace?][]
+    since: [ChannelMessage, OutboxTrace?][]
+    order: string[]
+  }>([
+    {
+      rule: 'sends the newest of a state alone',
+      lost: [[bot('a')], [bot('b')]],
+      since: [[bot('a')]],
+      order: ['bot.changed b', 'bot.changed a'],
+    },
+    {
+      rule: 'tells of a new Bot before its first work',
+      lost: [[bot('a')], [event({ type: 'bot.request', request: { botId: 'a' } })]],
+      since: [[bot('a')]],
+      order: ['bot.changed a', 'bot.request', 'bot.changed a'],
+    },
+    {
+      rule: 'merges patches from after an answer into none from before it',
+      lost: [[patches('open', 1, 100)], [answer(1, 100), to('sessions.open', 'open')]],
+      since: [[patches('open', 2, 100)]],
+      order: ['response 1', 'open 1-1', 'open 2-2'],
+    },
+    {
+      rule: 'sends an older page behind the patches of its session',
+      lost: [[bot('a')], [patches('hidden', 1, 100)]],
+      since: [[answer(1, 100), to('sessions.page', 'hidden')]],
+      order: ['hidden 1-1', 'response 1', 'bot.changed a'],
+    },
+    {
+      rule: 'sends the session on screen first',
+      lost: [[bot('a')], [patches('hidden', 1, 100)], [patches('open', 1, 100)]],
+      since: [[patches('open', 2, 100)]],
+      order: ['open 1-2', 'bot.changed a', 'hidden 1-1'],
+    },
+    {
+      rule: 'goes on with a file',
+      lost: [[json({ type: 'response.stream', id: 1, stream: 2 }), to('files.read')], [bytes(100)]],
+      since: [[bytes(100)], [json({ type: 'stream.end', stream: 2 })]],
+      order: ['response.stream 1', 'bytes', 'bytes', 'stream.end'],
+    },
+  ])('after a break $rule', ({ lost, since, order }) => {
+    const last = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(last.connection)
+    outbox.setFront(new Set(['open']))
+    for (const [message, trace] of lost) void outbox.push(message, trace)
+    expect(last.sent).toHaveLength(lost.length)
+    outbox.detach()
+    for (const [message, trace] of since) void outbox.push(message, trace)
+    const { connection, sent } = fakeConnection()
+    outbox.attach(connection)
+    expect(sent.map(({ message }) => arrival(message).name)).toEqual(order)
+    expect(outbox.canResume(order.length)).toBe(true)
+    expect(outbox.canResume(order.length + 1)).toBe(false)
+    outbox.ack(order.length)
+    expect(outbox.buffered()).toBe(0)
+  })
+
+  /**
    * A line of 15 KB a second, 350 ms there and back, on a clock of its own. Its device acknowledges
-   * as `Acknowledger` does.
+   * as `Acknowledger` does, and counts nothing that comes on a connection it gave up.
    */
   function slowLine() {
     let now = 0
     let free = 0
     let received = 0
     let acked = 0
+    let connections = 0
     const arrivals: Arrival[] = []
     const due: { at: number; run: () => void }[] = []
     const after = (ms: number, run: () => void) => {
@@ -1380,9 +1445,14 @@ describe('What a slow line carries first', () => {
       const next = due.findIndex((item) => item.at > at)
       due.splice(next < 0 ? due.length : next, 0, { at, run })
     }
+    /** Does it later, unless the connection went meanwhile. */
+    const onThis = (ms: number, run: () => void) => {
+      const connection = connections
+      after(ms, () => connection === connections && run())
+    }
     const acknowledge = () => {
       const count = (acked = received)
-      after(175, () => outbox.ack(count))
+      onThis(175, () => outbox.ack(count))
     }
     const outbox = new Outbox({
       acks: true,
@@ -1390,21 +1460,26 @@ describe('What a slow line carries first', () => {
       dropped: () => {},
       overflowed: () => {},
     })
-    outbox.attach({
-      channel: {
+    const connect = () => {
+      connections++
+      free = now
+      acked = received
+      const channel: OutboxConnection['channel'] = {
         send: (message) => {
           free = Math.max(free, now) + arrival(message).size / 15.36
-          after(free - now + 175, () => {
+          onThis(free - now + 175, () => {
             arrivals.push(arrival(message, now))
             const before = acked
-            if (received++ === before) after(ACK_MS, () => acked === before && acknowledge())
+            if (received++ === before) onThis(ACK_MS, () => acked === before && acknowledge())
             if (received - before === ACK_EVERY) acknowledge()
           })
           return Promise.resolve()
         },
-      },
-      transport: { buffered: () => 0, drained: () => Promise.resolve() },
-    })
+      }
+      const transport = { buffered: () => 0, drained: () => Promise.resolve() }
+      outbox.attach({ channel, transport }, received)
+    }
+    connect()
     const run = (ms: number) => {
       const end = now + ms
       while (due[0] && due[0].at <= end) {
@@ -1425,6 +1500,13 @@ describe('What a slow line carries first', () => {
       after,
       every,
       run,
+      /** The connection goes, and after `ms` the device is back on another. */
+      leave: (ms: number) => {
+        connections++
+        outbox.detach()
+        run(ms)
+        connect()
+      },
       /** How long it takes until something comes, or 60 s when it does not. */
       wait: (found: (arrival: Arrival) => boolean): number => {
         const [start, from] = [now, arrivals.length]
@@ -1485,6 +1567,45 @@ describe('What a slow line carries first', () => {
       expect(seqs).toEqual([1, 2, 3, 4, 5, 6])
     },
   )
+
+  it('sees that a line is slow before much is on its way', () => {
+    const line = slowLine()
+    // A little more than it carries, of twenty sessions.
+    let rev = 0
+    line.every(160, () => void line.outbox.push(summary(`s-${++rev % 20}`, rev, 2900)))
+    line.run(10_000)
+    void line.outbox.push(answer(1, 24 * 1024), to('sessions.open', 's-1'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(3000)
+  })
+
+  it('takes one late acknowledgement for a lost packet', () => {
+    const { connection } = fakeConnection()
+    let now = 0
+    const outbox = new Outbox({
+      acks: true,
+      now: () => now,
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(connection)
+    void outbox.push(bot('a', 1000))
+    now = 5000
+    outbox.ack(1)
+    expect(outbox.highWater()).toBe(64 * 1024)
+  })
+
+  it('answers a phone that is back before it gets what it lost', () => {
+    const line = slowLine()
+    for (let i = 0; i < 40; i++) void line.outbox.push(bot(`${i}`, 4000))
+    line.run(1000)
+    line.leave(60_000)
+    line.run(350)
+    void line.outbox.push(answer(1, 24 * 1024), to('sessions.open', 'open'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(5000)
+    line.run(60_000)
+    const states = line.arrivals.map(({ name }) => name).filter((name) => name !== 'response 1')
+    expect(states).toEqual(Array.from({ length: 40 }, (_, i) => `bot.changed ${i}`))
+  })
 
   it('answers within 5 s while the open session has 200 KB to catch up on', () => {
     const line = busyLine()

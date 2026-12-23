@@ -1,9 +1,9 @@
 // What the host sends one device session, in order. A device of version 2 acknowledges what it
-// applies: each message is numbered as it is written and kept until then, so the connection that
-// takes the session over gets again what the last one may have lost. Past a window of messages it
-// has not acknowledged the rest wait, what the user asked for and the sessions on screen before
-// everything else; session patches waiting merge, go at the pace the device asks for, and are
-// dropped once too much waits, the device told to fetch its sessions again. Without
+// applies: each message is numbered as it is written and kept until then, so what a connection may
+// have lost waits again, before all else, for the one that takes the session over. Past a window of
+// messages it has not acknowledged the rest wait, what the user asked for and the sessions on
+// screen before everything else; session patches waiting merge, go at the pace the device asks for,
+// and are dropped once too much waits, the device told to fetch its sessions again. Without
 // acknowledgements, as with a version 1 device, messages go straight to the channel.
 
 import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/channel'
@@ -278,18 +278,47 @@ export class Outbox {
     return this.options.acks && received >= this.acked && received <= this.written
   }
 
-  /** Writes through a connection from now on, first again what it wrote after `received`. */
+  /** Writes through a connection from now on, again too what it wrote after `received`. */
   attach(connection: OutboxConnection, received = 0): void {
     if (this.closed) return
     this.connection = connection
     if (!this.options.acks) return
-    // How long the last connection's messages took says nothing about this one.
-    for (const entry of this.unacked) entry.departure = null
-    this.streamWindow.moved()
-    this.window.moved()
-    this.trim(received)
-    for (const entry of this.unacked) this.transmit(connection, entry)
+    if (this.written > 0) {
+      // How long the last connection's messages took says nothing about this one.
+      for (const entry of this.unacked) entry.departure = null
+      this.streamWindow.moved()
+      this.window.moved()
+      this.trim(received)
+      this.requeue()
+    }
     this.pump()
+  }
+
+  /**
+   * What the device did not get waits again, before what waited, as if it had never been written:
+   * the user may ask for something that goes first. The device only counts what comes, and what the
+   * last connection still brings it does not count, so the numbers are given out again.
+   */
+  private requeue(): void {
+    if (this.unacked.length === 0) return
+    const entries = [...this.unacked, ...this.queued]
+    this.written = this.acked
+    this.unacked = []
+    this.unackedBytes = 0
+    this.unackedOf = perLane()
+    this.unackedQuick = 0
+    this.queued = []
+    this.queuedOther = 0
+    this.queuedBytes = 0
+    this.streamBytes = 0
+    this.workedBots.clear()
+    for (const entry of entries) {
+      if (entry.batch) {
+        entry.size = entry.batch.parts.reduce((sum, part) => sum + part.size, 0)
+        entry.quick = false
+      }
+      this.place(entry)
+    }
   }
 
   /** The connection is gone; what comes waits for the next. */
@@ -309,7 +338,7 @@ export class Outbox {
     if (!this.options.acks || this.closed) return
     this.shown = shown
     if (shown) {
-      // Already numbered entries must survive a resume. Only prune unsent batches.
+      // The device counts the numbered ones, which may be on their way. Only prune unsent batches.
       this.queued = this.queued.filter((entry) => {
         if (!entry.batch || !this.skipPatch(entry.batch, entry.size)) return true
         this.queuedBytes -= entry.size
@@ -528,9 +557,21 @@ export class Outbox {
   }
 
   private enqueue(entry: Entry): void {
-    if (entry.batch && this.merge(entry.batch, entry.size, entry.trace)) return this.pump()
-    if (entry.isAnswer) this.answered(entry)
     this.placeEnd(entry)
+    this.place(entry)
+    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
+      this.overflow()
+    }
+    if (this.queued.length + this.unacked.length > this.limits.kept) {
+      return this.options.overflowed()
+    }
+    this.pump()
+  }
+
+  /** Adds an entry to what waits: patches to those they follow, a state in place of its last one. */
+  private place(entry: Entry): void {
+    if (entry.batch && this.merge(entry.batch, entry.size, entry.trace)) return
+    if (entry.isAnswer) this.answered(entry)
     // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
     // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
     if (entry.key !== null) this.coalesceQueuedState(entry)
@@ -539,13 +580,6 @@ export class Outbox {
     this.queuedBytes += entry.size
     if (!entry.batch) this.queuedOther++
     if (entry.stream) this.streamBytes += entry.size
-    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
-      this.overflow()
-    }
-    if (this.queued.length + this.unacked.length > this.limits.kept) {
-      return this.options.overflowed()
-    }
-    this.pump()
   }
 
   /** The end of a streamed answer of `IN_PLACE` stays among the events, as the answer would. */
