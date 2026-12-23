@@ -783,8 +783,19 @@ describe('the pings of a session whose host has more to say', () => {
     expect(backlog).toHaveBeenCalledTimes(1)
     expect(pings.backlogMs).toBeGreaterThanOrEqual(BACKLOG_MS)
     expect(times.pace(here.key)).toBeCloseTo(18 * KB)
-    // It is over with the first ping that found nothing waiting.
+    // It is over with the first ping that found nothing waiting, or of an older host the second.
+    if (behind[0] === undefined) ping(230)
     ping(230, behind[0] && 0)
+    expect(pings.backlogMs).toBe(0)
+  })
+
+  it('goes on at an older host though one of its answers was in time', () => {
+    const { pings, ping } = talking({})
+    const late = 230 + BEHIND_MS
+    for (const ms of [late, 230, late, late, 230, late]) ping(ms)
+    expect(pings.backlogMs).toBeGreaterThanOrEqual(50_000)
+    // One late now and then is none.
+    for (const ms of [230, 230, late, 230, 230, late, late]) ping(ms)
     expect(pings.backlogMs).toBe(0)
   })
 

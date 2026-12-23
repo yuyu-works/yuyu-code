@@ -101,7 +101,7 @@ export const LOAD_BYTES = 4 * 1024
 /** For how long more has to wait at the host than gets through before that is a backlog. */
 export const BACKLOG_MS = 20_000
 
-/** Of an older host, which does not say, that much of every ping's wait behind what came has to do. */
+/** An older host does not say: there it has to do that pings wait this much longer behind what came. */
 export const BEHIND_MS = 300
 
 /**
@@ -578,8 +578,9 @@ export class PathPings {
   private from = 0
   /** For how long more has waited at the host than gets through, by its last answer. */
   private behindMs = 0
-  /** When the first of the pings went that all waited behind what came since, by an older host. */
+  /** By an older host: when the first ping went that waited behind what came, and if the last did. */
   private lateSince: number | null = null
+  private wasLate = false
   /** What the connection had brought when what comes in was last looked at, and when that was. */
   private looked: { at: number; bytes: number } | null = null
   /** Bytes a second that came in between the last looks. */
@@ -681,7 +682,10 @@ export class PathPings {
     const usual = this.times.rtt(this.key)
     let loaded = (this.load?.received() ?? 0) - this.from >= LOAD_BYTES
     const late = loaded && usual !== null && ms >= usual + BEHIND_MS
-    this.lateSince = late ? (this.lateSince ?? sentAt) : null
+    // With a backlog one ping may find the way free by chance, but hardly two in a row.
+    if (late) this.lateSince ??= sentAt
+    else if (!this.wasLate) this.lateSince = null
+    this.wasLate = late
     this.found(behind ?? (this.lateSince === null ? 0 : Date.now() - this.lateSince))
     loaded ||= this.behindMs > 0
     if (first) {
