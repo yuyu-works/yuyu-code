@@ -1926,5 +1926,14 @@
       "openedBare": "这一年，辛苦了。",
       "taken": "已收下 {{amount}}额度，{{time}} 前有效"
     }
+  },
+  "contextTools": {
+    "onDemand": "用到才加载",
+    "onDemandNote": "MCP 工具用到哪个才加载哪个，平时不占上下文。",
+    "everyRequest": "每次都发送",
+    "everyRequestNote": "{{agent}} 不认识这个模型，每次请求都会带上这些 MCP 工具，已算在上面的上下文里。",
+    "unsureNote": "这是 {{agent}} 可加载内容的大小。有的模型每次请求都会带上这些 MCP 工具。",
+    "turnOff": "关掉不用的工具",
+    "pageNote": "Codex 接它不认识的模型时，每次请求会带上更多，具体多少看会话的上下文用量。"
   }
 }
