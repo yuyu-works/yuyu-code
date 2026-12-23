@@ -208,3 +208,15 @@ test('the input envelope enforces byte limits and finite coordinates', () => {
   assert.equal(sanitizeRemoteDesktopInputEvent({ kind: 'mouseButton', action: 'up', button: 'left', x: 1 }), null);
   assert.deepEqual(sanitizeRemoteDesktopInputEvent({ kind: 'mouseMove', x: -1, y: 2 }), { kind: 'mouseMove', x: 0, y: 1 });
 });
+
+test('a click goes out with the count it has, and without one that is out of range', () => {
+  for (const action of ['down', 'up', 'click']) {
+    const click = { kind: 'mouseButton', button: 'left', action, x: 0.5, y: 0.5 };
+    for (const clicks of [1, 2, 9]) {
+      assert.deepEqual(sanitizeRemoteDesktopInputEvent({ ...click, clicks }), { ...click, clicks });
+    }
+    for (const clicks of [undefined, null, 0, 10, -1, 1.5, NaN, Infinity, '2', true, [2]]) {
+      assert.deepEqual(sanitizeRemoteDesktopInputEvent({ ...click, clicks }), click);
+    }
+  }
+});
