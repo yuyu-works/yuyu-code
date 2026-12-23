@@ -606,6 +606,8 @@ const api: YuyuApi = {
             invoke('teams:device-sas-challenge', teamId, requestId),
           lockAndRevealSas: (teamId, approverDeviceId) =>
             invoke('teams:device-sas-reveal', teamId, approverDeviceId),
+          answerSafetyCode: (teamId, requestId, matches) =>
+            invoke('teams:device-sas-answer', teamId, requestId, matches),
           approveDeviceRequest: (params) => invoke('teams:device-approve', params),
           confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
           changeMemberRole: (teamId, accountId, newRole) =>

@@ -806,6 +806,10 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
     args: [teamId: string, approverDeviceId: string]
     result: Awaited<ReturnType<TeamsApi['lockAndRevealSas']>>
   }
+  'teams:device-sas-answer': {
+    args: [teamId: string, requestId: string, matches: boolean]
+    result: Awaited<ReturnType<TeamsApi['answerSafetyCode']>>
+  }
   'teams:device-approve': {
     args: [params: Parameters<TeamsApi['approveDeviceRequest']>[0]]
     result: Awaited<ReturnType<TeamsApi['approveDeviceRequest']>>
