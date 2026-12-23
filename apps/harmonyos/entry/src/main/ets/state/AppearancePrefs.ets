@@ -33,6 +33,7 @@ export const APPEARANCE_KEY_DEVICE_NAME: string = 'chosenDeviceName';
 export const APPEARANCE_KEY_UPDATE_LAST_CHECK_MS: string = 'appUpdateLastCheckMs';
 export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
+export const APPEARANCE_KEY_DESKTOP_POINTER_SPEED: string = 'desktopPointerSpeed';
 
 export interface AppearancePreferences {
   theme: string;

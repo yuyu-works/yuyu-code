@@ -14,6 +14,11 @@ export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[num
 export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick'] as const;
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number];
 
+/** Most clicks in a row a `mouseButton` event can stand for. */
+export const REMOTE_DESKTOP_MAX_CLICKS = 9;
+/** A host that names this takes `clicks` on a `mouseButton` event. */
+export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks';
+
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const;
 export type RemoteDesktopKeyAction = (typeof REMOTE_DESKTOP_KEY_ACTIONS)[number];
 
@@ -27,6 +32,8 @@ export type RemoteDesktopInputEvent =
       x?: number;
       y?: number;
       modifiers?: RemoteDesktopModifier[];
+      /** Which click in a row this is, 1 to 9. Only for a host with `input.clicks`. */
+      clicks?: number;
     }
   | { kind: 'wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
   | {
@@ -52,6 +59,10 @@ function clampUnit(value: number): number {
   if (value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
+}
+
+function isClickCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= REMOTE_DESKTOP_MAX_CLICKS;
 }
 
 function parseModifiers(value: unknown): RemoteDesktopModifier[] | undefined | null {
@@ -109,6 +120,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         action: value.action as RemoteDesktopMouseAction,
         ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
+        ...(isClickCount(value.clicks) ? { clicks: value.clicks } : {}),
       };
     }
     case 'wheel': {

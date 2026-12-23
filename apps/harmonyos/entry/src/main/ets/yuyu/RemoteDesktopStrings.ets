@@ -254,6 +254,7 @@ export interface DesktopControlsStrings {
   fit: string;
   touch: string;
   pointer: string;
+  pointerSpeed: string;
   buttons: string;
   shortcuts: string;
   copy: string;
@@ -299,6 +300,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   fit: 'Fit screen',
   touch: 'Touch',
   pointer: 'Pointer',
+  pointerSpeed: 'Pointer speed',
   buttons: 'Show mouse buttons',
   shortcuts: 'Shortcuts',
   copy: 'Copy',
@@ -345,6 +347,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   fit: '适合屏幕',
   touch: '屏幕触控',
   pointer: '鼠标指针',
+  pointerSpeed: '指针速度',
   buttons: '显示鼠标按键',
   shortcuts: '快捷键',
   copy: '复制',

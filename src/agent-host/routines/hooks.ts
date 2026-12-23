@@ -80,6 +80,12 @@ export interface RoutineSessions {
   cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
   delete(sessionId: string): Promise<void>
+  /**
+   * Whether the user may still need the session of an older run: they pinned it or have it open,
+   * someone wrote in it since, it works or waits for them, or its worktree holds changes. True when
+   * it cannot tell.
+   */
+  mustStay(sessionId: string): Promise<boolean>
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }
