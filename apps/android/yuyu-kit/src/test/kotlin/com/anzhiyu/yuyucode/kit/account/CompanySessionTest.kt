@@ -43,6 +43,9 @@ class CompanySessionTest {
         val items = HashMap<String, ByteArray>()
         var refused = emptySet<Use>()
 
+        /** Hears of each item right after it is written. */
+        var onWrite: (account: String) -> Unit = {}
+
         private fun <T> use(use: Use, items: (HashMap<String, ByteArray>) -> T): T {
             check(use !in refused) { "The store is locked" }
             return items(this.items)
@@ -52,7 +55,10 @@ class CompanySessionTest {
 
         override fun add(secret: ByteArray, account: String): ByteArray = use(Use.WRITE) { it.getOrPut(account) { secret } }
 
-        override fun write(secret: ByteArray, account: String) = use(Use.WRITE) { it[account] = secret }
+        override fun write(secret: ByteArray, account: String) {
+            use(Use.WRITE) { it[account] = secret }
+            onWrite(account)
+        }
 
         override fun delete(account: String) {
             use(Use.DELETE) { it.remove(account) }
@@ -76,6 +82,9 @@ class CompanySessionTest {
         var offMs = 0L
         val vault = Vault()
         val company = FakeCompanyServer(renews) { START_MS / 1000 + elapsedMs / 1000 }
+
+        /** One the app has nothing to do with here. */
+        val other = FakeCompanyServer(renews, OTHER_ORIGIN) { START_MS / 1000 + elapsedMs / 1000 }
         val log = ArrayList<String>()
         private val apps = ArrayList<App>()
         private val time = SessionTime(
@@ -86,6 +95,9 @@ class CompanySessionTest {
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
         val elapsedMs get() = test.testScheduler.currentTime + sleptMs
 
+        private suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse =
+            listOf(company, other).single { request.url.startsWith("${it.origin}/") }.fetch(request)
+
         /** Starts the app, which knows nothing but what the store holds. */
         fun start(): App = app(CompanySession(vault, time, { log += it }, dispatcher))
 
@@ -93,7 +105,7 @@ class CompanySessionTest {
         fun app(session: CompanySession, dispatcher: CoroutineDispatcher = this.dispatcher): App {
             val service = AccountService(
                 baseUrl = FakeCompanyServer.ORIGIN,
-                fetcher = company::fetch,
+                fetcher = ::fetch,
                 nowMs = time.wallMs,
                 instanceMode = InstanceMode.SELF_HOSTED,
                 expectedInstanceId = FakeCompanyServer.ID,
@@ -105,8 +117,9 @@ class CompanySessionTest {
                 client = AccountClientInfo("Phone", "Android 16", "arm64", "1.2.0", deviceId = "dev-1234567890abcdef"),
                 nowMs = time.wallMs,
                 instanceKey = "company",
-                discover = { InstanceDiscoveryClient.fetch(FakeCompanyServer.ORIGIN, company::fetch) },
+                discover = { InstanceDiscoveryClient.fetch(FakeCompanyServer.ORIGIN, ::fetch) },
                 company = session,
+                log = { log += it },
                 dispatcher = dispatcher,
             )
             val app = App(session, account)
@@ -397,7 +410,6 @@ class CompanySessionTest {
             fault(403, "group_not_allowed") to SignedOutReason.NO_ACCESS,
             fault(403, "account_disabled", "account_disabled") to SignedOutReason.DISABLED,
             fault(400, "invalid_session_proof", "signature") to SignedOutReason.EXPIRED,
-            fault(400, "invalid_request") to SignedOutReason.EXPIRED,
         )
         for ((answer, reason) in ends) onPhone { phone ->
             val app = phone.signedIn()
@@ -427,6 +439,16 @@ class CompanySessionTest {
             fault(503, "idp_unavailable", retryAfter = 30) to RenewalTrouble.Unconfirmed,
             fault(400, "invalid_session_proof", "replayed") to RenewalTrouble.ServerError,
             fault(403, "forbidden") to RenewalTrouble.ServerError,
+            // Nothing below says that the sign-in is over: not in words the app knows, or not the way the server does.
+            fault(400, "invalid_request") to RenewalTrouble.ServerError,
+            fault(400, "invalid_session_proof", "something_new") to RenewalTrouble.ServerError,
+            fault(400, "invalid_session_proof") to RenewalTrouble.ServerError,
+            fault(401, "invalid_token") to RenewalTrouble.ServerError,
+            fault(401, "unauthorized") to RenewalTrouble.ServerError,
+            fault(401, "invalid_client") to RenewalTrouble.ServerError,
+            fault(403, "invalid_grant", "expired") to RenewalTrouble.ServerError,
+            fault(400, "account_disabled") to RenewalTrouble.ServerError,
+            fault(404, "something_new") to RenewalTrouble.ServerError,
             Fault.Reply(426, """{"error":"client_upgrade_required","minimumClientVersion":"2.0.0"}""") to
                 RenewalTrouble.UpdateRequired("2.0.0"),
         )
@@ -462,23 +484,33 @@ class CompanySessionTest {
 
     /** As behind a proxy that is set up wrong, where every request gets the same answer. */
     @Test
-    fun `a server that lets nothing through signs nobody out`() = onPhone { phone ->
-        val app = phone.signedIn()
-        val kept = phone.record
-        app.account.setForeground(true)
-        phone.company.blackout = fault(403, "forbidden")
-        phone.pass(890)
-        app.account.check()
-        phone.pass(400)
-        app.account.check()
-        assertEquals(listOf(715L, 745L, 805L, 925L, 1225L), phone.company.renewals.map { it.at })
-        assertEquals("forbidden", (runCatching { app.account.clients() }.exceptionOrNull() as? AccountServiceException)?.code)
-        assertEquals(kept, phone.record)
-        phone.company.blackout = null
-        app.account.wake()
-        app.account.clients()
-        assertEquals(listOf(phone.record?.refreshToken), phone.company.good)
-        assertTrue(app.statuses.isEmpty())
+    fun `a server that lets nothing through signs nobody out`() {
+        val blackouts = listOf(
+            fault(403, "forbidden") to listOf(715L, 745L, 805L, 925L, 1225L),
+            fault(404, "not_found") to listOf(715L, 745L, 805L, 925L, 1225L),
+            // Access that is refused itself is renewed at once.
+            fault(401, "invalid_token") to listOf(715L, 745L, 805L, 890L, 1190L),
+            fault(401, "unauthorized") to listOf(715L, 745L, 805L, 890L, 1190L),
+        )
+        for ((blackout, asks) in blackouts) onPhone { phone ->
+            val app = phone.signedIn()
+            val kept = phone.record
+            app.account.setForeground(true)
+            phone.company.blackout = blackout
+            phone.pass(890)
+            app.account.check()
+            phone.pass(400)
+            app.account.check()
+            assertEquals(asks, phone.company.renewals.map { it.at }) { blackout.body }
+            val refusal = runCatching { app.account.clients() }.exceptionOrNull() as? AccountServiceException
+            assertEquals(blackout.status, refusal?.status) { blackout.body }
+            assertEquals(kept, phone.record) { blackout.body }
+            phone.company.blackout = null
+            app.account.wake()
+            app.account.clients()
+            assertEquals(listOf(phone.record?.refreshToken), phone.company.good) { blackout.body }
+            assertTrue(app.statuses.isEmpty()) { blackout.body }
+        }
     }
 
     /** Those have pages of their own, and nothing went out. */
@@ -859,6 +891,171 @@ class CompanySessionTest {
         assertEquals(listOf(phone.record?.refreshToken), phone.company.good)
     }
 
+    /**
+     * A sign-in that the browser ends with what [answer] makes of its address, and what became of it. With
+     * [isRestarted], Android ends the app while the browser is open.
+     */
+    private suspend fun TestScope.signIn(
+        phone: Phone,
+        isRestarted: Boolean,
+        answer: (url: String) -> String,
+    ): Pair<App, AccountStatus?> {
+        if (!isRestarted) return phone.start().let { it to it.account.signIn { url -> answer(url) } }
+        var callback = ""
+        val gone = launch {
+            phone.start().account.signIn { url ->
+                callback = answer(url)
+                awaitCancellation()
+            }
+        }
+        runCurrent()
+        gone.cancel()
+        runCurrent()
+        return phone.start().let { it to it.account.completeSignIn(callback) }
+    }
+
+    private fun exchanges(phone: Phone) =
+        (phone.company.calls + phone.other.calls).filter { it.name == "POST /api/oauth/token" }
+
+    @Test
+    fun `a sign-in counts only when the server it began at answered`() {
+        for (named in misnamed) for (error in listOf(null, "group_not_allowed")) for (isRestarted in listOf(false, true)) {
+            onPhone { phone ->
+                var url = ""
+                val case = "$named, $error, restarted: $isRestarted"
+                val (app, outcome) = signIn(phone, isRestarted) {
+                    url = it
+                    phone.company.approve(it, named, error)
+                }
+                assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome) { case }
+                assertEquals(outcome, app.account.status.value) { case }
+                assertTrue(exchanges(phone).isEmpty() && phone.other.calls.isEmpty()) { case }
+                assertTrue(phone.vault.items.isEmpty()) { case }
+                val said = if (named.isEmpty()) "without its server" else "from another server"
+                assertEquals(listOf("A sign-in came back $said"), phone.log) { case }
+
+                // It is over, so the right answer comes too late, and the user has to begin another.
+                assertNull(app.account.completeSignIn(phone.company.approve(url))) { case }
+                assertTrue(exchanges(phone).isEmpty()) { case }
+                app.account.signIn { phone.company.approve(it) }
+                assertEquals("emp_42", app.signedIn?.profile?.id) { case }
+            }
+        }
+    }
+
+    @Test
+    fun `an answer from the server it began at goes on as ever`() {
+        for (isRestarted in listOf(false, true)) onPhone { phone ->
+            var url = ""
+            val (app, _) = signIn(phone, isRestarted) {
+                url = it
+                phone.company.approve(it)
+            }
+            assertEquals("emp_42", app.signedIn?.profile?.id)
+            val form = exchanges(phone).single().form
+            val asked = YuyuAccount.parseQueryParams(url)
+            assertEquals(asked["code_challenge"], PKCE.fromVerifier(form.getValue("code_verifier")).challenge)
+            assertEquals(
+                mapOf(
+                    "client_id" to AccountService.DEFAULT_CLIENT_ID,
+                    "code" to "code 1",
+                    "grant_type" to "authorization_code",
+                    "redirect_uri" to AccountService.DEFAULT_REDIRECT_URI,
+                ),
+                form - listOf("bind_pk", "code_verifier"),
+            )
+            assertTrue(phone.log.isEmpty() && phone.other.calls.isEmpty())
+        }
+    }
+
+    @Test
+    fun `the server a sign-in began at says why nobody was signed in`() {
+        val reasons = mapOf(
+            "access_denied" to null,
+            "group_not_allowed" to SignInFailure.NOT_ALLOWED,
+            "provider_failed" to SignInFailure.PROVIDER_FAILED,
+            "account_disabled" to SignInFailure.DISABLED,
+            "client_upgrade_required" to SignInFailure.UPGRADE_REQUIRED,
+            "server_error" to SignInFailure.SERVICE,
+        )
+        for ((error, failure) in reasons) for (isRestarted in listOf(false, true)) onPhone { phone ->
+            val (_, outcome) = signIn(phone, isRestarted) { phone.company.approve(it, error = error) }
+            assertEquals(AccountStatus.SignedOut(null, failure), outcome) { error }
+            assertTrue(exchanges(phone).isEmpty() && phone.vault.items.isEmpty()) { error }
+        }
+    }
+
+    @Test
+    fun `an answer to another sign-in is refused as ever, wherever it is from`() {
+        for (named in misnamed + listOf(listOf(FakeCompanyServer.ORIGIN))) for (isRestarted in listOf(false, true)) {
+            onPhone { phone ->
+                val case = "$named, restarted: $isRestarted"
+                val (_, outcome) = signIn(phone, isRestarted) {
+                    phone.company.approve(it, named).replace("&state=", "&state=x")
+                }
+                assertEquals(AccountStatus.SignedOut(null, SignInFailure.SERVICE), outcome) { case }
+                assertTrue(exchanges(phone).isEmpty() && phone.vault.items.isEmpty() && phone.log.isEmpty()) { case }
+            }
+        }
+    }
+
+    /** As one that was begun before the app was updated. */
+    @Test
+    fun `a sign-in that does not say where it began is over`() = onPhone { phone ->
+        val (app, outcome) = signIn(phone, isRestarted = true) {
+            val store = AccountStore(phone.vault)
+            store.writePending(store.readPending()!!.copy(server = null))
+            phone.company.approve(it)
+        }
+        assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome)
+        assertTrue(exchanges(phone).isEmpty() && phone.vault.items.isEmpty())
+        app.account.signIn { phone.company.approve(it) }
+        assertEquals("emp_42", app.signedIn?.profile?.id)
+    }
+
+    @Test
+    fun `an answer from another server leaves the sign-in there was`() = onPhone { phone ->
+        val app = phone.signedIn()
+        val kept = phone.record
+        assertEquals(
+            AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER),
+            app.account.signIn { phone.company.approve(it, listOf(OTHER_ORIGIN)) },
+        )
+        assertEquals(kept, phone.record)
+        assertTrue(app.statuses.isEmpty() && phone.company.revoked.isEmpty())
+        app.account.clients()
+    }
+
+    /** What the page says goes for the account, whichever of the two was first. */
+    @Test
+    fun `a sign-in given up while it is saved is signed out again`() {
+        for ((renews, replaces) in listOf(true to false, false to false, true to true)) onPhone(renews) { phone ->
+            val app = if (replaces) phone.signedIn() else phone.start()
+            val before = phone.record?.refreshToken
+            var isWanted = true
+            phone.vault.onWrite = { item ->
+                if (item == AccountStore.ITEM_KEY) {
+                    isWanted = false
+                    launch { app.account.cancelSignIn() }
+                }
+            }
+            val outcome = app.account.signIn({ isWanted }) { phone.company.approve(it) }
+            runCurrent()
+            assertFalse(isWanted)
+            assertEquals(outcome, app.account.status.value)
+            if (replaces) {
+                // The one before is gone already, so signing out would leave the user with none.
+                assertEquals("emp_42", app.signedIn?.profile?.id)
+                assertEquals(listOf(before), phone.company.revoked)
+                app.account.clients()
+            } else {
+                assertEquals(AccountStatus.PlainSignedOut, outcome)
+                assertTrue(phone.vault.items.isEmpty() && phone.company.good.isEmpty())
+                assertEquals(1, phone.company.revoked.size)
+            }
+        }
+    }
+
     /** Before the browser opens there is nothing to end, and while the code is exchanged there is. */
     @Test
     fun `a sign-in that is given up leaves nothing behind`() {
@@ -1034,9 +1231,45 @@ class CompanySessionTest {
         assertTrue("emp_42" in masked && "yca_***" in masked)
     }
 
+    @Test
+    fun `what is stored does not print its secrets`() {
+        for (renews in listOf(true, false)) onPhone(renews) { phone ->
+            val store = AccountStore(phone.vault)
+            val printed = ArrayList<String>()
+            val secrets = ArrayList<String?>()
+            phone.start().account.signIn {
+                val pending = store.readPending()!!
+                printed += "$pending"
+                secrets += listOf(pending.verifier, pending.state, pending.key)
+                phone.company.approve(it)
+            }
+            val record = phone.record!!
+            printed += "$record"
+            secrets += listOf(record.refreshToken, record.accessToken, record.session?.key, record.account.profile.id)
+            assertEquals(2, printed.size)
+            assertEquals(if (renews) 6 else 4, secrets.filterNotNull().size)
+            for (secret in secrets.filterNotNull()) assertTrue(printed.none { secret in it }) { "$printed" }
+        }
+    }
+
     private companion object {
         const val START_MS = 1_797_897_600_000L
         const val OTHER_ID = "0190f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506"
+        const val OTHER_ORIGIN = "https://yuyu.other.example"
+
+        /** What an answer can say of where it is from that is not the one address its sign-in began at. */
+        val misnamed = listOf(
+            emptyList(),
+            listOf(OTHER_ORIGIN),
+            listOf(AccountService.PRODUCTION_URL),
+            listOf("${FakeCompanyServer.ORIGIN}/"),
+            listOf(FakeCompanyServer.ORIGIN.replace("yuyu", "Yuyu")),
+            listOf("${FakeCompanyServer.ORIGIN}:443"),
+            listOf(""),
+            listOf(FakeCompanyServer.ORIGIN, FakeCompanyServer.ORIGIN),
+            listOf(FakeCompanyServer.ORIGIN, OTHER_ORIGIN),
+            listOf(OTHER_ORIGIN, FakeCompanyServer.ORIGIN),
+        )
 
         /** A request that the app does not let out. */
         val KEPT = Fault.Kept(

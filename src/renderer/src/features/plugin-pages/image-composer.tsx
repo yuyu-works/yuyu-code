@@ -11,7 +11,7 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { MediaStrip } from './media-picker'
-import { overBy } from './media-picker-model'
+import { overBy, pickedItems } from './media-picker-model'
 import { OptionsButton } from './options-popover'
 import { useActionState, usePage } from './page-context'
 import { SecretHint } from './page-fields'
@@ -22,12 +22,14 @@ export function ImageComposer({ node }: { node: PageImageComposer }) {
   const { t } = useTranslation('plugin-pages')
   const page = usePage()
   const prompt = String(page.values[node.id] ?? '')
-  const over = node.media ? overBy(node.media, page.values[node.media.id]) : 0
+  const { media } = node
+  const over = media ? overBy(media, page.values[media.id]) : 0
+  const full = media && pickedItems(media, page.values[media.id]).length >= media.maxItems
   const submit = useActionState(
     node.submit.action,
     node.submit.disabled || !prompt.trim() || over > 0,
   )
-  const add = useActionState(node.media?.add ?? '', !node.media?.add)
+  const add = useActionState(media?.add ?? '', !media?.add || full)
   const narrow = page.widthClass === 'narrow'
   const submitNote =
     node.submit.hint ??
@@ -55,7 +57,7 @@ export function ImageComposer({ node }: { node: PageImageComposer }) {
   )
   return (
     <div className="kpp-composer" data-narrow={narrow || undefined}>
-      {node.media && <MediaStrip picker={node.media} compact />}
+      {media && <MediaStrip picker={media} compact />}
       <Textarea
         data-kpp-field={node.id}
         className="kpp-composer__prompt"
@@ -78,7 +80,7 @@ export function ImageComposer({ node }: { node: PageImageComposer }) {
       <SecretHint text={prompt} />
       <div className="kpp-composer__bar">
         <span className="kpp-composer__tools">
-          {node.media?.add && (
+          {media?.add && (
             <Button
               variant="quiet"
               size="icon-sm"

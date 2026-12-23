@@ -223,15 +223,28 @@ struct RoutinesView: View {
       .padding(.horizontal, 20)
       .padding(.top, 18)
     }
-    Text(
-      "Routines run on your computers while Kettu is open there. A routine pauses when its agent is within 10% of a plan limit."
-    )
-    .font(Typography.scaled(13, relativeTo: .footnote))
-    .foregroundStyle(Palette.ink3)
-    .lineSpacing(2)
-    .fixedSize(horizontal: false, vertical: true)
-    .padding(.horizontal, 20)
-    .padding(.top, 10)
+    footnote
+      .font(Typography.scaled(13, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3)
+      .lineSpacing(2)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 20)
+      .padding(.top, 10)
+  }
+
+  /// When routines run and pause: each computer pauses its own from the plan use set there.
+  private var footnote: Text {
+    let percents = all.flatMap(\.routines).map(\.pausePercent)
+    guard percents.contains(where: { $0 != nil }) else {
+      return Text(
+        "Routines run on your computers while Kettu is open there. A routine pauses when its agent is within 10% of a plan limit."
+      )
+    }
+    let shown = Set(percents.map { $0 ?? 90 }).sorted().map(UsageFormat.wholePercent)
+      .formatted(.list(type: .or).locale(ShownLanguage.locale))
+    return Text(
+      "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent has used \(shown) of a plan limit.",
+      tableName: "Yuyu")
   }
 
   private func rows(_ host: HostModel, _ routines: [Routine]) -> some View {

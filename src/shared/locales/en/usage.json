@@ -339,7 +339,7 @@
     "external": {
       "kindNative": "Subscription",
       "kindPlugin": "Plugin",
-      "kindProvider": "Model API",
+      "kindProvider": "Model provider",
       "mergedCount_one": "{{count}} merged into existing card",
       "mergedCount_other": "{{count}} merged into existing cards",
       "includeInRing": "Include in main ring",

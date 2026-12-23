@@ -195,26 +195,26 @@ function readRenewalAnswer(response: AccountResponse, failure: ServiceFailure | 
     return answered('trouble', failure.error === 'idp_unavailable' ? 'sign_in_unconfirmed' : 'service',
       retryAfterMs(response, 0));
   }
-  switch (failure.error) {
-    case 'refresh_in_progress':
+  switch (`${response.status} ${failure.error}`) {
+    case '409 refresh_in_progress':
       return answered('busy', '', retryAfterMs(response, 2000));
-    case 'unsupported_grant_type':
+    case '400 unsupported_grant_type':
       return answered('off');
-    case 'group_not_allowed':
+    case '403 group_not_allowed':
       return answered('ended', 'no_access');
-    case 'account_disabled':
+    case '403 account_disabled':
       return answered('ended', 'account_disabled');
-    case 'forbidden':
-      // The server says this to every request that does not reach it as set up, such as by a proxy it does not know.
-      return answered('trouble', 'service');
-    case 'invalid_session_proof':
-      // Signed again already. Only a wrong key means that this is not the sign-in's own.
-      return reason === 'clock_skew' || reason === 'replayed' ? answered('trouble', 'service') : answered('ended', 'expired');
-    case 'invalid_grant':
+    case '400 invalid_grant':
       return answered('ended', endedBy(reason));
-    default:
-      return answered('ended', 'expired');
+    case '400 invalid_session_proof':
+      if (reason === 'signature') {
+        return answered('ended', 'expired');
+      }
+      break;
   }
+  // Nothing else says that the sign-in is over. It may not even be the server's own word: `403 forbidden` is what every
+  // request gets that does not reach it as set up, and a proxy in between can refuse one in words of its own.
+  return answered('trouble', 'service', retryAfterMs(response, 0));
 }
 
 /** Only what names a problem and the request: an answer can hold anything, a token too, and this goes into the log. */

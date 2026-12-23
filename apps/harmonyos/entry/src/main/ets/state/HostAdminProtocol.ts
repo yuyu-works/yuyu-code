@@ -231,6 +231,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
         : undefined,
       promptSuggestions: optBool(gen.promptSuggestions),
       sessionTitles: optBool(gen.sessionTitles),
+      routinePausePercent: optNum(gen.routinePausePercent),
     },
     harness: {
       disabled: strArray(har.disabled),

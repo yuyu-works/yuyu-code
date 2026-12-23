@@ -206,7 +206,10 @@ enum class SignInFailure(val rawValue: String) {
     PROVIDER_FAILED("provider-failed"),
 
     /** Something is wrong at the company server, so no sign-in was begun there. */
-    SERVER_ERROR("server-error");
+    SERVER_ERROR("server-error"),
+
+    /** The answer did not come from the server the sign-in began at. */
+    WRONG_SERVER("wrong-server");
 
     companion object {
         fun fromError(error: Throwable): SignInFailure = when (error) {

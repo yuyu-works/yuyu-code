@@ -706,13 +706,34 @@ public enum RelayRegions {
       .map(\.id)
   }
 
+  /// This device's leg to each active region of `list` it tried to time, nil for one that did not
+  /// answer or that keeps failing. As in `fastest`, while every region that answers is cooling down,
+  /// none is held back.
+  static func legs(
+    _ list: RegionList,
+    isTimed: (ListedRegion) -> Bool,
+    deviceRtt: (ListedRegion) -> Int?,
+    isCoolingDown: (ListedRegion) -> Bool
+  ) -> [(id: String, rtt: Int?)] {
+    let timed = list.regions.filter { $0.state == .active && isTimed($0) }
+    let spared = timed.contains { deviceRtt($0) != nil && !isCoolingDown($0) }
+    return timed.map { ($0.id, spared && isCoolingDown($0) ? nil : deviceRtt($0)) }
+  }
+
   /// A `relay.prefer`: this device's fastest regions and the list they are from.
-  /// With `sponsors`, a `relay.prefer-sponsor`, the same of the sponsors' list.
-  public static func preferMessage(_ regions: [String], list: SignedRegionList, sponsors: Bool = false) -> JSONValue {
-    [
+  /// With `sponsors`, a `relay.prefer-sponsor`, the same of the sponsors' list, and with `legs` how
+  /// far each of its nodes is from this device.
+  public static func preferMessage(
+    _ regions: [String], list: SignedRegionList, sponsors: Bool = false, legs: [(id: String, rtt: Int?)]? = nil
+  ) -> JSONValue {
+    var message: [String: JSONValue] = [
       "type": sponsors ? "relay.prefer-sponsor" : "relay.prefer", "regions": .array(regions.map(JSONValue.string)),
       "list": list.json,
     ]
+    if let legs {
+      message["rtts"] = .array(legs.map { ["id": .string($0.id), "rtt": $0.rtt.map(JSONValue.int) ?? .null] })
+    }
+    return .object(message)
   }
 
   /// The median and the 90th percentile of round trips, by nearest rank; nil for none.

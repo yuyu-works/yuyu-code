@@ -16,7 +16,8 @@ The template also accepts `--lang js`. Use a new directory whose name is a valid
 The generated README records the bundled contract digest. The form uses the existing API 1 view.
 Its fake provider saves a two-by-two grayscale image in plugin storage. It needs no account, network
 or credential. The seven cases exercise first use, a saved image, loading, failure, denial, full
-storage and an older host. [Pages and paid jobs](#pages-and-paid-jobs) shows a case for a page.
+storage and an older host. [Pages and paid jobs](#pages-and-paid-jobs) shows a case for a page, and
+[Images the user chooses](#images-the-user-chooses) one for its file picker.
 
 ### Editing and migration
 
@@ -66,10 +67,10 @@ and license enter the bundle. Packaging does not publish or approve the result.
 
 ### Pages and paid jobs
 
-The kit plays the desktop app, so a plugin may require `yuyu.pages@1`, `yuyu.profiles@1` and
-`yuyu.jobs@1`. `check`, `dev` and `pack` ask each declared page for its first view. A case tests the
-rest: its `profiles` are the services the user set up, and its `jobs` say what becomes of each job
-the script submits, in order.
+The kit plays the desktop app, so a plugin may require `yuyu.pages@1`, `yuyu.profiles@1`,
+`yuyu.jobs@1`, `yuyu.files@1` and `yuyu.media@1`. `check`, `dev` and `pack` ask each declared page for
+its first view. A case tests the rest: its `profiles` are the services the user set up, and its `jobs`
+say what becomes of each job the script submits, in order.
 
 ```json
 [
@@ -99,3 +100,49 @@ no `consent`, waits at its cost card, and nothing is sent. `posts` counts the co
 it to prove that nothing is paid for twice. `"restart": true` on a step starts the script again first
 and keeps its storage and jobs. `"desktop": false` in the fixtures plays a computer without the
 desktop app.
+
+### Images the user chooses
+
+The `picks` of a case say what the user does at each file picker the script opens, in order. The kit
+opens none and reads no file.
+
+```json
+[
+  {
+    "fixtures": {
+      "picks": [{ "images": [{ "width": 1200, "height": 800 }, { "mime": "image/webp" }] }]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": { "page": "studio", "action": "add" },
+        "permission": { "name": "yuyu.files.pick", "allow": true },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "studio",
+          "action": "use",
+          "values": { "images": ["pm_offline-2", "pm_offline-1"] }
+        },
+        "keys": ["notice"],
+        "expect": { "notice": "2 images" }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  }
+]
+```
+
+The app's own code checks the call and what the entry says of each image, so too many images, a type
+the call did not accept or a page past its limits fail here as they do in the app. The images it takes
+are `pm_offline-1`, `pm_offline-2` and so on, and the script hears of them in `yuyu.page.result` before
+the next step. `"close": "cancel"` has the user close the picker, `"close": "expire"` leaves it until its
+time is over, and `failure` names a reason the images themselves do not show, such as `unavailable`. A
+picker without an entry in `picks` stays open. A `yuyu.page.closed` step with `{ "instance": "test" }`
+closes the page and ends its images, and no picker opens until a `yuyu.page.data` step opens the page
+again. `permission` is needed only while `yuyu.files.pick` is optional and the script does not hold it
+yet.

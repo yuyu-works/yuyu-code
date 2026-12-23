@@ -197,6 +197,8 @@ public enum SignInFailure: String, Hashable, Sendable {
   case providerFailed = "provider-failed"
   /// The company server did not say how it signs people in, so the sign-in did not begin.
   case serverError = "server-error"
+  /// The answer was not from the server the sign-in began at.
+  case wrongServer = "wrong-server"
 
   init(_ error: any Error) {
     if error is InstanceCertificateChangedError {

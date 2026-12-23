@@ -67,8 +67,10 @@ async function callSessionMcpTool(
 /** 搭建用真实 handleHostBridgeCall 互联的双 AgentHost 测试环境。 */
 async function setupTwoHosts() {
   const hostB = await startTestHost({
-    fakeAs: ['claude-code', 'codex'],
-    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'bypassPermissions' },
+    fakeAs: ['claude-code', 'codex', 'gemini'],
+    // A step picks only an agent whose program is there.
+    programVersions: { gemini: '0.68.0' },
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'bypassPermissions,yolo' },
   })
   hosts.push(hostB)
   const portB = hostB.connect()
@@ -106,7 +108,7 @@ async function setupTwoHosts() {
     })
 
   const hostA = await startTestHost({
-    fakeAs: ['claude-code', 'codex'],
+    fakeAs: ['claude-code', 'codex', 'gemini'],
     hostBridge: bridge,
   })
   hosts.push(hostA)
@@ -213,6 +215,62 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     const { id } = started.structuredContent as { id: string }
     await done(portB, id)
     expect(portB.summary(id)?.title).toBe('Titled on the desktop')
+  })
+
+  it('runs a workflow step on another computer at its own level beside a prepared Full access session', async () => {
+    const { hostA, hostB, portA, portB, remoteCreatePayloads } = await setupTwoHosts()
+    const target = { agentId: 'gemini' as const, projectPath: hostB.project }
+    const modeOf = async (sessionId: string) => {
+      const { session } = await portB.request('sessions.snapshot', { sessionId })
+      return session.config.find((option) => option.category === 'mode')?.value
+    }
+
+    // The desktop's New session holds one on Host B, over the connection the step goes by too.
+    const prepared = await portB.request('sessions.prepare', target)
+    await portB.request('sessions.setConfigOption', {
+      sessionId: prepared.id,
+      optionId: 'mode',
+      value: 'yolo',
+    })
+    expect(await modeOf(prepared.id)).toBe('yolo')
+
+    const text = [
+      'format: 2',
+      'name: Docs',
+      'steps:',
+      '  - id: docs',
+      '    name: Docs',
+      '    prompt: Update the docs.',
+      '    options:',
+      `      host: ${REMOTE_HOST_NAME}`,
+      '      project: project',
+      '    next: done',
+    ].join('\n')
+    const { entry } = await portA.request('workflows.save', { text, approve: true })
+    const task = await portA.request('tasks.start', {
+      projectPath: hostA.project,
+      workflowId: entry.id,
+      text: 'Update the docs',
+      agentId: 'gemini',
+      options: {},
+      permissionMode: 'ask',
+      worktree: false,
+    })
+    const stepId = await waitFor(async () => {
+      const { rounds } = await portA.request('tasks.get', { taskId: task.id })
+      return rounds[0]?.sessionId
+    })
+    expect(remoteCreatePayloads).toHaveLength(1)
+    expect(remoteCreatePayloads[0]).toMatchObject({ permissionMode: 'ask' })
+    expect(await modeOf(stepId)).toBe('ask')
+    expect(stepId).not.toBe(prepared.id)
+
+    // The user's own first message still takes the prepared session.
+    const own = await portB.request('sessions.create', {
+      ...target,
+      prompt: [{ type: 'text', text: 'My own message' }],
+    })
+    expect(own.id).toBe(prepared.id)
   })
 
   it('discovers targets, starts remote sessions (including Full access mapping), blocks hop > 1, collaborates on existing remote sessions, and reports back automatically', async () => {

@@ -179,6 +179,8 @@ export interface HostSettingsGeneral {
   lightModel?: HostLightModelConfig;
   promptSuggestions?: boolean;
   sessionTitles?: boolean;
+  /** The use of a plan limit, in percent, that pauses routines; older hosts send none. */
+  routinePausePercent?: number;
 }
 
 export interface HostSettingsHarness {

@@ -81,6 +81,7 @@ private final class FakeCloud: Sendable {
     var etags: [String?] = []
     var authorizations: [String: [String?]] = [:]
     var pings: [String: Int] = [:]
+    var down: Set<String> = []
   }
   let state = Mutex(State())
   let clock = Mutex(Date(timeIntervalSince1970: 1_797_500_100))
@@ -114,7 +115,9 @@ private final class FakeCloud: Sendable {
         }
         return (try JSONEncoder().encode(answer), ok())
       },
-      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] ?? 50 } },
+      ping: { [self] endpoint in
+        state.withLock { $0.down.contains(endpoint.origin) ? nil : $0.pings[endpoint.origin] ?? 50 }
+      },
       now: { [self] in clock.withLock { $0 } })
   }
 
@@ -416,6 +419,99 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       let preferred = await service.preferSponsorMessage()?["regions"]
       #expect(preferred == .array(shared.map { .string(ids[$0]!) }), "\(rtt) ms")
     }
+  }
+
+  @Test func tellsAHostHowFarEachSponsorNodeIsUnlessTheUserChoseOne() async throws {
+    let near = "https://192.0.2.1:24443"
+    let far = "https://192.0.2.2:24443"
+    let ids = ["s-1a2b3c4d", "s-5e6f7a8b"]
+    let cloud = FakeCloud()
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = try cloud.sponsors(pro: false, otherPool: "sponsor")
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [near: 10, far: 90]
+    }
+    let service = try await cloud.running()
+    try await waitFor { await service.snapshot.roundTrips.keys.filter([near, far].contains).count == 2 }
+    let legs = { (first: JSONValue, second: JSONValue) -> JSONValue in
+      [["id": .string(ids[0]), "rtt": first], ["id": .string(ids[1]), "rtt": second]]
+    }
+    #expect(await service.preferSponsorMessage()?["rtts"] == legs(10, 90))
+
+    // One that keeps failing is not to be used, though it answers. With none left to use instead,
+    // it is again.
+    for _ in 0..<2 { await service.failed(origin: near) }
+    #expect(await service.preferSponsorMessage()?["rtts"] == legs(.null, 90))
+    for _ in 0..<2 { await service.failed(origin: far) }
+    #expect(await service.preferSponsorMessage()?["rtts"] == legs(10, 90))
+    await service.clearFailures()
+
+    // The user's choice holds by its place in `regions`, as every host reads it.
+    await service.setPreference(.official(id: ids[1]))
+    let chosen = try #require(await service.preferSponsorMessage()?.objectValue)
+    #expect(chosen["regions"] == .array([.string(ids[1]), .string(ids[0])]))
+    #expect(chosen["rtts"] == nil)
+    await service.setPreference(.official(id: "jp-1"))
+    #expect(await service.preferSponsorMessage()?["rtts"] == legs(10, 90))
+
+    cloud.state.withLock { $0.down = [near] }
+    await service.measureAll()
+    #expect(await service.preferSponsorMessage()?["rtts"] == legs(.null, 90))
+  }
+
+  @Test func leavesOutTheLegToANodeNeverTimed() {
+    let regions = ["s-0", "s-1", "s-2"].map { node($0, .sponsor, pro: false) }
+    let legs = RelayRegions.legs(
+      RegionList(serial: 1, regions: regions), isTimed: { $0.id != "s-1" },
+      deviceRtt: { $0.id == "s-0" ? 20 : nil }, isCoolingDown: { _ in false })
+    #expect(legs.map(\.id) == ["s-0", "s-2"])
+    #expect(legs.map(\.rtt) == [20, nil])
+  }
+
+  @Test func tellsAConnectedHostAgainOnlyOnceALegChanges() async throws {
+    let near = "https://192.0.2.1:24443"
+    let cloud = FakeCloud()
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = try cloud.sponsors(pro: false, otherPool: "sponsor")
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [near: 10]
+    }
+    let service = try await cloud.running()
+    try await waitFor { await service.snapshot.roundTrips.keys.contains(near) }
+    let setup = await Setup()
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature, RelayRegions.sponsorsFeature])
+    let channel = RemoteChannel(
+      host: setup.known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { setup.device },
+      store: setup.store, relay: RemoteChannel.RelayAccess(token: { _ in nil }, regions: service, allowed: { false }),
+      timing: fastTiming, connect: { _ in await setup.host.connect() })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let told = { @Sendable in
+      await setup.host.sponsorPrefers.map { message -> JSONValue? in
+        guard case .array(let legs)? = message["rtts"] else { return nil }
+        return legs.first?["rtt"]
+      }
+    }
+    try await waitFor { await told() == [10] }
+
+    // An official node got faster, which the host is told, but no leg to a sponsor node changed.
+    cloud.state.withLock { $0.pings["https://198.51.100.30:24443"] = 5 }
+    await service.measureAll()
+    try await waitFor {
+      guard case .array(let regions)? = await setup.host.prefers.last?["regions"] else { return false }
+      return regions.first == "jp-1"
+    }
+    #expect(try await channel.request("echo", 1) == 1)
+    #expect(await told() == [10])
+
+    // The order of the nodes stays as it was.
+    cloud.state.withLock { $0.pings[near] = 12 }
+    await service.measureAll()
+    try await waitFor { await told() == [10, 12] }
+    await channel.stop()
   }
 
   /// An official node without a pool, else a sponsor's, whose pool only a Pro view tells.

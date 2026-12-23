@@ -8,6 +8,7 @@ import {
   parseRoutine,
   shouldShowRoutineFullAccess,
 } from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
+import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
   isRoutineAgentAllowed,
@@ -316,4 +317,27 @@ test('Routine status, activity, sorting, and routine_change OpenRequest classifi
     routineChange: { ...waitingEntry.routineChange, outcome: { kind: 'done', routineId: 'r1' } },
   };
   assert.equal(openRequestFromEntry(settledEntry), undefined);
+});
+
+test('A host says where its routines pause, and an older one says nothing', () => {
+  const skip = {
+    id: 'run-1',
+    routineId: 'daily',
+    trigger: 'schedule',
+    status: 'skipped',
+    reason: 'plan_limit',
+  };
+  const rt = parseRoutine(
+    { id: 'daily', pausePercent: 80, lastRun: { ...skip, pausePercent: 70 } },
+    'host',
+  );
+  assert.equal(rt.pausePercent, 80);
+  assert.equal(rt.lastRun.pausePercent, 70);
+  const settings = parseHostSettings({ general: { routinePausePercent: 80 } });
+  assert.equal(settings.general.routinePausePercent, 80);
+
+  const older = parseRoutine({ id: 'daily', lastRun: skip }, 'host');
+  assert.equal(older.pausePercent, undefined);
+  assert.equal(older.lastRun.pausePercent, undefined);
+  assert.equal(parseHostSettings({ general: {} }).general.routinePausePercent, undefined);
 });

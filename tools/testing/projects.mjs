@@ -130,6 +130,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/notifications.test.ts',
   'src/main/open-file.test.ts',
   'src/main/own-relay.test.ts',
+  'src/main/plugin-files.test.ts',
   'src/main/plugin-job-runner.test.ts',
   'src/main/plugin-media.test.ts',
   'src/main/page-recovery.test.ts',

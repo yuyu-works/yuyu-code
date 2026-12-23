@@ -11,10 +11,12 @@ export interface PageContextValue {
   run: PageHandle['run']
   /** The action running now; the page's buttons wait for it. */
   busy: string | null
+  picking: PageHandle['picking']
   /** The page on screen is older than the last answer, which did not fit: its actions are off. */
   frozen: boolean
   widthClass: PageWidthClass
   mediaUrl(ref: string): Promise<string | null>
+  release: PageHandle['release']
   /** Puts text into a prompt field and moves the focus there, as an idea card does. */
   fill(field: string, text: string): void
   /** Opens the host's own settings of the plugin. */

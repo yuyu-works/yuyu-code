@@ -549,7 +549,7 @@ function brandTable(source) {
     ],
     [
       "Can't import this provider yet. %@ hasn't answered.",
-      '暂时不能导入这个供应商，%@ 还没有回应。',
+      '暂时不能导入这个服务商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
     ['Changed the name on this phone only', '只改了这台手机上的名字'],
@@ -950,6 +950,40 @@ function brandTable(source) {
     [
       'Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer.',
       '官方模型已关闭，且未启用模型服务商。请在电脑端智能体设置中开启。',
+    ],
+    // Model provider, worded as on the desktop.
+    ['Could not create provider', '无法创建模型服务商'],
+    ['Loading model providers…', '正在加载模型服务商…'],
+    ['Model providers are not supported by this computer.', '此电脑不支持模型服务商管理。'],
+    [
+      "Not selected by any agent yet. Choose model providers on each agent's page.",
+      '暂未被任何智能体选用。请在各智能体页面选择模型服务商。',
+    ],
+    ['Provider removed', '模型服务商已移除'],
+    [
+      "Providers supply endpoints, keys, and models. Choose which providers an agent uses on that agent's page.",
+      '模型服务商提供端点、密钥与模型。请在各智能体页面选择要使用的服务商。',
+    ],
+    ['Remove provider', '移除模型服务商'],
+    ['Rename provider', '重命名模型服务商'],
+    ['This model provider was removed.', '此模型服务商已被移除。'],
+    // Provider alone, the short form of model provider.
+    ['%@ is offline. Connect to import this provider.', '%@ 已离线。连接后再导入此服务商。'],
+    [
+      'Agents using this provider will stop working until a new key is set.',
+      '使用此服务商的智能体将停止工作，直到重新设置密钥。',
+    ],
+    ['Custom API provider', '自定义 API 服务商'],
+    ['Invalid provider import link.', '服务商导入链接无效。'],
+    ['Load provider presets', '加载服务商预设'],
+    ['Loading provider…', '正在加载服务商…'],
+    [
+      'No computer connected. Pair a computer first to import this provider.',
+      '未连接任何电脑。请先配对一台电脑再导入此服务商。',
+    ],
+    [
+      'This removes the provider and its stored key from this computer.',
+      '将从此电脑移除该服务商及其保存的密钥。',
     ],
   ]
   for (const [key, value] of overrides) {

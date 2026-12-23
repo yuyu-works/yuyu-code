@@ -155,6 +155,8 @@ private final class Company: Sendable {
   struct State {
     /// Whether it says that it renews sign-ins.
     var renews = true
+    /// Whether it calls itself hosted, as the official service would.
+    var isHosted = false
     /// What asking it who it is runs into.
     var silence: Fault?
     /// Whether the company's own sign-in service can renew.
@@ -211,22 +213,24 @@ private final class Company: Sendable {
   }
 
   /// What it tells everyone.
-  static func description(renews: Bool) -> String {
+  static func description(renews: Bool, isHosted: Bool = false) -> String {
+    let mode = isHosted ? "hosted" : "self-hosted"
+    let recovery = isHosted ? "members-only" : "company-optional"
     let session =
       renews
       ? #""session":{"renewal":"idp","accessTtlSeconds":900,"idleTtlSeconds":86400,"maxAgeSeconds":604800},"# : ""
     return """
-      {"schemaVersion":1,"instanceId":"\(id)","mode":"self-hosted","name":"Shanque","egress":"internal",
-      "recovery":"company-optional","minimumClientVersion":"1.0.0","modules":["account"],\(session)
+      {"schemaVersion":1,"instanceId":"\(id)","mode":"\(mode)","name":"Shanque","egress":"internal",
+      "recovery":"\(recovery)","minimumClientVersion":"1.0.0","modules":["account"],\(session)
       "endpoints":{"account":"\(origin)","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
       "identityProviders":[{"type":"oidc","issuer":"https://login.shanque.example","start":"/api/auth/oidc/start"}]}
       """
   }
 
   /// As it was added to the app.
-  static func added() throws -> ServerInstance {
+  static func added(isHosted: Bool) throws -> ServerInstance {
     let discovery = try InstanceDiscovery.parse(
-      data: Data(description(renews: false).utf8), expectedOrigin: origin)
+      data: Data(description(renews: false, isHosted: isHosted).utf8), expectedOrigin: origin)
     return ServerInstance.company(from: discovery, origin: origin, pinnedCertificate: nil)
   }
 
@@ -273,13 +277,21 @@ private final class Company: Sendable {
   }
 
   /// The browser's part of a sign-in.
-  func approve(_ url: URL) -> URL {
+  func approve(_ url: URL, naming servers: [String] = [origin]) -> URL {
     let query = FakeAccountService.query(url.query ?? "")
-    return state.withLock { state in
+    let code = state.withLock { state in
       state.made += 1
       state.codes["code \(state.made)"] = (query["code_challenge"] ?? "", query["bind_pk_sha256"])
-      return URL(string: "\(AccountService.redirectURI)?code=code%20\(state.made)&state=\(query["state"] ?? "")")!
+      return state.made
     }
+    return Self.back(from: url, with: "code=code%20\(code)", naming: servers)
+  }
+
+  /// The address the browser comes back with, and the servers named in it as the one that answered.
+  static func back(from url: URL, with answer: String, naming servers: [String]) -> URL {
+    let state = FakeAccountService.query(url.query ?? "")["state"] ?? ""
+    let named = servers.map { "&iss=" + $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! }.joined()
+    return URL(string: "\(AccountService.redirectURI)?\(answer)\(named)&state=\(state)")!
   }
 
   func fetch(_ request: URLRequest, from start: Int) async throws -> (Data, HTTPURLResponse) {
@@ -337,7 +349,8 @@ private final class Company: Sendable {
     _ state: inout State
   ) -> (Int, String, Int?) {
     switch name {
-    case "GET /api/v1/instance": return (200, Self.description(renews: state.renews), nil)
+    case "GET /api/v1/instance":
+      return (200, Self.description(renews: state.renews, isHosted: state.isHosted), nil)
     case "POST /api/oauth/token" where form["grant_type"] == "authorization_code":
       guard let code = state.codes[form["code"] ?? ""],
         base64URL(Data(SHA256.hash(data: Data((form["code_verifier"] ?? "").utf8)))) == code.challenge
@@ -459,10 +472,13 @@ private struct Phone {
   let company: Company
   let server: ServerInstance
 
-  init(renews: Bool = true) throws {
+  init(renews: Bool = true, isHosted: Bool = false) throws {
     company = Company(time, holds)
-    company.state.withLock { $0.renews = renews }
-    server = try Company.added()
+    company.state.withLock {
+      $0.renews = renews
+      $0.isHosted = isHosted
+    }
+    server = try Company.added(isHosted: isHosted)
   }
 
   /// Starts the app, which knows nothing but what the Keychain holds. The one before is over, whatever it was at.
@@ -1216,6 +1232,61 @@ private final class Screen: Sendable {
     await app.account.forgetFailure()
     #expect(await app.account.status == status)
     _ = try await app.account.clients()
+  }
+
+  /// None of these is just the server that the sign-in began at.
+  private static let otherServers: [[String]] = [
+    [], ["https://other.example"], [YuyuBrand.site], [Company.origin + "/"], ["https://Yuyu.shanque.example"],
+    [Company.origin + ":443"], [""], [Company.origin, Company.origin], [Company.origin, "https://other.example"],
+    ["https://other.example", Company.origin],
+  ]
+
+  /// Whatever a server that was added calls itself, and whatever the answer is.
+  @Test(arguments: otherServers, [false, true])
+  func onlyTheServerASignInBeganAtAnswersIt(named: [String], isHosted: Bool) async throws {
+    let phone = try Phone(isHosted: isHosted)
+    let app = phone.start()
+    let failed = AccountStatus.signedOut(reason: nil, failure: .wrongServer)
+    #expect(await app.account.signIn { phone.company.approve($0, naming: named) } == failed)
+    #expect(
+      await app.account.signIn { Company.back(from: $0, with: "error=group_not_allowed", naming: named) } == failed)
+    #expect(phone.company.calls.map(\.name) == ["GET /api/v1/instance", "GET /api/v1/instance"])
+    #expect(phone.keychain.items.isEmpty)
+  }
+
+  @Test func aSignInThatEndedTakesNoLaterAnswer() async throws {
+    let phone = try Phone()
+    let app = phone.start()
+    let late = Mutex<URL?>(nil)
+    _ = await app.account.signIn { url in
+      late.withLock { $0 = phone.company.approve(url) }
+      return phone.company.approve(url, naming: [])
+    }
+    let answer = try #require(late.withLock { $0 })
+    #expect(await app.account.signIn { _ in answer } == .signedOut(reason: nil, failure: .service))
+    #expect(phone.company.calls.map(\.name) == ["GET /api/v1/instance", "GET /api/v1/instance"])
+    #expect(await app.account.signIn { phone.company.approve($0) }.account != nil)
+  }
+
+  /// Only the app's own entry leads to the official service.
+  @Test func anAddedServerIsACompanysWhateverItCallsItself() async throws {
+    let phone = try Phone(isHosted: true)
+    let app = try await phone.signedIn()
+    #expect(phone.record?.accessToken != nil && phone.record?.refreshToken == nil)
+    await app.account.check()
+    phone.time.pass(840)
+    #expect(await app.account.check() == .signedOut(reason: .expired, failure: nil))
+    #expect(
+      phone.company.calls.map(\.name) == [
+        "GET /api/v1/instance", "POST /api/oauth/token", "GET /api/v1/me", "GET /api/v1/me",
+      ])
+
+    // It was added as such, and now renews sign-ins.
+    phone.company.state.withLock { $0.isHosted = false }
+    #expect(await app.account.signIn { phone.company.approve($0) }.account != nil)
+    await app.account.check()
+    let told = try #require(phone.company.calls.last { $0.name == "PATCH /api/v1/me/clients/current" }?.json)
+    #expect(told["name"] == "iPhone" && told["deviceId"] == nil)
   }
 
   @Test(arguments: [false, true]) func signingOutLeavesNothingBehind(isServerAway: Bool) async throws {

@@ -7433,6 +7433,13 @@ describe('static model provider requests', () => {
     rejects(() =>
       posix['plugins.pageMedia']({ pluginId, instance, ref: 'https://example.com/a.png' }),
     )
+    const release = (refs: unknown) =>
+      posix['plugins.pageMediaRelease']({ pluginId, instance, refs, extra: 1 })
+    const refs = Array.from({ length: 50 }, (_, i) => `pm_0123456789abcdef${i}`)
+    expect(release(refs)).toEqual({ pluginId, instance, refs })
+    for (const bad of [undefined, refs[0], [], [...refs, refs[0]], [refs[0], '../a.png'], [1]])
+      rejects(() => release(bad))
+    rejects(() => posix['plugins.pageMediaRelease']({ pluginId, instance: 'bad', refs }))
 
     const job = 'job_0123456789abcdef'
     expect(posix['plugins.pendingJobConsents'](undefined)).toBeUndefined()

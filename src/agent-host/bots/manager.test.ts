@@ -3832,6 +3832,149 @@ describe('BotManager ZCode usability checks (#8132)', () => {
   })
 })
 
+describe('BotManager plan-limit guard on work the user did not start in person (#1086)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-plan-guard-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const ROUTINE_SESSION = 'sess-routine-1'
+
+  /** A Bot whose Routine's run is working, on an agent this much into its plan limit. */
+  async function setUp(options: {
+    pausePercent?: HostSettings['routinePausePercent']
+    usedPercent: number
+    state?: 'warning' | 'reached'
+  }): Promise<{ manager: BotManager; botId: string; otherId: string }> {
+    const agent = {
+      id: 'claude-code',
+      name: 'Claude Code',
+      harnessId: 'claude-code',
+      state: 'ready',
+      signIn: 'signed-in',
+      disabled: false,
+      kettuServer: { runs: true, active: true },
+      capabilities: { mcpHttp: true },
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: options.usedPercent,
+          resetsAt: null,
+          state: options.state ?? 'warning',
+          observedAt: Date.now(),
+        },
+      ],
+    } as unknown as AgentStatus
+    const manager = h.makeManager({
+      agents: () => [agent],
+      settings: () => ({
+        ...makeHostSettings(),
+        ...(options.pausePercent === undefined
+          ? {}
+          : { routinePausePercent: options.pausePercent }),
+      }),
+    })
+    await manager.load()
+    const grants = [
+      { kind: 'project' as const, hostId: null, path: '/Users/dev/app', level: 'read' as const },
+    ]
+    const bot = await manager.create({
+      name: 'Triage',
+      handle: 'triage',
+      agentId: 'claude-code',
+      grants,
+    })
+    const other = await manager.create({
+      name: 'Release',
+      handle: 'release',
+      agentId: 'claude-code',
+      grants,
+    })
+    const routine = {
+      id: 'r-000000001086',
+      name: 'Hourly triage',
+      prompt: 'Triage new issues',
+      botId: bot.id,
+      projectPath: null,
+      options: [],
+    } as unknown as Routine
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run: { id: 'run-1086', routineId: routine.id } as unknown as RoutineRun,
+      sessionId: ROUTINE_SESSION,
+      projectPath: tmpDir,
+      agentId: 'claude-code',
+      scope: { level: 'commands', web: true },
+      workspace: true,
+    })
+    return { manager, botId: bot.id, otherId: other.id }
+  }
+
+  const PROJECT_WORK = {
+    targetHostId: null,
+    projectPath: '/Users/dev/app',
+    title: 'Look at issue 10',
+    prompt: 'Look at issue 10',
+  }
+
+  it.each([
+    ['opens at 89% by default', undefined, 89, 'warning', null],
+    ['is refused at 90% by default', undefined, 90, 'warning', /reached 90% or more on Claude/],
+    ['opens at 95% when set to 100%', 100, 95, 'warning', null],
+    ['is refused at a reached limit when set to 100%', 100, 95, 'reached', /limit reached/],
+    ['opens at 69% when set to 70%', 70, 69, 'warning', null],
+    ['is refused at 75% when set to 70%', 70, 75, 'warning', /reached 70% or more on Claude/],
+  ] as const)(
+    'follows the routines: a session their run starts %s',
+    async (_name, pausePercent, usedPercent, state, refusal) => {
+      const { manager, botId, otherId } = await setUp({ pausePercent, usedPercent, state })
+      const started = manager.dispatch({ botId, parentSessionId: ROUTINE_SESSION, ...PROJECT_WORK })
+      // What it hands to another Bot counts as the routine's too.
+      const handed = started
+        .catch(() => undefined)
+        .then(() =>
+          manager.handoff({
+            botId: otherId,
+            sessionId: ROUTINE_SESSION,
+            text: 'Prepare the release',
+          }),
+        )
+      if (refusal === null) {
+        await expect(started).resolves.toMatchObject({ status: 'running' })
+        await expect(handed).resolves.toMatchObject({ status: 'running' })
+      } else {
+        await expect(started).rejects.toThrow(refusal)
+        await expect(handed).rejects.toThrow(refusal)
+      }
+    },
+  )
+
+  it('keeps work from outside at 90% whatever the routines are set to', async () => {
+    const source = { kind: 'webhook' as const, webhookId: 'wh-1' }
+    const high = await setUp({ pausePercent: 100, usedPercent: 95 })
+    await expect(
+      high.manager.dispatch({ botId: high.botId, source, ...PROJECT_WORK }),
+    ).rejects.toThrow(/reached 90% or more on Claude/)
+  })
+
+  it('lets work the user starts in person through', async () => {
+    const { manager, botId } = await setUp({ pausePercent: 50, usedPercent: 95 })
+    await expect(manager.dispatch({ botId, ...PROJECT_WORK })).resolves.toMatchObject({
+      status: 'running',
+    })
+  })
+})
+
 describe('BotManager remote work permission answer race (#8140)', () => {
   let tmpDir: string
   let h: ReturnType<typeof createHarness>
