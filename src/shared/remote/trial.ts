@@ -1,10 +1,12 @@
-// How much a path carries, found out before a session moves there for that: the device asks for a
-// few long answers at once, on its standby or on a connection that has not said hello, and sees how
-// fast they come. Seldom, and little each time, since some relays are lent by others.
+// What a path is like, found out before a session moves there: the device asks the host on a
+// connection that has not said hello. For how much the path carries, it asks for a few long answers
+// at once, on its standby too, and sees how fast they come. For how many small round trips the path
+// holds up, it asks for short ones, one after another. Seldom, and little each time, since some
+// relays are lent by others.
 
 import type { DeviceChannel } from './device-channel'
 import type { Ping } from './keepalive'
-import type { PathTimes } from './paths'
+import { WAITS_LEAST, type PathRef, type PathTimes } from './paths'
 
 /**
  * The welcome's feature of a host that pads its answer to a ping as the ping asks, for a device it
@@ -26,6 +28,15 @@ export const TRIAL_TIMEOUT_MS = 5_000
  * path carries: TCP has about 15 KB on its way at first, then twice as much each time.
  */
 const TRIAL_ROUND_TRIPS = 3
+
+/** The most small round trips a path is timed by, as many as `unsure` may ask for. */
+export const TIMED_PINGS = 2 * WAITS_LEAST
+
+/**
+ * How long that may take: on a path so far away, those timed by then will do. A host waits a little
+ * longer than this for what a connection says next.
+ */
+export const TIMED_MS = 9_000
 
 /** How many characters a ping asks its answer to be padded with; 0 when it asks for none. */
 export function padAsked(value: unknown): number {
@@ -107,14 +118,70 @@ export async function tryPaths(
   )
 }
 
+const askShort = (channel: DeviceChannel): Promise<void> =>
+  channel.send({ type: 'ping', pad: 1 } satisfies Ping)
+
+/**
+ * Times round trips on a connection past its handshake that nothing else goes over yet, until they
+ * tell what its path holds up, the time is up or it ends.
+ */
+function timeChannel(channel: DeviceChannel, times: PathTimes, key: string): Promise<void> {
+  let left = TIMED_PINGS
+  let sentAt = 0
+  /** What the last one took. The next one checks whether it was only held up. */
+  let last: number | null = null
+  return new Promise((resolve) => {
+    const end = (): void => {
+      clearTimeout(timer)
+      if (last !== null) times.sample(key, last)
+      last = null
+      left = 0
+      resolve()
+    }
+    const timer = setTimeout(end, TIMED_MS)
+    const ask = (): void => {
+      sentAt = Date.now()
+      askShort(channel).catch(end)
+    }
+    channel.onMessage((value) => {
+      if (left === 0 || !isPadded(value)) return
+      const ms = Date.now() - sentAt
+      if (last !== null) times.sample(key, Math.min(last, ms), last)
+      last = ms
+      if (--left === 0 || !times.unsure(key)) end()
+      else ask()
+    })
+    void channel.closed.then(end)
+    ask()
+  })
+}
+
+/**
+ * Times those of the paths a session on `current` would move to if they held nothing up, and that
+ * nobody knows, all at once: a handshake is but one round trip. The connections of the others stay
+ * open meanwhile, as each says something too.
+ */
+export async function timePaths(
+  times: PathTimes,
+  current: PathRef,
+  paths: readonly (PathRef & { channel: DeviceChannel })[],
+): Promise<void> {
+  const timed = paths.filter((path) => times.unsure(path.key) && times.beats(path, current, true))
+  if (timed.length === 0) return
+  for (const path of paths) {
+    if (!timed.includes(path)) askShort(path.channel).catch(() => {})
+  }
+  await Promise.all(timed.map(({ key, channel }) => timeChannel(channel, times, key)))
+}
+
 /** The trial a comparison waits for, unless something comes up that cannot wait as long. */
 export class PathTrial {
   private cut: (() => void) | null = null
 
-  /** As `tryPaths`: whether it was left to finish. */
-  async run(...trial: Parameters<typeof tryPaths>): Promise<boolean> {
+  /** Whether `trial` was left to finish. */
+  async run(trial: Promise<void>): Promise<boolean> {
     const cut = new Promise<boolean>((resolve) => (this.cut = () => resolve(false)))
-    const finished = await Promise.race([tryPaths(...trial).then(() => true), cut])
+    const finished = await Promise.race([trial.then(() => true), cut])
     this.cut = null
     return finished
   }

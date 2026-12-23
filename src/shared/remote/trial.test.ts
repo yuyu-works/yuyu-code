@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceChannel } from './device-channel'
-import { PathTimes } from './paths'
+import { PathTimes, shouldMove, WAITS_LEAST } from './paths'
 import { AsideConnection } from './standby'
-import { MAX_PAD, padAsked, TRIAL_PADS, TRIAL_TIMEOUT_MS, tryChannel, tryPaths } from './trial'
+import {
+  MAX_PAD,
+  padAsked,
+  TIMED_MS,
+  TIMED_PINGS,
+  timePaths,
+  TRIAL_PADS,
+  TRIAL_TIMEOUT_MS,
+  tryChannel,
+  tryPaths,
+} from './trial'
 
 const KB = 1024
 
@@ -16,9 +26,10 @@ afterEach(() => {
 
 /**
  * A connection to a host `ms` away that answers each ping as asked, `bytesPerSec` at most. As TCP
- * does, after a pause it has 14 KB on its way at first, then twice as much each round trip.
+ * does, after a pause it has 14 KB on its way at first, then twice as much each round trip. The
+ * answer to the n-th ping is `heldUp` ms late.
  */
-function path(ms: number, bytesPerSec: number) {
+function path(ms: number, bytesPerSec: number, heldUp: (n: number) => number = () => 0) {
   let received = 0
   // When all so far is there, when the first of this round trip was, and how much more may go in it.
   let free = 0
@@ -53,10 +64,13 @@ function path(ms: number, bytesPerSec: number) {
       }
       left -= rest
       free += (rest * 1000) / bytesPerSec
-      setTimeout(() => {
-        received += length
-        listener({ type: 'pong', ...(pad > 0 ? { pad: 'x'.repeat(pad) } : {}) })
-      }, free - Date.now())
+      setTimeout(
+        () => {
+          received += length
+          listener({ type: 'pong', ...(pad > 0 ? { pad: 'x'.repeat(pad) } : {}) })
+        },
+        free - Date.now() + heldUp(asked.length),
+      )
     },
   }
   const say = (): void => listener({ type: 'event' })
@@ -114,6 +128,80 @@ describe('trying how much a path carries', () => {
     expect(times.pace('ending')).toBeNull()
     expect(times.pace('known')).toBe(1)
     expect(known.asked).toEqual([])
+  })
+})
+
+describe('timing a path a session would move to', () => {
+  const current = { key: 'current', relay: true }
+  const other = { key: 'other', relay: true }
+
+  /** Of a path whose handshake took `ms`, while the session's holds nothing up and takes 300 ms. */
+  function timing(heldUp: (n: number) => number, ms = 200) {
+    const times = new PathTimes()
+    for (let i = 0; i < WAITS_LEAST; i++) times.sample(current.key, 300)
+    times.sample(other.key, ms)
+    const line = path(ms, 100 * KB, heldUp)
+    const done = vi.fn()
+    const time = () => timePaths(times, current, [{ ...other, channel: line.channel }]).then(done)
+    void time()
+    return { ...line, times, done, time, moves: () => shouldMove(current, other, times, false) }
+  }
+
+  it.each([
+    { heldUp: 'none is', every: Infinity, pings: WAITS_LEAST, moves: true },
+    { heldUp: 'one or two are, which may be chance', every: 15, pings: TIMED_PINGS, moves: true },
+    { heldUp: 'more are', every: 6, pings: WAITS_LEAST, moves: false },
+  ])('tells whether round trips are held up there: $heldUp', async ({ every, pings, moves }) => {
+    const t = timing((n) => (n % every === 0 ? 500 : 0))
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(t.done).toHaveBeenCalled()
+    expect(t.asked).toEqual(Array.from({ length: pings }, () => 1))
+    expect(t.moves()).toBe(moves)
+    // It is known for a while.
+    void t.time()
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(t.asked).toHaveLength(pings)
+  })
+
+  it('asks nothing on one the session would not move to anyway', async () => {
+    const t = timing(() => 0, 290)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.done).toHaveBeenCalled()
+    expect(t.asked).toEqual([])
+  })
+
+  it('has the host wait for the hello on the others meanwhile', async () => {
+    const times = new PathTimes()
+    for (let i = 0; i < WAITS_LEAST; i++) times.sample(current.key, 300)
+    for (let i = 0; i < WAITS_LEAST; i++) times.sample('known', 100)
+    times.sample(other.key, 200)
+    const known = path(100, 100 * KB)
+    const { channel } = path(200, 100 * KB)
+    const paths = [
+      { key: 'known', relay: true, channel: known.channel },
+      { ...other, channel },
+    ]
+    void timePaths(times, current, paths)
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(known.asked).toEqual([1])
+  })
+
+  it('goes by those answered in time, or before the connection ended', async () => {
+    const far = timing(() => 900)
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(far.done).toHaveBeenCalled()
+    expect(far.asked.length).toBeLessThan(WAITS_LEAST)
+    // A late answer to the last one is nobody's.
+    const rtt = far.times.rtt(other.key)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(far.times.rtt(other.key)).toBe(rtt)
+
+    const ending = timing(() => 0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(ending.done).not.toHaveBeenCalled()
+    ending.end()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ending.done).toHaveBeenCalled()
   })
 })
 

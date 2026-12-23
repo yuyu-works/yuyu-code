@@ -117,7 +117,14 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import type { Transport } from '@shared/remote/transport'
-import { isPadded, PATH_TRIAL_FEATURE, PathTrial, tryChannel } from '@shared/remote/trial'
+import {
+  isPadded,
+  PATH_TRIAL_FEATURE,
+  PathTrial,
+  timePaths,
+  tryChannel,
+  tryPaths,
+} from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -1779,9 +1786,10 @@ class HostLink {
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
     let tried = true
-    if (backlogMs > 0 && session.welcome?.features.includes(PATH_TRIAL_FEATURE)) {
+    const helps = session.welcome?.features.includes(PATH_TRIAL_FEATURE)
+    if (helps && backlogMs > 0) {
       const beside = standby ? pathKey(standby.via) : ''
-      tried = await this.trial.run(this.times, [
+      const others = [
         ...opened.map(({ key, channel }) => ({
           key,
           run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
@@ -1789,7 +1797,11 @@ class HostLink {
         ...(standby
           ? [{ key: beside, run: () => standby.tryPath(this.times.least(beside) ?? 0) }]
           : []),
-      ])
+      ]
+      tried = await this.trial.run(tryPaths(this.times, others))
+    } else if (helps && !suspect && preferred === null && currentTier === null) {
+      const on = this.pathRefOf(session.via)
+      tried = await this.trial.run(timePaths(this.times, on, opened))
     }
     if (!tried || this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
@@ -2052,26 +2064,20 @@ class HostLink {
     }
     const currentKey = pathKey({ relay: current })
     const currentPenalty = this.relayPenalty(current)
-    const currentScore = this.times.score({
-      key: currentKey,
-      relay: true,
-      penaltyMs: currentPenalty,
-    })
+    const currentRef = this.pathRefOf({ relay: current })
+    const currentScore = this.times.score(currentRef)
     const currentDegraded =
       failing ||
       currentPenalty > 0 ||
       this.times.recentFailureCount(currentKey) > 0 ||
-      this.times.heldUp({ key: currentKey, relay: true }) > 0 ||
+      this.times.heldUp(currentRef) > 0 ||
       this.times.isCoolingDown(currentKey)
-    const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
+    const scoreOf = ({ url, rtt }: (typeof routes)[number]): number | null => {
       if (rtt === null) return null
-      const candKey = pathKey({ relay: url })
-      return (
-        effectiveRtt(rtt) +
-        penaltyMs +
-        this.times.heldUp({ key: candKey, relay: true }) +
-        failurePenalty(this.times.recentFailureCount(candKey))
-      )
+      const path = this.pathRefOf({ relay: url })
+      // What it holds up is in what each end timed to it. Its own pings say more, once enough did.
+      if (this.times.extraWait(path.key) !== null) return this.times.score(path)
+      return this.times.scoreAt(path, rtt, 0)
     }
     const worthMoving = (entry: (typeof routes)[number]): boolean => {
       const score = scoreOf(entry)

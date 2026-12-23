@@ -69,7 +69,7 @@ import {
 } from './protocol'
 import { AsideConnection } from './standby'
 import type { Transport } from './transport'
-import { PATH_TRIAL_FEATURE, PathTrial, tryChannel } from './trial'
+import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryChannel, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
 
 /** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
@@ -1120,23 +1120,25 @@ export class HostLink {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
       else this.times.failed(path.key)
     }
-    let tried = true
-    if (backlogMs > 0 && session.welcome.features.includes(PATH_TRIAL_FEATURE)) {
-      const untried = opened.filter(({ key }) => this.times.mayTry(key))
-      tried = await this.trial.run(
-        this.times,
-        rankPaths(untried, this.times)
-          .slice(0, MAX_TRIALS)
-          .map(({ key, opened: { channel } }) => ({
-            key,
-            run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
-          })),
-      )
-    }
     const current: PathRef = {
       key: session.route.key,
       relay: session.route.relay,
       ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
+    }
+    let tried = true
+    const helps = session.welcome.features.includes(PATH_TRIAL_FEATURE)
+    if (helps && backlogMs > 0) {
+      const untried = opened.filter(({ key }) => this.times.mayTry(key))
+      const paths = rankPaths(untried, this.times)
+        .slice(0, MAX_TRIALS)
+        .map(({ key, opened: { channel } }) => ({
+          key,
+          run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
+        }))
+      tried = await this.trial.run(tryPaths(this.times, paths))
+    } else if (helps && !suspect && preferred === null) {
+      const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
+      tried = await this.trial.run(timePaths(this.times, current, paths))
     }
     const effectiveFailing =
       failing || (earlySession === session && session.keepalive?.pingPending === true)

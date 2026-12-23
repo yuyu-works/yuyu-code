@@ -33,6 +33,7 @@ import {
 } from '@shared/remote/link'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import { rankRegions } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
@@ -291,6 +292,37 @@ function keepSaying(agents: readonly PortChannel[], bytesPerSec: number) {
   return talk
 }
 
+/** The relay a connection goes through, and nothing for one that goes through none. */
+const relayOf = (connection: HostConnection): string =>
+  ('relay' in connection && connection.relay) || ''
+
+/** Each path `now` names from now on, as the session gets there. */
+function trailOf(now: () => string): string[] {
+  const trail = [now()]
+  const watching = setInterval(() => {
+    if (now() !== trail.at(-1)) trail.push(now())
+  }, 1_000)
+  cleanups.push(() => clearInterval(watching))
+  return trail
+}
+
+/** A web client's route `key` to `server`, over the line `through` makes of a connection. */
+function serverRoute(
+  server: RemoteServer,
+  key: string,
+  through: (transport: Transport) => Transport,
+): LinkRoute {
+  return {
+    key,
+    relay: true,
+    dial: async () => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      server.accept(through(hostEnd), 'official-relay')
+      return deviceEnd
+    },
+  }
+}
+
 /** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
 const SECOND_LOOK = 30
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10 * SECOND_LOOK))
@@ -301,6 +333,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
  * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. It is
  * on those of `more` as well, which it hears through that many ms late and the device ranks last.
  * What `lines` has for a relay goes before all that; with one for `lan`, the device begins there.
+ * With `legs` it ranks the relays by what the two ends timed to each.
  */
 async function setup({
   regions = false,
@@ -309,6 +342,7 @@ async function setup({
   hkTakes = () => 0,
   more = {},
   lines = {},
+  legs,
   keepalive,
   networkInterfaces,
 }: {
@@ -318,6 +352,7 @@ async function setup({
   hkTakes?: (n: number) => number
   more?: Record<string, number>
   lines?: Record<string, (transport: Transport) => Transport>
+  legs?: Record<string, number>
   keepalive?: KeepaliveTimings
   networkInterfaces?: HostClientOptions['networkInterfaces']
 } = {}) {
@@ -449,7 +484,7 @@ async function setup({
       token: () => 'laptop-token',
       openSocket: relays.openSocket,
       fetchJson: relays.fetchJson,
-      ...(regions ? { regions: deviceRegions(plan) } : {}),
+      ...(regions ? { regions: deviceRegions(plan, legs) } : {}),
     },
     ...(keepalive ? { keepalive } : {}),
     timeoutMs: 5000,
@@ -492,12 +527,13 @@ async function setup({
   }
 }
 
-/** The device's regions: the host's in the plan's order, by their round trips unknown. */
-function deviceRegions(plan: RelayRegion[]): ClientRegions {
+/** The device's regions: the host's by `legs`, or in the plan's order while those are unknown. */
+function deviceRegions(plan: RelayRegion[], legs: Record<string, number> = {}): ClientRegions {
   const names: Record<string, string> = { [MAIN]: 'Main', [HK]: 'Hong Kong' }
+  const timed = plan.map((region) => ({ ...region, hostRtt: legs[region.url] ?? null }))
   return {
     hostRegions: async () => {},
-    ranked: () => plan.map((region) => ({ ...region, rtt: null })),
+    ranked: () => rankRegions(timed, () => 0),
     preferMessage: () => null,
     dialed: () => {},
     drained: () => {},
@@ -831,7 +867,8 @@ describe('a device moving its session between paths', () => {
 
     // Sooner than the region's median could rise.
     line.slow = () => true
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 1_000)
+    await until(() => expect(t.opened).toEqual(['hk']), 1_000)
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
     expect(t.states).toEqual(['online'])
   })
 
@@ -1231,16 +1268,6 @@ describe('a session whose host has more to say than its path carries', () => {
     cleanups.push(() => setLogLevel(level))
   }
 
-  /** Each path `now` names from now on, as the session gets there. */
-  function trailOf(now: () => string): string[] {
-    const trail = [now()]
-    const watching = setInterval(() => {
-      if (now() !== trail.at(-1)) trail.push(now())
-    }, 1_000)
-    cleanups.push(() => clearInterval(watching))
-    return trail
-  }
-
   /** A session on the direct path to a host on `relays`, the main one of which is its standby. */
   async function onDirect(
     relays: Record<string, (transport: Transport) => Transport>,
@@ -1251,10 +1278,7 @@ describe('a session whose host has more to say than its path carries', () => {
     const t = await setup({ regions: HK in relays, lines, networkInterfaces })
     t.client.start()
     await until(() => expect(t.via()).toBe('direct'))
-    const trail = trailOf(() => {
-      const connection = t.connection()
-      return ('relay' in connection && connection.relay) || t.via()
-    })
+    const trail = trailOf(() => relayOf(t.connection()) || t.via())
     return { ...t, trail }
   }
 
@@ -1325,17 +1349,11 @@ describe('a session whose host has more to say than its path carries', () => {
   it('has the web client move there too', { timeout: 60_000 }, async () => {
     begin()
     const t = await setup()
-    const route = (name: string, line: (transport: Transport) => Transport): LinkRoute => ({
-      key: `relay ${name}`,
-      relay: true,
-      dial: async () => {
-        const [deviceEnd, hostEnd] = memoryTransports()
-        t.server.accept(line(hostEnd), 'official-relay')
-        return deviceEnd
-      },
-    })
     let near = farLine(direct)
-    const routes = [route('near', (transport) => near(transport)), route('far', farLine(far))]
+    const routes = [
+      serverRoute(t.server, 'relay near', (transport) => near(transport)),
+      serverRoute(t.server, 'relay far', farLine(far)),
+    ]
     const trail: string[] = []
     const link: HostLink = new HostLink({
       dial: routes[0]!.dial,
@@ -1388,25 +1406,34 @@ describe('a session whose host has more to say than its path carries', () => {
     expect(t.trail).toEqual(['direct', HK])
   })
 
+  const drains = (t: Setup): void => t.relays.relay(MAIN).drain()
+  const picks = (t: Setup): void => void t.client.setRelayPreference('official:hk-1')
+  const steady = { ms: 700, bytesPerSec: 286 * KB }
+  const quicker = { ...steady, ms: 400 }
+
   it.each([
-    { when: 'its relay drains', act: (t: Setup) => t.relays.relay(MAIN).drain() },
-    { when: 'another is picked', act: (t: Setup) => t.client.setRelayPreference('official:hk-1') },
-  ])('leaves at once when $when, though it tries a path', { timeout: 60_000 }, async ({ act }) => {
+    { when: 'its relay drains', act: drains, tries: 'tries a path', here: main, there: slow },
+    { when: 'another is picked', act: picks, tries: 'tries a path', here: main, there: slow },
+    { when: 'its relay drains', act: drains, tries: 'times one', here: steady, there: quicker },
+    { when: 'another is picked', act: picks, tries: 'times one', here: steady, there: quicker },
+  ])('leaves at once when $when, though it $tries', { timeout: 60_000 }, async (one) => {
+    const { act, here, there } = one
     begin()
     const dialed: number[] = []
     const t = await setup({
       regions: true,
       lines: {
-        [MAIN]: farLine(main),
+        [MAIN]: farLine(here),
         [HK]: (transport) => {
           dialed.push(Date.now())
-          return farLine(slow)(transport)
+          return farLine(there)(transport)
         },
       },
     })
     t.client.start()
     await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
-    keepSaying(t.agents, 40 * KB)
+    if (here === main) keepSaying(t.agents, 40 * KB)
+    else t.client.regionsChanged(false)
     await until(() => expect(dialed).toHaveLength(1), MINUTE)
     await vi.advanceTimersByTimeAsync(1_000)
     act(t)
@@ -1422,17 +1449,9 @@ describe('a session whose host has more to say than its path carries', () => {
     const states: LinkState['kind'][] = []
     const trail: string[] = []
     let dialed = 0
-    const route = (key: string, through: (transport: Transport) => Transport): LinkRoute => ({
-      key,
-      relay: true,
-      dial: async () => {
-        const [deviceEnd, hostEnd] = memoryTransports()
-        t.server.accept(through(hostEnd), 'official-relay')
-        return deviceEnd
-      },
-    })
-    const here = route('here', (end) => shaped(end, { bytesPerSec: 30 * KB }, line))
-    const there = route('there', (end) => {
+    const slowly = (end: Transport) => shaped(end, { bytesPerSec: 30 * KB }, line)
+    const here = serverRoute(t.server, 'here', slowly)
+    const there = serverRoute(t.server, 'there', (end) => {
       dialed++
       line.stall()
       return farLine(slow)(end)
@@ -1456,6 +1475,73 @@ describe('a session whose host has more to say than its path carries', () => {
     await vi.advanceTimersByTimeAsync(8_000)
     expect(trail).toEqual(['here', 'there'])
     expect(states.at(-1)).toBe('connected')
+  })
+})
+
+describe('a session between a line that loses packets and a longer steady one', () => {
+  const MINUTE = 60_000
+  // The nearer one holds up one round trip in seven.
+  const lines = {
+    [MAIN]: farLine({ ms: 230, bytesPerSec: 200 * 1024, loss: 0.08 }),
+    [HK]: farLine({ ms: 300, bytesPerSec: 200 * 1024 }),
+  }
+  // The ends timed the nearer one while it lost packets, or before.
+  const known = { [MAIN]: 428, [HK]: 300 }
+  const before = { [MAIN]: 230, [HK]: 300 }
+
+  /** The paths a session is on for three hours in which its host says little. */
+  async function threeHours(agents: readonly PortChannel[], now: () => string) {
+    const trail = trailOf(now)
+    const minutes: string[] = []
+    keepSaying(agents, 1024)
+    for (let i = 0; i < 180; i++) {
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      minutes.push(now())
+    }
+    return { trail, minutes }
+  }
+
+  it('begins on the steady one by what both ends timed, and stays', async () => {
+    runClock()
+    const t = await setup({ regions: true, lines, legs: known })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('relay'))
+    const { trail } = await threeHours(t.agents, () => relayOf(t.connection()))
+    expect(trail).toEqual([HK])
+  })
+
+  it('moves there when the other lost nothing as they timed it', { timeout: 60_000 }, async () => {
+    runClock()
+    const t = await setup({ regions: true, lines, legs: before })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('relay'))
+    const { trail, minutes } = await threeHours(t.agents, () => relayOf(t.connection()))
+    expect(trail.slice(0, 2)).toEqual([MAIN, HK])
+    // Every hour it forgets how the other one was, and soon finds that out again.
+    expect(trail.length - 1).toBeLessThanOrEqual(6)
+    expect(minutes.filter((on) => on === HK).length).toBeGreaterThan(160)
+  })
+
+  it('has the web client move there too', { timeout: 60_000 }, async () => {
+    runClock()
+    const t = await setup()
+    const routes = [
+      serverRoute(t.server, 'near', lines[MAIN]),
+      serverRoute(t.server, 'far', lines[HK]),
+    ]
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const { trail, minutes } = await threeHours(t.agents, () => link.currentRoute?.key ?? '')
+    expect(trail.slice(0, 2)).toEqual(['near', 'far'])
+    expect(trail.length - 1).toBeLessThanOrEqual(6)
+    expect(minutes.filter((on) => on === 'far').length).toBeGreaterThan(160)
   })
 })
 

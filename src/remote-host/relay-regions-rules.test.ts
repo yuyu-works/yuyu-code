@@ -990,8 +990,12 @@ describe('the sponsor nodes a host signs in to, by the whole path', () => {
     await expect.poll(() => picked().length).toBe(2)
     return {
       legs,
+      list,
       picked,
       plans: t.plans,
+      /** What a device hears of the nodes, each of which is `hostRtt` away. */
+      message: (hostRtt: Record<string, number>) =>
+        t.regions.sponsorsMessage(ids.map((id) => ({ id, url: url(id), hostRtt: hostRtt[id]! }))),
       replan: () => t.regions.replan(),
       later: (ms: number) => (now += ms),
       /** A device connects and says nothing of its nodes; `stays` keeps it connected. */
@@ -1040,6 +1044,33 @@ describe('the sponsor nodes a host signs in to, by the whole path', () => {
     expect(await t.hear(0, alike)).toEqual(['a', 'b'])
     await vi.advanceTimersByTimeAsync(60_000)
     expect(t.picked().sort()).toEqual(['c', 'd'])
+  })
+
+  it('has a device go first over a longer line that loses nothing', async () => {
+    vi.useFakeTimers()
+    // 230 and 300 ms in all, but the computer waits 430 ms longer for three of its twenty round
+    // trips to the nearer one.
+    let lossy = true
+    const t = await host({ near: null, steady: null }, undefined, (id, n) =>
+      id === 'steady' ? 150 : lossy && n % 6 === 0 ? 545 : 115,
+    )
+    await vi.advanceTimersByTimeAsync(20_000)
+    lossy = false
+    const { regions: device } = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      device: true,
+    })
+    await waitForCondition(() => device.source.list !== null)
+    const list = answers.signedList
+    await device.hostRegions(DEVICE, { type: 'relay.regions', list, regions: [] })
+    const said: unknown = JSON.parse(JSON.stringify(t.message({ near: 115, steady: 150 })))
+    await device.hostSponsors(DEVICE, said)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(device.ranked(DEVICE)).toMatchObject([
+      { id: 'steady', rtt: 300 },
+      { id: 'near', rtt: 424 },
+    ])
   })
 
   it('takes the two an older device names, as before', async () => {

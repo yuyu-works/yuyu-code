@@ -176,7 +176,7 @@ import {
   type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
-import { PATH_TRIAL_FEATURE, TRIAL_PADS, padAsked } from '@shared/remote/trial'
+import { PATH_TRIAL_FEATURE, TIMED_PINGS, TRIAL_PADS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
 import { closedWith, type ConnectionEnd } from './connection-end'
@@ -227,11 +227,11 @@ import { UploadCounts, UploadError, Uploads } from './uploads'
 // Only the opted-in code pairing session can undo its own first grant.
 const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 
-/** How long a connection has from being accepted to its hello. */
+/** How long a connection has from being accepted, or from the last ping of a trial, to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
 
-/** How many padded answers a connection gets before its hello, enough to try its path twice. */
-const MAX_TRIAL_PINGS = 2 * TRIAL_PADS.length
+/** How many padded answers a connection gets before its hello, enough to try its path both ways. */
+const MAX_TRIAL_PINGS = TRIAL_PADS.length + TIMED_PINGS
 
 /** How long a message has to wait for its turn for more to wait than its device's path carries. */
 const LONG_WAIT_MS = 1_000
@@ -1815,8 +1815,8 @@ class DeviceConnection {
   }
 
   /**
-   * Whether a device the host knows tries how much this path carries before it says hello here,
-   * or somewhere else. It has as long for the hello after that.
+   * Whether a device the host knows tries what this path is like before it says hello here, or
+   * somewhere else. It has as long for the hello after that.
    */
   private isTrial(value: unknown): boolean {
     if (this.state !== 'hello' || !this.device || this.rdOffers) return false

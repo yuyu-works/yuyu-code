@@ -3,9 +3,10 @@
 //
 // While little is on its way, that is a small round trip: the median of the last few samples, pings
 // on open connections and handshakes on candidates, and how much longer one takes on average where
-// some are held up, as on a path that loses packets. Composite scoring compresses latency inside a
-// sweet spot, adds server load and fixed-step failure penalties, prefers direct paths when close,
-// and moves only to a clearly better path or off a failing one.
+// some are held up, as on a path that loses packets. That counts several times, as an answer takes
+// more packets than a ping. Composite scoring compresses latency inside a sweet spot, adds server
+// load and fixed-step failure penalties, prefers direct paths when close, and moves only to a
+// clearly better path or off a failing one.
 //
 // While more waits at the host than the path carries, pings wait behind it. They say nothing of the
 // path then, or whichever one has the session would look slow beside an idle one that would be no
@@ -95,6 +96,12 @@ export const WAITS_MS = 60 * 60_000
 /** How much longer than usual a round trip takes when it was held up, and not only jittered. */
 export const HELD_UP_MS = 100
 
+/**
+ * How many times over what a small round trip is held up on average counts. What somebody asks for
+ * comes in some ten packets, each of which may be lost, and waits for the last.
+ */
+export const WAIT_WEIGHT = 3
+
 /** What has to come from the host while a ping is out for its answer to have waited behind that. */
 export const LOAD_BYTES = 4 * 1024
 
@@ -105,8 +112,9 @@ export const BACKLOG_MS = 20_000
 export const BEHIND_MS = 300
 
 /**
- * A direct path with a shorter round trip than this is never left for a backlog. It is little more
- * than the two ends, which every other path goes through as well.
+ * A path with a shorter round trip than this is little more than the two ends, which every other
+ * path goes through as well. What holds it up counts once, and no backlog is a reason to leave it
+ * where it is a direct one.
  */
 export const NEAR_MS = 30
 
@@ -255,19 +263,31 @@ export class PathTimes {
    * while too few were timed to say. One that took what became usual since was not held up.
    */
   extraWait(key: string): number | null {
-    const waits = this.recentWaits(key)
-    if (waits.length < WAITS_LEAST) return null
-    const rtt = this.rtt(key) ?? 0
-    const heldUp = waits
-      .map(({ ms, usual }) => ms - Math.max(usual, rtt))
-      .filter((extra) => extra > HELD_UP_MS)
-    if (heldUp.length < HELD_UP_LEAST) return 0
-    return heldUp.reduce((sum, extra) => sum + extra, 0) / waits.length
+    const { timed, extras } = this.recentWaits(key)
+    if (timed < WAITS_LEAST) return null
+    if (extras.length < HELD_UP_LEAST) return 0
+    return extras.reduce((sum, extra) => sum + extra, 0) / timed
   }
 
-  private recentWaits(key: string): { ms: number; usual: number; at: number }[] {
+  /**
+   * Whether more round trips have to be timed to tell what the path holds up: too few were, or not
+   * twice as many while one or two were held up, which may be chance.
+   */
+  unsure(key: string): boolean {
+    const { timed, extras } = this.recentWaits(key)
+    const chance = extras.length > 0 && extras.length < HELD_UP_LEAST
+    return timed < (chance ? 2 : 1) * WAITS_LEAST
+  }
+
+  /** How many round trips were timed of late, and how much longer those held up took. */
+  private recentWaits(key: string): { timed: number; extras: number[] } {
     const since = this.now() - WAITS_MS
-    return (this.waits.get(key) ?? []).filter(({ at }) => at >= since)
+    const waits = (this.waits.get(key) ?? []).filter(({ at }) => at >= since)
+    const rtt = this.rtt(key) ?? 0
+    const extras = waits
+      .map(({ ms, usual }) => ms - Math.max(usual, rtt))
+      .filter((extra) => extra > HELD_UP_MS)
+    return { timed: waits.length, extras }
   }
 
   /**
@@ -348,16 +368,22 @@ export class PathTimes {
     this.demand.clear()
   }
 
-  /** Whether a session on `current`, which works, is better off on `path`, by their scores. */
-  beats(path: PathRef, current: PathRef): boolean {
+  /**
+   * Whether a session on `current`, which works, is better off on `path`, by their scores; with
+   * `steady`, whether it would be if that held no round trip up.
+   */
+  beats(path: PathRef, current: PathRef, steady = false): boolean {
     const from = this.score(current)
-    const to = this.score(path)
-    if (to === null) return false
+    const rtt = this.rtt(path.key)
+    if (rtt === null) return false
     if (from === null) return true
+    const to = this.scoreAt(path, rtt, steady ? 0 : undefined)
     if (this.overrun(path.key, current.key)) return false
     const left = this.leftAt.get(path.key)
     const lately = left !== undefined && this.now() - left < RETURN_MS
-    return clearlyBetter(to, from) && (!lately || to <= from * RETURN_RATIO)
+    // One that has got far slower since the session came to it was not what it seemed.
+    const held = lately && !this.hasRisen(current.key)
+    return clearlyBetter(to, from) && (!held || to <= from * RETURN_RATIO)
   }
 
   /** Whether a round trip of `ms` is far slower than the path has been. */
@@ -381,10 +407,10 @@ export class PathTimes {
   settled(key: string): void {
     const rtt = this.rtt(key)
     if (rtt === null) return
-    const extra = this.extraWait(key) ?? 0
-    const wait = rtt + extra
+    const held = this.waitCost(key)
+    const wait = rtt + held
     const level = this.levels.get(key) ?? wait
-    if (wait < level && !isRise(Math.max(...this.samples.get(key)!) + extra, level)) return
+    if (wait < level && !isRise(Math.max(...this.samples.get(key)!) + held, level)) return
     this.levels.set(key, wait)
   }
 
@@ -392,7 +418,7 @@ export class PathTimes {
   hasRisen(key: string): boolean {
     const rtt = this.rtt(key)
     const level = this.levels.get(key)
-    return rtt !== null && level !== undefined && isRise(level, rtt + (this.extraWait(key) ?? 0))
+    return rtt !== null && level !== undefined && isRise(level, rtt + this.waitCost(key))
   }
 
   /** The path failed or timed out. */
@@ -431,16 +457,22 @@ export class PathTimes {
   }
 
   /**
-   * What a path costs for the round trips it holds up: their average, or for the jitter of the last
-   * few, as far as that is more than the path always has. A relay that says too little of itself is
-   * taken to be as the best of the paths that do: what holds up those may be the network at either
-   * end, which a relay's go through as well. A direct address gets the benefit of the doubt.
+   * What a path costs for the round trips it holds up, or for the jitter of the last few, as far as
+   * that is more than the path always has. A relay on which too few were timed is taken to be as the
+   * best of the paths that are known: what holds up those may be the network at either end, which a
+   * relay's go through as well. A direct address gets the benefit of the doubt.
    */
   heldUp({ key, relay }: PathRef): number {
     const extra = this.extraWait(key)
     const jitter = this.jitterPenalty(key)
-    if (extra !== null) return Math.max(extra, jitter - 2 * extra)
-    return Math.max(relay ? this.leastWait() : 0, jitter)
+    if (extra !== null) return Math.max(this.waitCost(key), jitter - 2 * extra)
+    return Math.max(relay ? this.leastWait() * WAIT_WEIGHT : 0, jitter)
+  }
+
+  /** What a path's `extraWait` counts, 0 while it is not known. */
+  private waitCost(key: string): number {
+    const near = (this.rtt(key) ?? 0) < NEAR_MS
+    return (this.extraWait(key) ?? 0) * (near ? 1 : WAIT_WEIGHT)
   }
 
   /** The least `extraWait` of any path, 0 while none is known. */
@@ -523,9 +555,9 @@ export class PathTimes {
     return score
   }
 
-  private scoreAt(path: PathRef, rtt: number): number {
-    const base =
-      effectiveRtt(rtt) + this.heldUp(path) + failurePenalty(this.recentFailureCount(path.key))
+  /** The score `path` has with a round trip of `rtt`, when `held` is what it costs beside that. */
+  scoreAt(path: PathRef, rtt: number, held = this.heldUp(path)): number {
+    const base = effectiveRtt(rtt) + held + failurePenalty(this.recentFailureCount(path.key))
     if (path.relay) {
       const loadPenalty =
         typeof path.penaltyMs === 'number' && Number.isFinite(path.penaltyMs) && path.penaltyMs > 0

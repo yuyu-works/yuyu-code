@@ -5,7 +5,7 @@
 // remote host, the web client and their tests; the caller brings the network.
 
 import { PRO_RELAY } from '@shared/yuyu/features'
-import { PathTimes, WAITS_LEAST } from './paths'
+import { PathTimes, WAIT_WEIGHT, WAITS_LEAST } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
@@ -607,7 +607,7 @@ export class RegionTimes {
     const known = this.waits.get(region.url)
     const rtt = this.rtt(region)
     const usual = live ?? (rtt === null ? null : (known?.usual ?? rtt))
-    return usual === null ? null : Math.round(usual + (known?.extra ?? 0))
+    return usual === null ? null : Math.round(usual + (known?.extra ?? 0) * WAIT_WEIGHT)
   }
 
   /** Whether the last try to time a region failed, unlike one never tried. */

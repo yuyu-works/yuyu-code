@@ -39,6 +39,7 @@ import { PairingCodes } from './pairing'
 import { dial } from './dial'
 import { RemoteServer, type AcceptVia, type RemoteServerOptions } from './server'
 import type { Transport } from '@shared/remote/transport'
+import { TIMED_PINGS, TRIAL_PADS } from '@shared/remote/trial'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
@@ -1491,14 +1492,14 @@ describe("a device's pings", () => {
   })
 
   it.each([
-    ['more often than two trials do', { type: 'ping', pad: 100 }, 10],
+    ['more often than the trials do', { type: 'ping', pad: 100 }, TRIAL_PADS.length + TIMED_PINGS],
     ['for nothing', { type: 'ping' }, 0],
     ['for more than a host gives', { type: 'ping', pad: 16 * 1024 + 1 }, 0],
   ])('end the connection when they ask %s before the hello', async (_, ping, answered) => {
     const t = await setup()
     const device = await t.connect(undefined, null)
     await device.answered
-    for (let i = 0; i < 11; i++) await device.send(ping).catch(() => {})
+    for (let i = 0; i <= answered; i++) await device.send(ping).catch(() => {})
     expect(await device.closing).toEqual({ type: 'closing', reason: 'invalid' })
     expect(device.answers).toHaveLength(answered)
   })

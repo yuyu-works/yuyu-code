@@ -26,6 +26,7 @@ import {
   SWEET_SPOT_SLOPE,
   TRY_AGAIN_MS,
   UNTRIED_MS,
+  WAIT_WEIGHT,
   WAITS_LEAST,
   WAITS_MS,
   effectiveRtt,
@@ -304,17 +305,38 @@ describe('what a path holds up and carries', () => {
 
   it('expects of a relay not known yet what the best one holds up, and of no address any', () => {
     const times = new PathTimes()
+    const held = 80 * WAIT_WEIGHT
     time(times, lossy.key, 230, true)
-    expect(times.heldUp(lossy)).toBe(80)
-    expect(times.heldUp({ key: 'new relay', relay: true })).toBe(80)
+    expect(times.heldUp(lossy)).toBe(held)
+    expect(times.heldUp({ key: 'new relay', relay: true })).toBe(held)
     expect(times.heldUp({ key: 'new address', relay: false })).toBe(0)
     time(times, steady.key, 250)
     expect(times.heldUp({ key: 'new relay', relay: true })).toBe(0)
   })
 
+  it('goes for the line somebody waits least for, not for the shortest', () => {
+    const times = new PathTimes()
+    time(times, steady.key, 300)
+    // Where packets are lost: three of twenty round trips take 430 ms longer.
+    const lose = (key: string, ms: number, longer: number) => {
+      for (let i = 0; i < 60; i++) times.sample(key, ms, i % 20 < 3 ? ms + longer : ms)
+    }
+    times.sample(lossy.key, 230)
+    times.began(lossy.key)
+    lose(lossy.key, 230, 430)
+    expect(times.hasRisen(lossy.key)).toBe(true)
+    expect(rankPaths([lossy, steady], times)).toEqual([steady, lossy])
+    expect(shouldMove(lossy, steady, times, false)).toBe(true)
+    // A path that is little more than the two ends is left for no such reason.
+    const near = { key: 'near', relay: false }
+    lose(near.key, 5, 205)
+    expect(shouldMove(near, steady, times, false)).toBe(false)
+    expect(times.heldUp(near)).toBeCloseTo((3 * 205) / 20)
+  })
+
   it('goes back to a path it left only when that is better by far, for a while', () => {
     const times = new PathTimes()
-    times.sample(lossy.key, 230)
+    time(times, lossy.key, 230)
     times.sample(steady.key, 160)
     expect(shouldMove(lossy, steady, times, false)).toBe(true)
     times.moved(steady.key, lossy.key, false)
@@ -327,6 +349,36 @@ describe('what a path holds up and carries', () => {
     times.moved(steady.key, lossy.key, false)
     for (let i = 0; i < 3; i++) times.sample(steady.key, 40)
     expect(shouldMove(lossy, steady, times, false)).toBe(true)
+  })
+
+  it('goes back sooner off one that has got far slower since it moved there', () => {
+    const times = new PathTimes()
+    time(times, steady.key, 300)
+    times.sample(lossy.key, 160)
+    expect(shouldMove(steady, lossy, times, false)).toBe(true)
+    times.moved(steady.key, lossy.key, false)
+    times.began(lossy.key)
+    time(times, lossy.key, 160, true)
+    expect(shouldMove(lossy, steady, times, false)).toBe(true)
+    // Not off one that was so when the session came, or as it was last compared.
+    times.settled(lossy.key)
+    expect(shouldMove(lossy, steady, times, false)).toBe(false)
+  })
+
+  it('is sure of what a path holds up by twenty, unless one or two of them were', () => {
+    const times = new PathTimes()
+    time(times, steady.key, 300, false, WAITS_LEAST - 1)
+    expect(times.unsure(steady.key)).toBe(true)
+    times.sample(steady.key, 300)
+    expect(times.unsure(steady.key)).toBe(false)
+    times.sample(steady.key, 300, 900)
+    expect(times.unsure(steady.key)).toBe(true)
+    times.sample(steady.key, 300, 900)
+    time(times, steady.key, 300, false, WAITS_LEAST - 2)
+    expect(times.unsure(steady.key)).toBe(false)
+    expect(times.extraWait(steady.key)).toBe(0)
+    time(times, lossy.key, 230, true)
+    expect(times.unsure(lossy.key)).toBe(false)
   })
 
   it('knows of a path on another network only what was usual on the last one', () => {

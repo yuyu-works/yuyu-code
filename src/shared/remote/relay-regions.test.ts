@@ -885,9 +885,9 @@ describe('how far a region counts as being in choosing one', () => {
     const { times, measured, waits } = await timed()
     expect(waits()).toEqual([100, 180])
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(waits()).toEqual([200, 180])
+    expect(waits()).toEqual([400, 180])
     // A round trip known otherwise, as on an open connection, changes nothing of that.
-    expect(times.wait(NEAR, 90)).toBe(190)
+    expect(times.wait(NEAR, 90)).toBe(390)
     expect([NEAR, STEADY].map((region) => times.rtt(region))).toEqual([100, 180])
     // The report and the views go by the plain ones.
     expect(measured.mock.calls).toEqual([
@@ -912,7 +912,7 @@ describe('how far a region counts as being in choosing one', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(near.pings).toBeLessThan(pings + 15)
     // What it held up before still counts.
-    expect(waits()).toEqual([200, 180])
+    expect(waits()).toEqual([400, 180])
     near.down = false
     await vi.advanceTimersByTimeAsync(MEASURE_RETRY_MS)
     void times.measure([NEAR, STEADY])
