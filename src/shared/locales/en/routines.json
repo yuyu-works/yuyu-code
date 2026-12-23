@@ -141,7 +141,7 @@
     "title": "{{agent}}'s routines are paused",
     "used": "{{agent}}'s {{limit}} limit is {{percent}}% used",
     "reached": "{{agent}}'s {{limit}} limit is reached",
-    "limitUsed": "The {{limit}} limit is {{percent}}% used, and routines pause at {{at}}%.",
+    "limitUsed": "The {{limit}} limit hit {{at}}% ({{percent}}% used).",
     "limitReached": "The {{limit}} limit is reached.",
     "resumes": "They resume at {{time}}.",
     "resumesDay": "They resume {{day}} at {{time}}.",
