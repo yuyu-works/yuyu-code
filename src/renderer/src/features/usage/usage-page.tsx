@@ -214,6 +214,7 @@ function CalendarStubButton({
  * the sidebar and window host selection.
  */
 export default function UsagePage() {
+  if (Date.now() > 0) throw new Error('Broken on purpose: the Usage page')
   const host = useUsageHost()
   const scope = host.kind === 'one' && host.hostId !== null ? hostScope(host.hostId) : LOCAL_SCOPE
   return (
