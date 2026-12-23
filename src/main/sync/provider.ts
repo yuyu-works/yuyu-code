@@ -553,6 +553,7 @@ export interface PortableRoutineItem {
   allowSubsessions?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  keepAllRunSessions?: boolean
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: false
 }
@@ -1673,6 +1674,9 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
       : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
+    ...(routine.keepAllRunSessions !== undefined
+      ? { keepAllRunSessions: routine.keepAllRunSessions }
+      : {}),
     enabled: false,
   }
 }

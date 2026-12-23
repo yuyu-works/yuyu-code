@@ -26,6 +26,7 @@ import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { ROUTINE_KEEP_ALL_RUNS_FEATURE } from '@shared/remote/protocol'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import {
   activeRoutineEditingError,
@@ -42,9 +43,11 @@ import {
   type AgentAvailability,
 } from '@shared/routine-new-draft'
 import {
-  KEPT_RUN_SESSIONS,
+  keptRunFields,
+  keptRunsOf,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
+  type KeptRuns,
   type KeptRunSessions,
   type PermissionScope,
   type RoutineChanges,
@@ -100,7 +103,7 @@ import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
-import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { otherHosts, useHostsStore, useHostWelcomes } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   acquireRoutineDraftSaver,
@@ -133,6 +136,8 @@ import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
   firstRunHint,
+  keptRunsChosen,
+  keptRunsOptions,
   minutesLabel,
   optionValues,
   pauseNotice,
@@ -298,9 +303,9 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     void saver.revertPrompt(previousValue)
   }
 
-  const saveKept = (keptRunSessions: KeptRunSessions) => {
-    if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else save({ keptRunSessions })
+  const saveKept = (kept: KeptRuns) => {
+    if (kept !== 'all' && kept < routine.sessions) setTrimming(kept)
+    else save(keptRunFields(kept, routine))
   }
 
   const activeRun = routine.activeRun
@@ -372,6 +377,33 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         title={t('pause.title', { agent: agentName(state.pause.agentId, hostId) })}
       >
         {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+      </Notice>,
+    )
+  }
+  const asked = routine.syncedKeptRunSessions
+  if (asked !== undefined) {
+    notices.push(
+      <Notice
+        key="kept"
+        tone="amber"
+        mark={<Icon icon={Alert02Icon} size={16} />}
+        title={t('routine.keptAskedTitle', { count: asked })}
+        action={
+          <>
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => save(keptRunFields(keptRunsOf(routine), routine))}
+            >
+              {t('routine.keptAskedDecline')}
+            </Button>
+            <Button size="md" variant="secondary" onClick={() => saveKept(asked)}>
+              {t('routine.keptAskedAccept', { count: asked })}
+            </Button>
+          </>
+        }
+      >
+        {t('routine.keptAskedDescription')}
       </Notice>,
     )
   }
@@ -563,7 +595,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             }}
             timeLimit={routine.timeLimitMinutes}
             onTimeLimit={(timeLimitMinutes) => save({ timeLimitMinutes })}
-            kept={routine.keptRunSessions}
+            kept={keptRunsOf(routine)}
             onKept={saveKept}
             scope={routine.scope}
             botFullAccess={routine.botFullAccess === true}
@@ -635,7 +667,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
-                  save({ keptRunSessions: trimming })
+                  save(keptRunFields(trimming, routine))
                   setTrimming(null)
                 }}
               >
@@ -777,7 +809,10 @@ function NewRoutineForm({
     setValues(initialValues(resolvedDefaultAgent, hostId))
   }
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(initial.form.timeLimit)
-  const [kept, setKept] = useState<KeptRunSessions>(initial.form.kept)
+  const [chosenKept, setKept] = useState<KeptRuns>(initial.form.kept)
+  const keepsAll = useHostWelcomes(hostId, ROUTINE_KEEP_ALL_RUNS_FEATURE)
+  // The copy of a routine that keeps all may go to a host that takes only a number.
+  const kept = keepsAll ? chosenKept : keptRunFields(chosenKept).keptRunSessions
   const [scope, setScope] = useState<PermissionScope>(initial.form.scope)
   const [botFullAccess, setBotFullAccess] = useState(initial.form.botFullAccess === true)
   const [readRoots, setReadRoots] = useState<string[]>(initial.form.readRoots)
@@ -811,7 +846,7 @@ function NewRoutineForm({
       userPickedAgent,
       values,
       timeLimit,
-      kept,
+      kept: chosenKept,
       scope,
       botFullAccess,
       readRoots,
@@ -834,7 +869,7 @@ function NewRoutineForm({
     userPickedAgent,
     values,
     timeLimit,
-    kept,
+    chosenKept,
     scope,
     botFullAccess,
     readRoots,
@@ -932,7 +967,7 @@ function NewRoutineForm({
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
-          keptRunSessions: kept,
+          ...keptRunFields(kept),
         },
         targetHostId,
       )
@@ -1270,8 +1305,8 @@ function RoutineFields({
   onValues: (optionId: string, value: string | boolean) => void
   timeLimit: TimeLimitMinutes
   onTimeLimit: (timeLimit: TimeLimitMinutes) => void
-  kept: KeptRunSessions
-  onKept: (kept: KeptRunSessions) => void
+  kept: KeptRuns
+  onKept: (kept: KeptRuns) => void
   scope: PermissionScope
   botFullAccess: boolean
   onScope: (scope: PermissionScope, botFullAccess?: boolean) => void
@@ -1361,10 +1396,9 @@ function RoutineFields({
     value: String(minutes) as `${TimeLimitMinutes}`,
     label: minutesLabel(minutes),
   }))
-  const keptOptions = KEPT_RUN_SESSIONS.map((count) => ({
-    value: String(count) as `${KeptRunSessions}`,
-    label: t('routine.keptRunsOption', { count }),
-  }))
+  const keptOptions = keptRunsOptions(
+    useHostWelcomes(hostId, ROUTINE_KEEP_ALL_RUNS_FEATURE) || kept === 'all',
+  )
 
   return (
     <div className="k-routine__form">
@@ -1453,12 +1487,17 @@ function RoutineFields({
             onChange={(value) => onTimeLimit(Number(value) as TimeLimitMinutes)}
           />
         </Row>
-        <Row title={t('routine.keptRuns')} note={t('routine.keptRunsDescription')}>
+        <Row
+          title={t('routine.keptRuns')}
+          note={t(
+            kept === 'all' ? 'routine.keptRunsAllDescription' : 'routine.keptRunsDescription',
+          )}
+        >
           <Select
             label={t('routine.keptRuns')}
-            value={String(kept) as `${KeptRunSessions}`}
+            value={`${kept}`}
             options={keptOptions}
-            onChange={(value) => onKept(Number(value) as KeptRunSessions)}
+            onChange={(value) => onKept(keptRunsChosen(value))}
           />
         </Row>
       </div>
