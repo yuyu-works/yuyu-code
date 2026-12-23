@@ -32,7 +32,6 @@ import {
   HostClosedError,
   isOwnRelay,
   isOwnRelayDiscoveredHost,
-  isPoolFallback,
   isRelayDrainMessage,
   isSponsorRegion,
   localizedRegionName,
@@ -2274,12 +2273,12 @@ test('signed sponsor pool parsing enforces Ed25519 verification before reading p
   assert.ok(proList !== null);
   assert.equal(proList.stun, undefined);
   assert.deepEqual(
-    proList.regions.map((r) => [r.id, r.operator, r.group, r.proPool, isPoolFallback(r.proPool)]),
+    proList.regions.map((r) => [r.id, r.operator, r.group, r.proPool]),
     [
-      ['s-prem', 'sponsor', 'community', 'premium', false],
-      ['s-ord', 'sponsor', 'community', 'sponsor', true],
-      ['s-fut', 'sponsor', 'community', 'sponsor', true],
-      ['s-omit', 'sponsor', 'community', 'sponsor', true],
+      ['s-prem', 'sponsor', 'community', 'premium'],
+      ['s-ord', 'sponsor', 'community', 'sponsor'],
+      ['s-fut', 'sponsor', 'community', 'sponsor'],
+      ['s-omit', 'sponsor', 'community', 'sponsor'],
     ],
   );
 
@@ -2336,7 +2335,7 @@ test('signed sponsor pool parsing enforces Ed25519 verification before reading p
   assert.equal(buildPreferMessage(['s-prem'], proSigned, true).type, 'relay.prefer-sponsor');
 });
 
-test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for Pro and keep non-Pro behavior unchanged', () => {
+test('rankRegions, fastestRegions, and rankedEndpoints go by speed, ordinary sponsors alone counting 30 ms slower', () => {
   const pin = encodeBase64Url(new Uint8Array(32).fill(9));
   const sponsorNode = (id, ip, proPool) => ({
     id,
@@ -2360,12 +2359,22 @@ test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for P
     penaltyMs: 0,
   };
 
-  // Pro view: premium sponsor (150ms) beats fast ordinary sponsor (1ms) in fastestRegions and rankRegions.
+  // What a device asks its host for: `s-1` is premium in a Pro view, the other two are ordinary.
+  const fastest = (pro, premium) => fastestRegions(
+    {
+      serial: 1,
+      regions: ['sponsor', 'premium', 'sponsor'].map((pool, i) => sponsorNode(`s-${i}`, i + 1, pro ? pool : undefined)),
+    },
+    (r) => ({ 's-0': 1, 's-1': premium, 's-2': 5 }[r.id]),
+  );
+  assert.deepEqual(fastest(true, 20), ['s-1', 's-0']);
+  assert.deepEqual(fastest(false, 20), ['s-0', 's-2']);
+  for (const pro of [true, false]) {
+    assert.deepEqual(fastest(pro, 150), ['s-0', 's-2']);
+  }
+
   const sPrem = sponsorNode('s-prem', 1, 'premium');
   const sOrd = sponsorNode('s-ord', 2, 'sponsor');
-  const proList = { serial: 1, regions: [sOrd, sPrem] };
-  const devRtts = { [sOrd.origin]: 1, [sPrem.origin]: 150, [MAIN]: 100 };
-  assert.deepEqual(fastestRegions(proList, (r) => devRtts[r.origin] ?? null), ['s-prem', 's-ord']);
 
   const proRanked = rankRegions(
     [
@@ -2375,8 +2384,8 @@ test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for P
     ],
     (r) => ({ [sOrd.origin]: 1, [MAIN]: 80, [sPrem.origin]: 90 }[r.origin] ?? null),
   );
-  // Preferred pool (main 90ms vs s-prem 95ms, both 0ms handicap) ahead of fast ordinary sponsor (2ms).
-  assert.deepEqual(proRanked.map((r) => r.id), ['main', 's-prem', 's-ord']);
+  // The ordinary sponsor counts as 32ms, ahead of main (90ms) and the premium node (95ms).
+  assert.deepEqual(proRanked.map((r) => r.id), ['s-ord', 'main', 's-prem']);
 
   // Sponsor 30ms handicap: ordinary/non-Pro sponsor needs >30ms advantage to beat official,
   // whereas premium sponsor has 0ms handicap and wins even by 5ms.
@@ -2403,24 +2412,16 @@ test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for P
     ['s-prem', 'main'],
   );
 
-  // Non-Pro view (no proPool): fastest RTT wins unchanged.
-  const freePrem = sponsorNode('s-prem', 1, undefined);
-  const freeOrd = sponsorNode('s-ord', 2, undefined);
-  assert.deepEqual(
-    fastestRegions({ serial: 1, regions: [freeOrd, freePrem] }, (r) => devRtts[r.origin] ?? null),
-    ['s-ord', 's-prem'],
-  );
-
-  // rankedEndpoints: Pro prefers premium + main over fast ordinary sponsor; draining yields; manual pick wins;
+  // rankedEndpoints: the same rule in automatic mode and within a tier; draining yields; manual pick wins;
   // priority policy keeps ordinary sponsor inside community ahead of own.
   const ownUrl = 'https://own.example';
-  const baseInput = {
+  const inputFor = (ordinary, pro) => ({
     hostRegions: [
-      { region: sOrd, hostRtt: 1 },
-      { region: sPrem, hostRtt: 40 },
-      { region: officialNode, hostRtt: 60 },
+      { region: officialNode, hostRtt: 10 },
+      { region: pro ? sPrem : sponsorNode('s-prem', 1), hostRtt: 10 },
+      { region: pro ? sOrd : sponsorNode('s-ord', 2), hostRtt: 10 },
     ],
-    deviceRtt: (origin) => ({ [sOrd.origin]: 1, [sPrem.origin]: 40, [MAIN]: 60 }[origin] ?? null),
+    deviceRtt: (origin) => ({ [sOrd.origin]: ordinary, [sPrem.origin]: 50, [MAIN]: 100 }[origin] ?? null),
     hostUrls: [MAIN],
     main: MAIN,
     hasRelayToken: true,
@@ -2429,11 +2430,22 @@ test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for P
     includeOfficial: true,
     preference: { kind: 'auto' },
     officialOrigin: (id) => (id === 'main' ? MAIN : id === 's-ord' ? sOrd.origin : id === 's-prem' ? sPrem.origin : null),
-  };
-  assert.deepEqual(rankedEndpoints(baseInput), [sPrem.origin, MAIN, sOrd.origin]);
+  });
+  for (const hostPolicy of [undefined, { mode: 'priority', order: ['community'] }]) {
+    const order = (ordinary, pro) => rankedEndpoints({ ...inputFor(ordinary, pro), hostPolicy });
+    for (const pro of [true, false]) {
+      assert.deepEqual(order(1, pro), [sOrd.origin, sPrem.origin, MAIN]);
+      assert.deepEqual(order(80, pro), [sPrem.origin, MAIN, sOrd.origin]);
+    }
+    // Without Pro both sponsor nodes are ordinary.
+    assert.deepEqual(order(30, true), [sPrem.origin, sOrd.origin, MAIN]);
+    assert.deepEqual(order(30, false), [sOrd.origin, sPrem.origin, MAIN]);
+    assert.deepEqual(order(50, true), [sPrem.origin, sOrd.origin, MAIN]);
+  }
+  const baseInput = inputFor(30, true);
   assert.deepEqual(
     rankedEndpoints({ ...baseInput, isDrained: (o) => o === sPrem.origin }),
-    [MAIN, sOrd.origin, sPrem.origin],
+    [sOrd.origin, MAIN, sPrem.origin],
   );
   assert.deepEqual(
     rankedEndpoints({ ...baseInput, preference: { kind: 'official', id: 's-ord' } }),
@@ -2447,11 +2459,64 @@ test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for P
       ownHostRtt: 1,
       hostPolicy: { mode: 'priority', order: ['community', `own:${ownUrl}`] },
     }),
-    [sPrem.origin, MAIN, sOrd.origin, ownUrl],
+    [sPrem.origin, sOrd.origin, MAIN, ownUrl],
   );
 });
 
-test('dialRelays priority mode orders picked before preferred pool before Pro fallback and only delays non-premium sponsors', async () => {
+test('Pro gets no node over 30 ms slower than Free, whatever the speeds', () => {
+  let seed = 920;
+  const random = (below) => (seed = (seed * 48271) % 2147483647) % below;
+  for (let round = 0; round < 500; round++) {
+    const nodes = Array.from({ length: 2 + random(7) }, (_, i) => ({
+      id: `n-${i}`,
+      origin: `https://203.0.113.${i + 1}:7443`,
+      pool: [undefined, 'premium', 'sponsor'][random(3)],
+      device: random(250),
+      host: random(250),
+    }));
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const byOrigin = new Map(nodes.map((n) => [n.origin, n]));
+    const device = (region) => byId.get(region.id).device;
+    // How far the nodes are that the device ranks, tries, and asks its host for.
+    const chosen = (pro) => {
+      const regions = nodes.map(({ id, origin, pool }) => ({
+        id,
+        name: id,
+        names: {},
+        origin,
+        pin: null,
+        state: 'active',
+        penaltyMs: 0,
+        ...(pool ? { operator: 'sponsor' } : {}),
+        ...(pro && pool ? { proPool: pool } : {}),
+      }));
+      const legs = regions.map((region) => ({ region, hostRtt: byId.get(region.id).host }));
+      const tried = rankedEndpoints({
+        hostRegions: legs,
+        deviceRtt: (origin) => byOrigin.get(origin)?.device ?? null,
+        hostUrls: [],
+        main: MAIN,
+        hasRelayToken: true,
+        relayTokensFeature: true,
+        isDrained: () => false,
+        includeOfficial: true,
+        preference: { kind: 'auto' },
+        officialOrigin: () => null,
+      }).filter((origin) => byOrigin.has(origin));
+      return [
+        rankRegions(legs, device).map(({ id }) => byId.get(id).device + byId.get(id).host),
+        tried.map((origin) => byOrigin.get(origin).device + byOrigin.get(origin).host),
+        fastestRegions({ serial: 1, regions }, device).map((id) => byId.get(id).device),
+      ];
+    };
+    const free = chosen(false);
+    assert.deepEqual(free.map((all) => all.length), [nodes.length, nodes.length, 2]);
+    const slower = chosen(true).map((all, i) => all.filter((ms, n) => ms - free[i][n] > 30));
+    assert.deepEqual(slower, [[], [], []], `round ${round}`);
+  }
+});
+
+test('dialRelays priority mode asks a picked node first, then all others of the tier, ordinary sponsors a little later', async () => {
   const started = [];
   const makeTransport = () => ({
     send: async () => {},
@@ -2460,11 +2525,10 @@ test('dialRelays priority mode orders picked before preferred pool before Pro fa
     close: () => {},
   });
 
-  // Case 1: Within tier 0, picked -> preferred (official + premium) -> Pro ordinary fallback.
-  // Keep preferred nodes pending past SPONSOR_START_DELAY_MS (120ms) to prove Pro fallback sits in
-  // its own sub-tier rather than merely racing 120ms later in the same batch.
-  let preferredFinished = 0;
-  let fallbackSawPreferredFinished = -1;
+  // Case 1: Within tier 0, picked -> all others. The official and premium nodes stay pending past
+  // SPONSOR_START_DELAY_MS (120ms), which the ordinary sponsor waits, but not for them to fail.
+  let othersFinished = 0;
+  let ordinarySawFinished = -1;
   const orderResult = await dialRelays({
     endpoints: [
       { origin: 'https://203.0.113.1:7443', pin: 'p1', sendsToken: true, isSponsor: true, proPool: 'sponsor', tier: 0 },
@@ -2478,18 +2542,18 @@ test('dialRelays priority mode orders picked before preferred pool before Pro fa
     open: async (ep) => {
       started.push(ep.origin);
       if (ep.origin === 'https://203.0.113.1:7443') {
-        fallbackSawPreferredFinished = preferredFinished;
+        ordinarySawFinished = othersFinished;
         return makeTransport();
       }
       if (ep.origin === MAIN || ep.origin === 'https://203.0.113.2:7443') {
-        await new Promise((resolve) => setTimeout(resolve, 180));
-        preferredFinished++;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        othersFinished++;
       }
       throw new HostClosedError('offline');
     },
   });
   assert.equal(orderResult.kind, 'joined');
-  assert.equal(fallbackSawPreferredFinished, 2, 'Pro fallback waits for preferred sub-tier');
+  assert.equal(ordinarySawFinished, 0, 'the ordinary sponsor does not wait for the others to fail');
   assert.equal(started[0], 'https://203.0.113.3:7443');
   assert.deepEqual(new Set(started.slice(1, 3)), new Set([MAIN, 'https://203.0.113.2:7443']));
   assert.equal(started[3], 'https://203.0.113.1:7443');
