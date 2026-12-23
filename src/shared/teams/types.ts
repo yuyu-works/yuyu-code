@@ -40,6 +40,7 @@ export type TeamErrorCode =
   | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
+  | 'check_started'
   | 'request_expired'
   | 'anchor_mismatch'
   | 'preview_mismatch'
@@ -523,7 +524,7 @@ export interface TeamsApi {
   startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
-  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>>
+  ): Promise<TeamActionResult<{ requestId: string }>>
   startSasChallenge(
     teamId: string,
     requestId: string,

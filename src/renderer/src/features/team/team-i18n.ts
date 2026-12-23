@@ -110,6 +110,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.sas_mismatch')
     case 'sas_expired':
       return t('teamWorkspace.errors.sas_expired')
+    case 'check_started':
+      return t('teamWorkspace.errors.check_started')
     case 'request_expired':
       return t('teamWorkspace.errors.request_expired')
     case 'anchor_mismatch':

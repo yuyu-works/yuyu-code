@@ -185,6 +185,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
+  // Nothing of the team is left here to check again, and asking once more ends this pause.
+  const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
   const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)
@@ -423,7 +425,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.devices.lockedTitle')}</b>
+                <b>
+                  {isUnconfirmed
+                    ? t('teamWorkspace.devices.unconfirmedTitle')
+                    : t('teamWorkspace.devices.lockedTitle')}
+                </b>
                 <span>
                   {badKey
                     ? canRekey
@@ -431,26 +437,30 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       : t('teamWorkspace.devices.lockedKeyBody')
                     : isMissing
                       ? t('teamWorkspace.devices.lockedMissingBody')
-                      : isAlarm
-                        ? t('teamWorkspace.devices.lockedAlarmBody')
-                        : t('teamWorkspace.devices.lockedBody')}
+                      : isUnconfirmed
+                        ? t('teamWorkspace.devices.unconfirmedBody')
+                        : isAlarm
+                          ? t('teamWorkspace.devices.lockedAlarmBody')
+                          : t('teamWorkspace.devices.lockedBody')}
                 </span>
                 {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
               </div>
               <div className="yy-team-buttons">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={blocked}
-                  onClick={() =>
-                    void runAction('resync', async () => {
-                      const res = await window.kettu?.teams?.resyncScope(teamId)
-                      if (res && !res.ok) setError(formatResyncError(t, res.code))
-                    })
-                  }
-                >
-                  {t('teamWorkspace.devices.resyncBtn')}
-                </Button>
+                {!isUnconfirmed && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={blocked}
+                    onClick={() =>
+                      void runAction('resync', async () => {
+                        const res = await window.kettu?.teams?.resyncScope(teamId)
+                        if (res && !res.ok) setError(formatResyncError(t, res.code))
+                      })
+                    }
+                  >
+                    {t('teamWorkspace.devices.resyncBtn')}
+                  </Button>
+                )}
                 {canReplay && (
                   <Button
                     size="sm"

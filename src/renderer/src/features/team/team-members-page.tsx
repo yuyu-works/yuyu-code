@@ -166,7 +166,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           ? { confirmedSafetyCodeGroups: groups.map((g) => g.trim()) }
           : {}),
       })
-      if (res.ok) return
+      if (res.ok) {
+        // The code has done its work, and the secret in it is not to stay on this page.
+        setQrInputs((prev) => ({ ...prev, [req.requestId]: '' }))
+        return
+      }
       const other =
         res.code === 'wrong_device_code'
           ? detail.enrollmentRequests.find((r) => r.requestId === res.requestId)
