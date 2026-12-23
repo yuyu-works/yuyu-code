@@ -331,6 +331,11 @@ class HostCache {
         _bots[bot.id] = botChatsOrder.answered(bot)
     }
 
+    /** The host is on a new connection, which brings nothing that waited on the last one. */
+    fun reconnected() {
+        botChatsOrder.reconnected()
+    }
+
     /** Takes the order the host answered a move with. */
     fun loadBotOrder(order: List<String>?) {
         _botOrder = order

@@ -65,6 +65,23 @@ class BotChatsOrderTest {
     }
 
     @Test
+    fun `a new chat stays when a list asked for after it overtakes the states from before it`() {
+        val cache = cacheWith(main, side)
+        val made = botAt(5_000.0, main, side, blank)
+        cache.applyBotAnswer(made)
+        cache.list(botAt(5_200.0, main, side, blank))
+        for (at in listOf(3_100.0, 4_000.0, 5_000.0)) cache.push(botAt(at, main, side))
+        assertEquals("blank", cache.shownFor("blank"))
+        // The same once it was deleted elsewhere, up to the state of that.
+        cache.list(botAt(6_000.0, main, side))
+        cache.push(made)
+        assertEquals(listOf("main", "side"), cache.openIds)
+        cache.push(botAt(6_000.0, main, side))
+        cache.push(botAt(1_500.0, main))
+        assertEquals(listOf("main"), cache.openIds)
+    }
+
+    @Test
     fun `the blank chat a computer gives again stays`() {
         val cache = cacheWith(main, side)
         // Made on another device, so its own state still waits behind the older ones.
@@ -152,15 +169,17 @@ class BotChatsOrderTest {
     }
 
     @Test
-    fun `a list asked for later is taken from a computer that restarted with its clock set back`() {
+    fun `a computer that restarted with its clock set back is followed`() {
         val cache = cacheWith(main, side)
-        cache.applyBotAnswer(botAt(9_000.0, main, side, blank.copy(createdAt = 9_000.0, updatedAt = 9_000.0)))
+        val made = blank.copy(createdAt = 9_000.0, updatedAt = 9_000.0)
+        cache.applyBotAnswer(botAt(9_000.0, main, side, made))
         // The connection ended before the state of the change came.
+        cache.reconnected()
         val later = chat("later", 2_500.0)
-        cache.list(botAt(2_500.0, main, side, later))
-        assertEquals(listOf("main", "side", "later"), cache.openIds)
-        cache.push(botAt(2_600.0, main, later))
-        assertEquals(listOf("main", "later"), cache.openIds)
+        cache.list(botAt(2_500.0, main, side, made, later))
+        assertEquals(listOf("main", "side", "blank", "later"), cache.openIds)
+        cache.push(botAt(2_600.0, main, made, later))
+        assertEquals(listOf("main", "blank", "later"), cache.openIds)
     }
 
     @Test

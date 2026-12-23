@@ -26,6 +26,7 @@ function shownWith(chats = [MAIN, SIDE]) {
     answer: (bot) => { shown.bot = order.answered(bot); },
     push: (bot) => { shown.bot = order.pushed(bot); },
     list: (bot, askedAt = order.taken) => { shown.bot = order.listed(bot, askedAt); },
+    reconnect: (hostId = 'h1') => order.reconnected(hostId),
     openIds: () => shown.bot.chats.filter(({ archived }) => !archived).map(({ id }) => id),
   };
   return shown;
@@ -54,6 +55,23 @@ test('a new chat stays when a list asked for before it comes', () => {
     assert.deepEqual(shown.openIds(), ['main', 'side', 'blank']);
     assert.equal(shown.bot.activeCount, 7);
   }
+});
+
+test('a new chat stays when a list asked for after it overtakes the states from before it', () => {
+  const shown = shownWith();
+  const made = botAt(5000, [MAIN, SIDE, BLANK]);
+  shown.answer(made);
+  shown.list(botAt(5200, [MAIN, SIDE, BLANK]));
+  shown.reconnect('h2');
+  for (const at of [3100, 4000, 5000]) shown.push(botAt(at, [MAIN, SIDE]));
+  assert.deepEqual(shown.openIds(), ['main', 'side', 'blank']);
+  // The same once it was deleted elsewhere, up to the state of that.
+  shown.list(botAt(6000, [MAIN, SIDE]));
+  shown.push(made);
+  assert.deepEqual(shown.openIds(), ['main', 'side']);
+  shown.push(botAt(6000, [MAIN, SIDE]));
+  shown.push(botAt(1500, [MAIN]));
+  assert.deepEqual(shown.openIds(), ['main']);
 });
 
 test('the blank chat a computer gives again stays', () => {
@@ -129,15 +147,17 @@ test('every state is taken as it comes once that of the change is here', () => {
   assert.deepEqual(shown.openIds(), ['main']);
 });
 
-test('a list asked for later is taken from a computer that restarted with its clock set back', () => {
+test('a computer that restarted with its clock set back is followed', () => {
   const shown = shownWith();
-  shown.answer(botAt(9000, [MAIN, SIDE, { ...BLANK, createdAt: 9000, updatedAt: 9000 }]));
+  const made = { ...BLANK, createdAt: 9000, updatedAt: 9000 };
+  shown.answer(botAt(9000, [MAIN, SIDE, made]));
   // The connection ended before the state of the change came.
+  shown.reconnect();
   const later = chat('later', 2500);
-  shown.list(botAt(2500, [MAIN, SIDE, later]));
-  assert.deepEqual(shown.openIds(), ['main', 'side', 'later']);
-  shown.push(botAt(2600, [MAIN, later]));
-  assert.deepEqual(shown.openIds(), ['main', 'later']);
+  shown.list(botAt(2500, [MAIN, SIDE, made, later]));
+  assert.deepEqual(shown.openIds(), ['main', 'side', 'blank', 'later']);
+  shown.push(botAt(2600, [MAIN, made, later]));
+  assert.deepEqual(shown.openIds(), ['main', 'blank', 'later']);
 });
 
 test('a Bot that is gone starts over, and one of another computer is apart', () => {

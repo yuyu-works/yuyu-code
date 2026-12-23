@@ -59,7 +59,15 @@ async function onPage(chats = [MAIN, SIDE]) {
   const { store } = openApp(new Map(), {
     ...botHelpers, writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
     APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null },
   });
+  for (const other of ['refreshHostAgents', 'refreshHostModelProviders', 'refreshHostProjects', 'syncRelayPrefer',
+    'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshSshServers',
+    'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings', 'refreshStarState',
+    'reconcileHostUpdateOnConnect']) {
+    assert.equal(typeof store[other], 'function', other);
+    store[other] = async () => {};
+  }
   const asked = [];
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
@@ -81,6 +89,11 @@ async function onPage(chats = [MAIN, SIDE]) {
       return params;
     },
     list: (bot) => phone.answer('bots.list', { bots: [bot], requests: [], channels: [] }),
+    /** The connection is back, `resumed` with what still waited on it or a new one. The app asks for the Bots. */
+    connect: async (resumed) => {
+      store.connected({ id: 'h1', name: 'Mac', version: '0.1.70', platform: 'darwin', route: 'direct', addresses: [] }, resumed, 'phone');
+      await settled();
+    },
   };
   const listed = store.refreshBots('h1');
   await settled();
@@ -150,6 +163,32 @@ test('a new chat stays in view and gets what is sent when a list asked for befor
   await phone.send();
   assert.equal(phone.answer('bots.sendChat', new Error('Busy')).chatId, 'blank');
   await settled();
+});
+
+test('a new chat stays in view and gets what is sent when a list asked for since overtakes older states', async () => {
+  const phone = await onPage();
+  await phone.newChat();
+  phone.type('Hello');
+  await phone.connect(true);
+  phone.list(botAt(5000, [MAIN, SIDE, BLANK]));
+  await settled();
+  for (const at of [3100, 4000, 5000]) phone.push(botAt(at, [MAIN, SIDE]));
+  assert.deepEqual(phone.view(), { chat: 'blank', session: '', typed: 'Hello' });
+  await phone.send();
+  assert.equal(phone.answer('bots.sendChat', new Error('Busy')).chatId, 'blank');
+  await settled();
+});
+
+test('a computer that restarted with its clock set back is followed', async () => {
+  const phone = await onPage();
+  await phone.newChat();
+  await phone.connect(false);
+  phone.list(botAt(2500, [MAIN, SIDE, BLANK]));
+  await settled();
+  phone.push(botAt(2600, [MAIN, BLANK]));
+  assert.deepEqual(phone.bot().chats.map(({ id }) => id), ['main', 'blank']);
+  phone.push(botAt(2700, [MAIN]));
+  assert.equal(phone.view().chat, 'main');
 });
 
 test('the page moves to the default chat once a newer state lacks the new one', async () => {

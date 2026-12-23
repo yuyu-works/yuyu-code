@@ -8,7 +8,7 @@ interface BotChatsSource {
   bot: BotView;
   /** `taken` once they were, so a list can tell whether that was after it was asked for. */
   seq: number;
-  /** From an answer whose own `bot.changed` is still to come, so others may come that are older. */
+  /** The `bot.changed` of an answer is still to come, so others may come before it that are older. */
   ahead: boolean;
 }
 
@@ -42,7 +42,8 @@ function hasOlderChats(bot: BotView, shown: BotView): boolean {
  * before it comes. Such an older state gives everything but its chats. Its host's clock tells which
  * is newer, unless the order does: a host sends its events in order and that of a change before its
  * answer, so once that event is here later ones are newer whatever their times, as with a clock set
- * back. So is a list asked for since.
+ * back. So is a list asked for since, but it overtakes the queued events too, which still come after
+ * it. What was queued for a connection never comes over a new one.
  */
 export class BotChatsOrder {
   private sources: Map<string, BotChatsSource> = new Map();
@@ -73,9 +74,17 @@ export class BotChatsOrder {
   /** What to show of a Bot from a list; `askedAt` is what `taken` was when it was asked for. */
   listed(bot: BotView, askedAt: number): BotView {
     const shown = this.sources.get(keyOf(bot));
-    if (shown === undefined || shown.seq <= askedAt) return this.take(bot, false);
-    if (hasOlderChats(bot, shown.bot)) return withBotChatsOf(bot, shown.bot);
-    return this.take(bot, shown.ahead);
+    if (shown !== undefined && shown.seq > askedAt && hasOlderChats(bot, shown.bot)) {
+      return withBotChatsOf(bot, shown.bot);
+    }
+    return this.take(bot, shown !== undefined && shown.ahead);
+  }
+
+  /** The host is on a new connection. */
+  reconnected(hostId: string): void {
+    this.sources.forEach((shown: BotChatsSource): void => {
+      if (shown.bot.hostId === hostId) shown.ahead = false;
+    });
   }
 
   /** Forgets every Bot that is not among `bots`. */

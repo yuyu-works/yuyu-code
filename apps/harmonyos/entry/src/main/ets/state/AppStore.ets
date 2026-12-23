@@ -10914,6 +10914,7 @@ export class AppStore {
     client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
+      this.botChatsOrder.reconnected(host.id);
     }
     this.showHost(host, 'connected');
     const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;

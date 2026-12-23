@@ -1563,6 +1563,7 @@ class HostModel(
             if (shouldRefreshIfOnline) {
                 preparedKey = null
                 hostCache.clearPrepared()
+                hostCache.reconnected()
                 browserTabsTracker.resetForConnectionChange()
                 _state.update {
                     it.copy(

@@ -51,6 +51,8 @@ class BotNewChatTest {
 
     /** What a chat screen does on a computer over a slow connection. */
     private inner class Screen(private val scope: TestScope) {
+        /** The Bot as the computer has it now. */
+        var state = botAt(3_000.0, main, side)
         /** Set to hold back the next lists of Bots, which say what the Bot was when they were asked for. */
         var listGate: CompletableDeferred<Unit>? = null
         var onSend: () -> BotSendMainResult = {
@@ -60,15 +62,13 @@ class BotNewChatTest {
 
         private val channel = FixtureChannel()
             .handle("bots.list") {
-                val held = listGate
-                held?.await()
-                val activeCount = if (held == null) 0 else 7
-                YuyuJson.encodeToJsonElement(
-                    BotList(bots = listOf(botAt(3_000.0, main, side, activeCount = activeCount))),
-                )
+                val read = state
+                listGate?.await()
+                YuyuJson.encodeToJsonElement(BotList(bots = listOf(read)))
             }
             .handle("bots.newChat") {
-                YuyuJson.encodeToJsonElement(BotNewChatResult(blank.id, botAt(5_000.0, main, side, blank)))
+                state = botAt(5_000.0, main, side, blank)
+                YuyuJson.encodeToJsonElement(BotNewChatResult(blank.id, state))
             }
             .handle("bots.sendChat") { YuyuJson.encodeToJsonElement(onSend()) }
 
@@ -85,9 +85,17 @@ class BotNewChatTest {
         /** The chat in view, as `BotChatScreen` picks it. */
         val shown get() = bot.shownChat(selected)!!.id
         val sentTo get() = channel.recorded.filter { it.method == "bots.sendChat" }.map { it.params.str("chatId") }
+        val listsAsked get() = channel.recorded.count { it.method == "bots.list" }
 
         suspend fun newChat() {
             selected = host.newBotChat(BOT).getOrThrow().chatId
+            scope.runCurrent()
+        }
+
+        /** A new connection, for which the app asks for the lists on its own. */
+        fun reconnect() {
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             scope.runCurrent()
         }
 
@@ -137,11 +145,9 @@ class BotNewChatTest {
     fun `a new chat stays in view and gets what is sent when lists asked for before it come`() = onScreen { screen ->
         val gate = CompletableDeferred<Unit>()
         screen.listGate = gate
+        screen.state = botAt(3_000.0, main, side, activeCount = 7)
         val asked = async { screen.host.refreshBots() }
-        // A new connection asks for the lists on its own.
-        screen.host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
-        screen.host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
-        runCurrent()
+        screen.reconnect()
         screen.newChat()
         gate.complete(Unit)
         runCurrent()
@@ -152,6 +158,44 @@ class BotNewChatTest {
         screen.send()
         runCurrent()
         assertEquals(listOf("blank"), screen.sentTo)
+    }
+
+    @Test
+    fun `a new chat stays in view when the app asks for the lists again between older states`() = onScreen { screen ->
+        val gate = CompletableDeferred<Unit>()
+        screen.listGate = gate
+        screen.reconnect()
+        screen.newChat()
+        // A state that comes while a list is on its way makes the app ask for another.
+        screen.push(botAt(3_100.0, main, side))
+        runCurrent()
+        val asked = screen.listsAsked
+        screen.listGate = null
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(asked + 1, screen.listsAsked)
+        for (at in listOf(3_200.0, 4_000.0, 5_000.0)) {
+            screen.push(botAt(at, main, side))
+            runCurrent()
+            assertEquals("blank", screen.shown)
+        }
+        screen.composer.updateDraft("Hello")
+        screen.send()
+        runCurrent()
+        assertEquals(listOf("blank"), screen.sentTo)
+    }
+
+    @Test
+    fun `a computer that restarted with its clock set back is followed`() = onScreen { screen ->
+        screen.newChat()
+        screen.state = botAt(2_500.0, main, side, blank)
+        screen.reconnect()
+        screen.push(botAt(2_600.0, main, blank))
+        runCurrent()
+        assertEquals(listOf("main", "blank"), screen.bot.allChats.map { it.id })
+        screen.push(botAt(2_700.0, main))
+        runCurrent()
+        assertEquals("main", screen.shown)
     }
 
     @Test
