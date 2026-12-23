@@ -299,8 +299,11 @@ export interface JsonFileOptions<T> {
   parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
   empty(): T
   log: LogFn
-  /** Told what did not read, before the file is moved aside or written again. */
-  onDamaged?: (damaged: DamagedFile) => Promise<void>
+  /**
+   * Told what did not read. The file is not moved aside or written again before this resolves to
+   * true, once that is on the disk; until then every write tells it again.
+   */
+  onDamaged?: (damaged: DamagedFile) => Promise<boolean>
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -363,8 +366,10 @@ async function keepAs(file: string, copy: string): Promise<void> {
 
 /** Keeps a file that did not all read as it was, before what did read is written over it. */
 export class DamagedOriginal {
-  /** The copy that is still to be made. */
-  private owed: string | null = null
+  /** What did not read, until the file is kept under the name it gives. */
+  private owed: DamagedFile | null = null
+  /** Whether what did not read was told, and is on the disk. */
+  private told = false
 
   constructor(
     private readonly options: Pick<JsonFileOptions<unknown>, 'file' | 'log' | 'onDamaged' | 'now'>,
@@ -372,23 +377,43 @@ export class DamagedOriginal {
 
   /** Tells what did not read, and returns the name `keep` gives the copy. */
   async found(records: readonly unknown[] | null): Promise<string> {
-    const { file, log, onDamaged, now } = this.options
+    const { file, log, now } = this.options
     const backup = corruptName(file, (now ?? Date.now)())
-    this.owed = backup
     const name = path.basename(file)
     log(
       'error',
       `${records ? `${records.length} of the records in ${name}` : name} could not be read; the file as it was goes to ${path.basename(backup)}`,
     )
-    await onDamaged?.({ backup, records })
+    await this.owe({ backup, records })
     return backup
   }
 
   /** Makes the copy when one is owed. While this rejects, the file must not be written. */
   async keep(): Promise<void> {
     if (this.owed === null) return
-    await keepAs(this.options.file, this.owed)
+    if (!(await this.tell())) throw new Error('what did not read in it could not be written down')
+    await keepAs(this.options.file, this.owed.backup)
     this.owed = null
+  }
+
+  /** Moves a file that gave nothing to `backup`; false leaves it there, for `keep` to copy. */
+  async move(backup: string): Promise<boolean> {
+    if (!(await this.owe({ backup, records: null }))) return false
+    await rename(this.options.file, backup)
+    this.owed = null
+    return true
+  }
+
+  private owe(damaged: DamagedFile): Promise<boolean> {
+    this.owed = damaged
+    this.told = false
+    return this.tell()
+  }
+
+  private async tell(): Promise<boolean> {
+    const { onDamaged } = this.options
+    if (!this.told && this.owed) this.told = onDamaged ? await onDamaged(this.owed) : true
+    return this.told
   }
 }
 
@@ -505,13 +530,12 @@ export class JsonFile<T> {
   private async recover(reason: string): Promise<T> {
     const { file, log } = this.options
     const backup = corruptName(file, (this.options.now ?? Date.now)())
-    await this.options.onDamaged?.({ backup, records: null })
-    await rename(file, backup)
+    const moved = await this.original.move(backup)
     this.status = 'corrupt'
     this.backupPath = backup
     log(
       'error',
-      `${path.basename(file)} could not be read (${reason}); it was moved to ${path.basename(backup)} and Kettu started from an empty state`,
+      `${path.basename(file)} could not be read (${reason}); it ${moved ? 'was moved' : 'is still to go'} to ${path.basename(backup)} and Kettu started from an empty state`,
     )
     return this.options.empty()
   }

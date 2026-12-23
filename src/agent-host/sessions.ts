@@ -12415,7 +12415,8 @@ export class SessionManager {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
-    const shared = state.others.length > 0 || this.deps.damaged?.mayUse(worktree.path) === true
+    const shared =
+      state.others.length > 0 || this.deps.damaged?.mayUse('sessions', worktree.path) === true
     if (why === 'merged') {
       const unsettled = worktreeUnsettled(state, this.partlyRemovedWorktrees.has(key))
       if (unsettled !== null) {
@@ -48674,7 +48675,7 @@ export class SessionManager {
       return true
     }
     // yuyu: A session under it, or a message given back to it, may be among what did not read.
-    if (this.deps.damaged?.mayUse(id) || this.deps.returned.unread) return true
+    if (this.deps.damaged?.mayUse('sessions', id) || this.deps.returned.unread) return true
     if (this.deps.sessionInUse?.(id) === true) return true
     const live = this.live.get(id)
     if (!live) return false

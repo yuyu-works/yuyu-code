@@ -11,18 +11,24 @@ const AT = Date.UTC(2026, 9, 20, 12, 0, 0)
 let dir: string
 let state: string
 let told: ({ kind: DamagedKind } & DamagedFile)[]
+/** Whether what did not read could be written down. */
+let written: boolean
 
 beforeEach(async () => {
   dir = await tempFolder('kettu-bot-storage-')
   state = path.join(dir, 'state')
   told = []
+  written = true
   await mkdir(state, { recursive: true })
 })
 
 const open = (): BotStorage =>
   new BotStorage(dir, () => {}, {
     now: () => AT,
-    onDamaged: async (kind, damaged) => void told.push({ kind, ...damaged }),
+    onDamaged: async (kind, damaged) => {
+      told.push({ kind, ...damaged })
+      return written
+    },
   })
 
 const request = (id: string): Record<string, unknown> => ({
@@ -99,6 +105,21 @@ describe('the dispatch ledger', () => {
     await rm(backup, { recursive: true })
     await storage.saveRequests([])
     expect(await readFile(backup, 'utf8')).toBe('{ not json')
+  })
+
+  it('is not written over until it is written down what did not read', async () => {
+    const storage = open()
+    const damaged = { ...request('r2'), prompt: null }
+    const text = JSON.stringify({ version: 1, requests: [request('r1'), damaged] })
+    await writeFile(storage.requestsFile, text)
+    written = false
+    const requests = await storage.loadRequests()
+    await expect(storage.saveRequests(requests)).rejects.toThrow()
+    expect(await readFile(storage.requestsFile, 'utf8')).toBe(text)
+    written = true
+    await storage.saveRequests(requests)
+    expect(await readFile(corruptName(storage.requestsFile, AT), 'utf8')).toBe(text)
+    expect((await open().loadRequests()).map((r) => r.id)).toEqual(['r1'])
   })
 
   it('leaves a ledger that reads alone', async () => {

@@ -262,7 +262,11 @@ describe('JsonFile', () => {
     }
     const damagedList = '{"version":1,"items":["a",7,"b"]}'
     const at = Date.UTC(2026, 9, 20, 12, 0, 0)
-    const makeList = (file: string, told: DamagedFile[]): JsonFile<List> =>
+    const makeList = (
+      file: string,
+      told: DamagedFile[],
+      isWritten = (): boolean => true,
+    ): JsonFile<List> =>
       new JsonFile<List>({
         file,
         version: 1,
@@ -281,7 +285,10 @@ describe('JsonFile', () => {
         debounceMs: 20,
         retryMs: 60_000,
         now: () => at,
-        onDamaged: async (damaged) => void told.push(damaged),
+        onDamaged: async (damaged) => {
+          told.push(damaged)
+          return isWritten()
+        },
       })
 
     it('goes on with the others and keeps the file as it was, once', async () => {
@@ -323,6 +330,39 @@ describe('JsonFile', () => {
       expect(JSON.parse(await readFile(file, 'utf8')).items).toEqual(['a', 'b', 'c'])
       expect(told).toHaveLength(1)
     })
+
+    it.each([
+      ['a record of it', damagedList, [7]],
+      ['any of it', damagedList.slice(0, -9), null],
+    ])(
+      'leaves the file until it is written down that %s did not read',
+      async (_, text, records) => {
+        const file = path.join(dir, 'list.json')
+        await writeFile(file, text)
+        const backup = corruptName(file, at)
+        const told: DamagedFile[] = []
+        let written = false
+        const store = makeList(file, told, () => written)
+        await store.load()
+        expect(store.status).toBe('corrupt')
+        store.save({ version: 1, items: ['c'] })
+        expect(await store.flushWritten()).toBe(false)
+        // As it was, so that a start after this one finds the same.
+        expect(await readFile(file, 'utf8')).toBe(text)
+        expect(await readdir(dir)).toEqual([path.basename(file)])
+
+        written = true
+        expect(await store.flushWritten()).toBe(true)
+        expect(await readFile(backup, 'utf8')).toBe(text)
+        expect(JSON.parse(await readFile(file, 'utf8')).items).toEqual(['c'])
+        const times = told.length
+        store.save({ version: 1, items: ['d'] })
+        expect(await store.flushWritten()).toBe(true)
+        expect(told).toHaveLength(times)
+        expect(new Set(told.map((damaged) => damaged.backup))).toEqual(new Set([backup]))
+        expect(told[0]!.records).toEqual(records)
+      },
+    )
 
     it('tells of a file that gave nothing at all', async () => {
       const file = path.join(dir, 'list.json')

@@ -2227,7 +2227,7 @@ export class BotManager {
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log, {
-      onDamaged: async (kind, damaged) => deps.damaged?.note(kind, damaged),
+      onDamaged: async (kind, damaged) => deps.damaged?.note(kind, damaged) ?? true,
     })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
@@ -4278,7 +4278,9 @@ export class BotManager {
   isWorkSessionProtectedForRetention(sessionId: string): boolean {
     if (!this.loaded) return true
     const { damaged } = this.deps
-    if (damaged?.mayBe('bot-requests', sessionId) || damaged?.mayUse(sessionId)) return true
+    if (damaged?.mayBe('bot-requests', sessionId) || damaged?.mayUse('sessions', sessionId)) {
+      return true
+    }
     if (this.isStoppingSession(null, sessionId)) return true
     for (const perm of this.workPermissions.values()) {
       if (perm.snapshot.workSessionId === sessionId) return true

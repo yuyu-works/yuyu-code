@@ -663,8 +663,8 @@ export interface BotStorageOptions {
   now?: () => number
   /** Optional directory reader override for deterministic concurrency tests. */
   readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
-  /** Told what of a ledger did not read, before the ledger is written again. */
-  onDamaged?: (kind: DamagedKind, damaged: DamagedFile) => Promise<void>
+  /** Told what of a ledger did not read; the ledger is written again once this gives true. */
+  onDamaged?: (kind: DamagedKind, damaged: DamagedFile) => Promise<boolean>
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -1961,7 +1961,7 @@ export class BotStorage {
         file,
         log,
         now: this.now,
-        onDamaged: async (damaged) => options?.onDamaged?.(kind, damaged),
+        onDamaged: async (damaged) => options?.onDamaged?.(kind, damaged) ?? true,
       })
     this.requestsOriginal = originalOf(this.requestsFile, 'bot-requests')
     this.handoffsOriginal = originalOf(this.handoffsFile, 'bot-handoffs')

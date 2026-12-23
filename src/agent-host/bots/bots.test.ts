@@ -11550,7 +11550,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
 
     const manager = makeRecoveryManager(sessions, {
       damaged: {
-        note: async () => {},
+        note: async () => true,
         mayBe: (kind, id) =>
           kind === 'bot-requests' && (id === 'req-damaged' || id === 'work-archived'),
         mayUse: () => false,

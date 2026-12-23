@@ -29,7 +29,7 @@ interface DamagedEntry {
   count: number | null
   /** The sessions and requests the records were for, or null when one does not tell. */
   ids: string[] | null
-  /** The parents and worktrees of the sessions that did not read, or null when one does not tell. */
+  /** What the records hang on, as `USES` has it, or null when one does not tell. */
   uses: string[] | null
   told: boolean
 }
@@ -66,6 +66,17 @@ function allTold(
   return isNames(told) ? told : null
 }
 
+/** What a record of each kind hangs on: what it came out of, and the worktree a session works in. */
+const USES: Record<DamagedKind, (record: Record<string, unknown>) => unknown[]> = {
+  sessions: ({ parentId, worktree }) => [
+    // Only `null` says that it has none.
+    parentId === null ? [] : parentId,
+    isRecord(worktree) ? worktree.path : (worktree ?? []),
+  ],
+  'bot-requests': ({ parentRequestId }) => [parentRequestId ?? []],
+  'bot-handoffs': ({ parentHandoffId: id }) => (typeof id === 'string' ? [id] : []),
+}
+
 export class DamagedRecords {
   private readonly state: string
   private readonly file: JsonFile<DamagedRecordsFile>
@@ -99,10 +110,15 @@ export class DamagedRecords {
     const kept = await Promise.all(files.map((entry) => this.isKept(entry)))
     // Whoever removes the copy has no more use for what it holds.
     this.entries = files.filter((_, index) => kept[index])
-    if (this.file.status === 'corrupt') {
-      const backup = path.basename(this.file.backupPath!)
+    // Moved aside on an earlier start too, when what stands for it could not be written after.
+    const own = `${path.basename(this.file.file)}.corrupt-`
+    const lost =
+      this.file.status === 'missing'
+        ? names?.find((name) => name.startsWith(own))
+        : this.file.status === 'corrupt' && path.basename(this.file.backupPath!)
+    if (lost) {
       this.entries = KINDS.map((kind) => {
-        return { kind, backup, count: null, ids: null, uses: null, told: true }
+        return { kind, backup: lost, count: null, ids: null, uses: null, told: true }
       })
       this.save()
     }
@@ -112,26 +128,26 @@ export class DamagedRecords {
     return this.file.flush()
   }
 
-  /** Remembers what a file left out. Never rejects, since the host goes on either way. */
-  async note(kind: DamagedKind, { backup, records }: DamagedFile): Promise<void> {
-    this.entries.push({
-      kind,
-      backup: path.basename(backup),
-      count: records === null ? null : records.length,
-      ids: records && allTold(records, ({ id, sessionId }) => [id, sessionId ?? []]),
-      // Every session listed after a file that gave nothing is newer than the ones it held.
-      uses:
-        records && kind === 'sessions'
-          ? allTold(records, ({ parentId, worktree }) => [
-              // Only `null` says that it has none.
-              parentId === null ? [] : parentId,
-              isRecord(worktree) ? worktree.path : (worktree ?? []),
-            ])
-          : [],
-      told: false,
-    })
+  /**
+   * Remembers what a file left out, once however often it is told, and returns whether that is on
+   * the disk. Until it is, the file must stay as it is, or the next start would not know.
+   */
+  note(kind: DamagedKind, { backup, records }: DamagedFile): Promise<boolean> {
+    const name = path.basename(backup)
+    if (!this.entries.some((entry) => entry.kind === kind && entry.backup === name)) {
+      this.entries.push({
+        kind,
+        backup: name,
+        count: records === null ? null : records.length,
+        ids: records && allTold(records, ({ id, sessionId }) => [id, sessionId ?? []]),
+        // Whatever is listed after a file that gave nothing is newer than what it held.
+        uses: records ? allTold(records, USES[kind]) : [],
+        told: false,
+      })
+    }
+    // A newer version's file is not written, and rules nothing out for as long as it is there.
     this.save()
-    await this.file.flush()
+    return this.file.flushWritten()
   }
 
   /** Whether records of the kind did not read. */
@@ -147,9 +163,17 @@ export class DamagedRecords {
     )
   }
 
-  /** Whether a session that did not read may be under this one, or work in the worktree there. */
-  mayUse(idOrPath: string): boolean {
-    return this.file.readOnly || this.entries.some(({ uses }) => uses?.includes(idOrPath) ?? true)
+  /** Whether a record of the kind that did not read may hang on what has this id or path. */
+  mayUse(kind: DamagedKind, idOrPath: string): boolean {
+    return (
+      this.file.readOnly ||
+      this.entries.some((entry) => entry.kind === kind && (entry.uses?.includes(idOrPath) ?? true))
+    )
+  }
+
+  /** Whether a record of the kind that did not read says that it does, unlike one that cannot tell. */
+  names(kind: DamagedKind, idOrPath: string): boolean {
+    return this.entries.some((entry) => entry.kind === kind && entry.uses?.includes(idOrPath))
   }
 
   /** What the user was not told of yet, given once. */
