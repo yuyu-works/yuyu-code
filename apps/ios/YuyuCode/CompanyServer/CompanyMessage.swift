@@ -69,6 +69,7 @@ extension CompanyAction {
     case .retry, .tryToSignIn: yuyuText("Try again")
     case .checkAgain: yuyuText("Check again")
     case .signIn: yuyuText("Sign in")
+    case .signInAgain: yuyuText("Sign in again")
     case .certificate: yuyuText("Check certificate")
     case .howToInstall: yuyuText("See how")
     case .checkForUpdates: yuyuText("Check for updates")
@@ -113,6 +114,8 @@ struct CompanyTroubleView: View {
       case .personal: app.canUseOwnComputers
       case .checkForUpdates: !app.companyManagesDevice
       case .copyDetails: trouble.certificate != nil
+      // It can only help where the trouble is that the last sign-in is not renewed.
+      case .signInAgain where trouble == .serverError: app.account.renewal.trouble == .serverError
       default: true
       }
     }
@@ -136,7 +139,7 @@ struct CompanyTroubleView: View {
   private func isBusy(_ action: CompanyAction) -> Bool {
     switch action {
     case .retry, .checkAgain: watch.asked
-    case .signIn, .tryToSignIn: app.account.isSigningIn
+    case .signIn, .tryToSignIn, .signInAgain: app.account.isSigningIn
     default: false
     }
   }
@@ -147,7 +150,8 @@ struct CompanyTroubleView: View {
     case .checkAgain:
       app.refreshInstancePolicy()
       watch.restart(asked: true)
-    case .signIn, .tryToSignIn: Task { await app.signInToCompany(using: webAuthenticationSession) }
+    case .signIn, .tryToSignIn, .signInAgain:
+      Task { await app.signInToCompany(using: webAuthenticationSession) }
     case .certificate, .howToInstall: app.open(.you(.serverCertificate(server.id)))
     case .checkForUpdates: openURL(.updates) { opened in updatesElsewhere = !opened }
     case .copyDetails: copyDetails()
@@ -254,9 +258,12 @@ struct CompanyHome: View {
   }
 
   private var noTeams: some View {
-    CompanyMessage(words: words) {
-      if app.canUseOwnComputers {
-        WideButton(title: CompanyAction.personal.title, kind: .primary) { app.useOwnComputers() }
+    VStack(spacing: 0) {
+      if let ends = app.companySignInEnds { CompanySignInEnds(ends: ends) }
+      CompanyMessage(words: words) {
+        if app.canUseOwnComputers {
+          WideButton(title: CompanyAction.personal.title, kind: .primary) { app.useOwnComputers() }
+        }
       }
     }
   }
@@ -307,6 +314,40 @@ struct CompanyTroubleBanner: View {
     .buttonStyle(.plain)
     .padding(.horizontal, 16)
     .padding(.top, 8)
+  }
+}
+
+/// One quiet line in the last hour before the company server asks for the browser again.
+struct CompanySignInEnds: View {
+  let ends: Date
+  @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+
+  var body: some View {
+    let time = ends.formatted(date: .omitted, time: .shortened)
+    let row =
+      textSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+    row {
+      Text(verbatim: yuyuText("You’ll need to sign in to \(app.activeInstance.displayTitle) again at \(time)"))
+        .foregroundStyle(Palette.ink3)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button {
+        Task { await app.signInToCompany(using: webAuthenticationSession) }
+      } label: {
+        Text(verbatim: yuyuText("Sign in now"))
+          .foregroundStyle(Palette.link)
+          .padding(.vertical, 12)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .fixedSize()
+      .disabled(app.account.isSigningIn)
+    }
+    .font(Typography.facts)
+    .padding(.horizontal, 20)
   }
 }
 

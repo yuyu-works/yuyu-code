@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest'
+import { allowedModelOrigins } from './model-origins'
+
+const origins = (listed: unknown[], narrowed?: string[]) =>
+  allowedModelOrigins(listed as never, narrowed).map(({ origin }) => origin)
+const cidrsOf = (...cidrs: unknown[]) =>
+  allowedModelOrigins([{ origin: 'https://ai.example', cidrs: cidrs as string[] }])[0]?.cidrs
+
+describe('the model services that a team allows', () => {
+  it.each([
+    'http://ai.example',
+    'https://ai.example/v1',
+    'https://AI.example',
+    'https://localhost',
+    'https://localhost.',
+    'https://ai.localhost:8443',
+    'https://127.0.0.1',
+    'https://127.9.9.9:8443',
+    'https://0.0.0.0',
+    'https://169.254.169.254',
+    'https://[::1]',
+    'https://[::]',
+    'https://[fe80::1]',
+    'https://[::ffff:7f00:1]',
+    'ai.example',
+    null,
+  ])('never have %s among them', (origin) => {
+    expect(origins([{ origin, cidrs: ['10.0.0.0/8'] }])).toEqual([])
+  })
+
+  it('are taken as they are named, on public addresses unless they have ranges', () => {
+    const listed = ['https://ai.example', 'https://10.1.2.3:8443', 'https://[fd00::1]']
+    expect(origins(listed.map((origin) => ({ origin })))).toEqual(listed)
+    expect(allowedModelOrigins([{ origin: listed[0]! }])[0]!.cidrs).toEqual([])
+    expect(cidrsOf('10.1.0.0/16', 'fd00::/8')).toEqual(['10.1.0.0/16', 'fd00::/8'])
+  })
+
+  it.each([
+    ['127.0.0.0/8'],
+    ['127.0.0.1/32'],
+    ['0.0.0.0/0'],
+    ['126.0.0.0/7'],
+    ['169.254.169.254/32'],
+    ['::/0'],
+    ['::1/128'],
+    ['fe80::/10'],
+    ['fe80::1/128'],
+    ['::ffff:127.0.0.1/128'],
+    ['10.0.0.0'],
+    ['10.0.0.0/33'],
+    ['10.0.0.0/8/8'],
+    [7],
+  ])('lose the range %s, and with no other left the service too', (cidr) => {
+    expect(cidrsOf(cidr, '10.0.0.0/8')).toEqual(['10.0.0.0/8'])
+    expect(cidrsOf(cidr)).toBeUndefined()
+  })
+
+  it('are narrowed by what the company set on the computer, and never added to', () => {
+    const listed = [{ origin: 'https://ai.example' }, { origin: 'https://b.example' }]
+    expect(origins(listed, [])).toHaveLength(2)
+    expect(origins(listed, ['AI.example', 'https://c.example'])).toEqual(['https://ai.example'])
+    expect(origins(listed, ['http://ai.example'])).toEqual([])
+  })
+})

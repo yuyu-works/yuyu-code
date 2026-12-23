@@ -1212,6 +1212,36 @@ describe('continuing after a plan limit resets', () => {
   })
 })
 
+describe('the use of a plan limit that pauses routines (#1086)', () => {
+  it('is 90% until the user sets another whole percent from 50% to 100%', () => {
+    expect(DEFAULT_SETTINGS.general.routinePausePercent).toBe(90)
+    for (const routinePausePercent of [50, 72, 100]) {
+      const patch = { general: { routinePausePercent } }
+      expect(validateSettingsPatch(patch)).toEqual(patch)
+    }
+    for (const routinePausePercent of [0, 49, 101, 92.5, '90', null]) {
+      expect(() => validateSettingsPatch({ general: { routinePausePercent } })).toThrow()
+    }
+  })
+
+  it('is kept by the host, so a client changes the value its routines follow', () => {
+    const patch = { general: { routinePausePercent: 100 } }
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    expect(readOnlyHostKeys(patch)).toEqual([])
+    const host = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(hostSettings(host, 'en').routinePausePercent).toBe(100)
+    const shown = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(host))
+    expect(shown.general.routinePausePercent).toBe(100)
+  })
+
+  it('is unknown on a host from before the setting, whatever this computer has', () => {
+    const own = mergeSettings(DEFAULT_SETTINGS, { general: { routinePausePercent: 70 } })
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.routinePausePercent
+    expect(withHostSettings(own, older).general.routinePausePercent).toBeUndefined()
+  })
+})
+
 describe('legacy automatic account switching on plan limits', () => {
   it('still reads the legacy field but does not offer automatic account switching', () => {
     expect(DEFAULT_SETTINGS.general.autoSwitchAccountOnLimit).toBe(false)

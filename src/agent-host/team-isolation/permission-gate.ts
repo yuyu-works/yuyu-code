@@ -68,8 +68,8 @@ const FORBIDDEN_TOOL_PREFIXES: readonly string[] = [
   'workflow',
 ]
 
-// Early UX/audit rejection for `git push`; the hard push boundary is kernel `--net` isolation plus
-// stripping all Git remotes in the isolated checkout.
+// Early UX/audit rejection for `git push`. The hard boundary is the kernel's `--net` isolation: the
+// checkout names the project's repository as `origin`, but nothing in it can reach the network.
 const GIT_PUSH_RE =
   /(?:^|[\s;|&`(])git(?:\s+(?:-[A-Za-z](?:\s+\S+)?|--[a-z-]+(?:=\S+)?))*\s+push(?:\s|$|[;|&)])/i
 
@@ -607,7 +607,7 @@ export class TeamPermissionGate {
         }
       }
       // Early UX denial for git push; the authoritative anti-push boundary is the isolated `--net`
-      // namespace combined with zero configured Git remotes in the standalone checkout.
+      // namespace, since the checkout does have an `origin`.
       if (GIT_PUSH_RE.test(parsed.raw)) {
         return {
           action: 'deny',

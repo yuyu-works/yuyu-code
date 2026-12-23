@@ -87,7 +87,7 @@ private func evaluate(_ instance: ServerInstance, _ managed: ManagedInstanceConf
     let saved = try InstanceStore(file: file, managedConfig: { nil })
       .upsertCompany(discovery: company, origin: companyOrigin, pinnedCertificate: nil, activate: true)
     let store = InstanceStore(file: file, managedConfig: { managed })
-    #expect(store.instances.isEmpty)
+    #expect(store.instances.isEmpty && !store.knowsActiveInstance)
     #expect(throws: InstanceStoreError.blockedByManagedPolicy) { try store.select(id: ServerInstance.officialId) }
     #expect(throws: InstanceStoreError.blockedByManagedPolicy) { try store.select(id: saved.id) }
     #expect(throws: InstanceStoreError.blockedByManagedPolicy) {

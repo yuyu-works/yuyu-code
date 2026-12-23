@@ -142,6 +142,8 @@ export interface RoutineRun {
   count: number;
   status: RunStatus;
   reason?: string;
+  /** For the reason 'plan_limit', the routine's pausePercent then; older hosts send none. */
+  pausePercent?: number;
   sessionId?: string;
   startedAt?: number;
   endedAt?: number;
@@ -193,6 +195,8 @@ export interface Routine {
   state: RoutineState;
   nextRunAt?: number;
   pause?: RoutinePause;
+  /** The use of a plan limit, in percent, that pauses its host's routines; older hosts send none. */
+  pausePercent?: number;
   activeRun?: RoutineRun;
   lastRun?: RoutineRun;
   unseen: RoutineUnseen;

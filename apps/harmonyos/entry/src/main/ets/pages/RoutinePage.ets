@@ -40,7 +40,7 @@ import {
   routineRunStatusLabel,
   routineSkippedRunSummary,
 } from '../theme/RoutineStrings';
-import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
+import { routinePausedRunText, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { agentMarkMedia } from '../components/AgentMark';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../components/RoutineForm';
@@ -437,6 +437,9 @@ export struct RoutinePage {
     if (run.status === 'running') {
       const dur = routineRunDurationText(run, this.lang);
       return dur.length > 0 ? `${c.runStatusRunning} · ${dur}` : c.runStatusRunning;
+    }
+    if (run.status === 'skipped' && run.reason === 'plan_limit' && run.pausePercent !== undefined) {
+      return routinePausedRunText(run.count, run.pausePercent, this.lang);
     }
     if (run.status === 'skipped') return routineSkippedRunSummary(run, this.lang);
     if (run.status === 'cancelled') return c.runStatusCancelled;

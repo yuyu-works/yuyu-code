@@ -5,6 +5,7 @@ import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent
 import { harnessOf } from '@shared/agents'
 import { markdownFirstLine } from '@shared/markdown-line'
 import {
+  DEFAULT_ROUTINE_PAUSE_PERCENT,
   FAILED_RUN_STATUSES,
   ROUTINE_NAME_CHARS,
   type Routine,
@@ -267,7 +268,9 @@ export function runStatus(run: RunDigest): string {
     case 'interrupted':
       return i18n.t('routines:run.interrupted')
     case 'skipped':
-      if (run.reason === 'plan_limit') return i18n.t('routines:run.skippedLimit')
+      if (run.reason === 'plan_limit') {
+        return i18n.t('routines:run.skippedLimit', { percent: pausePercent(run) })
+      }
       if (run.reason === 'overlap') return i18n.t('routines:run.skippedOverlap')
       // The host stores the specific Bot limit or availability issue only in the message.
       if (run.reason === 'bot_limit') {
@@ -469,6 +472,19 @@ function nextText(at: number, now: number): string {
   return i18n.t('routines:state.next', { when: runDay(at, now), away })
 }
 
+/** The use of a plan limit, in percent, that pauses a routine, or that a run was skipped at. */
+export function pausePercent(of: Pick<RoutineView | RoutineRun, 'pausePercent'>): number {
+  return of.pausePercent ?? DEFAULT_ROUTINE_PAUSE_PERCENT
+}
+
+/** Where the routines listed pause: "90%", or "70% or 90%" when their hosts differ. */
+export function pausePercentsText(routines: readonly RoutineView[]): string {
+  const percents = [...new Set(routines.map(pausePercent))].sort((a, b) => a - b)
+  return new Intl.ListFormat(currentLocale(), { type: 'disjunction' }).format(
+    percents.map((percent) => `${percent}%`),
+  )
+}
+
 /** "Paused until 2:30 PM: Claude Code's 5-hour limit is 92% used", under a routine's name. */
 function pausedText(pause: RoutinePause | null, now: number, hostId: string | null): string {
   if (!pause) return i18n.t('routines:state.paused')
@@ -488,9 +504,13 @@ function pauseReason(pause: RoutinePause, hostId: string | null): string {
     : i18n.t('routines:pause.used', { agent, limit, percent: Math.round(pause.usedPercent) })
 }
 
-/** A pause's notice: the window, its use, and when the routines resume; `hostId` is the routine's. */
+/**
+ * A pause's notice: the window, its use, the use `at` which routines pause, and when they resume;
+ * `hostId` is the routine's.
+ */
 export function pauseNotice(
   pause: RoutinePause,
+  at: number,
   now = Date.now(),
   hostId: string | null = null,
 ): string {
@@ -498,7 +518,7 @@ export function pauseNotice(
   const use =
     pause.usedPercent === null
       ? i18n.t('routines:pause.limitReached', { limit })
-      : i18n.t('routines:pause.limitUsed', { limit, percent: Math.round(pause.usedPercent) })
+      : i18n.t('routines:pause.limitUsed', { limit, percent: Math.round(pause.usedPercent), at })
   if (pause.resetsAt === null) return use
   const { day, time } = pauseEnd(pause.resetsAt, now)
   const resume =

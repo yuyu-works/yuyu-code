@@ -60,10 +60,10 @@ export function reply(
 }
 
 export class FakeCompanyServer {
-  instanceId = '0190f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506'
   accountId = 'account-1'
   /** Off for a server that does not renew, which also refuses parameters it does not know. */
   renews = true
+  minimumClientVersion = '0.2.0'
   maxAgeSeconds = 7 * 24 * 60 * 60
   offline = false
   idpDown = false
@@ -78,7 +78,10 @@ export class FakeCompanyServer {
   /** The server as an app keeps it. */
   readonly saved: SavedInstanceRecord
 
-  constructor(readonly origin = 'https://work.corp.example') {
+  constructor(
+    readonly origin = 'https://work.corp.example',
+    public instanceId = '0190f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506',
+  ) {
     this.saved = {
       id: this.instanceId,
       storageKey: instanceStorageKey(this.origin, this.instanceId),
@@ -87,7 +90,7 @@ export class FakeCompanyServer {
       mode: 'self-hosted',
       egress: 'internal',
       recovery: 'company-optional',
-      minimumClientVersion: '0.2.0',
+      minimumClientVersion: this.minimumClientVersion,
       identityProviders: [
         { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
       ],
@@ -118,8 +121,15 @@ export class FakeCompanyServer {
     )
   }
 
-  /** What the browser does with the address the app opened: signs in, and gets where it goes next. */
-  signIn(startUrl: string): string {
+  /**
+   * What the browser does with the address the app opened: signs in, and gets where it goes next.
+   * That says which server answered, which is this one unless `iss` names others, and why it let
+   * nobody in, for an `error`.
+   */
+  signIn(
+    startUrl: string,
+    { iss = [this.origin], error }: { iss?: readonly string[]; error?: string } = {},
+  ): string {
     const params = new URL(startUrl).searchParams
     const known = ['client_id', 'client_version', 'redirect_uri', 'code_challenge_method']
     known.push('code_challenge', 'state', ...(this.renews ? ['bind_pk_sha256'] : []))
@@ -130,7 +140,10 @@ export class FakeCompanyServer {
       keyHash: params.get('bind_pk_sha256'),
     })
     const back = new URL(params.get('redirect_uri')!)
-    back.search = new URLSearchParams({ code, state: params.get('state')! }).toString()
+    const answer = new URLSearchParams(error ? { error } : { code })
+    for (const server of iss) answer.append('iss', server)
+    answer.append('state', params.get('state')!)
+    back.search = answer.toString()
     return back.toString()
   }
 
@@ -177,14 +190,14 @@ export class FakeCompanyServer {
         return reply(200, {
           schemaVersion: 1,
           instanceId: this.instanceId,
-          mode: 'self-hosted',
+          mode: this.saved.mode,
           name: 'Work',
           identityProviders: this.saved.identityProviders,
           endpoints: this.saved.endpoints,
-          minimumClientVersion: '0.2.0',
+          minimumClientVersion: this.minimumClientVersion,
           modules: ['account'],
           egress: 'internal',
-          recovery: 'company-optional',
+          recovery: this.saved.recovery,
           ...(this.renews
             ? {
                 session: {

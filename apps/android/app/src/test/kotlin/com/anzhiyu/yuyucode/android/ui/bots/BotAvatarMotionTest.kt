@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import androidx.compose.ui.geometry.Offset
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import java.io.File
@@ -557,6 +558,42 @@ class BotAvatarMotionTest {
                     val blobKey = "blob/${preset.animalName}/${state.id}/none/$size"
                     val blobEntry = figures[blobKey] as JsonObject
                     assertEquals(3, (blobEntry["fig"] as JsonArray).size, "Plush layer count mismatch for $blobKey")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a glancing pupil turns about the middle of its eye, from wherever it rests`() {
+        val asset = File(repoRoot(), "apps/android/app/src/main/assets/bot-figures.json")
+        val root = Json.parseToJsonElement(asset.readText()) as JsonObject
+        val paths = root["paths"] as JsonArray
+        val layers = root["layers"] as JsonArray
+        val figures = root["figures"] as JsonObject
+
+        // Curves reach their outermost points at segment ends on these round pupils, near enough.
+        fun middle(op: JsonObject): Offset {
+            val path = (paths[(op["d"] as JsonPrimitive).intOrNull!!] as JsonPrimitive).content
+            val ends = Regex("[MLC]([^MLCZ]+)").findAll(path)
+                .map { segment -> segment.groupValues[1].split(' ').takeLast(2).map(String::toFloat) }
+                .toList()
+            fun mid(axis: Int) = (ends.minOf { it[axis] } + ends.maxOf { it[axis] }) / 2f
+            return Offset(mid(0), mid(1))
+        }
+
+        for (preset in BotAvatarPreset.ALL_PRESETS) {
+            val eyes = geoEyeRigsFor(preset)
+            for (state in listOf(FigureState.IDLE, FigureState.WORKING)) {
+                val entry = figures["geo/${preset.animalName}/${state.id}/none/l"] as JsonObject
+                // The body comes first, then a layer for each eye: its white, its pupil and the light on it.
+                val open = (entry["fig"] as JsonArray).drop(1)
+                    .map { layers[(it as JsonPrimitive).intOrNull!!] as JsonArray }
+                assertEquals(eyes.size, open.size, "${preset.animalName} ${state.id}")
+                eyes.forEachIndexed { i, eye ->
+                    val looking = middle(open[i][1] as JsonObject) + geoPupilShift(eye, state, 0f, 0f, 1f)
+                    val off = (looking - Offset(eye.x, eye.y)).getDistance()
+                    assertTrue(off < 4f, "${preset.animalName} ${state.id} eye $i is $off off")
+                    assertEquals(Offset.Zero, geoPupilShift(eye, state, 0f, 0f, 0f))
                 }
             }
         }

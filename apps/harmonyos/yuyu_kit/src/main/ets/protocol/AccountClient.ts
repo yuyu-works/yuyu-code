@@ -612,13 +612,13 @@ export class AccountService {
 
   /**
    * Whether a company server renews sign-ins, which it can start or stop doing between two of them. Throws when it
-   * gives no answer, which is not a no: a sign-in for 15 minutes would take the place of one for days.
+   * gives no answer that can be read, which is not a no: a sign-in for 15 minutes would take the place of one for days.
    */
   async renewsSignIns(): Promise<boolean> {
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
-      return false;
+      throw new AccountError('service');
     }
     if (discovery.document.instanceId !== this.instance.instanceId) {
       throw new AccountError('instance_mismatch');
@@ -1003,6 +1003,7 @@ interface PendingSignIn {
   state: string;
   expiresAt: number;
   instanceId?: string;
+  /** The address of the server it began at. */
   origin?: string;
   /** It started with a key of its own, which the session vault keeps until the browser comes back. */
   hasKey?: boolean;
@@ -1088,11 +1089,20 @@ function replaceRefreshToken(vault: AccountVault, spent: string, rotated: string
   }
 }
 
-export function accountCallback(uri: string): Record<string, string> | null {
+/** What a sign-in comes back with from the browser. */
+export interface AccountCallback {
+  state?: string;
+  code?: string;
+  error?: string;
+  /** Each server it says it is from, for the sign-in to check. */
+  servers: string[];
+}
+
+export function accountCallback(uri: string): AccountCallback | null {
   if (!uri.startsWith(`${ACCOUNT_REDIRECT_URI}?`) || uri.includes('#') || uri.length > 16384) {
     return null;
   }
-  const result: Record<string, string> = {};
+  const result: AccountCallback = { servers: [] };
   const seen: string[] = [];
   try {
     for (const field of uri.slice(ACCOUNT_REDIRECT_URI.length + 1).split('&')) {
@@ -1102,12 +1112,20 @@ export function accountCallback(uri: string): Record<string, string> | null {
       }
       const key = decodeURIComponent(field.slice(0, separator).replace(/\+/g, ' '));
       const value = decodeURIComponent(field.slice(separator + 1).replace(/\+/g, ' '));
+      if (key === 'iss') {
+        result.servers.push(value);
+        continue;
+      }
       if (seen.includes(key)) {
         return null;
       }
       seen.push(key);
-      if (key === 'state' || key === 'code' || key === 'error') {
-        result[key] = value;
+      if (key === 'state') {
+        result.state = value;
+      } else if (key === 'code') {
+        result.code = value;
+      } else if (key === 'error') {
+        result.error = value;
       }
     }
   } catch {
@@ -1124,6 +1142,7 @@ export class AccountSession {
   private changed: (state: AccountViewState) => void;
   private now: () => number;
   private readonly renewal: SessionRenewal | null;
+  private readonly log: (line: string) => void;
   /** The secrets of the active company server's sign-in. Null where none may be kept. */
   private secrets: SessionVault | null = null;
   private saved: SavedAccount = emptyAccount();
@@ -1143,13 +1162,14 @@ export class AccountSession {
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now,
-    renewal: SessionRenewal | null = null) {
+    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {}) {
     this.service = service;
     this.vault = vault;
     this.crypto = crypto;
     this.changed = changed;
     this.now = now;
     this.renewal = renewal;
+    this.log = log;
     if (renewal !== null) {
       renewal.listener = {
         changed: (scope: string): void => this.renewalChanged(scope),
@@ -1290,11 +1310,12 @@ export class AccountSession {
         return;
       }
       const cfg = this.service.instanceConfig();
-      const pending: PendingSignIn = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
+      const pending: PendingSignIn = {
+        verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000, origin: cfg.origin,
+      };
       let keyHash = '';
       if (cfg.mode === 'self-hosted') {
         pending.instanceId = cfg.instanceId;
-        pending.origin = cfg.origin;
         const key = await this.newSignInKey();
         const hash = key !== null ? await sessionKeyHash(key.publicKey) : '';
         if (generation !== this.generation) {
@@ -1386,6 +1407,22 @@ export class AccountSession {
     return true;
   }
 
+  /**
+   * Checks which server answered: it has to be the one the sign-in began at, which is where its code goes. Only the
+   * app's own account service may leave its name out, and no added server is that, whatever it says of itself.
+   */
+  private isFromItsServer(callback: AccountCallback, pending: PendingSignIn): boolean {
+    const cfg = this.service.instanceConfig();
+    const isOfficial = cfg.instanceId === OFFICIAL_INSTANCE_ID && cfg.origin === ACCOUNT_ORIGIN;
+    // Older versions did not write down where a sign-in to it began.
+    const origin = pending.origin ?? (isOfficial ? ACCOUNT_ORIGIN : '');
+    if (origin !== cfg.origin) {
+      return false;
+    }
+    return callback.servers.length === 0 ? isOfficial :
+      callback.servers.length === 1 && callback.servers[0] === origin;
+  }
+
   async completeSignIn(uri: string): Promise<boolean> {
     const callback = accountCallback(uri);
     if (callback === null || !this.initialize()) {
@@ -1395,7 +1432,7 @@ export class AccountSession {
     const cfg = this.service.instanceConfig();
     // A sign-in made early comes back to one that still stands, and its being checked is in nobody's way.
     const isAgain = this.saved.reading !== null;
-    if (pending === null || (this.state.busy && !isAgain) || callback['state'] !== pending.state) {
+    if (pending === null || (this.state.busy && !isAgain) || callback.state !== pending.state) {
       return false;
     }
     if (pending.instanceId !== undefined &&
@@ -1409,6 +1446,16 @@ export class AccountSession {
         }
       } else if (this.cancel()) {
         this.publish('expired');
+      }
+      return true;
+    }
+    if (!this.isFromItsServer(callback, pending)) {
+      // Never the address, which holds the code.
+      this.log(`A sign-in came back ${callback.servers.length === 0 ? 'without its server' : 'from another server'}`);
+      // Over for good, even where that cannot be stored now.
+      this.saved.pending = null;
+      if (isAgain ? this.dropPending() : this.cancel()) {
+        this.publish('wrong_server');
       }
       return true;
     }
@@ -1439,7 +1486,7 @@ export class AccountSession {
     let tokens: AccountTokens | null = null;
     try {
       this.publish('', true, true);
-      const error = callback['error'];
+      const error = callback.error;
       if (error !== undefined) {
         throw new AccountError(error === 'access_denied' ? 'cancelled' :
           error === 'device_limit' || error === 'account_disabled' ||
@@ -1447,11 +1494,11 @@ export class AccountSession {
           error === 'provider_failed'
             ? error : 'service');
       }
-      if (!callback['code'] || (pending.hasKey === true && key === null)) {
+      if (!callback.code || (pending.hasKey === true && key === null)) {
         throw new AccountError('service');
       }
       const sentAt = this.renewal !== null ? this.renewal.uptime() : 0;
-      tokens = await service.exchange(callback['code'], pending.verifier, key);
+      tokens = await service.exchange(callback.code, pending.verifier, key);
       if (attempt.cancelled) {
         throw new AccountError('cancelled');
       }

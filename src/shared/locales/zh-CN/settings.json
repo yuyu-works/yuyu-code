@@ -119,6 +119,11 @@
       "description": "被套餐限额停下的会话，在窗口重置后自己接着做。为避免冷缓存全量重写消耗大量额度，当上下文达到 150k tokens 且重置时提示词缓存已过期，会自动暂停续跑。",
       "keywords": "套餐 限额 重置 自动继续 session"
     },
+    "routinePausePercent": {
+      "name": "定时任务用到多少就先停",
+      "description": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置；Bot 正在跑的定时任务也不再用它开新会话。限额用完时一定会停。",
+      "keywords": "定时任务 套餐 限额 额度 用量 百分比 暂停 停止 重置 bot routine pause limit quota percent"
+    },
     "promptSuggestions": {
       "name": "建议下一条消息",
       "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
@@ -1081,6 +1086,7 @@
       "timeout": "10 分钟内没有在浏览器中完成登录。",
       "network": "Kettu 连不上账号服务。请检查网络或代理后重试。",
       "service": "账号服务没能完成登录，请重试。",
+      "wrong-server": "没登录成功，再试一次。",
       "disabled": "这个 Kettu 账号已被停用。如需帮助，请联系 hello@kettu.sh。",
       "device-limit": "这个账号的设备已满。请先在官网登出一台，再重新登录。",
       "local": "Kettu 没能在浏览器中打开登录页面。"
@@ -1738,7 +1744,7 @@
       "vendor-disallows": "Google 不允许其他应用读取此用量。",
       "harness-does-not-offer": "此智能体未提供套餐用量读取方式。",
       "administrator-managed": "套餐用量由管理员管理。",
-      "model-provider-managed": "套餐用量由你的模型服务商 管理。",
+      "model-provider-managed": "套餐用量由你的模型服务商管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。",
       "region-unavailable": "当前地区不可用。"
@@ -2111,7 +2117,7 @@
         "officialEnabledHint": "使用该智能体的官方订阅与原生模型",
         "nativeEnabledHint": "使用 CLI 内置的原生服务商与模型",
         "emptyProvidersHint": "尚未配置模型服务商，添加后可在智能体详情页添加。",
-        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型服务商 运行，不提示官方登录，也不展示官方模型。",
+        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型服务商运行，不提示官方登录，也不展示官方模型。",
         "effectNone": "已关闭官方来源且尚未选择模型服务商，建好后可在智能体详情页添加并开启模型服务商。",
         "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型服务商。"
       },
@@ -2124,7 +2130,7 @@
       "partialCreatedHint": "点击「重试配置」将复用该智能体并仅补齐未完成步骤，不会重复创建。",
       "partialFailedProxy": "设置代理失败：{{error}}",
       "partialFailedListed": "等待主机刷新智能体列表失败：{{error}}",
-      "partialFailedProviders": "绑定所选模型服务商 失败：{{error}}",
+      "partialFailedProviders": "绑定所选模型服务商失败：{{error}}",
       "partialFailedOfficialDisabled": "关闭官方来源失败：{{error}}",
       "partialFailedNativeDisabled": "关闭 CLI 原生模型失败：{{error}}",
       "partialFailedCodebuddySite": "设置 Codebuddy 站点失败：{{error}}",
@@ -2416,10 +2422,10 @@
       "pickButton": "选 API",
       "emptyTitle": "还没选模型服务商",
       "emptyCatalogLead": "还没有添加模型服务商。选一个直接添加并在这里打开：",
-      "emptyHintPick": "从已添加的模型服务商 里勾选，就能在这个智能体的会话里选用它们的模型。",
+      "emptyHintPick": "从已添加的模型服务商里勾选，就能在这个智能体的会话里选用它们的模型。",
       "emptyHintLibrary": "可以直接在这里新建模型服务商，或前往「设置 › 模型服务商」统一管理。",
       "addNewProvider": "新建模型服务商",
-      "manageLibrary": "前往模型服务商 库",
+      "manageLibrary": "前往模型服务商库",
       "fastTag": "快 {{model}}",
       "terminalDirectShort": "已写进终端配置",
       "notRunning": "未在运行",
@@ -2512,7 +2518,7 @@
       },
       "expandAccount": "展开管理",
       "collapseAccount": "收起",
-      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型服务商 运行",
+      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型服务商运行",
       "accountBypassedDesc": "不检查官方登录，也不拉取套餐限额；原有终端登录文件保持不变。",
       "officialDisabledPill": "已停用"
     },
@@ -2559,7 +2565,7 @@
         "dependsOnAcpAdapter": "取决于 ACP 适配器启动时声明的能力",
         "limitsAdministratorManaged": "套餐用量由管理员统一管理",
         "limitsHarnessDoesNotOffer": "上游未提供套餐用量读取接口",
-        "limitsModelProviderManaged": "套餐用量由各模型服务商 自行管理",
+        "limitsModelProviderManaged": "套餐用量由各模型服务商自行管理",
         "limitsNotYetSupported": "Kettu 尚未接入该智能体的套餐用量读取",
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
@@ -5770,9 +5776,9 @@
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
       "disableOfficialTitle": "同时关闭 {{agent}} 的官方账号",
       "disableNativeTitle": "同时关闭 {{agent}} 的 CLI 原生模型",
-      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型服务商 运行（不清除终端配置，可随时在详情页重新开启）。",
+      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型服务商运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型服务商运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型服务商运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
       "addAnyway": "仍然添加",
       "addAnywayHint": "已读取到模型列表，但这些接口没有通过测试：{{endpoints}}。可以仍然添加，但在接口可用之前，会话可能会失败。",
@@ -6042,7 +6048,7 @@
         "description": "同步别名、地址、端口与主机指纹；SSH 私钥与口令仅经「E2EE 凭据库」同步。"
       },
       "modelProviders": {
-        "name": "模型服务商 定义",
+        "name": "模型服务商定义",
         "description": "同步 API 地址、自定义模型清单与价格，与「E2EE 凭据库」中的 API Key 自动配对。"
       }
     },

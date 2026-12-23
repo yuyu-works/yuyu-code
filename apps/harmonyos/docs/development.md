@@ -60,7 +60,7 @@ Draft text and messages held during reconnection are stored locally per session.
 
 When the computer offers a next-message suggestion, the empty session input shows it in gray. Swipe left inside the input to copy it into the draft, then edit or send it.
 
-Choose **Sign in** on the Welcome screen or in **You**. Complete the Yuyu Code sign-in in the system browser and return to the app. The client signs in as `yuyu-harmonyos` and returns to `com.anzhiyu.yuyucode.harmonyos:/signin/callback`, with a new PKCE verifier for each attempt and a matching state on callback. The app encrypts the refresh token and pending verifier with a key held in HarmonyOS Asset Store.
+Choose **Sign in** on the Welcome screen or in **You**. Complete the Yuyu Code sign-in in the system browser and return to the app. The client signs in as `yuyu-harmonyos` and returns to `com.anzhiyu.yuyucode.harmonyos:/signin/callback`, with a new PKCE verifier for each attempt and a matching state on callback. Every sign-in, to a company server too, checks which server answered: `iss` in the callback has to be the address the sign-in began at. Only the app's own account service may leave it out. The app encrypts the refresh token and pending verifier with a key held in HarmonyOS Asset Store.
 
 Pair a computer to access its sessions. Open a session to read its thread, send a message or queue a follow-up during a running turn. To start a session, choose the compose button, select a connected computer and an installed agent, and optionally enter a directory on that computer.
 

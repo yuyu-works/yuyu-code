@@ -337,6 +337,8 @@ public struct InstanceDiscovery: Equatable, Sendable {
   public var policyExpiresAt: Date?
   public var policyFlags: InstancePolicyFlags?
   public var requiredCapabilities: [String]
+  /// Whether the server renews sign-ins without the browser: `session.renewal` is `idp`.
+  public var renewsSignIns: Bool
 
   public init(
     schemaVersion: Int = 1,
@@ -352,7 +354,8 @@ public struct InstanceDiscovery: Equatable, Sendable {
     policyVersion: Int? = nil,
     policyExpiresAt: Date? = nil,
     policyFlags: InstancePolicyFlags? = nil,
-    requiredCapabilities: [String] = []
+    requiredCapabilities: [String] = [],
+    renewsSignIns: Bool = false
   ) {
     self.schemaVersion = schemaVersion
     self.instanceId = instanceId
@@ -368,6 +371,7 @@ public struct InstanceDiscovery: Equatable, Sendable {
     self.policyExpiresAt = policyExpiresAt
     self.policyFlags = policyFlags
     self.requiredCapabilities = requiredCapabilities
+    self.renewsSignIns = renewsSignIns
   }
 
   /// Parses and strictly validates a discovery JSON payload against `expectedOrigin`.
@@ -532,7 +536,8 @@ public struct InstanceDiscovery: Equatable, Sendable {
       policyVersion: policy?.version,
       policyExpiresAt: policy?.expiresAt,
       policyFlags: policy?.flags,
-      requiredCapabilities: policy?.requiredCapabilities ?? [])
+      requiredCapabilities: policy?.requiredCapabilities ?? [],
+      renewsSignIns: mode == .selfHosted && json["session"]?["renewal"]?.stringValue == "idp")
   }
 
   private static func isValidOIDCIssuer(_ raw: String, allowLoopbackHTTP: Bool) -> Bool {
@@ -616,8 +621,10 @@ public struct InstanceStorageScope: Hashable, Sendable {
     }
   }
 
+  static let companyAccountPrefix = "yuyu-instance-account-"
+
   public var keychainAccount: String {
-    isOfficial ? "kettu-account" : "yuyu-instance-account-\(instanceKey)"
+    isOfficial ? "kettu-account" : Self.companyAccountPrefix + instanceKey
   }
 
   public var ownRelayKeychainNamespace: String {
@@ -749,7 +756,8 @@ public struct ServerInstance: Codable, Hashable, Sendable, Identifiable {
   }
 
   public var isOfficial: Bool { id == Self.officialId && mode == .hosted }
-  public var isPrivate: Bool { mode == .selfHosted || egress == .internalOnly }
+  /// A server that was added is a company's, whatever it calls itself.
+  public var isPrivate: Bool { !isOfficial || egress == .internalOnly }
   public var originURL: URL { URL(string: origin) ?? AccountService.production }
   public var storageScope: InstanceStorageScope { InstanceStorageScope(instance: self) }
 
@@ -1106,6 +1114,10 @@ public final class InstanceStore: Sendable {
   public var isRecoveryBlocked: Bool {
     state.withLock { $0.recoveryBlocked }
   }
+
+  /// Whether `activeInstance` is what this device is really meant to use. A list that cannot be read, or rules of device
+  /// management that make no sense, say nothing about that.
+  public var knowsActiveInstance: Bool { !isRecoveryBlocked && managedConfig?.isMalformed != true }
 
   /// The currently active server instance.
   /// If registry recovery failed or MDM forbids the official server with no valid company server configured,

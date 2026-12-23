@@ -110,7 +110,7 @@ function desk(
     ...{ ...shared, teams, enabled: true, wait: world.clock.wait },
     listAccounts: () => [world.account(name)],
     changed: (change) => runner.taskChanged(change),
-    left: (team, project) => void runner.left(team, project),
+    left: (teamDir, project) => void runner.left(teamDir, project),
     standing: (account) => runner.standing(account),
   })
   const runner: TeamTaskRunner = new TeamTaskRunner({
@@ -133,8 +133,11 @@ function contentOf(
   resources: TeamRunResource[],
   withdrawn: TeamRunContent['withdrawn'] = new Map(),
 ) {
-  const { policyVersion, lists } = world
-  return { policyVersion, table: lists.activations, latest: { ...lists }, resources, withdrawn }
+  const { policyVersion, lists, modelOrigins } = world
+  return {
+    ...{ policyVersion, modelOrigins, table: lists.activations, latest: { ...lists } },
+    ...{ resources, withdrawn },
+  }
 }
 function skill(changes: Partial<TeamRunResource> = {}): TeamRunResource {
   const entry = { resourceId: 'skill-1', scope: 'team' as const, version: 2, digestHex: 'ab' }
@@ -278,6 +281,9 @@ describe('a preview', () => {
     ann.host.providers = [testProvider({ endpoints: abroad })]
     expect(await problems()).toEqual(['model_not_allowed'])
     ann.host.providers = [testProvider()]
+    ann.state.content = () => ({ ...contentOf([]), modelOrigins: null })
+    expect(await problems()).toEqual(['resources_unverified'])
+    ann.state.content = () => contentOf([])
     const unknown = { model: { providerId: 'own-models', modelId: 'gone' } }
     expect(await problems(task, unknown)).toEqual(['model_missing'])
 
@@ -291,6 +297,49 @@ describe('a preview', () => {
     expect(byBo.task.status).toBe('assigned')
     await world.leaveProject('bo')
     expect(await problems()).toEqual(['needs_reconfirm'])
+  })
+
+  it('uses only services that the team allows, and tells the host the ranges of the one it uses', async () => {
+    const task = await given()
+    const ann = desk()
+    const own = 'https://models.shanque.example'
+    const at = (id: string, chat: string) => testProvider({ id, endpoints: { chat } })
+    ann.host.providers = [
+      at('own', `${own}/v1`),
+      at('intranet', 'https://10.1.2.3/v1'),
+      at('plain', 'http://plain.shanque.example/v1'),
+      at('here', 'https://127.0.0.1/v1'),
+      at('unlisted', 'https://models.example.org/v1'),
+    ]
+    world.modelOrigins.splice(
+      0,
+      1,
+      { origin: own },
+      { origin: 'https://10.1.2.3', cidrs: ['10.1.2.0/24'] },
+      { origin: 'http://plain.shanque.example' },
+      { origin: 'https://127.0.0.1' },
+      { origin: 'https://nobody-has-it.example' },
+    )
+    const policy = async (providerId: string) => {
+      const shown = await looked(ann, task, { model: { providerId, modelId: 'coder' } })
+      expect(shown.problems).toEqual([])
+      const asked = ann.host.did('previewManifest').at(-1) as { teamPolicy: object }
+      return asked.teamPolicy
+    }
+    const { models } = await looked(ann, task)
+    expect(models.map(({ providerId, unavailable }) => [providerId, unavailable])).toEqual([
+      ['own', null],
+      ['intranet', null],
+      ['plain', 'not_allowed'],
+      ['here', 'not_allowed'],
+      ['unlisted', 'not_allowed'],
+    ])
+    expect(await policy('own')).not.toHaveProperty('allowedApiCidrs')
+    expect(await policy('intranet')).toMatchObject({ allowedApiCidrs: ['10.1.2.0/24'] })
+    // What the company has set on the computer still narrows the list.
+    world.allowedModelEndpoints.push('10.1.2.3')
+    const narrowed = (await looked(ann, task)).models
+    expect(narrowed.flatMap((m) => (m.unavailable ? [] : m.providerId))).toEqual(['intranet'])
   })
 
   it('takes less than the task allows, never more', async () => {
@@ -900,19 +949,19 @@ describe('somebody who was taken out', () => {
   it('has their run ended at once, and what it left locked for good', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
-    const { teamId, projectId, clock } = world
+    const { projectId, clock } = world
     // Until then its worktree cannot be locked.
     ann.host.before = async (method) => {
       if (method === 'teamIsolation.revoke') await clock.wait(SECOND)
     }
-    await clock.during(ann.runner.left(teamId, generateUuidV4()))
+    await clock.during(ann.runner.left(ann.dir, generateUuidV4()))
     expect(last(ann).phase).toBe('running')
-    await clock.during(ann.runner.left(teamId, projectId))
+    await clock.during(ann.runner.left(ann.dir, projectId))
     expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
     expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
-    await clock.during(ann.runner.left(teamId))
+    await clock.during(ann.runner.left(ann.dir))
     const later = desk('ann', ann.dir)
-    await clock.during(later.runner.left(teamId))
+    await clock.during(later.runner.left(ann.dir))
     expect([...ann.host.did('lockWorktree'), ...later.host.did('lockWorktree')]).toHaveLength(1)
   })
 
@@ -920,7 +969,7 @@ describe('somebody who was taken out', () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
     unreadable(ann)
-    const leaving = ann.runner.left(world.teamId)
+    const leaving = ann.runner.left(ann.dir)
     // By now no file was read.
     await Promise.resolve().then(() => {})
     expect(last(ann).phase).toBe('stopping')
@@ -929,13 +978,21 @@ describe('somebody who was taken out', () => {
     expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
   })
 
+  it('has nothing ended or locked of another account that is still in the team', async () => {
+    const ann = desk()
+    await begun(ann, await given())
+    await world.clock.during(ann.runner.left(join(tmpdir(), 'somebody-else', world.teamId)))
+    expect(last(ann).phase).toBe('running')
+    expect(ann.host.did('lockWorktree')).toEqual([])
+  })
+
   it('never begins a run that the server was still being asked for', async () => {
     const task = await given()
     const ann = desk()
     const preview = await looked(ann, task)
     // The server has said yes, and its answer is on the way.
     world.after = async (request) => {
-      if (request.endsWith('/attempts')) await ann.runner.left(world.teamId, world.projectId)
+      if (request.endsWith('/attempts')) await ann.runner.left(ann.dir, world.projectId)
     }
     expect(failed(await starting(ann, task, preview)).code).toBe('no_access')
     await world.clock.until(() => turns.size === 0)
@@ -947,7 +1004,7 @@ describe('somebody who was taken out', () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
     rmSync(ann.dir, { recursive: true })
-    await world.clock.during(ann.runner.left(world.teamId))
+    await world.clock.during(ann.runner.left(ann.dir))
     expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
     expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
     expect(existsSync(ann.dir)).toBe(false)
@@ -962,7 +1019,7 @@ describe('somebody who was taken out', () => {
     later.host.before = async () => {
       if (starting) throw { code: 'host_restarted', message: 'Not yet' }
     }
-    const leaving = later.runner.left(world.teamId)
+    const leaving = later.runner.left(ann.dir)
     await world.clock.until(() => later.host.did('lockWorktree').length > 0)
     starting = false
     await world.clock.during(leaving)
@@ -978,7 +1035,7 @@ describe('somebody who was taken out', () => {
     writeFileSync(newer, '{"version":2}')
     const warn = vi.fn()
     const later = desk('ann', ann.dir, { log: { warn, error: () => {} } })
-    const leaving = later.runner.left(world.teamId)
+    const leaving = later.runner.left(ann.dir)
     await vi.waitFor(() => expect(warn).toHaveBeenCalled())
     rmSync(newer)
     await world.clock.during(leaving)

@@ -1105,7 +1105,7 @@ export function compareReachedLimits(a: PlanLimit, b: PlanLimit): number {
 
 /**
  * The one window that tells whether an agent would stop a session on `model`: the used-up one that
- * resets last, since that is when the agent can run again, else the fullest at 90% or more, the
+ * resets last, since that is when the agent can run again, else the fullest nearly used up, the
  * later reset on a tie. Only windows that hold the model back count, and a window past its reset
  * is skipped, since its reading is from before it. A window with no known reset is taken as the
  * last to reset, except that periodic windows take priority over additive resource packs when both
@@ -1115,6 +1115,7 @@ export function holdingLimit(
   limits: readonly PlanLimit[],
   model: ConfigOption | undefined,
   now: number,
+  nearPercent = NEAR_PERCENT,
 ): { limit: PlanLimit; reached: boolean } | null {
   const current = limitsForModel(limits, model).filter(
     (limit) => limit.resetsAt === null || limit.resetsAt > now,
@@ -1148,7 +1149,7 @@ export function holdingLimit(
       (limit) =>
         !limit.extraUsage &&
         (!isResourcePackLimit(limit) || (!hasActiveNonPack && hasActiveCapacity(limit))) &&
-        used(limit) >= NEAR_PERCENT,
+        used(limit) >= nearPercent,
     )
     .sort((a, b) => used(b) - used(a) || resets(b) - resets(a))[0]
   return near ? { limit: near, reached: false } : null

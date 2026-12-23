@@ -163,6 +163,11 @@ data class HostSettings(
         val promptSuggestions: Boolean? = null,
         /** Preferred agent id for new sessions (null follows desktop automatic order). */
         val defaultAgent: String? = null,
+        /**
+         * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
+         * computer (null on older hosts, where it is 90).
+         */
+        val routinePausePercent: Double? = null,
     )
 
     /** Kettu 轻量任务（生成标题/分支名/提交说明/报告草稿）的模型选择策略。 */

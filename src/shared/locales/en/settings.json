@@ -120,6 +120,11 @@
       "description": "A session stopped by a used-up plan window carries on by itself when the window resets. To avoid a costly cold-cache rewrite, automatic continue pauses when context is at least 150k tokens and the prompt cache will have expired by reset time.",
       "keywords": "plan limit quota reset continue session"
     },
+    "routinePausePercent": {
+      "name": "Pause routines at",
+      "description": "Once an agent has used this much of a plan limit, its routines wait for the limit to reset, and a Bot’s running routines start no more sessions on it. A used-up limit always pauses them.",
+      "keywords": "routine schedule plan usage limit quota percent threshold pause stop reset bot"
+    },
     "promptSuggestions": {
       "name": "Suggest the next message",
       "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache. Agents that need an extra request skip suggestions at 80k tokens or near a plan limit.",
@@ -1082,6 +1087,7 @@
       "timeout": "The sign-in wasn’t finished in the browser within 10 minutes.",
       "network": "Kettu couldn’t reach the account service. Check your connection or proxy, then try again.",
       "service": "The account service couldn’t finish the sign-in. Try again.",
+      "wrong-server": "Couldn’t sign in. Try again.",
       "disabled": "This Kettu account is disabled. Contact hello@kettu.sh for help.",
       "device-limit": "This account’s devices are full. Sign one out on the website, then sign in again.",
       "local": "Kettu couldn’t open the sign-in page in your browser."
@@ -1752,13 +1758,13 @@
       "region-unavailable": "Not available in your region."
     },
     "modelApiReasons": {
-      "vendor-models-only": "{{name}} only runs {{vendor}}'s own models, so it cannot use a model API.",
-      "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model API.",
-      "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model API.",
-      "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model API.",
-      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here.",
-      "stored-key-first": "{{name}} uses a {{vendor}} key stored on this computer ahead of any custom endpoint, so a model API cannot be guaranteed.",
-      "test-switch-only": "{{name}} reaches a custom endpoint only through a switch meant for testing, so it cannot use a model API."
+      "vendor-models-only": "{{name}} only runs {{vendor}}'s own models, so it cannot use a model provider.",
+      "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model provider.",
+      "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model provider.",
+      "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model provider.",
+      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model provider here.",
+      "stored-key-first": "{{name}} uses a {{vendor}} key stored on this computer ahead of any custom endpoint, so use of a model provider cannot be guaranteed.",
+      "test-switch-only": "{{name}} reaches a custom endpoint only through a switch meant for testing, so it cannot use a model provider."
     },
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
@@ -2122,12 +2128,12 @@
         "label": "Model sources",
         "officialEnabledHint": "Use this agent’s official account and native models",
         "nativeEnabledHint": "Use the CLI’s built-in providers and models",
-        "emptyProvidersHint": "No Model APIs configured yet. You can add one on the agent detail page after adding.",
-        "effectProviderOnly_one": "Ready via {{count}} selected Model API — no official sign-in prompt and official models stay hidden.",
-        "effectProviderOnly_other": "Ready via {{count}} selected Model APIs — no official sign-in prompt and official models stay hidden.",
-        "effectNone": "Official source is off and no Model API is selected. Add and turn on a Model API on the agent detail page after adding.",
-        "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
-        "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
+        "emptyProvidersHint": "No model providers configured yet. You can add one on the agent detail page after adding.",
+        "effectProviderOnly_one": "Ready via {{count}} selected model provider — no official sign-in prompt and official models stay hidden.",
+        "effectProviderOnly_other": "Ready via {{count}} selected model providers — no official sign-in prompt and official models stay hidden.",
+        "effectNone": "Official source is off and no model provider is selected. Add and turn on a model provider on the agent detail page after adding.",
+        "effectBoth_one": "Both the official source and {{count}} selected model provider will be enabled.",
+        "effectBoth_other": "Both the official source and {{count}} selected model providers will be enabled."
       },
       "submit": "Add agent",
       "retrySetup": "Retry setup",
@@ -2138,7 +2144,7 @@
       "partialCreatedHint": "Retry setup to finish only the remaining steps without creating a duplicate agent.",
       "partialFailedProxy": "Couldn’t save proxy settings: {{error}}",
       "partialFailedListed": "Timed out waiting for the host to list this agent: {{error}}",
-      "partialFailedProviders": "Couldn’t bind selected Model APIs: {{error}}",
+      "partialFailedProviders": "Couldn’t bind selected model providers: {{error}}",
       "partialFailedOfficialDisabled": "Couldn’t turn off the official source: {{error}}",
       "partialFailedNativeDisabled": "Couldn’t turn off CLI native models: {{error}}",
       "partialFailedCodebuddySite": "Couldn’t set the Codebuddy site: {{error}}",
@@ -2518,9 +2524,9 @@
         "disabledNativeSubtitle": "Disabled · Hides all CLI native models",
         "notSignedInPill": "Not signed in",
         "officialExplain": "When turned off, all official native models are hidden and Kettu stops checking official sign-in or polling plan limits. Your terminal login files stay untouched, and you can turn it back on anytime.",
-        "nativeExplain": "When turned off, all CLI native models are hidden so only the Model APIs enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
+        "nativeExplain": "When turned off, all CLI native models are hidden so only the model providers enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
       },
-      "onlyApiLine": "Model API only · {{names}}",
+      "onlyApiLine": "Model provider only · {{names}}",
       "noSourcesLine": "No model sources enabled",
       "noSourcesPill": "No sources",
       "reading": "Reading model providers…",
@@ -2530,7 +2536,7 @@
       },
       "expandAccount": "Manage",
       "collapseAccount": "Collapse",
-      "accountBypassedTitle": "Official source disabled · Runs only via Model APIs below",
+      "accountBypassedTitle": "Official source disabled · Runs only via model providers below",
       "accountBypassedDesc": "Skips official sign-in checks and plan limit polls; existing terminal login files stay untouched.",
       "officialDisabledPill": "Disabled"
     },
@@ -5885,9 +5891,9 @@
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
       "disableOfficialTitle": "Also turn off {{agent}}’s official account",
       "disableNativeTitle": "Also turn off {{agent}}’s CLI native models",
-      "disableOfficialDesc": "Hide all official native models and run only with Model APIs. Your terminal sign-in stays intact and can be turned back on anytime.",
-      "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
-      "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
+      "disableOfficialDesc": "Hide all official native models and run only with model providers. Your terminal sign-in stays intact and can be turned back on anytime.",
+      "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with model providers (your terminal sign-in stays intact and can be turned back on anytime).",
+      "disableNativeDesc": "Hide all CLI native models and run only with model providers. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
       "addAnyway": "Add anyway",
       "addAnywayHint": "The model list was read, but these endpoints did not pass the test: {{endpoints}}. You can add it anyway, but sessions may fail until they work.",

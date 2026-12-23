@@ -7,7 +7,8 @@
   // The pages of a made-up company server, for what a test server cannot make at once: a Debug build launched with
   // `-KettuGallery you` opens the one `-KettuGalleryPage` names. `add-` pages add the server, `company-` pages use
   // it, and one ending in a trouble's name shows that trouble: `company-down` is Home, `servers-down` the servers
-  // page, `state-down` the server's own page, and `add-down` a try to add it.
+  // page, `state-down` the server's own page, and `add-down` a try to add it. `company-soon` is Home in the last hour
+  // of a sign-in, and `company-refused` once it could not be renewed.
   extension YouGallery {
     private static let origin = "https://yuyu.shanque.example"
     private static let host = "yuyu.shanque.example"
@@ -59,7 +60,10 @@
     private static var troubles: [String: CompanyTrouble] {
       [
         "down": .unreachable, "retry": .unreachable, "offline": .offline, "error": .serverError,
-        "signedout": .signedOut, "expired": .expired, "off": .disabled,
+        "refused": .serverError,
+        "signedout": .signedOut, "expired": .expired, "off": .disabled, "safety": .signedOutForSafety,
+        "elsewhere": .signedOutElsewhere, "admin": .signedOutByAdmin, "noaccess": .noAccess,
+        "unconfirmed": .unconfirmed,
         "changed": .certificateChanged(previous: pin, presented: certificate(newHex, issuer: "Unknown CA")),
         "check": .certificateChanged(previous: nil, presented: certificate()),
         "install": .certificateNotInstalled(certificate()),
@@ -68,7 +72,8 @@
           .hostnameMismatch(expectedHost: host, presentedNames: ["wiki.shanque.example"]), certificate()),
         "replaced": .replaced, "update": .updateRequired(minimum: "0.0.30"), "feature": .missingFeature,
         "outdated": .settingsOutdated(code: "policy_expired"), "setup": .signIn(.notAllowed),
-        "service": .signIn(.providerFailed), "lost": .lost, "managed": .managedUnreadable,
+        "service": .signIn(.providerFailed), "again": .signIn(.wrongServer), "lost": .lost,
+        "managed": .managedUnreadable,
       ]
     }
 
@@ -93,7 +98,11 @@
         stageAdding(app, state)
       } else if !official {
         let trouble = troubles[state]
-        app.account.showGallery(name == "you" ? account(on: server) : nil, clients: [])
+        app.account.showGallery(
+          name == "you" ? account(on: server) : nil, clients: [],
+          renewal: SignInRenewal(
+            trouble: state == "refused" ? .serverError : nil,
+            endsSoon: state == "soon" ? .now.addingTimeInterval(40 * 60) : nil))
         app.companyWatch.stage(
           trouble, answered: state != "loading" && state != "slow", slow: state == "slow", asked: state == "retry")
       }

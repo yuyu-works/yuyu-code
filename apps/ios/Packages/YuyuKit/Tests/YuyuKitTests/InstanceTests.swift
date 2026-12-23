@@ -64,7 +64,7 @@ import Testing
   private static let origin = "https://yuyu.shanque.example"
   private static let instanceUUID = "7f3a21c9-4e82-4b10-9c3d-0123456789ab"
 
-  private static func discoveryJSON(
+  fileprivate static func discoveryJSON(
     schemaVersion: Int = 1,
     instanceId: String = instanceUUID,
     mode: String = "self-hosted",
@@ -790,6 +790,22 @@ import Testing
     #expect(store.activeInstance.isOfficial)
   }
 
+  /// What it says of itself is read again each minute.
+  @Test func aServerThatWasAddedStaysACompanysWhateverItSaysLater() throws {
+    let dir = try Self.tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = InstanceStore(file: dir.appending(path: "server-instances.json"), managedConfig: { nil })
+    #expect(!store.activeInstance.isPrivate)
+    let origin = "https://yuyu.shanque.example"
+    var discovery = Self.companyDiscovery()
+    try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil, activate: true)
+    #expect(store.activeInstance.isPrivate)
+    (discovery.mode, discovery.egress, discovery.recovery) = (.hosted, .hosted, .membersOnly)
+    try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
+    #expect(store.activeInstance.mode == .hosted && store.activeInstance.origin == origin)
+    #expect(store.activeInstance.isPrivate)
+  }
+
   @Test func revalidatesPersistedRegistryOnLoadAndSetsRestrictivePermissions() throws {
     let dir = try Self.tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -824,7 +840,7 @@ import Testing
 
     let reloaded = InstanceStore(file: file, managedConfig: { nil })
     #expect(reloaded.companyInstances.isEmpty)
-    #expect(reloaded.isRecoveryBlocked)
+    #expect(reloaded.isRecoveryBlocked && !reloaded.knowsActiveInstance)
     #expect(!reloaded.activeInstance.isOfficial)
     #expect(reloaded.activeInstance.isPrivate)
     let recoveryPolicy = InstancePolicy.evaluate(instance: reloaded.activeInstance, appVersion: "1.2.0")
@@ -833,7 +849,7 @@ import Testing
     // Only explicit user selection restores the official hosted instance.
     let official = try reloaded.select(id: ServerInstance.officialId)
     #expect(official.isOfficial)
-    #expect(!reloaded.isRecoveryBlocked)
+    #expect(!reloaded.isRecoveryBlocked && reloaded.knowsActiveInstance)
   }
 
   @Test func teamInstancesFeatureFlagDefaultsOff() {
@@ -1134,12 +1150,20 @@ import Testing
     let issuedCodes = Mutex<[String: String]>([:])  // code -> challenge
     let meInstanceId = Mutex<String>(Self.companyUUID)
     let exchangeStatus = Mutex<Int>(200)
+    let back = "\(AccountService.redirectURI)?iss=https%3A%2F%2Fyuyu.shanque.example"
 
     let rawFetch: AccountService.Fetch = { request in
       let url = request.url!
       recordedRequests.withLock { $0.append(url) }
       let form = Self.parseForm(request.httpBody)
       switch url.path() {
+      case "/api/v1/instance":
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        return (
+          InstanceDiscoveryTests.discoveryJSON(),
+          HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        )
+
       case "/api/oauth/token":
         if exchangeStatus.withLock({ $0 }) == 426 {
           let body = #"{"error":"client_upgrade_required","minimumClientVersion":"2.0.0"}"#
@@ -1199,7 +1223,7 @@ import Testing
       #expect((16...64).contains(state.utf8.count))
       let code = "oidc-code-1"
       issuedCodes.withLock { $0[code] = query["code_challenge"] ?? "" }
-      return URL(string: "\(AccountService.redirectURI)?code=\(code)&state=\(state)")!
+      return URL(string: "\(back)&code=\(code)&state=\(state)")!
     }
 
     guard case .signedIn(let signedIn) = signInResult else {
@@ -1261,7 +1285,7 @@ import Testing
       let query = Self.parseQuery(startURL.query)
       let code = "oidc-code-2"
       issuedCodes.withLock { $0[code] = query["code_challenge"] ?? "" }
-      return URL(string: "\(AccountService.redirectURI)?code=\(code)&state=\(query["state"] ?? "")")!
+      return URL(string: "\(back)&code=\(code)&state=\(query["state"] ?? "")")!
     }
     #expect(again.account != nil)
     let countBeforeExpiry = recordedRequests.withLock { $0.count }
@@ -1281,7 +1305,7 @@ import Testing
       let query = Self.parseQuery(startURL.query)
       let code = "oidc-code-mismatch"
       issuedCodes.withLock { $0[code] = query["code_challenge"] ?? "" }
-      return URL(string: "\(AccountService.redirectURI)?code=\(code)&state=\(query["state"] ?? "")")!
+      return URL(string: "\(back)&code=\(code)&state=\(query["state"] ?? "")")!
     }
     #expect(mismatchedResult.account == nil)
     #expect(try companyStore.read(now: Self.now) == nil)
@@ -1290,19 +1314,19 @@ import Testing
     // Native OIDC error callbacks verify state and map fixed error codes cleanly.
     let notAllowedResult = await account.signIn { startURL in
       let query = Self.parseQuery(startURL.query)
-      return URL(string: "\(AccountService.redirectURI)?state=\(query["state"] ?? "")&error=group_not_allowed")!
+      return URL(string: "\(back)&state=\(query["state"] ?? "")&error=group_not_allowed")!
     }
     #expect(notAllowedResult == .signedOut(reason: nil, failure: .notAllowed))
 
     let disabledResult = await account.signIn { startURL in
       let query = Self.parseQuery(startURL.query)
-      return URL(string: "\(AccountService.redirectURI)?state=\(query["state"] ?? "")&error=account_disabled")!
+      return URL(string: "\(back)&state=\(query["state"] ?? "")&error=account_disabled")!
     }
     #expect(disabledResult == .signedOut(reason: nil, failure: .disabled))
 
     let providerResult = await account.signIn { startURL in
       let query = Self.parseQuery(startURL.query)
-      return URL(string: "\(AccountService.redirectURI)?state=\(query["state"] ?? "")&error=provider_failed")!
+      return URL(string: "\(back)&state=\(query["state"] ?? "")&error=provider_failed")!
     }
     #expect(providerResult == .signedOut(reason: nil, failure: .providerFailed))
 
@@ -1312,7 +1336,7 @@ import Testing
       let query = Self.parseQuery(startURL.query)
       let code = "oidc-code-3"
       issuedCodes.withLock { $0[code] = query["code_challenge"] ?? "" }
-      return URL(string: "\(AccountService.redirectURI)?code=\(code)&state=\(query["state"] ?? "")")!
+      return URL(string: "\(back)&code=\(code)&state=\(query["state"] ?? "")")!
     }
     #expect(upgradeResult == .signedOut(reason: nil, failure: .upgradeRequired))
 

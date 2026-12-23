@@ -88,6 +88,16 @@ export function companySignInProblem(
         title: t('teamInstances.browserSignIn.notProvisionedTitle'),
         body: t('teamInstances.browserSignIn.notProvisionedBody'),
       }
+    case 'provider-failed':
+      return {
+        title: t('teamInstances.browserSignIn.rejectedTitle'),
+        body: t('teamInstances.browserSignIn.providerFailedBody'),
+      }
+    case 'wrong-server':
+      return {
+        title: t('teamInstances.browserSignIn.wrongServerTitle'),
+        body: t('teamInstances.browserSignIn.wrongServerBody'),
+      }
     case 'no-access':
       return {
         title: t('teamInstances.home.noAccessTitle', { server: name }),
