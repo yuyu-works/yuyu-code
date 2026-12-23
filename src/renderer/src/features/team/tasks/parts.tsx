@@ -322,7 +322,7 @@ export function TaskWords({ detail }: { detail: TeamTaskDetail }) {
   if (!content) return <p className="yy-task-words text-(--muted)">{t('row.unreadable')}</p>
   return (
     <div className="yy-task-words">
-      <LongText text={content.description} />
+      {content.description && <LongText text={content.description} />}
       <div className="yy-task-words__part">
         <b>{t('task.doneWhen')}</b>
         {content.acceptance ? (

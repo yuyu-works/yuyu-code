@@ -112,7 +112,7 @@ export function TeamPageLayout({
         </span>
         {state && (
           <span className="k-routine__state" data-tone={tone}>
-            {state}
+            {typeof state === 'string' ? <span>{state}</span> : state}
           </span>
         )}
         {actions && <span className="k-routine__acts">{actions}</span>}

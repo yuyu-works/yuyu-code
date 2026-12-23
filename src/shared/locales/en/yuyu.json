@@ -2079,6 +2079,7 @@
       "unknown": "Couldn’t check whether team tasks left worktrees on this computer. If they did, they are in:",
       "signedOut": "You’re signed out of this server, so the app can’t see whether its tasks left worktrees on this computer. If they did, they are in:",
       "look": "Look first",
+      "attempt": "Attempt {{n}}",
       "running": "It’s running now and is stopped first.",
       "again": "Check again",
       "onlyServer": "Remove only the server, keep the files",

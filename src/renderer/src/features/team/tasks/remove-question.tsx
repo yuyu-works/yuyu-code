@@ -122,7 +122,11 @@ export function RemoveQuestion({
           )}
           <RunsFolder />
           {copies.map((one) => (
-            <LeftCopy key={one.run.attemptId} {...one} />
+            <LeftCopy
+              key={one.run.attemptId}
+              {...one}
+              isOneOfMany={copies.filter(({ run }) => run.taskId === one.run.taskId).length > 1}
+            />
           ))}
         </div>
       )}
@@ -203,7 +207,8 @@ function RunsFolder() {
   )
 }
 
-function LeftCopy({ run, look }: Left) {
+/** A task that was tried more than once left as many, which only their numbers tell apart. */
+function LeftCopy({ run, look, isOneOfMany }: Left & { isOneOfMany: boolean }) {
   const t = useTaskText()
   const ref: TeamTaskRef = run
   const title = useTaskTitle(ref)
@@ -214,6 +219,7 @@ function LeftCopy({ run, look }: Left) {
       name={title || (branch ? <TeamMono>{branch}</TeamMono> : t('busy.plain'))}
       lines={
         <>
+          {isOneOfMany && <span className="block">{t('leave.attempt', { n: run.attemptNo })}</span>}
           {look && changesText(t, look)}
           {run.endedAt === null && <span className="block">{t('leave.running')}</span>}
           {mayGoOn(run) && <span className="block">{t('copies.stuck')}</span>}

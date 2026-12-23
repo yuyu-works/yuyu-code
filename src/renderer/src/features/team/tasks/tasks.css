@@ -241,6 +241,12 @@
   container: yy-task-page / inline-size;
 }
 
+/* A long name is cut before its number and how it stands are. */
+.yy-task-page .k-routine__state {
+  flex: none;
+  max-width: 40%;
+}
+
 /* In a narrow page the head's buttons go on a line below, on the card, rather than cut the title
    short. */
 @container yy-task-page (max-width: 720px) {
@@ -263,7 +269,8 @@
   }
 
   .yy-task-page .k-routine__title {
-    max-width: 300px;
+    flex: 1 1 160px;
+    max-width: max-content;
   }
 }
 
