@@ -1,7 +1,8 @@
 // The copies of attachments that links sent to an agent point to, in attachments/sent/, named by
 // SHA-256 and extension, so sessions that sent the same file share one. A copy stays as long as
-// something refers to it and goes with the last session that does; one that nothing refers to goes
-// a while after it was last sent. When what refers to them cannot be told, all stay.
+// something refers to it. It goes with the last session that does, when that is gone for good; if
+// it could still be imported again, the copy goes a while after it was last sent, as any that
+// nothing refers to. When what refers to them cannot be told, all stay.
 
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -107,7 +108,7 @@ export class SentCopies {
     return file
   }
 
-  /** The sessions are deleted, and their threads, which named `hashes`, with them. */
+  /** The sessions are gone for good, and their threads, which named `hashes`, with them. */
   sessionsRemoved(sessionIds: readonly string[], hashes: readonly string[]): Promise<void> {
     for (const hash of hashes) this.leaving.add(hash)
     for (const [hash, senders] of this.sentTo) {

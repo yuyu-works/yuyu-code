@@ -54317,13 +54317,18 @@ export class SessionManager {
         }[]
       >()
       const deletingAgents = new Set<AgentId>()
+      // The agents' own sessions for these that are left, by which one can be imported again.
+      let importable = 0
       for (const item of all) {
         if (item.origin === 'subagent') continue
         // Every agent that had the session keeps a session of its own for it.
-        const owned = [
+        const owners = [
           { agentId: item.agentId, acpSessionId: item.acpSessionId },
           ...(item.earlier ?? []),
-        ].filter((owner) => owner.acpSessionId !== '')
+        ]
+        // One whose id is not known any more stays, as does the one a fork was imported from.
+        importable += owners.length + (item.importInfo?.forked ? 1 : 0)
+        const owned = owners.filter((owner) => owner.acpSessionId !== '')
         for (const { agentId, acpSessionId } of owned) {
           if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
           try {
@@ -54348,8 +54353,12 @@ export class SessionManager {
         for (const { agentId, acpSessionId, runtime } of entries) {
           try {
             await runtime.connection.deleteSession(acpSessionId)
+            importable--
           } catch (error) {
-            if (error instanceof AgentRequestError && unknownSession(error)) continue
+            if (error instanceof AgentRequestError && unknownSession(error)) {
+              importable--
+              continue
+            }
             this.deleteFailed(item, error)
             if (harnessOf(agentId) === 'codex') {
               itemFailed = error
@@ -54380,7 +54389,7 @@ export class SessionManager {
             }
             this.saveIndex([])
             this.deps.agentInbox?.removeForSessions(removedIds)
-            this.removeThreads(removedIds, record.origin !== 'bot_main')
+            this.removeThreads(removedIds)
           }
           throw agentError(itemFailed)
         }
@@ -54395,7 +54404,7 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
-      this.removeThreads(deletedIds, record.origin !== 'bot_main')
+      this.removeThreads(deletedIds, importable === 0 && record.origin !== 'bot_main')
     } finally {
       leaveTeardown()
     }
@@ -54409,11 +54418,12 @@ export class SessionManager {
   }
 
   /**
-   * Drops the stored threads of deleted sessions, and the files only they had sent. A Bot's chats
-   * are deleted too when it moves to another computer, which is no wish to lose their files, so
-   * those (`files` false) wait for the clean-up of a later start.
+   * Drops the stored threads of removed sessions and, when those are gone for good (`files`), the
+   * files only they had sent. One whose agent still has the conversation can be imported again,
+   * and a Bot's chats are deleted too when it moves to another computer, so the files of these
+   * wait for the clean-up of a later start.
    */
-  private removeThreads(sessionIds: string[], files = true): void {
+  private removeThreads(sessionIds: string[], files = false): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
     this.deps.threads
@@ -54505,7 +54515,6 @@ export class SessionManager {
 
     const prunedSessionIds: string[] = []
     let prunedThreadCount = 0
-    const removed: { sessionIds: string[]; sent: string[] } = { sessionIds: [], sent: [] }
 
     for (const candidate of candidates) {
       if (this.stopped) break
@@ -54534,7 +54543,7 @@ export class SessionManager {
         // orphaned rows after removing session metadata from sessions.json.
         if (this.deps.threads?.remove) {
           try {
-            removed.sent.push(...((await this.deps.threads.remove(groupIds)) ?? []))
+            await this.deps.threads.remove(groupIds)
           } catch (error) {
             this.deps.diagnostics.log(
               'warn',
@@ -54558,7 +54567,6 @@ export class SessionManager {
         this.deps.agentInbox?.removeForSessions(groupIds)
         prunedSessionIds.push(verified.id)
         prunedThreadCount += groupIds.length
-        removed.sessionIds.push(...groupIds)
       } finally {
         for (const release of releases) release()
       }
@@ -54578,8 +54586,6 @@ export class SessionManager {
           )
         }
       }
-      // Only now, since the Bots' requests name the files of their work too.
-      void this.deps.attachments?.sent.sessionsRemoved(removed.sessionIds, removed.sent)
       if (this.deps.threads?.reclaimSpace) {
         try {
           const reclaimed = await this.deps.threads.reclaimSpace()

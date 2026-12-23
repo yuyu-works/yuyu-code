@@ -1,6 +1,7 @@
 // A file sent in a conversation stays for as long as a session that names it does, however old it
 // is: across restarts, in the archive and out of it again, in a Bot's chat and in its work. It goes
-// with the last of those sessions, and with none while the list of them cannot be read.
+// with the last of those sessions, and with none while the list of them cannot be read or an agent
+// still has the conversation, to be imported again.
 
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
@@ -10,7 +11,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import type { ThreadEntry, UserContent } from '@shared/thread'
-import { hostSettings, parseSettingsFile } from '../../main/settings-schema'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 import { schemaAt } from '../threads/db'
@@ -51,8 +51,8 @@ async function start(options: TestHostOptions = {}) {
   hosts.push(host)
   const window = host.connect()
 
-  const create = async (): Promise<string> =>
-    (await window.request('sessions.create', { agentId: 'fake-agent', projectPath: null })).id
+  const create = async (projectPath: string | null = null): Promise<string> =>
+    (await window.request('sessions.create', { agentId: 'fake-agent', projectPath })).id
 
   /** A message with a file handed over as bytes, as one dropped on the page or sent by a phone. */
   const withFile = async (name: string): Promise<UserContent[]> => {
@@ -124,6 +124,11 @@ async function start(options: TestHostOptions = {}) {
       return Promise.all(linked(window.entries(sessionId)).map((file) => readFile(file, 'utf8')))
     },
     sweep: () => host.host.attachments.sent.sweep(),
+    /** Waits for what taking sessions away set off: their threads go first, then their files. */
+    settled: async () => {
+      await host.host.threads!.flush()
+      await host.host.attachments.sent.sweep()
+    },
     stop: async () => {
       await host.stop()
       vi.useRealTimers()
@@ -270,29 +275,81 @@ it('keeps the files of a Bot that moves to another computer', async () => {
   expect(await read(work)).toEqual(['work'])
 })
 
-it('removes the files of archived work with the work, after the days the settings name', async () => {
-  const before = await startLastMonth()
-  const { work, job } = await before.botWithJob()
-  await before.send('work', work)
-  await before.send('other')
-  await before.window.request('sessions.archive', { sessionId: work })
-  await before.window.until(() => job()?.archivedAt != null)
-  await before.stop()
+type Started = Awaited<ReturnType<typeof start>>
 
-  const { settings } = parseSettingsFile({ version: 1, bots: { archivedWorkRetentionDays: 30 } })
-  const today = await start({
-    settings: {
-      ...hostSettings(settings, 'en'),
-      agents: { 'fake-agent': { enabled: true } },
-      initialSetupDone: true,
-      downloadService: false,
-      marketplaceCatalog: false,
+/** What takes a session off the list while its agent still has the conversation. */
+const removals: {
+  what: string
+  options?: TestHostOptions
+  /** The session the file is sent in; a new one of the project by default. */
+  session?: (on: Started) => Promise<string>
+  remove: (on: Started, sessionId: string) => Promise<void>
+}[] = [
+  {
+    what: 'removing every session',
+    remove: ({ window }) => window.request('sessions.removeAll', undefined),
+  },
+  {
+    what: 'removing its project',
+    remove: ({ host, window }) => window.request('projects.remove', { path: host.project }),
+  },
+  {
+    what: 'deleting it, which its agent cannot do',
+    options: { agentEnv: { FAKE_AGENT_WITHOUT: 'delete' } },
+    remove: ({ window }, sessionId) => window.request('sessions.delete', { sessionId }),
+  },
+  {
+    what: 'the days that archived work stays',
+    session: async ({ botWithJob }) => (await botWithJob()).work,
+    remove: async ({ host, window }, sessionId) => {
+      // One a window shows would stay.
+      await window.request('sessions.show', { sessionIds: [] })
+      await window.request('sessions.unwatch', { sessionId })
+      await window.request('sessions.archive', { sessionId })
+      vi.setSystemTime(Date.now() + 8 * DAY_MS)
+      const pass = () => host.host.sessions.pruneArchivedBotWork({ retentionDays: 7 })
+      await expect
+        .poll(async () => (await pass()).prunedSessionIds, { timeout: 10_000 })
+        .toEqual([sessionId])
     },
-    botWorkRetentionStartupDelayMs: 1,
-    botWorkRetentionIntervalMs: 20,
+  },
+]
+
+it.each(removals)('opens the file of a session imported again after $what', async (removal) => {
+  vi.setSystemTime(Date.now()) // a host started on the real clock would stay on it
+  const on = await start(removal.options)
+  const { host, window, send, create, settled, read } = on
+  await window.request('projects.add', { path: host.project })
+  const sessionId = await send('file', await (removal.session?.(on) ?? create(host.project)))
+  const acpSessionId = window.thread(sessionId).session.acpSessionId!
+  await removal.remove(on, sessionId)
+  await settled()
+
+  const { id } = await window.request('sessions.import', {
+    agentId: 'fake-agent',
+    acpSessionId,
+    projectPath: host.project,
   })
-  await today.window.request('bots.list', undefined)
-  await expect.poll(sentFiles, { timeout: 10_000 }).toEqual(['other'])
+  expect(id).not.toBe(sessionId)
+  expect(await read(id)).toEqual(['file'])
+})
+
+it('keeps the files a session names when importing it fails', async () => {
+  const { host, window, settled } = await start()
+  await addSent('file', 1)
+  vi.spyOn(host.host.projects, 'add').mockRejectedValueOnce(new Error('The disk is full'))
+  const text = `Read ${pathToFileURL(sentFile('file')).href}`
+  await expect(
+    window.request('sessions.import', {
+      agentId: 'fake-agent',
+      acpSessionId: 'earlier',
+      projectPath: host.project,
+      tier: 'replica',
+      replica: { turns: [{ role: 'user', text }] },
+    }),
+  ).rejects.toThrow('The disk is full')
+  await settled()
+  expect(await sentFiles()).toEqual(['file'])
 })
 
 it('keeps every file once a session in the list is damaged', async () => {

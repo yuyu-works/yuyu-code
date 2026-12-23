@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Attachment, ThreadEntry, UserContent } from '@shared/thread'
 import type { AgentManager } from './agents'
 import { Attachments, sendAttachment } from './attachments'
+import { AgentRequestError } from './connection'
 import { Diagnostics } from './diagnostics'
 import type { Projects } from './projects'
 import type { ScratchFolders } from './scratch'
@@ -71,6 +72,20 @@ interface Folder {
   /** The files of state/ by name, as they are on the disk; null for none. */
   state?: Record<string, string | null>
   before?: (threads: ThreadStore, root: string) => Promise<unknown>
+  /** Where the agents are not as those of `running`. */
+  agents?: Partial<Record<keyof AgentManager, unknown>>
+}
+
+/** Agents that run and, unless told otherwise, delete their own record of a session with it. */
+const running = (can = true, deleteSession = async (): Promise<void> => {}) => ({
+  ensureReady: async () => ({
+    init: { capabilities: { deleteSession: can } },
+    connection: { deleteSession },
+  }),
+})
+
+const refuse = (code: number | null) => async (): Promise<never> => {
+  throw new AgentRequestError('agent_error', 'Not deleted', code)
 }
 
 /** A data folder as a start finds it, with the copies `a` and `b` sent 31 days ago. */
@@ -111,20 +126,22 @@ async function start(folder: Folder = {}) {
   }
   await copy('a', 31)
   await copy('b', 31)
-  return { root, stateDir, threads, copy, ...(await load(root, threads)) }
+  return { root, stateDir, threads, copy, ...(await load(root, threads, folder.agents)) }
 }
 
 /** Reads the data folder as a start does. */
-async function load(root: string, threads: ThreadStore) {
+async function load(root: string, threads: ThreadStore, agents: Folder['agents'] = {}) {
   const attachments = new Attachments({ userDataPath: root, log })
   await attachments.load()
   const sessions = new SessionManager({
     platform: process.platform,
     agents: {
-      has: () => false,
+      has: () => true,
+      ...running(),
       sessionsChanged: () => {},
       name: () => 'Codex',
       status: () => ({ capabilities: {}, limits: [] }),
+      ...agents,
     } as unknown as AgentManager,
     projects: { list: () => [], find: () => undefined } as unknown as Projects,
     scratch: { contains: () => false } as unknown as ScratchFolders,
@@ -523,6 +540,50 @@ describe('deleting sessions', () => {
     await host.sessions.delete('s1')
     await settled(host)
     expect(await host.copies()).toEqual(['a'])
+  })
+
+  it('removes the file of a session its agent does not have any more', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+      agents: running(true, refuse(-32002)),
+    })
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['b'])
+  })
+
+  const source = { sourceHarness: 'codex', sourceSessionId: 'acp-s0' } as const
+  it.each<[string, Folder['agents'], Partial<SessionRecord>?]>([
+    ['its agent is not there', { has: () => false }],
+    ['its agent is turned off', { isDisabled: () => true }],
+    ['its agent does not start', { ensureReady: refuse(null) }],
+    ['its agent cannot delete sessions', running(false)],
+    ['its agent refuses to delete it', running(true, refuse(null)), { agentId: 'claude-code' }],
+    [
+      'an agent that had it before is not there',
+      { has: (id: string) => id === 'codex' },
+      { earlier: [{ agentId: 'claude-code', acpSessionId: 'acp-s0', endedAt: 't1' }] },
+    ],
+    [
+      'an import copied it from another agent',
+      {},
+      {
+        earlier: [{ agentId: 'claude-code', acpSessionId: '', endedAt: 't1' }],
+        importInfo: { tier: 'replica', ...source },
+      },
+    ],
+    ['an import forked it', {}, { importInfo: { tier: 'native', ...source, forked: true } }],
+  ])('leaves the file of a session to a later start when %s', async (_name, agents, more) => {
+    const host = await start({
+      records: [record('s1', more)],
+      threads: { s1: [user(sent('a'))] },
+      agents,
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['a', 'b'])
   })
 
   it('leaves the files of a Bot chat, which goes too when the Bot moves, to a later start', async () => {
