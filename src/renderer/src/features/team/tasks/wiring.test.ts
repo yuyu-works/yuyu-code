@@ -565,7 +565,8 @@ describe('the code that is sent with a result', () => {
     expect(before).toEqual({ ...typed, commit: first })
     const own = { ...before, commit: second, typed: { branch: true, commit: true } }
     expect(codeNow(own, copyAt(first))).toEqual(own)
-    expect(codeNow(before, { ...copyAt(first), exists: false })).toEqual(before)
+    const gone = { ...copyAt(first), exists: false, headCommit: null, aheadCommits: 0 }
+    expect(codeNow(before, gone)).toEqual(before)
     expect(codeNow(before, null)).toEqual(before)
   })
 })
