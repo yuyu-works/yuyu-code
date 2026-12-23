@@ -423,11 +423,11 @@ settings come before both.
 
 | `tuning` | Own value | Bounds | Holds for |
 | --- | --- | --- | --- |
-| `maxConnections` | 1000 | 100 to 4000, and no more than four tenths of the computer's memory hold at 200 KiB each | new connections |
+| `maxConnections` | 1000 | 100 to 4000, and no more than four tenths of the computer's memory hold, at 200 KiB each and 50 KiB more for each queued message above 4 | new connections |
 | `maxConnectionsPerAddress` | 64 | 16 to 1000 | new connections |
 | `keepaliveSeconds` | 30 | 15 to 120 | new connections |
 | `writeTimeoutSeconds` | 15 | 5 to 60 | new connections |
-| `queuedMessages` | 4 | 2 to 8 | new connections |
+| `queuedMessages` | 4 | 2 to 8; more than 4 only where that memory holds 1000 connections | new connections |
 | `fairShare` | `true` | | all; `false` passes messages in the order they come |
 
 ### Remote Desktop on a sponsor node

@@ -9,13 +9,14 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
-const (
-	// defaultConnections is a node's cap when neither its owner nor the account service sets one.
-	defaultConnections = 1000
-	// connectionMemory is what the Go runtime may use for each connection that the cap allows, and
-	// for defaultConnections at least.
-	connectionMemory = 200 << 20 / defaultConnections
-)
+// defaultConnections is a node's cap when neither its owner nor the account service sets one.
+const defaultConnections = 1000
+
+// connectionMemory is what a connection takes at the most, with this many messages waiting for it:
+// 200 KiB with queuedMessages of them, and as much more as a longer queue holds.
+func connectionMemory(queued int) int64 {
+	return 200 << 20 / defaultConnections * int64(max(queued, queuedMessages)) / queuedMessages
+}
 
 // parseLimits reads a heartbeat's tuning. A value that is missing, of another kind or out of its
 // bounds is 0, which stands for the node's own; the others count all the same.
@@ -46,8 +47,11 @@ func parseLimits(raw json.RawMessage) relay.Limits {
 func limits(raw json.RawMessage, own relay.Options, memory int64) relay.Limits {
 	l := parseLimits(raw)
 	// Four tenths of the memory for all connections; the service file ends the node at six.
-	room := int(min(memory*4/10/connectionMemory, 1<<20))
-	l.MaxConnections = min(cmp.Or(l.MaxConnections, defaultConnections), max(room, defaultConnections))
+	room := func() int { return int(min(memory*4/10/connectionMemory(l.QueuedMessages), 1<<20)) }
+	if room() < defaultConnections {
+		l.QueuedMessages = min(l.QueuedMessages, queuedMessages)
+	}
+	l.MaxConnections = min(cmp.Or(l.MaxConnections, defaultConnections), max(room(), defaultConnections))
 	l.MaxConnections = cmp.Or(own.MaxConnections, l.MaxConnections)
 	l.MaxConnectionsPerAddress = cmp.Or(own.MaxConnectionsPerAddress, l.MaxConnectionsPerAddress)
 	return l
@@ -60,6 +64,6 @@ func (n *Node) applyLimits(raw json.RawMessage) {
 	l := limits(raw, n.opts.Relay, memoryBytes("/proc/meminfo"))
 	n.relay.SetLimits(l)
 	if n.opts.MemoryLimit != nil {
-		n.opts.MemoryLimit(connectionMemory * int64(max(l.MaxConnections, defaultConnections)))
+		n.opts.MemoryLimit(connectionMemory(l.QueuedMessages) * int64(max(l.MaxConnections, defaultConnections)))
 	}
 }
