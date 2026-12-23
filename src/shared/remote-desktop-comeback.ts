@@ -1,12 +1,14 @@
 // What becomes of a Remote Desktop picture that ended. One whose line broke comes back by itself,
 // however long that takes; one that a person ended, or that is not allowed, does not.
 
-import type {
-  RemoteDesktopBinaryViewerOpenParams,
-  RemoteDesktopCloseReason,
-  RemoteDesktopErrorReason,
-  RemoteDesktopRouteKind,
-  RemoteDesktopViewerError,
+import type { PortError } from './port-rpc'
+import {
+  REMOTE_DESKTOP_CLOSE_REASONS,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopCloseReason,
+  type RemoteDesktopErrorReason,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopViewerError,
 } from './remote-desktop'
 
 /** The wait before each try; the last one repeats. */
@@ -37,6 +39,17 @@ const FINAL_AT_RELAY: ReadonlySet<RemoteDesktopViewerError['relayReason']> = new
 /** What a person ended stays ended; the helper that stopped starts again with the next viewer. */
 export function remoteDesktopReturnsAfter(reason: RemoteDesktopCloseReason): boolean {
   return reason === 'plugin_stopped'
+}
+
+/**
+ * The reason a host closed a picture's streams for, or null when it named none. Its goodbye says
+ * the same, but on a line full of the picture that is dropped with its stream.
+ */
+export function remoteDesktopClosedFor(
+  error: PortError | undefined,
+): RemoteDesktopCloseReason | null {
+  const word = /^Closed: (\w+)$/.exec(error?.message ?? '')?.[1]
+  return REMOTE_DESKTOP_CLOSE_REASONS.find((reason) => reason === word) ?? null
 }
 
 /** One window's memory of how its picture ran, from which it is opened again. */

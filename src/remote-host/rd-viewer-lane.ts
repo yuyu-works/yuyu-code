@@ -2,6 +2,7 @@
 // connection. A window that moves to a better connection has a second one for a moment.
 
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import type { PortError } from '@shared/port-rpc'
 import {
   encodeRemoteDesktopControlMessage,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -13,6 +14,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { ClientDataLane } from './data-lane'
 
@@ -21,7 +23,7 @@ export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStre
 export interface HostViewerEvents {
   control(message: RemoteDesktopHostToViewerControl): void
   packet(packet: RemoteDesktopVideoPacket): void
-  /** Either stream ended, by the host or with the connection. */
+  /** Either stream ended, with the connection or for no reason the host named. */
   closed(): void
   warn(message: string): void
 }
@@ -76,7 +78,7 @@ export class HostViewer {
         }
       }
     })
-    stream.onClose(() => this.end())
+    stream.onClose((error) => this.end(error))
     for (const message of this.unsent.splice(0)) this.write(message)
   }
 
@@ -99,7 +101,7 @@ export class HostViewer {
       if (!decoded.ok) return this.events.warn(`Invalid rd/video packet: ${decoded.message}`)
       for (const packet of decoded.packets) if (!this.over) this.events.packet(packet)
     })
-    stream.onClose(() => this.end())
+    stream.onClose((error) => this.end(error))
   }
 
   write(message: RemoteDesktopViewerToHostControl): void {
@@ -147,9 +149,11 @@ export class HostViewer {
     this.events.control(message)
   }
 
-  private end(): void {
+  private end(error?: PortError): void {
     if (this.over) return
     this.close()
-    this.events.closed()
+    const reason = remoteDesktopClosedFor(error)
+    if (reason) this.events.control({ type: 'session.closed', viewerId: this.id, reason })
+    else this.events.closed()
   }
 }

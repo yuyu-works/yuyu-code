@@ -5,7 +5,11 @@ import {
   type RemoteDesktopRouteKind,
   type RemoteDesktopViewerError,
 } from './remote-desktop'
-import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from './remote-desktop-comeback'
+import {
+  RemoteDesktopComeback,
+  remoteDesktopClosedFor,
+  remoteDesktopReturnsAfter,
+} from './remote-desktop-comeback'
 
 const MINUTE = 60_000
 
@@ -88,6 +92,17 @@ describe('what does not come back by itself', () => {
     expect(REMOTE_DESKTOP_CLOSE_REASONS.filter(remoteDesktopReturnsAfter)).toEqual([
       'plugin_stopped',
     ])
+  })
+
+  it('is told by the words a host closes its streams with', () => {
+    const closed = (message: string) => remoteDesktopClosedFor({ code: 'unavailable', message })
+    expect(REMOTE_DESKTOP_CLOSE_REASONS.map((reason) => closed(`Closed: ${reason}`))).toEqual(
+      REMOTE_DESKTOP_CLOSE_REASONS,
+    )
+    for (const other of ['Data lane closed', 'Closed: soon', 'Closed: disabled later']) {
+      expect(closed(other)).toBeNull()
+    }
+    expect(remoteDesktopClosedFor(undefined)).toBeNull()
   })
 
   it('is what is not allowed or not there', () => {

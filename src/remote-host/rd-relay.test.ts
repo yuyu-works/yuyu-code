@@ -201,7 +201,7 @@ async function setup(
   const unmarked = { rdCurrent: () => null, rdGrant: async () => null }
   if (hostMode.endsWith('-old')) Object.assign(hostRelay.catalog, unmarked)
   if (viewerMode.endsWith('-old')) Object.assign(rdRelay.catalog, unmarked)
-  const { client, hostId, move } = await setupRdRelayClient(
+  const { client, hostId, move, hang } = await setupRdRelayClient(
     env,
     viewerMode.startsWith('legacy-') ? options : { ...options, rdRelay },
     missed,
@@ -223,6 +223,21 @@ async function setup(
     await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
     return { events, ui }
   }
+  /** The connection that carries a picture, without its window. */
+  const reach = () =>
+    client.openRdRelay(hostId, {
+      viewerId: 'rd_reached',
+      signal: new AbortController().signal,
+      allowed: async () => true,
+      comesBack: false,
+      reached: () => {},
+    })
+  /** Has the viewer take the host for a newer one that names `feature`, or an older one. */
+  const names = (feature: string, named: boolean): void => {
+    const welcome = client['links'].get(hostId)!['session']!.welcome!
+    const others = welcome.features.filter((one) => one !== feature)
+    welcome.features = named ? [...others, feature] : others
+  }
   const close = async (): Promise<void> => {
     for (const socket of sockets.clients) socket.terminate()
     sockets.close()
@@ -238,7 +253,10 @@ async function setup(
     url,
     view,
     watch,
+    reach,
+    names,
     move,
+    hang,
     showFrame: (seq: number) => picture?.send({ type: 'lane.data', data: frameNumbered(seq) }),
     grants,
     policy,
@@ -691,6 +709,52 @@ describe('the paired desktop relay path', () => {
     expect(env.viewerLog.at(-1)).toMatch(/: rd-relay dropped after \d+ s \(busy\)$/)
     await vi.waitFor(() => expect(env.live()).toBe(0))
   })
+
+  it.each([
+    [1000, true],
+    [4404, true],
+    [1001, false],
+    [1011, false],
+    [4430, false],
+  ])('tells a host that left the node from a line that broke: code %i', async (code, left) => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const path = await env.reach()
+    env.disconnect(code)
+    await vi.waitFor(() => expect(path.lane.closed).toBe(true))
+    expect(await path.hostLeft()).toBe(left)
+  })
+
+  it.each([
+    ['one that keeps to what its owner did', true, { transportDropped: true }],
+    ['any other', false, { reason: 'host_disconnected' }],
+  ])('leaves it to a host that left the node whether to come back: %s', async (_, named, told) => {
+    const env = await setup()
+    onTestFinished(env.close)
+    env.names('remote-desktop-replaces', named)
+    const { events } = await env.watch()
+    env.disconnect(1000)
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toEqual({ type: 'closed', routeKind: 'rd-relay', ...told }),
+    )
+  })
+
+  it.each(['hangs', 'moves'] as const)(
+    'takes a host for gone from the node with its line when its session %s',
+    async (how) => {
+      const env = await setup(undefined, undefined, { rdAnswerMs: 300 })
+      onTestFinished(env.close)
+      const path = await env.reach()
+      env[how === 'hangs' ? 'hang' : 'move']()
+      if (how === 'moves') {
+        await vi.waitFor(() => expect(env.online()).toBe(false))
+        await vi.waitFor(() => expect(env.online()).toBe(true), { timeout: 5_000 })
+      }
+      env.disconnect(1000)
+      await vi.waitFor(() => expect(path.lane.closed).toBe(true))
+      expect(await path.hostLeft()).toBe(false)
+    },
+  )
 
   it('keeps the picture while the session moves to another connection', async () => {
     const env = await setup()

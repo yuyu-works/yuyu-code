@@ -59,6 +59,14 @@ function refusal(code: number): RdRelayReason {
   }
 }
 
+/**
+ * Whether the node closed a viewer's connection because the host's is gone, by itself or with its
+ * line. The code is that of whichever of the host's two connections went first.
+ */
+export function isHostGone(code: number | undefined): boolean {
+  return code === 1000 || code === 4404
+}
+
 function valid(grant: RdRelayGrant): boolean {
   const claims = rdNodeToken(grant, grant.id, grant.generation, Date.now())
   return (

@@ -16,6 +16,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import type { DataLaneRouteKind } from './data-lane'
 import { HostViewer } from './rd-viewer-lane'
 import { Attempt, GIVEN_UP, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
@@ -58,6 +59,8 @@ export interface ViewerSessionOptions {
   /** Whether the last punch to the host came to nothing, on the network this computer is on. */
   punchFailed: boolean
   consent: ViewerConsent
+  /** Whether the host turns away a window that comes back after somebody there ended its picture. */
+  refusesEnded(): boolean
   send(message: RemoteDesktopViewerInbound): void
   /** Told once, after the last message. */
   ended(): void
@@ -410,7 +413,9 @@ export class ViewerSession {
         activeController: this.named(message.activeController),
       })
     }
-    if (carrier !== this.shown) {
+    // What a person ended there is over for the window, whichever of its viewers hears of it.
+    const over = message.type === 'session.closed' && !remoteDesktopReturnsAfter(message.reason)
+    if (carrier !== this.shown && !over) {
       if (carrier === this.next) carrier.held.push(message)
       return
     }
@@ -418,6 +423,9 @@ export class ViewerSession {
       case 'session.ready':
         return this.ready(carrier, message)
       case 'session.closed':
+        this.options.log(
+          `${this.route()} ended by the host after ${this.lasted()} s (${message.reason})`,
+        )
         this.toWindow({ ...message, viewerId: this.ids[0]! })
         return this.end()
       default:
@@ -604,13 +612,22 @@ export class ViewerSession {
     this.drop(carrier)
   }
 
-  private drop({ attempt }: Carrier): void {
-    const error = attempt.path?.problem?.() ?? null
-    const lasted = Math.round((performance.now() - this.liveAt) / 1000)
-    const route = this.route()
-    this.options.log(`${route} dropped after ${lasted} s${error ? ` (${wordOf(error)})` : ''}`)
-    this.options.send({ type: 'closed', transportDropped: true, routeKind: route })
-    this.end()
+  private drop({ attempt: { path } }: Carrier): void {
+    const error = path?.problem?.() ?? null
+    const lasted = this.lasted()
+    const routeKind = this.route()
+    const tell = (left: boolean): void => {
+      const why = left ? 'host left' : error && wordOf(error)
+      this.options.log(`${routeKind} dropped after ${lasted} s${why ? ` (${why})` : ''}`)
+      const how = left ? { reason: 'host_disconnected' as const } : { transportDropped: true }
+      this.options.send({ type: 'closed', routeKind, ...how })
+      this.options.ended()
+    }
+    this.stop()
+    // A host may leave a node without a word: older ones always do, and any may on a bad line.
+    const asked = this.options.refusesEnded() ? undefined : path?.hostLeft?.()
+    if (asked) void asked.then(tell)
+    else tell(false)
   }
 
   /** The reason to show when no way got through: the punch's, with what a node said beside it. */
@@ -643,13 +660,22 @@ export class ViewerSession {
 
   private end(): void {
     if (this.over) return
+    this.stop()
+    this.options.ended()
+  }
+
+  private stop(): void {
     this.ending.abort(new Error('Viewer closed'))
     for (const carrier of new Set([this.next, this.shown, this.hands])) carrier?.viewer.close()
-    this.options.ended()
   }
 
   private route(): RemoteDesktopRouteKind {
     return viewerRouteKind(this.shown!.viewer.lane.routeKind)
+  }
+
+  /** How many seconds the picture ran over the route it has. */
+  private lasted(): number {
+    return this.live ? Math.round((performance.now() - this.liveAt) / 1000) : 0
   }
 
   private passed(): number {

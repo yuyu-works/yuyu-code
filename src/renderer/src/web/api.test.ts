@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PortError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
@@ -978,6 +979,40 @@ describe('webApi avatars and resync recovery', () => {
         { type: 'error', error: { code: 'unavailable', message: 'P2P unavailable' } },
       ])
     })
+  })
+
+  it.each([
+    ['Closed: host_disconnected', { reason: 'host_disconnected' }],
+    ['Data lane closed', { transportDropped: true }],
+  ])('says what ended a Remote Desktop whose goodbye got lost: %s', async (message, told) => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const closing: ((error: PortError) => void)[] = []
+    const stream = {
+      onData: () => () => {},
+      onClose: (listener: (error?: PortError) => void) => void closing.push(listener),
+      cancel: async () => {},
+    }
+    const api = webApi(createFakeLink(async () => null).link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      dataLane: {
+        routeKind: 'p2p',
+        directRouteKind: 'direct',
+        openStream: async () => ({ stream, routeKind: 'p2p' }),
+      } as unknown as WebDataLane,
+    })
+    const heard: unknown[] = []
+    api.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => heard.push(msg))
+    await vi.waitFor(() => expect(heard.at(-1)).toMatchObject({ phase: 'live' }))
+    for (const close of closing) close({ code: 'unavailable', message })
+    expect(heard.slice(-2)).toEqual([
+      expect.objectContaining({ phase: 'live' }),
+      { type: 'closed', routeKind: 'p2p', ...told },
+    ])
   })
 
   it('confirms host update restart timing ("now" and "whenIdle") over HostAdmin RPC (#7105)', async () => {

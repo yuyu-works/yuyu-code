@@ -2,7 +2,7 @@
 // fail and break on the test's clock.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
 import {
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
@@ -73,7 +73,7 @@ class Stream {
   private readonly decoder = new RemoteDesktopControlDecoder()
   private hear: ((chunk: Uint8Array) => void) | null = null
   private readonly early: Uint8Array[] = []
-  private readonly closing: (() => void)[] = []
+  private readonly closing: ((error?: PortError) => void)[] = []
 
   constructor(readonly line: Line) {
     line.streams.add(this)
@@ -93,7 +93,7 @@ class Stream {
     for (const chunk of this.early.splice(0)) listener(chunk)
   }
 
-  onClose(listener: () => void): void {
+  onClose(listener: (error?: PortError) => void): void {
     this.closing.push(listener)
   }
 
@@ -111,12 +111,13 @@ class Stream {
     this.end()
   }
 
-  end(): void {
+  /** The host names a reason in `error` when it closes one. */
+  end(error?: PortError): void {
     if (this.closed) return
     this.closed = true
     this.line.streams.delete(this)
     this.gone()
-    for (const listener of this.closing) listener()
+    for (const listener of this.closing) listener(error)
   }
 }
 
@@ -296,7 +297,8 @@ function open(
   plan: Plan,
   params: RemoteDesktopBinaryViewerOpenParams = {},
   agreed: boolean | ((signal: AbortSignal) => Promise<boolean>) = true,
-  known: { relayed?: boolean; punchFailed?: boolean } = {},
+  known: { relayed?: boolean; punchFailed?: boolean; refusesEnded?: () => boolean } = {},
+  hostLeft?: () => Promise<boolean>,
 ) {
   const host = new Host()
   const begunAt = performance.now()
@@ -309,6 +311,7 @@ function open(
   const session = new ViewerSession({
     relayed: false,
     punchFailed: false,
+    refusesEnded: () => false,
     ...known,
     params: { mode: 'control', ...params },
     consent: {
@@ -353,7 +356,8 @@ function open(
       } else await takes(step.at)
       attempt.line = new Line(host, ROUTES[way])
       if (step.but) attempt.line[step.but] = true
-      return { lane: attempt.line, ...(way === 'node' ? { nodeName: 'Bluebird' } : {}) }
+      const node = { nodeName: 'Bluebird', ...(hostLeft ? { hostLeft } : {}) }
+      return { lane: attempt.line, ...(way === 'node' ? node : {}) }
     },
     send: (message) => sent.push({ at: now(), message }),
     ended: () => ended++,
@@ -809,6 +813,41 @@ describe('moving a picture from a relay to a better way', () => {
     expect(node!.read).toContainEqual({ type: 'video.pause', paused: false })
   })
 
+  it.each(['before', 'after'])(
+    'ends with a goodbye to its other viewer, %s the picture moved',
+    async (when) => {
+      const t = await relayed(3_500)
+      const shows = (i: number) =>
+        frames(t).some((p) => new TextDecoder().decode(p.payload).startsWith(t.viewers()[i]!.id))
+      await until(() => t.viewers().length === 2 && shows(when === 'after' ? 1 : 0))
+      const other = t.viewers()[when === 'after' ? 0 : 1]!
+      expect(t.lives()).toHaveLength(1)
+      t.host.say(other, {
+        type: 'session.closed',
+        viewerId: other.id,
+        reason: 'host_disconnected',
+      })
+      await passed(RTT)
+      expect(t.of('control').at(-1)!.message.message).toEqual({
+        type: 'session.closed',
+        viewerId: t.viewers()[0]!.id,
+        reason: 'host_disconnected',
+      })
+      expect(t.of('closed')).toEqual([])
+      expect(t.ended()).toBe(1)
+    },
+  )
+
+  it('stays where it is when only the new viewer lost its helper', async () => {
+    const t = await relayed(3_500, {}, 'dark')
+    await until(() => t.viewers().length === 2)
+    const other = t.viewers()[1]!
+    t.host.say(other, { type: 'session.closed', viewerId: other.id, reason: 'plugin_stopped' })
+    await passed(10_000)
+    expect(t.lives()).toHaveLength(1)
+    expect(t.ended()).toBe(0)
+  })
+
   it('does not look for a better way while the window is hidden', async () => {
     const t = await relayed(3_500)
     t.line('p2p')!.silent = true
@@ -857,6 +896,76 @@ describe('a picture that ends', () => {
     expect(t.of('control').at(-1)!.message.message).toMatchObject({ reason: 'kicked_by_owner' })
     expect(t.of('closed')).toEqual([])
     expect(t.ended()).toBe(1)
+  })
+
+  it.each(['p2p', 'direct'] as const)(
+    'takes the reason from the closed streams when a goodbye got lost: %s',
+    async (way) => {
+      const t = open({ direct: { failsAt: 50 }, [way]: { at: 500 } })
+      await passed(5_000)
+      const [viewer] = t.viewers()
+      // As every host words it so far. Either stream may close first.
+      const error = { code: 'unavailable', message: 'Closed: host_disconnected' } as const
+      viewer!.video!.end(error)
+      viewer!.control.end(error)
+      expect(t.of('control').at(-1)!.message.message).toEqual({
+        type: 'session.closed',
+        viewerId: viewer!.id,
+        reason: 'host_disconnected',
+      })
+      expect(t.of('closed')).toEqual([])
+      expect(t.ended()).toBe(1)
+    },
+  )
+
+  it('takes streams that close for no such reason for a broken line', async () => {
+    const t = open({ direct: { at: 0 } })
+    await passed(1_000)
+    // The host's main process is gone, and comes back.
+    t.viewers()[0]!.video!.end({ code: 'unavailable', message: 'Remote desktop is unavailable' })
+    expect(t.of('closed')[0]!.message).toMatchObject({ transportDropped: true })
+  })
+
+  describe('over a node, which tells alike a host that left and one whose line broke', () => {
+    async function ends(left: boolean, refusesEnded = false, punched = 60_000) {
+      const asked = vi.fn(async () => {
+        await passing(RTT)
+        return left
+      })
+      const plan = { direct: { failsAt: 50 }, p2p: { at: punched }, node: { at: 500 } }
+      const t = open(plan, {}, true, { refusesEnded: () => refusesEnded }, asked)
+      await passed(5_000)
+      t.line('node')!.drop()
+      return { t, asked }
+    }
+
+    it.each([
+      ['ended the picture if it still answers', true, { reason: 'host_disconnected' }],
+      ['lost its line if it does not', false, { transportDropped: true }],
+    ])('says that it %s', async (_, left, told) => {
+      const { t } = await ends(left)
+      await passed(RTT)
+      expect(t.of('closed').map(({ message }) => message)).toEqual([
+        { type: 'closed', routeKind: 'rd-relay', ...told },
+      ])
+      expect(t.ended()).toBe(1)
+    })
+
+    it('leaves it to a host that turns away a viewer it ended', async () => {
+      const { t, asked } = await ends(true, true)
+      expect(asked).not.toHaveBeenCalled()
+      expect(t.of('closed')[0]!.message).toMatchObject({ transportDropped: true })
+    })
+
+    it('has let go of everything while it asks', async () => {
+      const { t } = await ends(false, false, 5_020)
+      expect(t.of('closed')).toEqual([])
+      expect(t.tried.every(({ signal }) => signal.aborted)).toBe(true)
+      t.session.close()
+      await passed(60_000)
+      expect(t.lives()).toHaveLength(1)
+      expect(t.ended()).toBe(1)
+    })
   })
 
   it('ends what it opened and what it still tries with the window', async () => {

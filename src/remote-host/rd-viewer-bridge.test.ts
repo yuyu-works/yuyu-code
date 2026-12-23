@@ -1,17 +1,25 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
-import type {
-  RemoteDesktopRouteKind,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerOutbound,
+import {
+  encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerOutbound,
 } from '@shared/remote-desktop'
+import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
 import { classifyRouteKind, type HostClient, type HostRouteInfo } from './client'
-import type { DataLaneLeg, DataLaneRouteKind } from './data-lane'
+import { DataLaneRouter, type DataLaneLeg, type DataLaneRouteKind } from './data-lane'
+import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
 import { RdRelayFailure } from './rd-relay'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
+import { heldTransports, memoryPorts, type HeldTransports } from './testing/memory'
+import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
 
 const noopLog: LogFn = () => {}
 
@@ -430,5 +438,67 @@ describe('attachRemoteDesktopViewerPort', () => {
 
     expect(lane.openStream).toHaveBeenCalledTimes(2)
     emitClose()
+  })
+})
+
+describe('a computer that ends a picture on a line full of it', () => {
+  it.each([
+    ['picture', [REMOTE_DESKTOP_VIDEO_CHANNEL, REMOTE_DESKTOP_CONTROL_CHANNEL]],
+    ['control', [REMOTE_DESKTOP_CONTROL_CHANNEL, REMOTE_DESKTOP_VIDEO_CHANNEL]],
+  ])('is not taken for a broken line, %s first', async (_first, order) => {
+    const main = new Map<string, PortChannel>()
+    const router = new DataLaneRouter()
+    const open = async ({ channel }: { channel: string }) => {
+      const [remote, end] = memoryPorts()
+      main.set(channel, end)
+      end.send({ type: 'lane.ack', ok: true })
+      return remote
+    }
+    bridgeRemoteDesktopDataLane(router, open, noopLog)
+    const env = await setupRdRelayServer({ dataLaneRouter: router })
+    onTestFinished(env.close)
+    let line!: HeldTransports
+    const { client, hostId } = await setupRdRelayClient(env, {}, () => {
+      line = heldTransports()
+      env.server.accept(line.host, 'direct')
+      return line.device
+    })
+    onTestFinished(() => client.stop())
+    await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
+    const { port, sent } = makePort()
+    attachRemoteDesktopViewerPort(client, hostId, {}, port, noopLog)
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ phase: 'live' }))
+
+    line.hold()
+    const picture = encodeRemoteDesktopVideoFrame({
+      kind: 'key',
+      displayIndex: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      seq: 1,
+      timestampUs: 1_000,
+      width: 640,
+      height: 480,
+      payload: new Uint8Array(600_000),
+    })
+    main.get(REMOTE_DESKTOP_VIDEO_CHANNEL)!.send({ type: 'lane.data', data: picture })
+    await vi.waitFor(() => expect(line.host.buffered()).toBeGreaterThan(4 * BYTES_PER_FRAME))
+    // As main ends every viewer: a goodbye, and both streams closed at once.
+    const reason = 'host_disconnected'
+    const goodbye = { type: 'session.closed', viewerId: 'rd_1', reason } as const
+    const data = encodeRemoteDesktopControlMessage(goodbye)
+    main.get(REMOTE_DESKTOP_CONTROL_CHANNEL)!.send({ type: 'lane.data', data })
+    const waiting = line.waiting().length
+    for (const channel of order) {
+      const error = { code: 'unavailable', message: `Closed: ${reason}` }
+      main.get(channel)!.send({ type: 'lane.close', error })
+      main.get(channel)!.close()
+    }
+    await vi.waitFor(() => expect(line.waiting().length).toBe(waiting + 2))
+    line.release()
+    await vi.waitFor(() =>
+      expect(sent.at(-1)).toMatchObject({ message: { type: 'session.closed', reason } }),
+    )
+    expect(sent.some(({ type }) => type === 'closed')).toBe(false)
   })
 })

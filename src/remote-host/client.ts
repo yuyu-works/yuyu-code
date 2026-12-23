@@ -20,7 +20,7 @@ import {
 } from '@shared/remote/rd-relay'
 import { type RemoteDesktopViewerError } from '@shared/remote-desktop'
 import { RdRelayControl } from './rd-relay-control'
-import { RdRelayFailure, type RdRelay } from './rd-relay'
+import { isHostGone, RdRelayFailure, type RdRelay } from './rd-relay'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
@@ -315,6 +315,10 @@ const RD_RELAY_JOIN_MS = 30_000
  * line a new connection is through sooner than an answer this late.
  */
 const RD_RELAY_ANSWER_MS = 8_000
+/** How long a host has to answer its session, once it is gone from such a relay. */
+const RD_HOST_ANSWER_MS = 3_000
+/** Named by a host that turns away a viewer in the place of one somebody there disconnected. */
+const REPLACES_FEATURE = 'remote-desktop-replaces'
 /** By then a relay has found out that a connection's line broke, and freed its place. */
 const RELAY_NOTICES_MS = 60_000
 /** How long to wait before asking a relay again that still counts such a connection. */
@@ -575,7 +579,7 @@ export interface HostClientOptions {
   networkCheckMs?: number | null
   /** Optional network interface reader override, for deterministic tests. */
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
-  /** How long a host met at a relay for Remote Desktop has to answer, unless a test shortens it. */
+  /** How long a host has to answer about a Remote Desktop, unless a test shortens it. */
   rdAnswerMs?: number
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
@@ -642,6 +646,8 @@ class HostSession {
   /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
   private preConsumed = 0
   private returnCommit: { id: string; resolve(saved: boolean): void } | null = null
+  /** Whoever waits for the host's next answer to a ping. */
+  private readonly asking = new Set<(answered: boolean) => void>()
 
   constructor(
     readonly channel: DeviceChannel,
@@ -793,6 +799,26 @@ class HostSession {
     this.keepalive?.pingNow()
   }
 
+  /** Whether the host answers here `within` so many milliseconds. */
+  answers(within: number): Promise<boolean> {
+    if (!this.open || !this.keepalive) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (answered: boolean): void => {
+        clearTimeout(timer)
+        this.asking.delete(done)
+        resolve(answered)
+      }
+      const timer = setTimeout(() => done(false), within)
+      this.asking.add(done)
+      if (this.pings) this.pings.ping()
+      else this.ping()
+    })
+  }
+
+  private answered(answered: boolean): void {
+    for (const done of [...this.asking]) done(answered)
+  }
+
   /**
    * Gives the connection up without ending it, as a move does with the one it leaves: nothing more
    * is read or handled here, and its end is not the session's.
@@ -803,6 +829,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.pings?.stop()
+    this.answered(false)
     this.waiting.length = 0
     this.handlers = IGNORED
     return this.channel
@@ -820,6 +847,7 @@ class HostSession {
       if (own === 'pong') {
         this.pings?.pong()
         this.timed?.()
+        this.answered(true)
       }
       if (own) return
     }
@@ -917,6 +945,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.pings?.stop()
+    this.answered(false)
     this.waiting.length = 0
     this.returnCommit?.resolve(false)
     this.returnCommit = null
@@ -2914,6 +2943,11 @@ class HostLink {
     return signal.aborted ? null : current()
   }
 
+  /** Whether the host still answers on `session`, and the link has not left that connection. */
+  async answersOn(session: HostSession, within: number): Promise<boolean> {
+    return this.session === session && (await session.answers(within)) && this.session === session
+  }
+
   /** Lasts as long as the host's session, however many connections that takes. */
   get sessionSignal(): AbortSignal {
     return this.hostSession.signal
@@ -2968,6 +3002,7 @@ class HostLink {
       onBlockedRdRelay,
       routeKind,
       punchFailed: this.punchFailed,
+      refusesEnded: features.includes(REPLACES_FEATURE),
     }
   }
 
@@ -7377,6 +7412,11 @@ export class HostClient {
                 ? diagnostic(why)
                 : null
             },
+            hostLeft: async () => {
+              const { left, session: opened } = joined
+              const within = this.options.rdAnswerMs ?? RD_HOST_ANSWER_MS
+              return left.hostGone && link.answersOn(opened, within)
+            },
           }
         } catch (error) {
           // The relay still counts this link's last picture, whose line broke without a goodbye.
@@ -7407,7 +7447,7 @@ export class HostClient {
       active: AbortSignal
       reached(step: string): void
     },
-  ): Promise<{ lane: ClientDataLane; left: { why: RdRelayReason | null } } | null> {
+  ): Promise<JoinedRdRelay | null> {
     const { hostKey, relay, grant, binding, active, reached } = options
     const session = await link.connected(active)
     const relayId = this.options.hosts.get(link.id)?.relay?.id
@@ -7418,7 +7458,7 @@ export class HostClient {
     // What the host only reserved goes with the connection it was asked for on.
     session.rd.signal.addEventListener('abort', end, { once: true })
     link.useDesktop(ended.signal)
-    const left: { why: RdRelayReason | null } = { why: null }
+    const left: JoinedRdRelay['left'] = { why: null, hostGone: false }
     let timeout = setTimeout(end, RD_RELAY_JOIN_MS)
     try {
       active.throwIfAborted()
@@ -7430,8 +7470,9 @@ export class HostClient {
           ended.signal.addEventListener('abort', cancel, { once: true })
         })
       there.catch(() => {})
-      const lost = (reason: RdRelayReason): void => {
+      const lost = (reason: RdRelayReason, code?: number): void => {
         left.why = reason
+        left.hostGone = isHostGone(code)
         end()
       }
       const transport = await relay.connect(relayId, grant, ended.signal, lost, there)
@@ -7469,7 +7510,7 @@ export class HostClient {
       // From here on the host keeps it beside the session, whatever becomes of that connection.
       session.rd.signal.removeEventListener('abort', end)
       ended.signal.addEventListener('abort', () => lane.close(), { once: true })
-      return { lane, left }
+      return { lane, left, session }
     } catch (error) {
       end()
       if (session.rd.signal.aborted && !active.aborted) return null
@@ -8511,12 +8552,25 @@ export interface OpenRdRelayOptions {
   reached(step: string): void
 }
 
+interface JoinedRdRelay {
+  lane: ClientDataLane
+  /** What the relay said as it ended the connection. */
+  left: { why: RdRelayReason | null; hostGone: boolean }
+  /** The connection the host was asked over. */
+  session: HostSession
+}
+
 /** A connection to a host through a relay marked for Remote Desktop. */
 export interface RdRelayPath {
   lane: ClientDataLane
   nodeName: string
   /** Why the relay ended it, where it said so. */
   problem(): RemoteDesktopViewerError | null
+  /**
+   * Whether it ended because the host left the relay by itself: it still answers on the connection
+   * it was asked over. On a later one it may be an older host, whose pictures end with the first.
+   */
+  hostLeft(): Promise<boolean>
 }
 
 /** Live Control Lane capability and route metadata for a known host. */
@@ -8529,6 +8583,8 @@ export interface HostRouteInfo {
   routeKind: DataLaneRouteKind | null
   /** The last punch to it came to nothing, on the network this computer is still on. */
   punchFailed?: boolean
+  /** It turns away a viewer that comes back after somebody there disconnected it. */
+  refusesEnded?: boolean
 }
 
 /** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */

@@ -11,7 +11,7 @@ import { DeviceStore } from '../devices'
 import { HostStore } from '../hosts'
 import { PairingCodes } from '../pairing'
 import { RemoteServer, type RemoteServerOptions } from '../server'
-import { memoryPorts, memoryTransports } from './memory'
+import { hangingTransports, memoryPorts, type HangingTransports } from './memory'
 
 const log = (): void => {}
 const publicKey = (key: Uint8Array): string => Buffer.from(key).toString('base64')
@@ -89,7 +89,7 @@ export async function setupRdRelayClient(
   })
   if (!host) throw new Error('Could not create paired test host')
   let reaches = true
-  let line: Transport | null = null
+  let line: HangingTransports | null = null
   const client = new HostClient({
     key: env.deviceKey,
     hosts,
@@ -103,10 +103,9 @@ export async function setupRdRelayClient(
     connect: async () => {
       if (!reaches) return missed()
       reaches = false
-      const [local, remote] = memoryTransports()
-      env.server.accept(remote)
-      line = local
-      return local
+      line = hangingTransports()
+      env.server.accept(line.host)
+      return line.device
     },
     ...overrides,
   })
@@ -114,7 +113,9 @@ export async function setupRdRelayClient(
   /** Breaks the session's connection, which it makes again. */
   const move = (): void => {
     reaches = true
-    line?.close()
+    line?.device.close()
   }
-  return { client, hosts, hostId: host.id, move }
+  /** Has the host answer the session no more, while its connection stays. */
+  const hang = (): void => line?.hang()
+  return { client, hosts, hostId: host.id, move, hang }
 }

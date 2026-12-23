@@ -15,6 +15,8 @@ export interface ViewerPath {
   nodeName?: string
   /** Why a relay ended it, where it said so. */
   problem?(): RemoteDesktopViewerError | null
+  /** Whether it ended because the host left the relay, and not the network: it still answers. */
+  hostLeft?(): Promise<boolean>
 }
 
 export interface ViewerConnect {
