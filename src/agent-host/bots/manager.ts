@@ -24360,6 +24360,10 @@ export class BotManager {
    */
   private async freeWorkState(request: BotRequest): Promise<BotWorkSessionState | null> {
     if (this.isWorkSessionInUse(request)) return null
+    const { damaged } = this.deps
+    // Later work in it, or work that came out of it, may be what did not read, on any start.
+    if (damaged?.mayBe('bot-requests', request.sessionId!)) return null
+    if (damaged?.mayUse('bot-requests', request.id)) return null
     const here = request.targetHostId === null
     if (here && (await this.deps.sessions.workHeldOpen?.(request.sessionId!))) return null
     const probe = await this.readWorkStateProbe(request)
@@ -24470,8 +24474,7 @@ export class BotManager {
    * another way since. One the user took back from the archive stays until it is gone on with.
    */
   private async archiveFinishedWork(): Promise<void> {
-    // With part of the work not read, whose a session is by now is not known either.
-    if (this.workUnread || this.deps.settings().autoArchiveFinishedBotWork !== true) return
+    if (this.deps.settings().autoArchiveFinishedBotWork !== true) return
     for (const request of [...this.requests.values()]) {
       if (this.disposed) return
       if (request.status !== 'delivered' || request.archivedAt !== null) continue
@@ -24497,7 +24500,7 @@ export class BotManager {
   /** Whether work that ended a day ago reported no delivery and may still have its worktree. */
   private mayBeLeft(request: BotRequest, now: number): boolean {
     const { id, sessionId, targetHostId } = request
-    if (this.workUnread || (this.leftWorkRetryAt.get(id) ?? 0) > now) return false
+    if ((this.leftWorkRetryAt.get(id) ?? 0) > now) return false
     if (!BOT_TERMINAL_STATUSES.has(request.status) || request.delivery !== undefined) return false
     if (!sessionId || !this.requestHasWorktree(request)) return false
     if (now - (request.endedAt ?? request.updatedAt) < UNDELIVERED_KEEP_MS) return false

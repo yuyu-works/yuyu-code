@@ -28,6 +28,7 @@ import type { AgentManager } from '../agents'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from '../bots/manager'
 import { BotWorkUserSends } from '../bots/user-send'
 import type { AgentConnection, PromptResult } from '../connection'
+import { DamagedRecords } from '../damaged-records'
 import { Diagnostics } from '../diagnostics'
 import type { GitServiceApi } from '../git/api'
 import { createExec } from '../git/exec'
@@ -177,6 +178,8 @@ async function startHost(
   } as ConstructorParameters<typeof Projects>[0])
   await projects.load()
   await projects.add(repo)
+  const damaged = new DamagedRecords(dir, () => {})
+  await damaged.load()
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
       exec: createExec(() => GIT_ENV).exec,
@@ -273,7 +276,8 @@ async function startHost(
     projects,
     scratch: { contains: () => false } as unknown as ScratchFolders,
     worktrees,
-    file: sessionsFile(dir, () => {}),
+    file: sessionsFile(dir, () => {}, { onDamaged: (found) => damaged.note('sessions', found) }),
+    damaged,
     returned: returnedFile(dir, () => {}),
     portOpen: () => true,
     threads: null,
@@ -350,6 +354,7 @@ async function startHost(
     projectsScanned: () => projects.listScanned(),
     agents: () => [],
     sessions: bridge,
+    damaged,
     emit: () => {},
     log: () => {},
     reportDebounceMs: 1,
@@ -1238,16 +1243,28 @@ describe('finished work whose worktree is gone', () => {
     expect(delivery).toMatchObject({ choice: 'discard', cleanedAt: h.now() })
   })
 
-  it('stays when some of the work Bots have did not read', async () => {
+  it.each<[string, (work: Work) => unknown]>([
+    ['may be anything', () => ({})],
+    ['went on in it', ({ sessionId }) => ({ id: 'later', sessionId })],
+    ['came out of it', ({ id }) => ({ id: 'under', parentRequestId: id })],
+  ])('stays when work that %s did not read, also on the starts after', async (_name, record) => {
     const project = await makeProject()
     const before = await startHost(project)
-    const work = await cleanedWork(before, project)
-    const clock = await before.stop()
-    await changeSaved(project, 'bots-requests.json', ({ requests }) => void requests.push({}))
-    const h = await startHost(project, { clock })
-    await h.round()
-    await h.round(2 * DAY)
-    expect(h.left(work)).toEqual(CLEANED)
+    const cleaned = await cleanedWork(before, project)
+    const held = await heldWork(before, project)
+    let clock = await before.stop()
+    await changeSaved(project, 'bots-requests.json', ({ requests }) => {
+      requests.push(record(cleaned), record(held))
+    })
+    // The first start leaves it out of the file, so that the second reads all there is.
+    for (const start of ['first', 'second']) {
+      const h = await startHost(project, { clock })
+      await h.round()
+      await h.round(2 * DAY)
+      expect(h.left(cleaned), start).toEqual(CLEANED)
+      expect(h.left(held), start).toEqual(KEPT)
+      clock = await h.stop()
+    }
   })
 })
 
