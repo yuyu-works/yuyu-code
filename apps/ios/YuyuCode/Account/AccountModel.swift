@@ -24,6 +24,10 @@ nonisolated final class SignedInAccountId: Sendable {
 final class AccountModel {
   private(set) var status: AccountStatus
   private(set) var accessExpiresAt: Date?
+  /// What there is to say of a company sign-in that is renewed without the browser.
+  private(set) var renewal = SignInRenewal()
+  /// The browser is open to sign in to the company server once more, and the sign-in there is still good.
+  private var isReplacingSignIn = false
 
   /// The server instance this account belongs to (official hosted or self-hosted company server).
   let instance: ServerInstance
@@ -34,7 +38,7 @@ final class AccountModel {
   var account: SignedInAccount? { status.account }
   var isSignedIn: Bool { account != nil }
   var pairingAccount: PairingAccount { core.pairingAccount }
-  var isSigningIn: Bool { status == .signingIn }
+  var isSigningIn: Bool { status == .signingIn || isReplacingSignIn }
   var isPrivateInstance: Bool { instance.isPrivate }
 
   /// Cloud relay groups authorized for this account (from active `kr1.` relay token or `/api/v1/me`).
@@ -123,6 +127,7 @@ final class AccountModel {
   @ObservationIgnored private let core: YuyuAccount
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
+  @ObservationIgnored private var watchingRenewal: Task<Void, Never>?
 
   /// - Parameters:
   ///   - policy: the rules for `instance`, read whenever they matter, since they can change while the app runs.
@@ -160,7 +165,11 @@ final class AccountModel {
       store: accountStore,
       client: Self.client(for: scope),
       policy: policy,
-      language: { Self.language })
+      language: { Self.language },
+      holding: {
+        let hold = await BackgroundHold("Renew the sign-in")
+        return { await hold.end() }
+      })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
@@ -221,12 +230,25 @@ final class AccountModel {
         self.status = status
       }
     }
+    guard instance.isPrivate, !sample else { return }
+    watchingRenewal = Task { [weak self] in
+      for await renewal in core.renewals() {
+        #if DEBUG
+          if self?.gallery != nil { continue }
+        #endif
+        guard let self else { return }
+        self.renewal = renewal
+      }
+    }
   }
 
   /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
   func stop() {
     watching?.cancel()
     watching = nil
+    watchingRenewal?.cancel()
+    watchingRenewal = nil
+    setForeground(false)
     signing?.cancel()
     signing = nil
     let regions = regions
@@ -238,11 +260,15 @@ final class AccountModel {
 
   /// Opens the website's sign-in in the system's web sign-in from `session`, the view's
   /// `webAuthenticationSession`, and returns how it ended.
+  /// - Parameter isWanted: asked right before it opens, which a company server that answers slowly holds up.
   @discardableResult
-  func signIn(using session: WebAuthenticationSession) async -> AccountStatus {
+  func signIn(
+    using session: WebAuthenticationSession, isWanted: @escaping @MainActor () -> Bool = { true }
+  ) async -> AccountStatus {
     if let signing { return await signing.value }
     let core = core
     let web: YuyuAccount.WebSignIn = { @MainActor url in
+      guard isWanted() else { throw SignInCancelled() }
       do {
         return try await session.authenticate(
           using: url, callback: .customScheme(AccountService.callbackScheme), preferredBrowserSession: .shared,
@@ -253,7 +279,11 @@ final class AccountModel {
     }
     let task = Task { await core.signIn(with: web) }
     signing = task
-    defer { signing = nil }
+    isReplacingSignIn = isPrivateInstance && isSignedIn
+    defer {
+      signing = nil
+      isReplacingSignIn = false
+    }
     return await task.value
   }
 
@@ -272,6 +302,15 @@ final class AccountModel {
     #endif
     await core.check()
   }
+
+  /// Tells whether the app is in front, where a company sign-in is renewed by itself.
+  func setForeground(_ foreground: Bool) {
+    guard isPrivateInstance else { return }
+    Task { await core.setForeground(foreground) }
+  }
+
+  /// Renews a company sign-in now if that is due or did not work before, as once the network is back.
+  func wake() async { await core.wake() }
 
   /// The clients signed in to the account, this device's marked as `current`.
   func clients() async throws -> [AccountClient] {
@@ -294,8 +333,11 @@ final class AccountModel {
     /// asked of the service while it shows.
     @ObservationIgnored private var gallery: [AccountClient]?
 
-    func showGallery(_ account: SignedInAccount?, clients: [AccountClient]) {
+    func showGallery(
+      _ account: SignedInAccount?, clients: [AccountClient], renewal: SignInRenewal = SignInRenewal()
+    ) {
       gallery = clients
+      self.renewal = renewal
       let next: AccountStatus = account.map { .signedIn($0) } ?? .signedOut(reason: nil, failure: nil)
       Self.syncAvatarCache(from: status, to: next, sample: false)
       signedInId.set(account?.profile.id)
@@ -333,6 +375,12 @@ final class AccountModel {
     await core.signOut()
   }
 
+  /// Signs out here before this returns, so nothing is left on this device however the app ends, then at the server.
+  func leaveServer() {
+    core.forgetCredentials()
+    Task { await core.signOut() }
+  }
+
   /// Stable installation identifier persisted per instance so re-sign-ins never link across instances.
   private static func deviceId(for scope: InstanceStorageScope) -> String {
     let key = scope.deviceIdDefaultsKey
@@ -361,6 +409,22 @@ final class AccountModel {
   /// The language the website's pages and the plan's name come in, as the app shows its own.
   nonisolated private static var language: String {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
+  }
+}
+
+/// Keeps iOS from suspending the app for as long as this lasts, within the time iOS gives.
+private final class BackgroundHold {
+  private var task = UIBackgroundTaskIdentifier.invalid
+
+  init(_ name: String) {
+    // iOS ends an app that still holds on once the time is up.
+    task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in self?.end() }
+  }
+
+  func end() {
+    guard task != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(task)
+    task = .invalid
   }
 }
 

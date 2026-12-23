@@ -7,7 +7,8 @@
   // The pages of a made-up company server, for what a test server cannot make at once: a Debug build launched with
   // `-KettuGallery you` opens the one `-KettuGalleryPage` names. `add-` pages add the server, `company-` pages use
   // it, and one ending in a trouble's name shows that trouble: `company-down` is Home, `servers-down` the servers
-  // page, `state-down` the server's own page, and `add-down` a try to add it.
+  // page, `state-down` the server's own page, and `add-down` a try to add it. `company-soon` is Home in the last hour
+  // of a sign-in.
   extension YouGallery {
     private static let origin = "https://yuyu.shanque.example"
     private static let host = "yuyu.shanque.example"
@@ -59,7 +60,9 @@
     private static var troubles: [String: CompanyTrouble] {
       [
         "down": .unreachable, "retry": .unreachable, "offline": .offline, "error": .serverError,
-        "signedout": .signedOut, "expired": .expired, "off": .disabled,
+        "signedout": .signedOut, "expired": .expired, "off": .disabled, "safety": .signedOutForSafety,
+        "elsewhere": .signedOutElsewhere, "admin": .signedOutByAdmin, "noaccess": .noAccess,
+        "unconfirmed": .unconfirmed,
         "changed": .certificateChanged(previous: pin, presented: certificate(newHex, issuer: "Unknown CA")),
         "check": .certificateChanged(previous: nil, presented: certificate()),
         "install": .certificateNotInstalled(certificate()),
@@ -93,7 +96,9 @@
         stageAdding(app, state)
       } else if !official {
         let trouble = troubles[state]
-        app.account.showGallery(name == "you" ? account(on: server) : nil, clients: [])
+        app.account.showGallery(
+          name == "you" ? account(on: server) : nil, clients: [],
+          renewal: SignInRenewal(endsSoon: state == "soon" ? .now.addingTimeInterval(40 * 60) : nil))
         app.companyWatch.stage(
           trouble, answered: state != "loading" && state != "slow", slow: state == "slow", asked: state == "retry")
       }

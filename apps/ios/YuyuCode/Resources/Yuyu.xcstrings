@@ -6750,6 +6750,17 @@
         }
       }
     },
+    "%@ can’t reach your company’s sign-in service. It keeps trying on its own, so you don’t need to sign in again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@连不上公司的登录服务。会自己隔一会儿再试，不用重新登录。"
+          }
+        }
+      }
+    },
     "%@ didn’t answer. Check that you’re on your company’s network or VPN.": {
       "extractionState": "manual",
       "localizations": {
@@ -6866,6 +6877,17 @@
         }
       }
     },
+    "An admin signed you out of %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员让你退出了%@"
+          }
+        }
+      }
+    },
     "Ask your company’s IT. Your own computers and sessions aren’t affected.": {
       "extractionState": "manual",
       "localizations": {
@@ -6895,6 +6917,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "返回"
+          }
+        }
+      }
+    },
+    "Can’t confirm sign-in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没法确认登录"
+          }
+        }
+      }
+    },
+    "Can’t confirm your sign-in right now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时没法确认你的登录"
           }
         }
       }
@@ -7427,6 +7471,17 @@
         }
       }
     },
+    "It was done from another of your devices. Sign in to keep using it. If that wasn’t you, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "是从你的另一台设备上退的。要接着用，重新登录。不是你退的，就告诉公司 IT。"
+          }
+        }
+      }
+    },
     "It’s issued to %@, but you’re connecting to %@. This may be the wrong server, so Yuyu Code stopped and sent nothing.": {
       "extractionState": "manual",
       "localizations": {
@@ -7500,6 +7555,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一步"
+          }
+        }
+      }
+    },
+    "No access": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不能再用了"
           }
         }
       }
@@ -7823,6 +7889,17 @@
         }
       }
     },
+    "Sign in now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在登录"
+          }
+        }
+      }
+    },
     "Sign in to %@": {
       "extractionState": "manual",
       "localizations": {
@@ -7830,6 +7907,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录%@"
+          }
+        }
+      }
+    },
+    "Sign in to keep using it. Ask your company’s IT if you’re not sure why.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要接着用，重新登录。不清楚原因就问公司 IT。"
           }
         }
       }
@@ -8010,6 +8098,28 @@
         }
       }
     },
+    "This device was signed out of %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备已经退出%@"
+          }
+        }
+      }
+    },
+    "This device was signed out of %@ to stay safe": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为了安全，这台设备退出了%@"
+          }
+        }
+      }
+    },
     "This is a public link, so it wasn’t opened.": {
       "extractionState": "manual",
       "localizations": {
@@ -8072,6 +8182,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法核对这台服务器的证书。"
+          }
+        }
+      }
+    },
+    "This usually means the connection dropped at a bad moment. Sign in to pick up where you left off, and tell IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多半是续登录时网络断了。重新登录就能接着用；老是这样就告诉公司 IT。"
           }
         }
       }
@@ -8186,6 +8307,17 @@
         }
       }
     },
+    "Your company account can’t use %@ anymore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的公司账号不能再用%@了"
+          }
+        }
+      }
+    },
     "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -8248,6 +8380,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "技能、提示词、记忆和会话不会传上去。"
+          }
+        }
+      }
+    },
+    "Your team or access may have changed. Ask your company’s IT. Your own computers and sessions aren’t affected.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能是部门或权限变了，找公司 IT 问问。你自己的电脑和会话不受影响。"
+          }
+        }
+      }
+    },
+    "You’ll need to sign in to %@ again at %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 要重新登录%1$@"
           }
         }
       }

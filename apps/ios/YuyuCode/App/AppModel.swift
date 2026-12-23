@@ -323,6 +323,7 @@ final class AppModel {
     if !sample, active.isPrivate {
       try? scope.ensurePrivateDirectories()
     }
+    if !sample, teamEnabled { Self.forgetSignIns(butTo: active, in: store) }
 
     self.instanceStore = store
     self.teamInstancesEnabled = teamEnabled
@@ -525,6 +526,10 @@ final class AppModel {
       activateInstance(instanceStore.activeInstance)
     } else {
       instances = instanceStore.instances
+      // Usually there is none, since leaving a server signs out there.
+      let left = account(of: removed)
+      left.leaveServer()
+      left.stop()
     }
     // Purge isolated Keychain items, UserDefaults keys, and disk folders belonging only to the removed server.
     try? AccountStore(scope: scope).remove()
@@ -535,6 +540,11 @@ final class AppModel {
     if let root = scope.instanceRootFolder() {
       try? FileManager.default.removeItem(at: root)
     }
+  }
+
+  /// Leaves no sign-in to any company server but the one in use on this device, as after that server moved.
+  private static func forgetSignIns(butTo server: ServerInstance, in store: InstanceStore) {
+    if store.knowsActiveInstance { AccountStore.removeOthers(than: server.storageScope) }
   }
 
   /// Replaces active runtime account, stores, hosts, and caches when switching or refreshing an instance.
@@ -555,9 +565,11 @@ final class AppModel {
     remoteDesktop = nil
     newSession = nil
     previousAccount.stop()
-    if previousInstance.isPrivate && previousInstance.id != next.id {
-      Task { await previousAccount.signOut() }
-    }
+    // The same server at another address keeps its id, but not its sign-in.
+    let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
+    // Rules of device management that make no sense say nothing about that.
+    if isLeaving && instanceStore.knowsActiveInstance { previousAccount.leaveServer() }
+    Self.forgetSignIns(butTo: next, in: instanceStore)
     NotificationsModel.shared.resetForInstanceSwitch()
     ArtifactThumbnails.shared.trimMemory()
     MarketRemoteIconStore.shared.clearMemory()
@@ -590,6 +602,7 @@ final class AppModel {
       managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256,
       sample: false)
     account = nextAccount
+    nextAccount.setForeground(foreground)
     pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [nextAccount] in nextAccount.pairingAccount },
       mainRelay: services.relay, defaults: defaults)
@@ -737,6 +750,7 @@ final class AppModel {
       return
     }
     guard now != lastNetwork else { return }
+    if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     allHosts.forEach { host in Task { await host.remote?.networkChanged(cellularOnly: cellular) } }
   }
@@ -1243,6 +1257,8 @@ final class AppModel {
   func setForeground(_ foreground: Bool) {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
+    // First of all, so that a company sign-in is renewed before anything asks the server.
+    account.setForeground(foreground)
     if foreground {
       refreshInstancePolicy()
       companyWatch.restart()

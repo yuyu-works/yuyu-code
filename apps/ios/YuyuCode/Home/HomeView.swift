@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Home (Sessions tab root): computer scope top bar + greeting & live status + collapsible cross-host
 /// Bots strip + Projects list (Project list / Expandable tree, By computer / Flat list) with direct
@@ -116,6 +116,7 @@ struct HomeView: View {
         }
         if !companyHome {
           if let trouble = app.companyTrouble { CompanyTroubleBanner(trouble: trouble) }
+          if let ends = app.companySignInEnds { CompanySignInEnds(ends: ends) }
           HomeGreeting(line: greetingLine(nodes: nodes, running: groups.running), chosen: filtered)
             .padding(.bottom, 4)
         }
