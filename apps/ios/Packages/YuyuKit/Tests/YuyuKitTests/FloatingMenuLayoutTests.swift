@@ -117,4 +117,23 @@ struct FloatingMenuLayoutTests {
     #expect(largeScroll == 646)
     #expect(largeScroll - mediumScroll == 360)
   }
+
+  @Test("A card above the composer leaves the conversation and the find bar their height")
+  func dockedCardLeavesRoomForTheConversation() {
+    // iPhone SE with the keyboard up and a paused queue under the card.
+    let top: CGFloat = 74
+    let bottom: CGFloat = 275
+    let card = FloatingMenuLayout.dockedCardMaxHeight(cardBottom: bottom, containerTop: top, finding: false)
+    #expect(bottom - card - top >= 88)
+    let whileFinding = FloatingMenuLayout.dockedCardMaxHeight(cardBottom: bottom, containerTop: top, finding: true)
+    #expect(bottom - whileFinding - top >= 88 + 48)
+    // Without the keyboard the card, about 200 pt high, is as before.
+    #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: 461, containerTop: top, finding: false) > 200)
+    // It keeps its title while the find bar fits over it, and else gives way.
+    #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: top + 112, containerTop: top, finding: true) == 64)
+    #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: top + 77, containerTop: top, finding: true) == 0)
+    #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: top + 77, containerTop: top, finding: false) == 0)
+    // It does not give way before it was measured.
+    #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: 0, containerTop: nil, finding: false) > 200)
+  }
 }
