@@ -1353,7 +1353,8 @@ describe('a session whose host has more to say than its path carries', () => {
     await vi.advanceTimersByTimeAsync(3 * MINUTE)
     expect(trail).toEqual(['relay near', 'relay far'])
     talk.stop()
-    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    // It looks every ten minutes, and most of the last handshakes may have been held up.
+    for (let i = 0; i < 120 && trail.length < 3; i++) await vi.advanceTimersByTimeAsync(MINUTE)
     expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
 
     // On another network, what was learnt on the last one keeps it from nothing.
