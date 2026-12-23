@@ -53,7 +53,8 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
     async request(path) {
       const body = path === '/api/v1/me' ? reading : path === '/api/v1/relay/token' ? f.exchange()
         : { access_token: 'access', refresh_token: 'refresh', expires_in: 360000 };
-      return { status: 200, body: JSON.stringify(body) };
+      return path === '/api/v1/relay/token' && f.exchangeFails ? { status: 503, body: '{}' }
+        : { status: 200, body: JSON.stringify(body) };
     },
   }, () => f.wall);
   f.account = new kit.AccountSession(service, vault, {
@@ -212,7 +213,8 @@ test('a node that refuses its token loses that one alone, and the account token 
   f.answer = dial => {
     throw new kit.HostClosedError(dial.origin === nodeA.origin ? 'forbidden' : 'offline');
   };
-  f.tokens.delete(nodeA.id);
+  // What was refused is not sent again, even while no new ones can be had.
+  f.exchangeFails = true;
   const failure = await f.dial();
   assert.equal(failure.reason, 'offline');
   assert.deepEqual(refusedTokens, [undefined]);
@@ -258,6 +260,7 @@ test('a sponsor node that its list drops or stops is no longer dialed, and offic
     const f = await setup();
     await f.store.adoptHostSponsors('another-host', await f.sponsorsMessage(list));
     await f.dial();
+    assert.equal(f.store.sponsorNode(nodeA.origin), null);
     assert.equal(f.dialed(nodeA.origin).length, 0);
     assert.equal(f.dialed(official.origin).length, 1);
     assertTokensKept(f);
@@ -280,6 +283,7 @@ test('a node with another certificate is refused before any token, and the next 
 test('an official node keeps its place from a sponsor entry with its address or its id', async () => {
   for (const entry of [{ ...nodeA, origin: official.origin }, { ...nodeA, id: official.id }]) {
     const f = await setup({ sponsors: [entry], tokens: [nodeA.id, official.id] });
+    assert.equal(f.store.sponsorNode(entry.origin), null);
     await f.dial();
     assert.deepEqual(f.dials.map(({ origin, pin }) => [origin, pin]), [[official.origin, official.pin], [MAIN, null]]);
     assertTokensKept(f);
