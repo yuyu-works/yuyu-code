@@ -64,9 +64,15 @@ describe('foldWal', () => {
     reader.prepare('SELECT count(*) FROM t').get()
     db.prepare('INSERT INTO t VALUES (?)').run('y')
 
-    const started = performance.now()
+    // How long each checkpoint may wait for the reader.
+    const waits: number[] = []
+    const prepare = db.prepare.bind(db)
+    vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+      if (sql.includes('wal_checkpoint')) waits.push(busyTimeout(db))
+      return prepare(sql)
+    })
     expect(foldWal(db, file, 1_000)).toBe(false)
-    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(waits).toEqual([0])
     expect(busyTimeout(db)).toBe(5_000)
     expect(walSize(file)).toBeGreaterThan(0)
 
