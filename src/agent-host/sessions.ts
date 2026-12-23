@@ -10651,15 +10651,12 @@ export class SessionManager {
     return { entryId: entry.id, answer }
   }
 
-  /**
-   * The user's Deny, Just this once or Add to grants on a Bot's SSH ask. A granted server is a full
-   * grant, so the level older clients still send is ignored.
-   */
+  /** The user's Deny, Just this once or Add to grants on a Bot's SSH ask, at its level or lower. */
   answerBotSshAccess(
     sessionId: string,
     entryId: string,
     decision: BotSshAccessDecision,
-    _level?: BotSshGrantLevel,
+    level?: BotSshGrantLevel,
     device?: FromDevice,
   ): void {
     this.recordOf(sessionId)
@@ -10678,7 +10675,9 @@ export class SessionManager {
       this.settleBotSshAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
     }
-    this.settleBotSshAccess(sessionId, entryId, { decision, level: 'exec' }, device)
+    // The user may lower the level the card asked for, never raise it.
+    const allowed: BotSshGrantLevel = level === 'read' ? 'read' : entry.level
+    this.settleBotSshAccess(sessionId, entryId, { decision, level: allowed }, device)
   }
 
   private settleBotSshAccess(
