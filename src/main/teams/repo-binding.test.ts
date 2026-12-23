@@ -67,6 +67,20 @@ describe('local repository binding inspection', () => {
     expect(blockedHost.status).toBe('host-disallowed')
   })
 
+  it('names the commit of a matching folder, without what was not pushed yet', async () => {
+    const dir = join(rootDir, 'app')
+    const first = makeGitRepo(dir, 'https://git.shanque.example/mobile/app.git')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+    const named = async () => (await inspectLocalFolderForRepo(dir, locator)).baselineCommit
+    git('commit', '-q', '--allow-empty', '-m', 'More')
+    // A branch that was never pushed has nothing to go by but itself.
+    expect(await named()).toBe(git('rev-parse', 'HEAD').trim())
+
+    git('update-ref', 'refs/remotes/origin/main', first)
+    git('branch', '-q', '--set-upstream-to=origin/main')
+    expect(await named()).toBe(first)
+  })
+
   it('knows whether a commit has submodules, or says that it does not know', async () => {
     const dir = join(rootDir, 'app')
     const plain = makeGitRepo(dir, 'https://git.shanque.example/mobile/app.git')
