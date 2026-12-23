@@ -1564,6 +1564,7 @@ class DeviceConnection {
       ...(livePortId ? { livePortId } : {}),
       id: device.id,
       name: device.name,
+      ...(device.twoWayHostId ? { hostId: device.twoWayHostId } : {}),
       ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
       ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
       ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
