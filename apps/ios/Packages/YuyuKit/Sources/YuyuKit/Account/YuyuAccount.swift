@@ -1149,9 +1149,9 @@ public actor YuyuAccount {
   private func timeCame() async {
     // Given up or replaced just as it went off.
     guard !Task.isCancelled else { return }
-    timer = nil
-    guard renewing != nil, let session else { return }
-    await session.renewIfDue(using: renewer)
+    if renewing != nil, let session { await session.renewIfDue(using: renewer) }
+    // Kept until now, since anyone who looks before the renewal is under way would set one more.
+    if !Task.isCancelled { timer = nil }
     follow()
   }
 
