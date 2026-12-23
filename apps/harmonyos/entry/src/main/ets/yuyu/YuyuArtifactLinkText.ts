@@ -55,6 +55,11 @@ export function artifactLinkNoticeText(
   }
 }
 
+/** What a link that is only an artifact's address says while the artifact's title is not known. */
+export function unnamedArtifactText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '制品' : 'Artifact';
+}
+
 /** What the toast says while a link waits for its computer. */
 export function artifactLinkOpeningText(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '正在打开产物…' : 'Opening artifact…';
