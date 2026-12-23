@@ -1,6 +1,7 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import YuyuKit
 
 /// What a finger on the picture does.
@@ -22,13 +23,15 @@ enum RemoteDesktopTouchMode: String, CaseIterable, Identifiable {
 /// - `AVSampleBufferDisplayLayer` (VideoToolbox H.264) with seamless JPEG fallback `UIImageView`.
 /// - Pinch-to-zoom (`1.0x...4.0x`) around the pinch midpoint with bounded pan and trackpad edge-follow.
 /// - Trackpad mode: nonlinear relative pointer motion, local cursor overlay pin, single-tap left click,
-///   double-tap double-click, a press held in place that then drags, two-finger tap right click,
-///   two-finger scroll wheel.
+///   double-tap double-click, a tap and a press held in place that then drags, two-finger tap right
+///   click, two-finger scroll wheel.
 /// - Direct Touch mode: direct `[0..1]` mapping for taps/drags, long-press right click, pinch zoom & two-finger pan.
 /// - With a finger on an on-screen mouse button, one on the picture only moves the pointer, in both modes.
 struct RemoteDesktopCanvasView: UIViewRepresentable {
   let stream: RemoteDesktopStream
   let touchMode: RemoteDesktopTouchMode
+  /// Multiplies how far a finger takes the pointer in trackpad mode.
+  let pointerSpeed: Double
   let pictureSize: CGSize?
   let hasPicture: Bool
   let fallbackImage: UIImage?
@@ -53,6 +56,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     }
     view.update(
       touchMode: touchMode,
+      pointerSpeed: pointerSpeed,
       pictureSize: pictureSize,
       hasPicture: hasPicture,
       fallbackImage: fallbackImage,
@@ -78,6 +82,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   private let cursorPin = RemoteDesktopCursorOverlayView()
 
   private var touchMode: RemoteDesktopTouchMode = .trackpad
+  private var pointerSpeed = 1.0
   private var videoSize = CGSize(width: 1920, height: 1080)
   private var hasPicture = false
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
@@ -92,6 +97,15 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   var onViewportChange: ((RemoteDesktopViewport) -> Void)?
 
   // Gesture recognizers
+  /// One finger in trackpad mode. The other gestures of one finger are for direct touch, and for a
+  /// picture that is only watched.
+  private lazy var trackpadGesture: RemoteDesktopTrackpadGesture = {
+    let g = RemoteDesktopTrackpadGesture { [weak self] in self?.perform($0) }
+    g.delegate = self
+    g.isEnabled = false
+    return g
+  }()
+
   private lazy var singleTapGesture: UITapGestureRecognizer = {
     let g = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
     g.numberOfTapsRequired = 1
@@ -147,43 +161,19 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     return g
   }()
 
-  /// Double-tap-and-hold recognizer for trackpad left-button drag/selection.
-  private lazy var trackpadDragHoldGesture: UILongPressGestureRecognizer = {
-    let g = UILongPressGestureRecognizer(target: self, action: #selector(handleTrackpadDoubleTapDrag(_:)))
-    g.numberOfTapsRequired = 1
-    g.minimumPressDuration = 0.12
-    g.numberOfTouchesRequired = 1
-    g.allowableMovement = 24
-    g.delegate = self
-    return g
-  }()
-
-  private enum TrackpadDragSource {
-    case none
-    case pan
-    case dragHold
-    case longPress
-  }
-
   /// How far beside the picture a finger still counts as on its edge.
   private static let edgeSlack: CGFloat = 12
 
   // Live gesture tracking state
   private var lastPanPoint: CGPoint = .zero
   private var lastPanTimestamp: TimeInterval = 0
-  private var lastDragHoldPoint: CGPoint = .zero
-  private var lastDragHoldTimestamp: TimeInterval = 0
   private var lastTwoFingerPoint: CGPoint = .zero
   private var pinchStartScale: Double = 1.0
   private var isPinching = false
-  private var activeTrackpadDragSource: TrackpadDragSource = .none
   private var isPanTrackingTrackpad = false
   private var isDirectDragging = false
-  private var isTrackpadDragging: Bool { activeTrackpadDragSource != .none }
-  private var primaryTouchDownTimestamp: TimeInterval = 0
+  private var isTrackpadDragging = false
   private var primaryTouchDownPoint: CGPoint = .zero
-  private var lastTapUpTimestamp: TimeInterval = 0
-  private var lastTapUpPoint: CGPoint = .zero
   private let hapticLight = UIImpactFeedbackGenerator(style: .light)
   private let hapticMedium = UIImpactFeedbackGenerator(style: .medium)
 
@@ -209,8 +199,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     stage.addSubview(cursorPin)
 
     singleTapGesture.require(toFail: doubleTapGesture)
-    singleTapGesture.require(toFail: trackpadDragHoldGesture)
 
+    addGestureRecognizer(trackpadGesture)
     addGestureRecognizer(singleTapGesture)
     addGestureRecognizer(doubleTapGesture)
     addGestureRecognizer(twoFingerTapGesture)
@@ -218,7 +208,6 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     addGestureRecognizer(twoFingerPanGesture)
     addGestureRecognizer(pinchGesture)
     addGestureRecognizer(longPressGesture)
-    addGestureRecognizer(trackpadDragHoldGesture)
 
     isAccessibilityElement = true
     accessibilityTraits = [.allowsDirectInteraction]
@@ -230,6 +219,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   func update(
     touchMode: RemoteDesktopTouchMode,
+    pointerSpeed: Double,
     pictureSize: CGSize?,
     hasPicture: Bool,
     fallbackImage: UIImage?,
@@ -247,20 +237,15 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     let modeChanged = self.touchMode != touchMode
     if modeChanged {
       self.touchMode = touchMode
-      trackpadDragHoldGesture.isEnabled = (touchMode == .trackpad)
       needsRelayout = true
     }
     if modeChanged || !canControl {
-      if isPanTrackingTrackpad {
+      if isPanTrackingTrackpad || trackpadGesture.isFollowing {
         isPanTrackingTrackpad = false
         stream.endTrackpadInteraction()
       }
-      if activeTrackpadDragSource != .none {
-        activeTrackpadDragSource = .none
-        stream.endTrackpadInteraction()
-        stream.releaseHeldButtons()
-      }
-      if isDirectDragging {
+      if isTrackpadDragging || isDirectDragging {
+        isTrackpadDragging = false
         isDirectDragging = false
         stream.releaseHeldButtons()
       }
@@ -275,6 +260,14 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     self.cursor = cursor
     self.cursorIncluded = cursorIncluded
     self.canControl = canControl
+    let usesTrackpad = canControl && touchMode == .trackpad
+    if trackpadGesture.isEnabled != usesTrackpad {
+      trackpadGesture.isEnabled = usesTrackpad
+      for gesture in [singleTapGesture, doubleTapGesture, oneFingerPanGesture, longPressGesture] {
+        gesture.isEnabled = !usesTrackpad
+      }
+    }
+    self.pointerSpeed = pointerSpeed
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
     var viewport = viewport
@@ -376,33 +369,42 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     super.touchesBegan(touches, with: event)
     if touches.count == 1, event?.touches(for: self)?.count == 1, let touch = touches.first {
-      primaryTouchDownTimestamp = ProcessInfo.processInfo.systemUptime
       primaryTouchDownPoint = touch.location(in: self)
-    }
-  }
-
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    super.touchesEnded(touches, with: event)
-    if touches.count == 1, let touch = touches.first {
-      let now = ProcessInfo.processInfo.systemUptime
-      let point = touch.location(in: self)
-      let elapsed = now - primaryTouchDownTimestamp
-      let moved = hypot(point.x - primaryTouchDownPoint.x, point.y - primaryTouchDownPoint.y)
-      if elapsed >= 0, elapsed < 0.25, moved < 14 {
-        lastTapUpTimestamp = now
-        lastTapUpPoint = point
-      }
     }
   }
 
   // MARK: - Gesture Handlers
 
+  /// Does what one finger in trackpad mode comes down to.
+  private func perform(_ actions: [RemoteDesktopTrackpadTouch.Action]) {
+    if trackpadGesture.isFollowing { stream.beginTrackpadInteraction() }
+    for action in actions {
+      switch action {
+      case .click: click(.left, .click, haptic: hapticLight, intensity: 0.45)
+      case .doubleClick: click(.left, .doubleClick, haptic: hapticLight, intensity: 0.65)
+      case .press:
+        // An on-screen button drags already.
+        guard canControl, !stream.holdsMouseKey else { continue }
+        isTrackpadDragging = true
+        hapticMedium.impactOccurred(intensity: 0.7)
+        stream.sendTrackpadMouseButton(.left, action: .down)
+        syncCursorOverlayFromStream()
+      case .move(let dx, let dy, let dt):
+        stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale, sensitivity: pointerSpeed)
+        autoFollowZoomedCursor()
+      case .release:
+        guard isTrackpadDragging else { continue }
+        isTrackpadDragging = false
+        stream.endTrackpadInteraction()
+        stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
+        syncCursorOverlayFromStream()
+      }
+    }
+    if !trackpadGesture.isFollowing { stream.endTrackpadInteraction() }
+  }
+
   @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-    guard !isTrackpadDragging else { return }
-    let point = gesture.location(in: self)
-    lastTapUpTimestamp = ProcessInfo.processInfo.systemUptime
-    lastTapUpPoint = point
-    click(.left, .click, at: point, haptic: hapticLight, intensity: 0.45)
+    click(.left, .click, at: gesture.location(in: self), haptic: hapticLight, intensity: 0.45)
   }
 
   @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -416,15 +418,15 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   /// Clicks where the pointer is, or under the finger in direct touch, where there is nothing to click
   /// beside the picture. A click would let go of what an on-screen button holds.
   private func click(
-    _ button: RemoteDesktopInputEvent.MouseButton, _ action: RemoteDesktopInputEvent.MouseAction, at point: CGPoint,
-    haptic: UIImpactFeedbackGenerator, intensity: CGFloat
+    _ button: RemoteDesktopInputEvent.MouseButton, _ action: RemoteDesktopInputEvent.MouseAction,
+    at point: CGPoint? = nil, haptic: UIImpactFeedbackGenerator, intensity: CGFloat
   ) {
     guard canControl, !stream.holdsMouseKey else { return }
     switch touchMode {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action)
     case .direct:
-      guard let norm = picturePoint(at: point) else { return }
+      guard let point, let norm = picturePoint(at: point) else { return }
       stream.sendDirectMove(x: norm.x, y: norm.y)
       stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y)
       syncCursorOverlayFromStream()
@@ -433,56 +435,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-    switch touchMode {
-    case .trackpad:
-      holdAndDrag(gesture, as: .longPress)
-    case .direct:
-      guard gesture.state == .began else { return }
-      click(.right, .click, at: gesture.location(in: self), haptic: hapticMedium, intensity: 0.8)
-    }
-  }
-
-  @objc private func handleTrackpadDoubleTapDrag(_ gesture: UILongPressGestureRecognizer) {
-    guard touchMode == .trackpad else { return }
-    holdAndDrag(gesture, as: .dragHold)
-  }
-
-  /// Holds the left button from where the pointer is, so that sliding on drags.
-  private func holdAndDrag(_ gesture: UILongPressGestureRecognizer, as source: TrackpadDragSource) {
-    let point = gesture.location(in: self)
-    let now = ProcessInfo.processInfo.systemUptime
-
-    switch gesture.state {
-    case .began:
-      guard canControl, activeTrackpadDragSource == .none, !stream.holdsMouseKey else { return }
-      activeTrackpadDragSource = source
-      lastDragHoldPoint = point
-      lastDragHoldTimestamp = now
-      hapticMedium.impactOccurred(intensity: 0.7)
-      stream.beginTrackpadInteraction()
-      stream.sendTrackpadMouseButton(.left, action: .down)
-      syncCursorOverlayFromStream()
-
-    case .changed:
-      guard activeTrackpadDragSource == source else { return }
-      let dx = Double(point.x - lastDragHoldPoint.x)
-      let dy = Double(point.y - lastDragHoldPoint.y)
-      let dt = max(0.004, now - lastDragHoldTimestamp)
-      lastDragHoldPoint = point
-      lastDragHoldTimestamp = now
-      stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale)
-      autoFollowZoomedCursor()
-
-    case .ended, .cancelled, .failed:
-      guard activeTrackpadDragSource == source else { return }
-      activeTrackpadDragSource = .none
-      stream.endTrackpadInteraction()
-      stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
-      syncCursorOverlayFromStream()
-
-    default:
-      break
-    }
+    guard gesture.state == .began else { return }
+    click(.right, .click, at: gesture.location(in: self), haptic: hapticMedium, intensity: 0.8)
   }
 
   @objc private func handleOneFingerPan(_ gesture: UIPanGestureRecognizer) {
@@ -495,20 +449,9 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       lastPanTimestamp = now
       if !canControl { return }
 
-      if touchMode == .trackpad || stream.holdsMouseKey {
+      if stream.holdsMouseKey {
         isPanTrackingTrackpad = true
         stream.beginTrackpadInteraction()
-        guard !stream.holdsMouseKey else { return }
-        // Support rapid tap-then-drag within 320ms as left-button drag with zero deadzone.
-        let dtTap = now - lastTapUpTimestamp
-        let dist = hypot(point.x - lastTapUpPoint.x, point.y - lastTapUpPoint.y)
-        if dtTap > 0 && dtTap < 0.32 && dist < 36, activeTrackpadDragSource == .none {
-          lastTapUpTimestamp = 0
-          activeTrackpadDragSource = .pan
-          hapticLight.impactOccurred(intensity: 0.6)
-          stream.sendTrackpadMouseButton(.left, action: .down)
-          syncCursorOverlayFromStream()
-        }
       } else if let start = picturePoint(at: primaryTouchDownPoint) {
         // Press where the finger went down, not where the slide was told from a tap.
         isDirectDragging = true
@@ -537,11 +480,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
           stream.sendDirectMove(x: norm.x, y: norm.y)
           syncCursorOverlayFromStream()
         }
-      } else if touchMode == .trackpad || isPanTrackingTrackpad {
-        if !isPanTrackingTrackpad {
-          isPanTrackingTrackpad = true
-          stream.beginTrackpadInteraction()
-        }
+      } else if isPanTrackingTrackpad {
         stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale)
         autoFollowZoomedCursor()
       }
@@ -550,11 +489,6 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       if isPanTrackingTrackpad {
         isPanTrackingTrackpad = false
         stream.endTrackpadInteraction()
-      }
-      if activeTrackpadDragSource == .pan {
-        activeTrackpadDragSource = .none
-        stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
-        syncCursorOverlayFromStream()
       }
       if isDirectDragging {
         isDirectDragging = false
@@ -689,6 +623,103 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     setNeedsLayout()
     layoutIfNeeded()
     onViewportChange?(next)
+  }
+}
+
+/// One finger on the picture in trackpad mode, told as what it comes down to. A second finger ends it,
+/// since two of them tap, scroll and pinch, unless the first one has the pointer already.
+private final class RemoteDesktopTrackpadGesture: UIGestureRecognizer {
+  private let perform: ([RemoteDesktopTrackpadTouch.Action]) -> Void
+  private var trackpad = RemoteDesktopTrackpadTouch()
+  private var finger: UITouch?
+  /// Runs while there is something to wait for. A frame hears of its touches before its time, so a
+  /// finger that moved while the app was busy is not taken for a still one.
+  private var clock: CADisplayLink?
+
+  init(perform: @escaping ([RemoteDesktopTrackpadTouch.Action]) -> Void) {
+    self.perform = perform
+    super.init(target: nil, action: nil)
+  }
+
+  /// Whether the pointer goes where the finger goes.
+  var isFollowing: Bool { trackpad.isFollowing }
+
+  override var isEnabled: Bool {
+    didSet {
+      guard !isEnabled else { return }
+      finger = nil
+      trackpad = RemoteDesktopTrackpadTouch()
+      keepTime()
+    }
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    // One this gesture gave up on may be down still, and it is not told of that one any more.
+    let down = event.allTouches?.filter { $0.view == view && $0.phase != .ended && $0.phase != .cancelled }
+    if finger == nil, down?.count == 1, let touch = touches.first {
+      finger = touch
+      tell(trackpad.down(at: point(of: touch), time: touch.timestamp))
+    } else if isFollowing {
+      for touch in touches { ignore(touch, for: event) }
+    } else {
+      finger = nil
+      tell(trackpad.cancel())
+      state = .failed
+    }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let finger, touches.contains(finger) else { return }
+    for touch in event.coalescedTouches(for: finger) ?? [finger] {
+      tell(trackpad.move(to: point(of: touch), time: touch.timestamp))
+    }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let finger, touches.contains(finger) else { return }
+    self.finger = nil
+    tell(trackpad.up(at: point(of: finger), time: finger.timestamp))
+    state = state == .possible ? .failed : .ended
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let finger, touches.contains(finger) else { return }
+    self.finger = nil
+    tell(trackpad.cancel())
+    state = state == .possible ? .failed : .cancelled
+  }
+
+  /// Also comes when another gesture wins, without a word on the touches.
+  override func reset() {
+    super.reset()
+    guard finger != nil else { return }
+    finger = nil
+    tell(trackpad.cancel())
+  }
+
+  private func tell(_ actions: [RemoteDesktopTrackpadTouch.Action]) {
+    if isFollowing { state = state == .possible ? .began : .changed }
+    perform(actions)
+    keepTime()
+  }
+
+  private func keepTime() {
+    if trackpad.deadline == nil {
+      clock?.invalidate()
+      clock = nil
+    } else if clock == nil {
+      clock = CADisplayLink(target: self, selector: #selector(tick))
+      clock?.add(to: .main, forMode: .common)
+    }
+  }
+
+  @objc private func tick(_ clock: CADisplayLink) {
+    tell(trackpad.wait(until: clock.timestamp))
+  }
+
+  private func point(of touch: UITouch) -> RemoteDesktopTrackpadTouch.Point {
+    let point = touch.location(in: view)
+    return RemoteDesktopTrackpadTouch.Point(x: Double(point.x), y: Double(point.y))
   }
 }
 

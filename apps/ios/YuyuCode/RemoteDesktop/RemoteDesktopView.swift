@@ -11,6 +11,7 @@ struct RemoteDesktopView: View {
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
+  @AppStorage("remoteDesktop.pointerSpeed") private var pointerSpeed = 1.0
   @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
@@ -106,6 +107,7 @@ struct RemoteDesktopView: View {
       RemoteDesktopCanvasView(
         stream: stream,
         touchMode: touchMode,
+        pointerSpeed: pointerSpeed,
         pictureSize: stream.pictureSize,
         hasPicture: stream.hasRenderedFrame,
         fallbackImage: stream.fallbackImage,
@@ -140,9 +142,9 @@ struct RemoteDesktopView: View {
       ZStack {
         if panelOpen {
           RemoteDesktopPanel(
-            host: host, layout: layout, stream: stream, touchMode: $touchMode, showsMouseKeys: $showsMouseKeys,
-            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
-            onDisconnect: disconnectAndClose, onClose: closePanel
+            host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
+            showsMouseKeys: $showsMouseKeys, onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil,
+            onRotate: rotate, onVoice: dictate, onDisconnect: disconnectAndClose, onClose: closePanel
           )
           .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
         }
