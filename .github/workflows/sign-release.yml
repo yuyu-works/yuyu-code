@@ -169,10 +169,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Runs nothing that was built, so an Intel Mac will do. Those seldom keep a job waiting, while
+  # macos-latest can take 15 minutes or never come.
   sign-apple:
     name: 签名：苹果
     needs: [source, build-android]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     environment: release
     # Apple's answer can take hours.
     timeout-minutes: 350
@@ -250,7 +252,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # Runs the signed daemon, and reads the builds' update files, which takes a package.
+  # Runs the signed daemon, and reads the builds' update files, which takes a package. It stays on
+  # Apple silicon: on any other machine release.mjs passes without running the daemon.
   check:
     name: Check what was signed
     needs: [source, sign-apple]
