@@ -45,7 +45,7 @@ export function otherOwnDevices({ summary, devices }: TeamDetailSnapshot) {
     (d) =>
       d.accountId === summary.myAccountId &&
       !d.revoked &&
-      !d.isCurrentDevice &&
+      d.deviceId !== summary.myDeviceId &&
       (d.kind === 'computer' || d.kind === 'phone'),
   )
 }

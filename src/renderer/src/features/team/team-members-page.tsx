@@ -74,6 +74,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const [inviteProjectId, setInviteProjectId] = useState('')
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** What is left to do on the new device after an approval by safety code. */
+  const [approved, setApproved] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   // SAS 3-group verification inputs per pending request (never skippable).
@@ -121,6 +123,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const canEscalate = canManage && isApproved
   const leadProjects = detail.projects.filter((p) => p.myRole === 'lead')
 
+  const clearNotices = () => {
+    setError(null)
+    setApproved(null)
+  }
+
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -135,7 +142,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     const api = window.kettu?.teams
     if (!api) return
     setBusyKey(`sas-start:${req.requestId}`)
-    setError(null)
+    clearNotices()
     try {
       const res = await api.startSasChallenge(teamId, req.requestId)
       if (!res.ok) setError(formatTeamError(t, res.code))
@@ -150,8 +157,16 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   ) => {
     const api = window.kettu?.teams
     if (!api) return
+    const byCode = method === 'admin-sas' || method === 'own-sas'
+    const name = personName(
+      t,
+      detail,
+      req.accountId,
+      req.accountName,
+      'teamWorkspace.common.personNew',
+    )
     setBusyKey(`approve:${req.requestId}`)
-    setError(null)
+    clearNotices()
     try {
       const groups = sasInputs[req.requestId] ?? ['', '', '']
       const res = await api.approveDeviceRequest({
@@ -162,13 +177,14 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         ...(method === 'own-qr'
           ? { scannedQrPayload: (qrInputs[req.requestId] ?? '').trim() }
           : {}),
-        ...(method === 'admin-sas' || method === 'own-sas'
-          ? { confirmedSafetyCodeGroups: groups.map((g) => g.trim()) }
-          : {}),
+        ...(byCode ? { confirmedSafetyCodeGroups: groups.map((g) => g.trim()) } : {}),
       })
       if (res.ok) {
         // The code has done its work, and the secret in it is not to stay on this page.
         setQrInputs((prev) => ({ ...prev, [req.requestId]: '' }))
+        const team = detail.summary.name
+        if (method === 'own-sas') setApproved(t('teamWorkspace.members.approvedOwnBody', { team }))
+        else if (byCode) setApproved(t('teamWorkspace.members.approvedBody', { name, team }))
         return
       }
       const other =
@@ -176,7 +192,13 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           ? detail.enrollmentRequests.find((r) => r.requestId === res.requestId)
           : undefined
       if (!other) {
-        setError(formatTeamError(t, res.code))
+        setError(
+          res.code !== 'sas_mismatch'
+            ? formatTeamError(t, res.code)
+            : method === 'own-sas'
+              ? t('teamWorkspace.members.sasMismatchOwn')
+              : t('teamWorkspace.members.sasMismatch', { name }),
+        )
         return
       }
       setQrInputs((prev) => ({
@@ -206,7 +228,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       return
     }
     setBusyKey('invite-create')
-    setError(null)
+    clearNotices()
     try {
       const res = await api.createInvite({
         teamId,
@@ -228,7 +250,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     const api = window.kettu?.teams
     if (!api) return
     setBusyKey(`invite-revoke:${inviteId}`)
-    setError(null)
+    clearNotices()
     try {
       const res = await api.revokeInvite(teamId, inviteId)
       if (!res.ok) setError(formatTeamError(t, res.code))
@@ -241,7 +263,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     const api = window.kettu?.teams
     if (!api || !canEscalate) return
     setBusyKey(`role:${accountId}`)
-    setError(null)
+    clearNotices()
     try {
       const res = await api.changeMemberRole(teamId, accountId, newRole)
       if (!res.ok) setError(formatTeamError(t, res.code))
@@ -259,7 +281,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     const api = window.kettu?.teams
     if (!api) return
     setBusyKey(`${action}:${accountId}`)
-    setError(null)
+    clearNotices()
     try {
       const res = await api.removeOrSuspendMember({ teamId, accountId, action, force })
       if (!res.ok) {
@@ -407,6 +429,16 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
           <TeamIcon icon={Alert02Icon} size={16} />
           <div className="yy-team-banner__content">{error}</div>
+        </div>
+      )}
+
+      {approved && (
+        <div className="yy-team-banner mb-4" data-tone="ok" role="status">
+          <TeamIcon icon={CheckmarkCircle02Icon} size={16} />
+          <div className="yy-team-banner__content">
+            <b>{t('teamWorkspace.members.approvedTitle')}</b>
+            <span>{approved}</span>
+          </div>
         </div>
       )}
 

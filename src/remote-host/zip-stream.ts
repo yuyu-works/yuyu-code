@@ -5,8 +5,9 @@
 import type { Dirent, Stats } from 'node:fs'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { STREAM_READ_BYTES } from '@shared/remote/channel'
 
-const CHUNK_BYTES = 64 * 1024
+const CHUNK_BYTES = STREAM_READ_BYTES
 const MAX_ARCHIVE_ENTRIES = 100_000
 const MAX_ARCHIVE_DEPTH = 64
 const ZIP_VERSION_CLASSIC = 20

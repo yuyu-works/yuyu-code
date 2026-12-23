@@ -1984,6 +1984,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       o.keptRunSessions === undefined
         ? DEFAULT_KEPT_RUN_SESSIONS
         : routineKeptRunSessions(o.keptRunSessions),
+    ...(optionalFlag(o, 'keepAllRunSessions') === true ? { keepAllRunSessions: true } : {}),
   }
 }
 
@@ -2007,6 +2008,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'reportPolicy',
     'timeLimitMinutes',
     'keptRunSessions',
+    'keepAllRunSessions',
     'enabled',
   ])
   for (const key of Object.keys(o)) {
@@ -2057,6 +2059,12 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
     changes.keptRunSessions = routineKeptRunSessions(o.keptRunSessions)
+  if (o.keepAllRunSessions !== undefined) {
+    changes.keepAllRunSessions = flag(o, 'keepAllRunSessions')
+    if (!changes.keepAllRunSessions && changes.keptRunSessions === undefined) {
+      throw invalidParams('keptRunSessions must say how many to keep instead of all')
+    }
+  }
   if (o.enabled !== undefined) changes.enabled = flag(o, 'enabled')
   return changes
 }

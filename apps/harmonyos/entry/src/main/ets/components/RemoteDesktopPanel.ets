@@ -106,6 +106,7 @@ export struct RemoteDesktopPanel {
   @Prop holder: string;
   @Prop control: boolean;
   @Prop pointer: boolean;
+  @Prop pointerSpeed: number;
   @Prop buttons: boolean;
   @Prop quality: RemoteDesktopQuality;
   @Prop zoomed: boolean;
@@ -119,6 +120,7 @@ export struct RemoteDesktopPanel {
   onSwitch: () => void = () => {};
   onFit: () => void = () => {};
   onPointer: (pointer: boolean) => void = () => {};
+  onPointerSpeed: (speed: number) => void = () => {};
   onButtons: (shown: boolean) => void = () => {};
   onQuality: (quality: RemoteDesktopQuality) => void = () => {};
   onRelease: () => void = () => {};
@@ -127,6 +129,8 @@ export struct RemoteDesktopPanel {
   @State private details: boolean = false;
   @State private pull: number = 0;
   private pulling: boolean = false;
+  // A finger holds the slider, which goes the same way as the panel does.
+  private sliding: boolean = false;
   private open: boolean = true;
   private page: Scroller = new Scroller();
   private tiles: Scroller = new Scroller();
@@ -303,6 +307,25 @@ export struct RemoteDesktopPanel {
       palette: this.palette, icons: ['touch', 'pointer'], labels: [this.copy().touch, this.copy().pointer],
       chosen: this.pointer ? 1 : 0, onChoose: (index: number): void => this.onPointer(index === 1),
     });
+    Row({ space: 10 }) {
+      Text(this.copy().pointerSpeed).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink)
+        .accessibilityLevel('no');
+      Slider({ value: this.pointerSpeed, min: 0.5, max: 2, step: 0.25 })
+        // A finger that comes down here to scroll the panel must not set the speed.
+        .layoutWeight(1).height(48).sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK_UP)
+        .selectedColor(this.palette.switchOn).trackColor(this.palette.lineStrong).blockColor(Color.White)
+        .accessibilityText(this.copy().pointerSpeed + ' ' + this.pointerSpeed + '×')
+        .onTouch((event: TouchEvent): void => {
+          this.sliding = event.type === TouchType.Down || event.type === TouchType.Move;
+        })
+        .onChange((speed: number): void => this.onPointerSpeed(Math.round(speed * 4) / 4));
+      Text(this.pointerSpeed + '×').fontSize(13).maxFontScale(1.3).fontColor(this.palette.ink2)
+        .constraintSize({ minWidth: 36 * Math.min(1.3, this.textScale) }).textAlign(TextAlign.End)
+        .accessibilityLevel('no');
+    }
+    .width('100%').height(52).margin({ top: 8 }).padding({ left: 14, right: 14 })
+    .borderRadius(13).backgroundColor(this.palette.raised)
+    .enabled(this.pointer).opacity(this.pointer ? 1 : 0.45);
     Row() {
       Text(this.copy().buttons).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
       Toggle({ type: ToggleType.Switch, isOn: this.buttons })
@@ -364,7 +387,8 @@ export struct RemoteDesktopPanel {
     .parallelGesture(
       PanGesture({ fingers: 1, direction: this.aside ? PanDirection.Right : PanDirection.Down, distance: 8 })
         .onActionStart((): void => {
-          this.pulling = this.aside ? this.tiles.currentOffset().xOffset <= 0 : this.page.currentOffset().yOffset <= 0;
+          this.pulling = !this.sliding &&
+            (this.aside ? this.tiles.currentOffset().xOffset <= 0 : this.page.currentOffset().yOffset <= 0);
         })
         .onActionUpdate((event: GestureEvent): void => {
           if (this.pulling) this.pull = Math.max(0, this.aside ? event.offsetX : event.offsetY);

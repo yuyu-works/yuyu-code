@@ -41,6 +41,7 @@ import {
   isRemoteDesktopLocalMethod,
   parseRemoteDesktopViewerControl,
   pluginSupportsRemoteDesktopInputReleaseAll,
+  REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
@@ -2156,6 +2157,7 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
+        capabilities: [...this.pluginState.capabilities],
       })
     }
 
@@ -2576,6 +2578,7 @@ export class RemoteDesktopHostService {
       width: viewer.width,
       height: viewer.height,
       activeController: this.activeControllerInfo(),
+      capabilities: [...this.pluginState.capabilities],
     }
   }
 
@@ -2757,6 +2760,7 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
+            capabilities: [...this.pluginState.capabilities],
           })
           break
 
@@ -4039,7 +4043,21 @@ export class RemoteDesktopHostService {
       else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
     }
     this.announcePointerInput(viewer, event)
-    await this.sendPluginControl(viewer, { type: 'input', event })
+    await this.sendPluginControl(viewer, { type: 'input', event: this.pluginInput(event) })
+  }
+
+  /** The event without what the running plugin did not name in its capabilities. */
+  private pluginInput(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent {
+    if (
+      event.kind !== 'mouseButton' ||
+      event.clicks === undefined ||
+      this.pluginState.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY)
+    ) {
+      return event
+    }
+    const uncounted = { ...event }
+    delete uncounted.clicks
+    return uncounted
   }
 
   private announcePointerInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): void {

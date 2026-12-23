@@ -45,6 +45,7 @@ describe('WebTeamManager', () => {
       mgr.startOwnDeviceEnrollment(teamId),
       mgr.startSasChallenge(teamId, 'req-1'),
       mgr.lockAndRevealSas(teamId, deviceId),
+      mgr.answerSafetyCode(teamId, 'req-1', true),
       mgr.approveDeviceRequest({ teamId, requestId: 'req-1', method: 'admin-sas' }),
       mgr.changeMemberRole(teamId, memberId, 'admin'),
       mgr.rotateScopeKeys(teamId),
