@@ -28,6 +28,8 @@ unit_old=$root/bin/yuyu-node.service.old
 data=/var/lib/$name
 env_file=/etc/$name.env
 unit=/etc/systemd/system/$name.service
+# How the setting starts that an owner may have changed by hand; systemd takes it with spaces too.
+update_line='^[[:space:]]*KETTU_RELAY_AUTO_UPDATE[[:space:]]*='
 tmp=
 lang=zh
 updates=on
@@ -251,16 +253,16 @@ write_env() {
 # owner who turned that off finds it off, whatever is run here.
 choose_updates() {
 	updated=
-	[ ! -f "$env_file" ] || updated=$(sed -n 's/^KETTU_RELAY_AUTO_UPDATE=//p' "$env_file" | tail -n 1)
+	[ ! -f "$env_file" ] || updated=$(sed -n "s/$update_line//p" "$env_file" | tail -n 1 | tr -d "\"'[:space:]")
 	case $updated in
-	'' | on | '"on"' | "'on'") updated=on ;;
+	'' | on) updated=on ;;
 	*) updated=off updates=off ;;
 	esac
 }
 
 # Writes $updates into the settings and leaves the others as they are.
 set_updates() {
-	grep -v '^KETTU_RELAY_AUTO_UPDATE=' "$env_file" >"$tmp/env"
+	grep -v "$update_line" "$env_file" >"$tmp/env"
 	printf 'KETTU_RELAY_AUTO_UPDATE=%s\n' "$updates" >>"$tmp/env"
 	place_env
 }
