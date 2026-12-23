@@ -1,4 +1,3 @@
-import Observation
 import SwiftUI
 import UIKit
 import YuyuKit
@@ -59,10 +58,10 @@ struct RemoteDesktopKeyboard: View {
       ScrollView(.horizontal) {
         HStack(spacing: Self.gap) {
           ForEach(modifiers, id: \.self) { modifier($0) }
-          key("Esc", says: "Escape") { stream.sendKey(code: "Escape") }
+          key("Esc", says: "Escape") { press("Escape") }
           key("Tab", says: "Tab") { stream.sendKey(code: "Tab") }
-          key("⏎", says: "Return") { typing.enter(stream) }
-          held(cap("⌫"), says: "Backspace") { typing.backspace(stream, with: $0) }
+          key("⏎", says: "Return") { press("Enter") }
+          held(cap("⌫"), says: "Backspace") { press("Backspace", with: $0) }
           arrow(.arrowLeft, "ArrowLeft", says: "Left arrow")
           arrow(.arrowUp, "ArrowUp", says: "Up arrow")
           arrow(.arrowDown, "ArrowDown", says: "Down arrow")
@@ -92,6 +91,11 @@ struct RemoteDesktopKeyboard: View {
   }
 
   // MARK: - Keys
+
+  /// For the keys that a word still being put together has a use for.
+  private func press(_ code: String, with modifiers: [RemoteDesktopModifier] = []) {
+    typing.press(code) { stream.sendKey(code: code, extraModifiers: modifiers) }
+  }
 
   private func face(_ content: some View, fill: Color = .white.opacity(0.12), edge: Color = .white.opacity(0.14))
     -> some View
@@ -237,28 +241,6 @@ private struct HeldKey<Face: View>: View {
   }
 }
 
-/// What the phone's keyboard is in the middle of.
-@Observable
-final class RemoteDesktopTyping {
-  /// The letters of a word still being put together, as in Chinese.
-  fileprivate(set) var composing = ""
-  @ObservationIgnored fileprivate weak var field: TypingTextField?
-
-  /// Takes a letter off the word being put together, or presses the key on the computer.
-  func backspace(_ stream: RemoteDesktopStream, with modifiers: [RemoteDesktopModifier]) {
-    if composing.isEmpty {
-      stream.sendKey(code: "Backspace", extraModifiers: modifiers)
-    } else {
-      field?.deleteBackward()
-    }
-  }
-
-  /// Ends the word being put together with its letters as they are, or presses the key on the computer.
-  func enter(_ stream: RemoteDesktopStream) {
-    if composing.isEmpty { stream.sendKey(code: "Enter") } else { field?.keepLetters() }
-  }
-}
-
 /// Holds the keyboard up without being seen, since what is typed shows on the computer.
 private struct TypingField: UIViewRepresentable {
   let stream: RemoteDesktopStream
@@ -281,7 +263,7 @@ private struct TypingField: UIViewRepresentable {
   }
 }
 
-fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
+fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, RemoteDesktopTypingField {
   private let stream: RemoteDesktopStream
   private let typing: RemoteDesktopTyping
   /// What the computer has of the text in the field.
@@ -331,6 +313,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
     unmarkText()
     changed()
   }
+
+  func dropLetters() { start(over: sent) }
 
   /// Brings the computer's text to the field's: a keyboard may also take back what it typed, as
   /// dictation does once it has heard the rest.
