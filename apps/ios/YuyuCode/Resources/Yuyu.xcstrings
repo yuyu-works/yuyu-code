@@ -14985,6 +14985,17 @@
           }
         }
       }
+    },
+    "%@ is already checking with you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@正在和你核对"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

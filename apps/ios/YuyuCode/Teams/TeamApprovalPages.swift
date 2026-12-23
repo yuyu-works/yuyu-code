@@ -375,7 +375,8 @@ private struct TeamFillPage: View {
         reach: nil, title: words.fillTitle, text: words.fillText, note: note, isAsking: approval.isAsking, back: later
       ) {
         TeamDigitBoxes(entry: $approval.entry, digits: digits)
-        let isLate = until.timeIntervalSince(now) < 180
+        // From "2 minutes left" on.
+        let isLate = until.timeIntervalSince(now) <= 120
         VStack(spacing: 4) {
           line(right: right, isLate: isLate)
           // It takes the place of what helps along, and stands under what has to be said.
@@ -597,8 +598,10 @@ private struct TeamApprovalEnd: View {
             name: words.name,
             message: yuyuText("The check timed out. Open \(title) in Yuyu Code, tap Request again, then let me know.")
           ) {}
+          done { go(nil) }
+        } else {
+          done(kind: .primary) { go(nil) }
         }
-        done { go(nil) }
       }
     case .approvedAlready(let by):
       end(.joined, already(by)) { done(kind: .primary) { go(nil) } }
@@ -750,7 +753,9 @@ private struct TeamApprovalEnd: View {
         ? yuyuText("You’re already checking it on another device")
         : yuyuText("You’re already checking with \(theirName) on another device")
     }
-    return yuyuText("\(team?.approverName(by, startsLine: true) ?? "") is already checking with \(theirName)")
+    let name = team?.approverName(by, startsLine: true) ?? ""
+    return device?.isMine == true
+      ? yuyuText("\(name) is already checking with you") : yuyuText("\(name) is already checking with \(theirName)")
   }
 
   private var theirName: String {

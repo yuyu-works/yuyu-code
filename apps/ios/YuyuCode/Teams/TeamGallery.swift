@@ -222,6 +222,7 @@
     let digits = TeamDigits("48213 07956 63140")
     private let ownFingerprint = "30718 55246 91083 47720 16395 82641"
     private let theirFingerprint = "71350 22864 09517 63382 48106 95273"
+    private let otherFingerprint = "26094 81573 60238 15947 73061 42885"
 
     func joining(_ step: TeamJoining.Step, isByInvite: Bool = false) -> TeamJoining {
       let isOver = if case .over = step { true } else { false }
@@ -233,7 +234,8 @@
 
     func checker(_ account: String, _ kind: TeamDeviceKind, minutes: Double = 7.5) -> TeamChecker {
       TeamChecker(
-        id: "\(account)-\(kind)", account: account, isMine: account == me, kind: kind, fingerprint: theirFingerprint,
+        id: "\(account)-\(kind)", account: account, isMine: account == me, kind: kind,
+        fingerprint: kind == .computer ? theirFingerprint : otherFingerprint,
         expiresAt: .now.addingTimeInterval(minutes * 60))
     }
 

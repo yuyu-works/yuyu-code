@@ -77,7 +77,7 @@
     private static func approval(
       _ name: String, isNew: Bool, _ team: inout TeamDetail, _ sample: SampleTeams, _ app: AppModel
     ) -> TeamFlow? {
-      let until = Date.now.addingTimeInterval(name == "fill-hurry" ? 130 : 7.5 * 60)
+      let until = Date.now.addingTimeInterval(name == "fill-hurry" ? 110 : 7.5 * 60)
       let digits = TeamExpectedDigits(code: sample.digits.groups.joined(separator: " "))
       let groups = sample.digits.groups
       var device =
