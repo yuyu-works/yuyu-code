@@ -151,13 +151,15 @@ curl -fsSL https://code.anzhiyu.com/relay/node | sudo sh -s -- yn1_…
 
 需要 x86_64 或 aarch64 的 Linux，有 systemd（Ubuntu 20.04、Debian 11 起，RHEL、Rocky、Alma、OpenCloudOS 8 起），有公网 IPv4，还要一个 TCP 端口：不加 `--port` 就在 20000 到 32000 里随机挑。脚本先核对签名，再解压和运行；不装软件包，不改防火墙。端口没放行时，它会印出该放行什么，然后等着。
 
+装好以后，节点会自己更新：什么时候更新由服务来定，只装官方签过名的版本。换之前先让正在用的人转到别的中继；新版在你的机器上跑不好，它会自己换回上一版。不想要的话，在命令后面加 `--no-auto-update`；或者把 `/etc/yuyu-node.env` 里的 `KETTU_RELAY_AUTO_UPDATE` 改成 `off`，再运行 `systemctl restart yuyu-node`。关了以后，服务没有办法打开。
+
 | 命令 | 做什么 |
 | --- | --- |
-| `… \| sudo sh -s -- upgrade` | 换成最新版，起不来就换回旧的。 |
+| `… \| sudo sh -s -- upgrade` | 换成最新版，起不来就换回旧的。早先装的、还不会自己更新的节点，运行一次就会了。 |
 | `… \| sudo sh -s -- uninstall` | 停掉节点，删除程序、设置、身份和用户。 |
 | `systemctl status yuyu-node`、`journalctl -u yuyu-node` | 看运行情况。日志里没有客户端地址，也没有口令。 |
 
-程序在 `/opt/yuyu-node`，数据在 `/var/lib/yuyu-node`，设置在 `/etc/yuyu-node.env`：`KETTU_RELAY_NODE`（账号服务的地址）、`KETTU_RELAY_LISTEN`、`KETTU_RELAY_DATA`，需要的话还有下面的连接数限制。别的设置节点不收。
+程序在 `/opt/yuyu-node`，数据和更新下来的版本在 `/var/lib/yuyu-node`，设置在 `/etc/yuyu-node.env`：`KETTU_RELAY_NODE`（账号服务的地址）、`KETTU_RELAY_LISTEN`、`KETTU_RELAY_DATA`、`KETTU_RELAY_AUTO_UPDATE`，需要的话还有下面的连接数限制。别的设置节点不收。你没写连接数限制时，最多同时 1000 条连接，或者按服务给它定的来。
 
 ## 设置
 

@@ -22,13 +22,17 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 wi
 	mkdir -p "$work/$name/docs"
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
 		-ldflags "-s -w -X main.version=$version" -o "$work/$name/$bin" ./cmd/yuyu-relay
+	if [ "$os" = linux ]; then
+		CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+			-ldflags "-s -w -X main.version=$version" -o "$work/$name/yuyu-node-launcher" ./cmd/yuyu-node-launcher
+	fi
 	cp LICENSE THIRD_PARTY_NOTICES.txt README.md README.en.md "$work/$name/"
 	cp docs/deploy.md docs/deploy.zh-CN.md "$work/$name/docs/"
 	if [ "$os" = windows ]; then
 		(cd "$work" && zip -qr "$out/$name.zip" "$name")
 	else
 		mkdir "$work/$name/deploy"
-		cp deploy/yuyu-relay.service deploy/yuyu-node.service "$work/$name/deploy/"
+		cp deploy/yuyu-relay.service deploy/yuyu-node.service deploy/yuyu-node-launcher.service "$work/$name/deploy/"
 		# macOS tar would add AppleDouble files for extended attributes.
 		COPYFILE_DISABLE=1 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 	fi

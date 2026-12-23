@@ -264,6 +264,7 @@ import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { DamagedRecords } from './damaged-records'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
@@ -1334,6 +1335,8 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Persistent non-blocking Agent inbox store (`post_inbox` and auto turn reports). */
   readonly agentInbox: AgentInboxStore
+  /** yuyu: what the host's files could not read, which no clean-up may take for deleted. */
+  private readonly damaged: DamagedRecords
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   private readonly inboxTools: InboxTools
   /** macOS file access (`request_file_access`) tool service. */
@@ -2053,6 +2056,7 @@ export class AgentHost {
       existingTitleAndContext: (sessionId, entryId) =>
         this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
+    this.damaged = new DamagedRecords(options.userDataPath, log)
     const inboxFile = agentInboxFile(options.userDataPath, log)
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
@@ -3830,7 +3834,10 @@ export class AgentHost {
       },
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
-      file: sessionsFile(options.userDataPath, log),
+      file: sessionsFile(options.userDataPath, log, {
+        onDamaged: (damaged) => this.damaged.note('sessions', damaged),
+      }),
+      damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
@@ -4688,6 +4695,7 @@ export class AgentHost {
         delete: (sessionId) => this.sessions.delete(sessionId),
         mustStay: (sessionId) => this.sessions.mustStay(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
       },
@@ -4752,6 +4760,7 @@ export class AgentHost {
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      damaged: this.damaged,
       personalAgentV1: this.personalAgentV1,
       allowsFullRoutineDispatch: (sessionId, botId) =>
         this.routines.allowsFullBotDispatch(sessionId, botId),
@@ -4795,6 +4804,7 @@ export class AgentHost {
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
         sessionTitle: (sessionId) =>
@@ -5276,6 +5286,7 @@ export class AgentHost {
         pendingRequests: (sessionId) => this.sessions.pendingRequests(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         updateTaskMeta: (sessionId, patch) => this.sessions.updateTaskMeta(sessionId, patch),
       },
@@ -5694,6 +5705,11 @@ export class AgentHost {
     })
   }
 
+  /** Whether a session that is not listed may be one whose record did not read. */
+  private mayBeDamaged(sessionId: string): boolean {
+    return !this.sessions.has(sessionId) && this.damaged.mayBe('sessions', sessionId)
+  }
+
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(options: HostOptions): Promise<AgentHost> {
     await moveHarnessInstalls(
@@ -5727,6 +5743,8 @@ export class AgentHost {
     )
     const host = new AgentHost(options)
     options.onCreated?.(host)
+    // Before the files it keeps count of, each of which may add to it.
+    await host.damaged.load()
     const [
       ,
       ,
@@ -5827,6 +5845,7 @@ export class AgentHost {
     const tasksById = new Map(host.tasks.list().map((task) => [task.id, task]))
     reconcileOpenAgentInbox(host.agentInbox, {
       hasSession: (sessionId) => host.sessions.has(sessionId),
+      mayBeDamaged: (sessionId) => host.mayBeDamaged(sessionId),
       sessionSummary: (sessionId) => host.sessions.summary(sessionId),
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
@@ -7158,6 +7177,11 @@ export class AgentHost {
   ): Promise<{ item: AgentInboxItem }> {
     const open = this.agentInbox.requireAnswerable(params.id, params.answer)
     const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
+    // It would be kept as sent, but a session that did not read does not get it. Not `not_found`,
+    // which iOS takes for an item that is done.
+    if (notify && this.mayBeDamaged(open.sessionId)) {
+      throw new HostError('conflict', t('session.recordDamaged'))
+    }
     const resolvedLabel = params.label?.trim() || defaultAgentInboxAnswerLabel(open, params.answer)
     const outcome = notify
       ? 'Sent follow-up to session'
@@ -10776,6 +10800,7 @@ export class AgentHost {
    */
   private openWorkUnread(): boolean {
     return (
+      this.damaged.openWork ||
       this.tasksUnread ||
       this.dispatcher.unread ||
       this.bots.workUnread ||
@@ -11214,6 +11239,7 @@ export class AgentHost {
       ['writing workflows', () => this.workflowLibrary.flush()],
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
       ['writing the agent inbox', () => this.agentInbox.flush()],
+      ['writing the damaged records', () => this.damaged.flush()], // yuyu: ours
       ['writing artifact positions', () => this.artifactPositions.flush()],
       ['writing artifact files', () => this.artifactProjectFiles.flush()],
     ]
@@ -12335,6 +12361,7 @@ export class AgentHost {
       'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
+      'host.takeDamagedRecords': () => this.damaged.take(), // yuyu: ours
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -12470,7 +12497,7 @@ export class AgentHost {
         return sessions.switchBranch(sessionId, branchId)
       },
       'worktrees.inspect': ({ sessionId }) =>
-        this.gitCall(() => sessions.inspectWorktree(sessionId)),
+        this.gitCall(() => sessions.inspectWorktreeToRemove(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
         sessions.assertUserWritable(sessionId)
         sessions.assertNotExternalWorktree(sessionId)

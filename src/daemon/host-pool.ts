@@ -282,6 +282,7 @@ export class DaemonHostPool {
             code: typeof err?.code === 'string' ? (err.code as PortError['code']) : 'internal',
             message: typeof err?.message === 'string' ? err.message : 'Remote host error',
             ...(typeof err?.log === 'string' ? { log: err.log } : {}),
+            ...(err?.data !== undefined ? { data: err.data } : {}),
           },
         })
       }

@@ -20,9 +20,16 @@ import type { ArtifactSummary } from './DomainModels';
 import type { MarkdownBlock, MarkdownSpan } from './Markdown';
 import type { HostSignal } from '../protocol/HostLink';
 import { reconnectsAfter } from '../protocol/RelayDial';
+import { YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
 /** Protocol prefix kept unchanged across desktop, iOS, Android, and HarmonyOS. */
 export const ARTIFACT_LINK_PREFIX: string = 'kettu://artifact/';
+
+/** What links in replies start with. Those that people copy have the app's own scheme. */
+const ARTIFACT_LINK_PREFIXES: string[] = [ARTIFACT_LINK_PREFIX, `${YUYU_URL_SCHEME}://artifact/`];
+/** An artifact's address in a text. Marks that only end the sentence around it are no part of it. */
+const ADDRESS_RE: RegExp =
+  new RegExp(`(?:${ARTIFACT_LINK_PREFIXES.join('|')})[A-Za-z0-9\\-._~!*'():%/]*[A-Za-z0-9_-]`, 'gi');
 
 export interface ArtifactNumberedRef {
   number: number;
@@ -261,14 +268,21 @@ function parsePlaceParts(parts: string[]): ArtifactPlace | null {
   return null;
 }
 
-/** Parses `kettu://artifact/<id>[/<place>]`, returning null for any non-artifact or unsafe URI. */
+/** The length of the prefix of an artifact's address that begins at `start`, or 0 when none does. */
+export function artifactLinkPrefixLength(text: string, start: number = 0): number {
+  const prefix = ARTIFACT_LINK_PREFIXES.find((candidate: string): boolean =>
+    text.slice(start, start + candidate.length).toLowerCase() === candidate);
+  return prefix?.length ?? 0;
+}
+
+/** Parses `kettu://artifact/<id>[/<place>]`, or the same under the app's own scheme, returning null for any non-artifact or unsafe URI. */
 export function parseArtifactLink(raw: string): ParsedArtifactLink | null {
   const trimmed = raw.trim();
-  if (trimmed.length <= ARTIFACT_LINK_PREFIX.length || hasControlChars(trimmed)) return null;
-  if (!trimmed.toLowerCase().startsWith(ARTIFACT_LINK_PREFIX)) return null;
+  const prefixLength = artifactLinkPrefixLength(trimmed);
+  if (prefixLength === 0 || hasControlChars(trimmed)) return null;
   if (trimmed.includes('?') || trimmed.includes('#')) return null;
 
-  const rest = trimmed.slice(ARTIFACT_LINK_PREFIX.length);
+  const rest = trimmed.slice(prefixLength);
   const parts = rest.split('/');
   const artifactId = parts[0] ?? '';
   if (!ARTIFACT_ID_RE.test(artifactId)) return null;
@@ -280,37 +294,31 @@ export function parseArtifactLink(raw: string): ParsedArtifactLink | null {
   return { artifactId, place };
 }
 
-/** Returns true when text contains at least one valid `kettu://artifact/...` link. */
+/** The artifact that a link without a name leads to, whose title it shows instead of its address, or ''. */
+export function unnamedArtifactId(span: MarkdownSpan): string {
+  if (span.linkKind !== 'artifact' || parseArtifactLink(span.text) === null) return '';
+  return parseArtifactLink(span.url ?? '')?.artifactId ?? '';
+}
+
+/** Whether a link in `blocks` has no name, so that it needs its artifact's title. */
+export function hasUnnamedArtifact(blocks: MarkdownBlock[]): boolean {
+  const unnamed = (span: MarkdownSpan): boolean => unnamedArtifactId(span).length > 0;
+  return blocks.some((block: MarkdownBlock): boolean => block.spans.some(unnamed) ||
+    (block.rows ?? []).some((row: MarkdownSpan[][]): boolean =>
+      row.some((cell: MarkdownSpan[]): boolean => cell.some(unnamed))));
+}
+
+/** Returns true when text contains at least one valid link to an artifact. */
 export function containsArtifactLink(text: string): boolean {
-  const lower = text.toLowerCase();
-  let from = 0;
-  while (from < lower.length) {
-    const idx = lower.indexOf(ARTIFACT_LINK_PREFIX, from);
-    if (idx < 0) return false;
-    let end = idx + ARTIFACT_LINK_PREFIX.length;
-    while (end < text.length) {
-      const ch = text[end];
-      const code = text.charCodeAt(end);
-      if (code <= 0x20 || ch === ')' || ch === ']' || ch === '>' || ch === '<' ||
-        ch === '"' || ch === '\'' || code >= 0x3000) {
-        break;
-      }
-      end++;
-    }
-    let candidate = text.slice(idx, end);
-    while (candidate.length > ARTIFACT_LINK_PREFIX.length) {
-      const last = candidate[candidate.length - 1];
-      if (last === '.' || last === ',' || last === ';' || last === ':' ||
-        last === '!' || last === '?') {
-        candidate = candidate.slice(0, candidate.length - 1);
-      } else {
-        break;
-      }
-    }
-    if (parseArtifactLink(candidate) !== null) return true;
-    from = idx + ARTIFACT_LINK_PREFIX.length;
-  }
-  return false;
+  return (text.match(ADDRESS_RE) ?? []).some((address: string): boolean => parseArtifactLink(address) !== null);
+}
+
+/** The artifact's address written out at `start`, or null when none is or it is malformed. */
+export function artifactAddressAt(text: string, start: number): string | null {
+  if (artifactLinkPrefixLength(text, start) === 0) return null;
+  ADDRESS_RE.lastIndex = start;
+  const found = ADDRESS_RE.exec(text);
+  return found !== null && found.index === start && parseArtifactLink(found[0]) !== null ? found[0] : null;
 }
 
 /** Encodes a parsed place into a canonical relative path string for ArkUI `@Prop` / route state. */

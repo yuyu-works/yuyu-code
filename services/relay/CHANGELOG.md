@@ -23,6 +23,17 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   it is no longer dropped.
 - A node whose heartbeat got no answer sends it again after about 10 seconds, three times at most,
   instead of a minute later, and gives up on one after 10 seconds instead of 30.
+- Nodes update themselves. `install-node.sh` puts a small program beside the relay,
+  `yuyu-node-launcher`, that starts the newest version which is signed and works on the server, and
+  goes back when a new one does not. The account service names the version and says when to switch.
+  `--no-auto-update` or `KETTU_RELAY_AUTO_UPDATE=off` turns it off. A node installed before goes on as
+  it was until `install-node.sh upgrade`, which keeps its port and its identity.
+- The service of a node opens no Unix sockets any more, and the node's user has no home folder, so that
+  nothing which gets into its program can go on outside of the service.
+- The account service may set the connection limits, keepalive, write timeout, queue length and fair
+  sharing of a node that updates itself, within bounds built into the node.
+- `Relay.SetLimits` changes limits while the relay runs, and `Relay.EndIdleRD` ends the lease for
+  Remote Desktop when nobody watches.
 
 ## [0.1.8] - 2026-12-13
 

@@ -19,12 +19,17 @@ import {
   resolvePageInitialFile,
   resolveSheetInitialTarget,
   resolveSlideInitialIndex,
+  unnamedArtifactId,
 } from '../main/ets/index.ts';
+import * as kit from '../main/ets/index.ts';
 import {
   artifactFrameLoadFailedText,
   artifactLinkNoticeText,
   artifactLinkSwitchedHostText,
+  unnamedArtifactText,
 } from '../../../entry/src/main/ets/yuyu/YuyuArtifactLinkText.ts';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { load, open, textOn } from './ets-page.mjs';
 
 const ART_ID = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3';
 
@@ -110,6 +115,96 @@ test('markdown parser links valid markdown, autolink, and bare artifact URLs whi
   const unsafeSpans = markdownSpans(`Ignore [bad](kettu://artifact/${ART_ID}/file/../secret.html) and kettu://callback?code=1`);
   assert.equal(unsafeSpans.some(s => s.linkKind === 'artifact'), false);
   assert.equal(containsArtifactLink(`Only bad kettu://artifact/${ART_ID}/file/../secret.html`), false);
+});
+
+// Models are given links under the first scheme, and people copy them under the second.
+for (const scheme of ['kettu', 'yuyu']) {
+  const address = `${scheme}://artifact/${ART_ID}`;
+  const frame = `${address}/frame/rewards`;
+
+  test(`a ${scheme}:// link in a reply opens an artifact and nothing else`, () => {
+    assert.deepEqual(classifyMarkdownLink(address), { kind: 'artifact', url: address });
+    assert.deepEqual(parseArtifactLink(address), { artifactId: ART_ID, place: null });
+    assert.deepEqual(parseArtifactLink(frame), { artifactId: ART_ID, place: { kind: 'frame', id: 'rewards' } });
+    const others = [
+      `${scheme}://artifact/`,
+      `${scheme}://artifact/-bad`,
+      `${address}?x=1`,
+      `${address}/file/../secret.html`,
+      `${address}/slide/0`,
+      `${scheme}://pairing?d=1`,
+      `${scheme}://session/${ART_ID}`,
+      `${scheme}://provider/import?name=x`,
+    ];
+    for (const url of others) {
+      assert.equal(parseArtifactLink(url), null, url);
+      assert.equal(classifyMarkdownLink(url).kind, 'unopened', url);
+    }
+    const malformed = `见 ${address}/file/../secret.html 和 ${scheme}://artifact/-bad`;
+    assert.equal(containsArtifactLink(malformed), false);
+    assert.deepEqual(markdownSpans(malformed), [{ text: malformed, style: 'plain' }]);
+  });
+
+  test(`a ${scheme}:// address without a name links up to its end and asks for the title`, () => {
+    const texts = [
+      `看${frame}。`,
+      `See ${frame}, then go on.`,
+      `(${frame})`,
+      `**${frame}**`,
+      `<${frame}>`,
+      `[${frame}](${frame})`,
+    ];
+    for (const text of texts) {
+      assert.equal(containsArtifactLink(text), true, text);
+      const links = parseMarkdown(text)[0].spans.filter(s => s.style === 'link');
+      assert.deepEqual(links.map(s => [s.url, s.linkKind, unnamedArtifactId(s)]), [[frame, 'artifact', ART_ID]], text);
+    }
+  });
+
+  test(`a ${scheme}:// link keeps the name it has, and code stays as it is`, () => {
+    const named = parseMarkdown(`[报告 \\[v2\\]](${frame}) 好了`)[0].spans[0];
+    assert.deepEqual(named, { text: '报告 [v2]', style: 'link', url: frame, linkKind: 'artifact' });
+    assert.equal(unnamedArtifactId(named), '');
+    assert.deepEqual(parseMarkdown(`\`${frame}\``)[0].spans, [{ text: frame, style: 'code' }]);
+    const fence = parseMarkdown(['```', frame, '```'].join('\n'))[0];
+    assert.equal(fence.kind, 'code');
+    assert.equal(fence.code.trim(), frame);
+  });
+}
+
+test('a link that is only an address says the title, which is read while the link is on screen', async () => {
+  const { ArtifactTitles } = load('state/ArtifactTitles.ets', { unnamedArtifactText, AppStorage: { setOrCreate() {} } });
+  const artifactTitles = new ArtifactTitles();
+  const plain = () => '';
+  const { MarkdownText } = load('components/MarkdownText.ets', {
+    ...kit, artifactTitles, $r: plain, scaledFont: plain, themeCodeFontFamily: plain, themeProseFontFamily: plain,
+    inlineMathStore: { ensureStorageInitialized() {} },
+  });
+  const app = openApp();
+  app.store.attachArtifactTitles(artifactTitles);
+  app.answers['artifacts.list'] = { artifacts: [{ id: ART_ID, title: '设计稿', hostId: 'h1' }] };
+  const reads = () => app.calls.filter(call => call.method === 'artifacts.list').length;
+  const settled = () => new Promise(resolve => setTimeout(resolve, 5));
+  const reply = (text) => open(MarkdownText, { blocks: parseMarkdown(text), palette: {}, language: 'zh-CN' });
+
+  const named = reply(`[报告](yuyu://artifact/${ART_ID})`);
+  await settled();
+  assert.match(textOn(named), /报告/);
+  assert.equal(reads(), 0);
+
+  const page = reply(`看 kettu://artifact/${ART_ID}/frame/rewards 和 yuyu://artifact/gone。`);
+  assert.match(textOn(page), /看\s+产物\s+和\s+产物\s+。/);
+  await settled();
+  assert.match(textOn(page), /看\s+设计稿\s+和\s+产物\s+。/);
+  // The live artifacts and the deleted ones, which are read again only after a change.
+  assert.equal(reads(), 2);
+  page.aboutToDisappear();
+  reply(`<kettu://artifact/${ART_ID}>`);
+  await settled();
+  assert.equal(reads(), 2);
+  app.store.receiveUpdate('h1', { artifactsChanged: true });
+  await settled();
+  assert.equal(reads(), 4);
 });
 
 test('parseExternalDeepLink recognizes valid kettu://artifact links and rejects malformed ones', () => {
