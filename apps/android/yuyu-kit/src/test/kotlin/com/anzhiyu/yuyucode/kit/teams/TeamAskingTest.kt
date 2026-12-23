@@ -98,6 +98,7 @@ class TeamAskingTest {
         assertNull(kept)
         assertArrayEquals(team.requests.getValue(id).enrollment.sign, phone.keys(team)!!.device!!.sign)
         assertNotNull(phone.keys(team)!!.team[team.records.state.epoch])
+        assertFalse(view.devices.single { it.isThisPhone }.isLost)
         assertTrue(world.alarms.isEmpty())
     }
 
@@ -630,6 +631,18 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `a request that was taken back and let in all the same leaves a device that is of no use`() = runTest {
+        settle()
+        val id = ask()
+        assertNull(phone.app.withdraw(team.id, id))
+        team.approve(id, by = laptop, method = 2)
+        phone.app.refresh()
+        assertOut(null)
+        assertEquals(TeamIds.text(team.requests.getValue(id).gear.id), view.devices.single { it.isLost }.id)
+        assertEquals(listOf(TeamIds.text(laptop.id)), view.otherDevices.map { it.id })
+    }
+
+    @Test
     fun `the server hears that a request ended here`() = runTest {
         settle()
         val id = compare()
@@ -845,6 +858,13 @@ class TeamAskingTest {
         team.check(id, team.owner)
         look()
         assertEquals(TeamIds.text(team.owner.id), request.checks.single { it.isOwner }.device)
+
+        // Whose it is stays known.
+        assertNull(showDigits(team.owner))
+        world.isOffline = true
+        phone.restart()
+        phone.app.load()
+        assertTrue(request.checks.single().isOwner)
     }
 
     // Somebody new.

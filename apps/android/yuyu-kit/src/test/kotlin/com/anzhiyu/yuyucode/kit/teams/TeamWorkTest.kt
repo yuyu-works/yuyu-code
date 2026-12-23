@@ -95,22 +95,19 @@ class TeamWorkTest {
     @Test
     fun `nothing is started a second time while it is under way`() = runTest {
         val work = settle()
+        val other = task.copy(about = "another")
         var count = 0
         repeat(2) {
-            work.start(phone.app, task) {
-                count++
-                TeamTrouble.UNREACHABLE
-            }
+            work.start(phone.app, task) { if (++count == 1) TeamTrouble.UNREACHABLE else null }
         }
+        // Anything else goes on beside it.
+        work.start(phone.app, other) { null }
         runCurrent()
         assertEquals(1, count)
-        // Anything else goes on beside it.
-        work.start(phone.app, task.copy(about = "another")) {
-            count++
-            null
-        }
-        runCurrent()
+        assertEquals(mapOf(task to TeamProgress.Running(TeamWait.SERVER), other to TeamProgress.Done), work.progress.value)
+        advanceTimeBy(60_000)
         assertEquals(2, count)
+        assertEquals(TeamProgress.Done, work.now)
     }
 
     @Test
@@ -143,6 +140,10 @@ class TeamWorkTest {
         val answer = CompletableDeferred<Unit>()
         world.waits = { _, path -> if (path.endsWith("/approve")) answer.await() }
         work.approve()
+        work.start(phone.app, task.copy(about = "another")) {
+            answer.await()
+            null
+        }
         runCurrent()
         work.endAll()
         // The same again only begins after that.
@@ -156,7 +157,7 @@ class TeamWorkTest {
         answer.complete(Unit)
         runCurrent()
         assertTrue(hasBegun)
-        assertEquals(TeamProgress.Done, work.now)
+        assertEquals(mapOf(task to TeamProgress.Done), work.progress.value)
         assertTrue(isIn())
     }
 }
