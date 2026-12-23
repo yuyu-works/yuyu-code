@@ -274,26 +274,28 @@ private struct SheetGridView: View {
   private let colHeaderHeight: CGFloat = 28
 
   var body: some View {
-    ScrollView([.horizontal, .vertical]) {
-      VStack(alignment: .leading, spacing: 0) {
-        headerRow
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(0..<grid.rowCount, id: \.self) { row in
-            gridRow(row)
+    GeometryReader { room in
+      ScrollView([.horizontal, .vertical]) {
+        VStack(alignment: .leading, spacing: 0) {
+          headerRow
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<grid.rowCount, id: \.self) { row in
+              gridRow(row)
+            }
           }
         }
+        .background(Palette.card)
+        // A sheet smaller than the screen starts at its corner, not in the middle.
+        .frame(minWidth: room.size.width, minHeight: room.size.height, alignment: .topLeading)
       }
-      .background(Palette.card)
-    }
-    // A sheet smaller than the screen starts at its corner, not in the middle.
-    .defaultScrollAnchor(.topLeading, for: .alignment)
-    .scrollPosition($position)
-    .onAppear {
-      guard let cell = selectedCell else { return }
-      position.scrollTo(
-        point: CGPoint(
-          x: grid.colWidths.prefix(cell.col).reduce(0, +),
-          y: grid.rowHeights.prefix(cell.row).reduce(0, +)))
+      .scrollPosition($position)
+      .onAppear {
+        guard let cell = selectedCell else { return }
+        position.scrollTo(
+          point: CGPoint(
+            x: grid.colWidths.prefix(cell.col).reduce(0, +),
+            y: grid.rowHeights.prefix(cell.row).reduce(0, +)))
+      }
     }
   }
 

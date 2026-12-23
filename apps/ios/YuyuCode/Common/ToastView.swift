@@ -17,7 +17,7 @@ struct ToastPill: View {
         .font(Typography.scaled(14.5, relativeTo: .subheadline))
         .foregroundStyle(Palette.toastInk)
         // Enough for a whole sentence with a computer's name in it, in large type too.
-        .lineLimit(typeSize.isAccessibilitySize ? 8 : 4)
+        .lineLimit(typeSize.isAccessibilitySize ? 12 : 4)
         .truncationMode(.middle)
         .padding(.vertical, 6)
       if let actionTitle, let action {
