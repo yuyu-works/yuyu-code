@@ -247,7 +247,7 @@ public enum FromYuyuEvent: Hashable, Sendable {
         title: json["title"]?.stringValue,
         label: json["label"]?.stringValue,
         note: json["note"]?.stringValue,
-        answeredAt: json["answeredAt"]?.doubleValue)
+        answeredAt: json["answeredAt"]?.numberValue)
     default:
       self = .other(kind: kind)
     }
