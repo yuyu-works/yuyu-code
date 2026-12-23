@@ -30,6 +30,8 @@ jobs:
       go: ${{ steps.changes.outputs.go }}
       relay: ${{ steps.changes.outputs.relay }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
+      # Everything a step of Typecheck waits for. The job and CI below both read this one.
+      typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -79,7 +81,7 @@ jobs:
   typecheck:
     name: Typecheck
     needs: quick
-    if: ${{ !cancelled() && needs.quick.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.quick.outputs.typecheck == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -237,7 +239,8 @@ jobs:
     permissions:
       actions: read
     steps:
-      # A job may be skipped only when the change does not need it.
+      # A job may be skipped only when the change does not need it. One that is missing from `needs`
+      # or from the list here fails too.
       - name: Every check this change needs has passed
         # Fails when jq does, not only tee.
         shell: bash
@@ -248,15 +251,16 @@ jobs:
             .quick.outputs as $o
             | {
                 quick: true,
-                typecheck: ($o.code == "true"),
+                typecheck: ($o.typecheck == "true"),
                 lint: ($o.lint == "true"),
                 test: ($o.code == "true" and $event == "pull_request"),
                 go: ($o.go == "true" or $o.relay == "true")
               } as $needed
-            | to_entries[]
-            | .value.result as $result
-            | (if $result == "success" or ($result == "skipped" and $needed[.key] == false)
-               then "ok" else "bad" end) + " \(.key): \($result)"
+            | ($needed + . | keys[]) as $job
+            | (.[$job].result // "missing") as $result
+            | (if ($result == "success" and ($needed | has($job)))
+                 or ($result == "skipped" and $needed[$job] == false)
+               then "ok" else "bad" end) + " \($job): \($result)"
           ' <<< "$NEEDS" | tee results.txt
           if [ ! -s results.txt ] || grep -q '^bad ' results.txt; then
             echo '::error::A check this change needs has not passed'
