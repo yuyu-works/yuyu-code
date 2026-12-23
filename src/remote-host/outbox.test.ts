@@ -1645,6 +1645,25 @@ describe('What a slow line carries first', () => {
     ])
   })
 
+  it('answers a click while ten longer answers wait', () => {
+    const line = busyLine()
+    for (let id = 1; id <= 10; id++) {
+      void line.outbox.push(answer(id, 9 * 1024), to('projects.list'))
+    }
+    line.run(500)
+    void line.outbox.push(answer(11, 500), to('settings.get'))
+    expect(line.wait(({ name }) => name === 'response 11')).toBeLessThan(3000)
+  })
+
+  it('gives a longer answer its turn while clicks never stop', () => {
+    const line = busyLine()
+    let id = 1
+    line.every(20, () => void line.outbox.push(answer(++id, 500), to('settings.get')))
+    line.run(1000)
+    void line.outbox.push(answer(1, 12 * 1024), to('projects.list'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(10_000)
+  })
+
   it('keeps every kind moving while someone never stops clicking', () => {
     const line = busyLine()
     // A file, whose bytes wait for the ones before them as those of a download do.

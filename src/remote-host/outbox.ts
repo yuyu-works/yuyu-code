@@ -187,6 +187,8 @@ interface Entry {
   isAnswer: boolean
   /** An answer of `AFTER_PATCHES`. */
   afterPatches: boolean
+  /** The bytes of later messages of `asked` that went before it. */
+  passed: number
   /** An event, which never passes an answer from before it: the answer may say what was then. */
   event: boolean
   /** Its number once written, counted from 1. */
@@ -764,14 +766,19 @@ export class Outbox {
     )
     let turn = true
     for (const lane of new Set([...owed, ...lanes])) {
+      const first = ready.get(lane)!
       const shares = BEHIND.has(lane)
       const mayPass = turn || (shares && owed.includes(lane))
-      const room = this.roomFor(ready.get(lane)!, lane, mayPass)
+      const room = this.roomFor(first, lane, mayPass)
       if (room === 0) {
         turn &&= shares
         continue
       }
-      const entry = this.take(ready.get(lane)!, lane, room)
+      if (lane === 'asked') {
+        const before = this.queued.slice(0, this.queued.indexOf(first))
+        for (const passed of before) passed.passed += first.size
+      }
+      const entry = this.take(first, lane, room)
       this.owed[lane] = Math.max(0, this.owed[lane] - entry.size)
       if (shares) {
         const from = start(lane)
@@ -810,6 +817,8 @@ export class Outbox {
    * - The answers about a session stay in order, those of `AFTER_PATCHES` behind its patches too.
    * - An event passes no answer that came first and may hold an older state, as one about another
    *   session does not, and a stream none at all, as that may be what opens it.
+   *
+   * A short answer that waits for room lets later ones that need less go first, up to its length.
    */
   private ready(): Map<Lane, Entry> {
     const ready = new Map<Lane, Entry>()
@@ -817,6 +826,7 @@ export class Outbox {
     const keys = new Set<string>()
     const patched = new Set<string>()
     const answered = new Set<string | null>()
+    const room = this.roomForShort()
     let resync = false
     for (const entry of this.queued) {
       const { batch, key, sessionId } = entry
@@ -834,7 +844,11 @@ export class Outbox {
       // Within these three the next may go when the first is held; the others stay in order.
       const loose = lane === 'asked' || lane === 'long' || lane === 'front'
       if (lane === 'rest') held ||= entry !== this.queued[0]
-      if (!held && !ready.has(lane) && (loose || !seen.has(lane))) ready.set(lane, entry)
+      const first = ready.get(lane)
+      const goes = first
+        ? lane === 'asked' && first.size > room && first.passed < first.size
+        : loose || !seen.has(lane)
+      if (goes && !held) ready.set(lane, entry)
       seen.add(lane)
       if (key !== null) keys.add(key)
       if (batch) patched.add(batch.sessionId)
@@ -863,15 +877,27 @@ export class Outbox {
     if (lane === 'control') {
       return unackedOf.control + size <= limits.controlPriorityReserveBytes ? size : 0
     }
-    const reserve = Math.min(limits.highPriorityReserveBytes, link)
-    if (lane === 'asked' && unackedOf.asked + size <= reserve) return size
+    if (lane === 'asked' && size <= this.roomForShort()) return size
     // Short updates too, but few of them on a slow link, where an answer would wait for them.
+    const reserve = Math.min(limits.highPriorityReserveBytes, link)
     const left = (this.slow ? link / 4 : reserve) - this.unackedQuick
     if (size <= left && isQuick(entry, lane, size, limits.smallMessageBytes)) return left
     const alike = BEHIND.has(lane)
       ? unackedOf.stream + unackedOf.list + unackedOf.rest
       : unackedOf[lane]
     return turn && alike === 0 ? Math.max(size, link / 2) : 0
+  }
+
+  /** The bytes a short answer may put on the link now, any number while no other is on its way. */
+  private roomForShort(): number {
+    const { inFlightBytes, highPriorityReserveBytes } = this.limits
+    const link = this.window.bytes
+    const { asked } = this.unackedOf
+    if (asked === 0) return Infinity
+    return Math.max(
+      Math.min(inFlightBytes, link) - this.unackedBytes,
+      Math.min(highPriorityReserveBytes, link) - asked,
+    )
   }
 
   /**
@@ -1004,6 +1030,7 @@ function entryOf(
     sessionId,
     isAnswer: ANSWER_TYPES.has(type),
     afterPatches: method !== null && AFTER_PATCHES.has(method),
+    passed: 0,
     event: type === 'event' && batch === null,
     seq: 0,
     batch,
