@@ -1067,7 +1067,7 @@ internal fun MarketEnglishOriginalTag() {
     YuyuTag(
         text = YuyuServiceText.englishOriginal(YuyuStrings.isChinese()),
         color = colors.ink2,
-        background = colors.subtle,
+        background = colors.selected,
     )
 }
 
