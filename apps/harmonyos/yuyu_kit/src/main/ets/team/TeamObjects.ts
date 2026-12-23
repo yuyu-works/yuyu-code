@@ -214,14 +214,9 @@ export async function openTeamObject(
  * the same checks as opening it. Null when that is there already, and when this device has no key that opens it.
  */
 export async function wrapTeamObject(
-  scope: TeamObjectScope,
-  type: number,
-  id: Uint8Array,
-  row: TeamObjectRow,
-  own: TeamOwnDevice,
-  publication?: TeamPublication
+  scope: TeamObjectScope, publication: TeamPublication, row: TeamObjectRow, own: TeamOwnDevice
 ): Promise<TeamSignedRecord | null> {
-  const header = await checkObject(scope, type, id, row, publication);
+  const header = await checkObject(scope, publication.type, publication.id, row, publication);
   const { scope: ids, state } = scope.record;
   const key = scope.keys.get(state.epoch);
   if (key === undefined || header.ctx.epoch >= state.epoch) {

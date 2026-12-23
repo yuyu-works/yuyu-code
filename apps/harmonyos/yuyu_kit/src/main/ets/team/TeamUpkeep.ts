@@ -2,7 +2,7 @@
 // as they may have them, and for people who are new it seals what is published there again with the newest key. What
 // does not work now is done after another pass.
 
-import { encodeHex } from '../crypto/BaseEncoding';
+import { bytesEqual, encodeHex } from '../crypto/BaseEncoding';
 import { TeamCryptoError } from '../crypto/TeamCbor';
 import { isActiveTeamMember, isProjectLead, isTeamManager, teamRecipientIds } from '../crypto/TeamChain';
 import type { TeamDevice, TeamPublication } from '../crypto/TeamChain';
@@ -12,13 +12,13 @@ import { teamObjectDigest } from '../crypto/TeamObject';
 import type { TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamSealedKey } from '../crypto/TeamWriter';
 import { teamHex } from './TeamContent';
-import type { TeamOwedKeys, TeamProject, TeamResource, TeamSavedContent } from './TeamContent';
+import type { TeamOwedKeys, TeamProject, TeamSavedContent } from './TeamContent';
 import { teamFaultOf } from './TeamFault';
 import { asTeamRequestError, MOST_TEAM_KEYS, MOST_TEAM_WRAPS, TeamRequestError } from './TeamHttp';
 import type { TeamApi } from './TeamHttp';
-import { teamIdBytes, teamScopeKeys } from './TeamKeys';
+import { teamScopeKeys } from './TeamKeys';
 import type { TeamOwnDevice, TeamSecret } from './TeamKeys';
-import { fetchTeamObject, TEAM_RESOURCE, wrapTeamObject } from './TeamObjects';
+import { fetchTeamObject, wrapTeamObject } from './TeamObjects';
 import type { TeamObjectScope } from './TeamObjects';
 import type { TeamPassEnd } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
@@ -32,16 +32,6 @@ export interface TeamUpkeepOptions {
   now: number;
   /** How the pass right before this ended. */
   end: TeamPassEnd;
-}
-
-/** Something published that somebody may not be able to open. */
-interface Published {
-  type: number;
-  id: Uint8Array;
-  version: number;
-  digest: string;
-  /** The commit that says so, which skills and prompts do not have. */
-  publication: TeamPublication | undefined;
 }
 
 /**
@@ -212,8 +202,8 @@ export class TeamUpkeep {
       recipients.some((id: Uint8Array): boolean => !allowed.has(encodeHex(id)))) {
       return false;
     }
-    const all = this.publishedIn(record, effective?.versions).concat(this.textsIn(scope));
-    const wraps = (await Promise.all(all.map((one: Published): Promise<TeamSignedRecord | null> =>
+    const all = this.publishedIn(record, effective?.versions);
+    const wraps = (await Promise.all(all.map((one: TeamPublication): Promise<TeamSignedRecord | null> =>
       this.wrap(scope, { record, team, keys }, one)))).filter((one): one is TeamSignedRecord => one !== null);
     for (let i = 0; i < wraps.length; i += MOST_TEAM_WRAPS) {
       try {
@@ -228,35 +218,28 @@ export class TeamUpkeep {
   }
 
   /** What the record names, in the versions that count. In a team that is the newest one. */
-  private publishedIn(record: TeamRecord, inForce: Map<string, number[]> = new Map<string, number[]>()): Published[] {
-    const all: Published[] = [];
+  private publishedIn(
+    record: TeamRecord, inForce: Map<string, number[]> = new Map<string, number[]>()
+  ): TeamPublication[] {
+    const all: TeamPublication[] = [];
     record.published.forEach((versions: Map<number, TeamPublication>, key: string): void => {
       const latest = Math.max(...versions.keys());
       for (const version of requiredTeamVersions(inForce.get(key) ?? [], latest)) {
-        const publication = versions.get(version) as TeamPublication;
-        const { digest, id, type } = publication;
-        all.push({ type, id, version, digest: encodeHex(digest), publication });
+        all.push(versions.get(version) as TeamPublication);
       }
     });
     return all;
   }
 
-  /** The skills and prompts of a scope that people read here. */
-  private textsIn(scope: string): Published[] {
-    return this.content.view.resources
-      .filter(({ isWithdrawn, projectId }: TeamResource): boolean => projectId === scope && !isWithdrawn)
-      .map(({ digest, id, version }: TeamResource): Published =>
-        ({ type: TEAM_RESOURCE, id: teamIdBytes(id), version, digest, publication: undefined }));
-  }
-
   /** Null when there is nothing to do about it. */
   private async wrap(
-    scope: string, objects: TeamObjectScope, { digest, id, publication, type, version }: Published
+    scope: string, objects: TeamObjectScope, publication: TeamPublication
   ): Promise<TeamSignedRecord | null> {
+    const { digest, id, type, version } = publication;
     try {
       const row = await fetchTeamObject(this.api, this.work.teamId, scope, type, id, version);
-      return encodeHex(await teamObjectDigest(row.header, row.ciphertext)) === digest
-        ? await wrapTeamObject(objects, type, id, row, this.own, publication) : null;
+      return bytesEqual(await teamObjectDigest(row.header, row.ciphertext), digest)
+        ? await wrapTeamObject(objects, publication, row, this.own) : null;
     } catch (error) {
       if (error instanceof TeamRequestError && isForGood(error)) {
         return null;

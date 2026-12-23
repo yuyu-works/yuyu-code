@@ -46,11 +46,11 @@ async function sayYes(world, next) {
   await next.sync.review(world.teamId, requestId, true);
 }
 
-/** 唐棠 was invited by name and asks with a new phone. The team has a skill already. */
+/** 唐棠 was invited by name and asks with a new phone. The team has taken a skill back already. */
 async function invitedByName() {
   const team = await ownersPhone();
   const { world, tang } = team;
-  await world.write(world.team, { name: '代码审查', body: '先看测试。' });
+  await world.withdraw(world.team, [await world.write(world.team, { name: '代码审查', body: '先看测试。' })]);
   world.invite(tang);
   const next = await newcomer(world, tang);
   return { ...team, next, ...await compare({ ...team }, next) };
@@ -81,7 +81,8 @@ test('somebody new gets in with the newest key, and can read what is there', asy
   const { epoch, head } = world.team.state;
   world.seen.length = 0;
   await phone.approve(seen, groups);
-  assert.deepEqual(writes(world), ['approve']);
+  // The list of people is not read again for somebody who is on it.
+  assert.deepEqual([writes(world), world.count('/members')], [['approve'], 0]);
   const { state } = world.team;
   assert.deepEqual([opsOf(world.team).map(({ code }) => code), opsOf(world.team)[1].method, state.head.seq, state.epoch],
     [[2, 6, 8], 4, head.seq + 1, epoch + 1]);
@@ -89,11 +90,10 @@ test('somebody new gets in with the newest key, and can read what is there', asy
   assert.deepEqual(epochsFor(world.team, world.request(requestId).deviceId), [epoch + 1]);
   await sayYes(world, next);
   assert.deepEqual([next.team.approval, next.content.keyState, next.content.resources], ['approved', 'open', []]);
-  // What was sealed before they came is sealed again for the newest key, once.
+  // What the record names is sealed again for the newest key, once.
   await phone.sync.refresh();
-  await next.sync.refresh();
-  assert.deepEqual([next.content.resources.map(({ name, body }) => [name, body]), next.content.keyState],
-    [[['代码审查', '先看测试。']], 'open']);
+  const [skill, list] = [...world.team.objects.values()].map(([, first]) => epochsOf(first));
+  assert.deepEqual([skill, list], [[epoch], [epoch, epoch + 1]]);
   await phone.sync.refresh();
   assert.deepEqual([world.count('/objects/wraps'), world.count('/envelopes/from/') > 0, phone.pauses], [1, true, {}]);
 });
@@ -103,12 +103,12 @@ test('what somebody new cannot read yet is sealed again after a start of the app
   await phone.approve(seen, groups);
   world.answer = async (request) => (isPost('wraps')(request) ? reply(503, { error: 'server_error' }) : null);
   await phone.sync.refresh();
-  const [[, skill]] = [...world.team.objects.values()];
-  assert.equal(epochsOf(skill).includes(world.team.state.epoch), false);
+  const [, list] = world.team.objects.get(`5-${world.teamId}`);
+  assert.equal(epochsOf(list).includes(world.team.state.epoch), false);
   world.answer = null;
   await phone.restart();
   await phone.sync.refresh();
-  assert.equal(epochsOf(skill).at(-1), world.team.state.epoch);
+  assert.equal(epochsOf(list).at(-1), world.team.state.epoch);
 });
 
 test('whoever comes by a link for anybody gets into its project as well', async () => {
@@ -137,6 +137,51 @@ test('whoever comes by a link for anybody gets into its project as well', async 
   assert.deepEqual(theirs.content.projects.map(({ name, about, keyState }) => [name, about, keyState]),
     [['结算服务', '每天的结算和对账。', 'open']]);
   assert.deepEqual(phone.project('结算服务').people.map(({ accountId }) => accountId).includes(tang.id), true);
+});
+
+test('nobody gets into a project that is paused', async () => {
+  const team = await cameByLink();
+  const { world, phone, settlement, row } = team;
+  const { seen, groups } = await compareRow(team, row);
+  const { receipt } = settlement.rows.at(-1);
+  await world.refresh(settlement);
+  settlement.rows.at(-1).receipt = receipt;
+  assert.equal(await obstacleOf(phone.approve(seen, groups)), 'paused');
+  assert.deepEqual([phone.pauses, world.count('/confirm')], [{ 'P-1': 'invalid_receipt' }, 0]);
+});
+
+test('nobody gets in by a project that refers to more than the server shows of the team', async () => {
+  const team = await cameByLink();
+  const { world, phone, lin, settlement, row } = team;
+  const { seen, groups } = await compareRow(team, row);
+  const path = `/api/v1/teams/${world.teamId}/chain/from/${world.team.rows.length}`;
+  const { body } = world.route({ method: 'GET', path }, lin);
+  await world.join(person('何佳'));
+  await world.refresh(settlement);
+  // The company brings the server back from a backup, so nothing is wrong with that yet.
+  world.answer = async (request, who) => {
+    if (request.path === path) return reply(200, body);
+    if (request.path !== '/api/v1/teams') return null;
+    const { teams: [listing] } = JSON.parse((await world.route(request, who)).body);
+    return reply(200, { teams: [{ ...listing, restoreReplayMode: true }] });
+  };
+  assert.equal(await obstacleOf(phone.approve(seen, groups)), 'unreached');
+  assert.deepEqual([world.count('/confirm'), phone.pauses], [0, {}]);
+});
+
+test('whoever leads the project of a link by now lets its people in', async () => {
+  const setRole = ({ world, lin, chenComputer, settlement }, role) => {
+    settlement.lead = chenComputer;
+    return world.commit(settlement, chenComputer, [fields(22, idBytes(lin.id), role)],
+      role === MEMBER ? { rotate: (draft) => { draft.members.get(hexOf(lin.id)).role = role; } } : {});
+  };
+  const team = await cameByLink({ before: (all) => setRole(all, MEMBER) });
+  const { phone, row } = team;
+  await phone.sync.refresh();
+  const seen = phone.waits(row.requestId);
+  assert.equal(await obstacleOf(phone.startCheck(seen)), 'needs-lead');
+  await setRole(team, LEAD);
+  assert.equal(await obstacleOf(phone.startCheck(seen)), '');
 });
 
 test('only somebody who leads the project of a link can let its people in', async () => {
@@ -221,6 +266,12 @@ test('without an answer about the links nobody is taken in, and what was known s
   assert.deepEqual([phone.waits(row.requestId), world.count('/confirm'), phone.pauses], [seen, 0, {}]);
   world.answer = null;
   assert.equal(await obstacleOf(phone.approve(seen, groups)), '');
+});
+
+test('whoever the server shows no links to any more can still let in who is in the team', async () => {
+  const { world, phone, seen, groups } = await invitedByName();
+  world.answer = async ({ path }) => (path.endsWith('/invites') ? reply(403, { error: 'forbidden' }) : null);
+  assert.deepEqual([await obstacleOf(phone.approve(seen, groups)), phone.content.waiting], ['', []]);
 });
 
 test('whoever leads a project no longer lets nobody into it', async () => {

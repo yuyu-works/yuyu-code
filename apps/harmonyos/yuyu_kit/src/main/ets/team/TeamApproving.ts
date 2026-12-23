@@ -264,7 +264,7 @@ export class TeamApprover {
 
   /** Gets ready to compare digits with a device. This one can do that once for each request. */
   async startCheck(seen: TeamWaitingDevice): Promise<void> {
-    const record = await this.look('');
+    const record = await this.look(seen.projectId);
     const { body, requestId, signature } = this.requestOf(seen, record);
     const { checks } = this.work.saved.keys;
     if (!checks.has(requestId)) {
