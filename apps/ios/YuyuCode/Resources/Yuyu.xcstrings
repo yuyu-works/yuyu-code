@@ -8483,6 +8483,45 @@
         }
       }
     },
+    "Couldn’t sign in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没登录成功"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没登录成功，再试一次。"
+          }
+        }
+      }
+    },
+    "company.signIn.tryAgain": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再试一次。"
+          }
+        }
+      }
+    },
     "%@ didn’t accept this sign-in. Try again, and ask IT if it keeps happening.": {
       "extractionState": "manual",
       "localizations": {

@@ -228,6 +228,7 @@ extension AppModel {
           yuyuText(
             "Something went wrong on \(server). It’s not on your side. Try again in a bit, and tell IT if it keeps happening."
           )
+        case .signIn(.wrongServer): yuyuText("Couldn’t sign in. Try again.")
         default: words(for: trouble).title
         }
       toast = Toast(message: message, action: String(localized: "OK"), seconds: 8) {}

@@ -395,7 +395,8 @@ public actor YuyuAccount {
   /// Signs in through the website (hosted) or company OIDC provider (self-hosted), opened with `web`,
   /// and returns how it ended. Cancelling the task, or the user closing the page, leaves the app signed out
   /// without a failure. A company sign-in that is renewed can be replaced while it is good, as just before its
-  /// end; it goes on until the new one is there, and `status` stays as it is if that never comes.
+  /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
+  /// hands back counts only when the server that the sign-in began at is the one that answered.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
     if readAgain() { return status }
     let replaces = renewing != nil
@@ -416,7 +417,8 @@ public actor YuyuAccount {
     let state = randomToken(bytes: 24)
     var key: SessionKey?
     let url: URL
-    if service.instance.mode == .selfHosted {
+    // Only the app's own entry leads to the official service, whatever an added server calls itself.
+    if !service.instance.isOfficial {
       let allowLoopbackHTTP = service.base.scheme?.lowercased() == "http"
       do {
         // Asked each time, since it can change. No answer is not a no: a sign-in for some minutes would take the place
@@ -463,12 +465,18 @@ public actor YuyuAccount {
       return failed(.local)
     }
     guard attempt == signing else { return status }
-    let query = Dictionary(
-      (URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value) },
-      uniquingKeysWith: { first, _ in first })
+    let answer = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    let query = Dictionary(answer.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
     guard query["state"] == state else {
       Logger.account.error("The sign-in came back with another state")
       return failed(.service)
+    }
+    // Which server answered comes before what it says. Only the official service may leave it out, as it did before.
+    let servers = answer.filter { $0.name == "iss" }.map(\.value)
+    guard servers == [service.base.absoluteString] || servers.isEmpty && service.instance.isOfficial else {
+      let trouble = servers.isEmpty ? "without its server" : "from another server"
+      Logger.account.error("The sign-in came back \(trouble, privacy: .public)")
+      return failed(.wrongServer)
     }
     switch query["error"] ?? nil {
     case nil: break
@@ -621,7 +629,7 @@ public actor YuyuAccount {
   }
 
   /// Whether the service gives new access without the browser. A company server that does not is left as it is.
-  private var canRefresh: Bool { service.instance.mode == .hosted || renewing != nil }
+  private var canRefresh: Bool { service.instance.isOfficial || renewing != nil }
 
   /// Syncs this app's current version, OS, arch, and installation deviceId to the account service
   /// once per sign-in generation, degrading quietly on older services or transient failures. A company
@@ -647,7 +655,7 @@ public actor YuyuAccount {
       metadataSyncUnsupportedGeneration != expected
     else { return }
     var client = client
-    if service.instance.mode == .selfHosted { client.deviceId = nil }
+    if !service.instance.isOfficial { client.deviceId = nil }
     do {
       try await service.updateCurrentClient(token, client: client)
       if self.generation == expected { syncedMetadataGeneration = expected }
@@ -941,8 +949,8 @@ public actor YuyuAccount {
       return try await session.access(refusing: refused, using: renewer)
     }
     if let access, access.token != refused, access.expiresAt > now() { return access.token }
-    // Other self-hosted instances never refresh tokens; expiry requires interactive re-authentication.
-    if service.instance.mode == .selfHosted || stored?.refreshToken == nil {
+    // Other company servers never refresh tokens; expiry requires interactive re-authentication.
+    if !service.instance.isOfficial || stored?.refreshToken == nil {
       throw AccountServiceError(code: "invalid_grant", message: "Access token expired.", status: 401, reason: "expired")
     }
     // One refresh at a time: each use of the refresh token replaces it, and a second use of the
@@ -976,11 +984,11 @@ public actor YuyuAccount {
   }
 
   private func keep(_ tokens: TokenSet, _ account: SignedInAccount, renewable: CompanySession.Given?) throws {
-    let isSelfHosted = service.instance.mode == .selfHosted
+    let isOfficial = service.instance.isOfficial
     var kept = AccountStore.Stored(
       refreshToken: tokens.refreshToken,
-      accessToken: isSelfHosted ? tokens.accessToken : nil,
-      accessExpiresAt: isSelfHosted ? tokens.accessExpiresAt : nil,
+      accessToken: isOfficial ? nil : tokens.accessToken,
+      accessExpiresAt: isOfficial ? nil : tokens.accessExpiresAt,
       instanceId: service.instance.instanceId,
       origin: service.instance.origin,
       account: account)
