@@ -1065,6 +1065,7 @@ import {
   isBotWorkSearchExcluded,
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
+import { listStatus, sessionSentRefs } from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
@@ -4316,6 +4317,22 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          status: listStatus(deps.file.status, deps.returned.status),
+          records: this.records,
+          live: this.live,
+          kept: [
+            this.returned,
+            [...this.unqueuedUndo.values()].map((held) => held.item),
+            [...this.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -22120,6 +22137,21 @@ export class SessionManager {
   }
 
   /**
+   * The attachments, by their records' ids, of messages that still wait here at a start: queued
+   * ones, the draft an edit put by and those given back. Null when the lists could not be read.
+   */
+  waitingAttachments(): Set<string> | null {
+    const status = listStatus(this.deps.file.status, this.deps.returned.status)
+    if (status !== 'ok' && status !== 'migrated') return null
+    const waiting = [...this.records.values()].flatMap((record) => [
+      ...(record.queue ?? []),
+      ...(record.pendingInterSession ?? []),
+      ...(record.rewound ? [{ content: record.rewound.draft }] : []),
+    ])
+    return new Set([...waiting, ...this.returned].flatMap(promptAttachmentIds))
+  }
+
+  /**
    * Removes and returns the messages kept for a session, or for every one when `sessionId` is
    * undefined, oldest first, but those held for another port; a taken one is gone.
    */
@@ -34203,6 +34235,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -54347,7 +54380,7 @@ export class SessionManager {
             }
             this.saveIndex([])
             this.deps.agentInbox?.removeForSessions(removedIds)
-            this.removeThreads(removedIds)
+            this.removeThreads(removedIds, record.origin !== 'bot_main')
           }
           throw agentError(itemFailed)
         }
@@ -54362,7 +54395,7 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
-      this.removeThreads(deletedIds)
+      this.removeThreads(deletedIds, record.origin !== 'bot_main')
     } finally {
       leaveTeardown()
     }
@@ -54375,15 +54408,25 @@ export class SessionManager {
     )
   }
 
-  private removeThreads(sessionIds: string[]): void {
+  /**
+   * Drops the stored threads of deleted sessions, and the files only they had sent. A Bot's chats
+   * are deleted too when it moves to another computer, which is no wish to lose their files, so
+   * those (`files` false) wait for the clean-up of a later start.
+   */
+  private removeThreads(sessionIds: string[], files = true): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => {
+        if (files) return this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? [])
+      })
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
   }
 
   /**
@@ -54462,6 +54505,7 @@ export class SessionManager {
 
     const prunedSessionIds: string[] = []
     let prunedThreadCount = 0
+    const removed: { sessionIds: string[]; sent: string[] } = { sessionIds: [], sent: [] }
 
     for (const candidate of candidates) {
       if (this.stopped) break
@@ -54490,7 +54534,7 @@ export class SessionManager {
         // orphaned rows after removing session metadata from sessions.json.
         if (this.deps.threads?.remove) {
           try {
-            await this.deps.threads.remove(groupIds)
+            removed.sent.push(...((await this.deps.threads.remove(groupIds)) ?? []))
           } catch (error) {
             this.deps.diagnostics.log(
               'warn',
@@ -54514,6 +54558,7 @@ export class SessionManager {
         this.deps.agentInbox?.removeForSessions(groupIds)
         prunedSessionIds.push(verified.id)
         prunedThreadCount += groupIds.length
+        removed.sessionIds.push(...groupIds)
       } finally {
         for (const release of releases) release()
       }
@@ -54533,6 +54578,8 @@ export class SessionManager {
           )
         }
       }
+      // Only now, since the Bots' requests name the files of their work too.
+      void this.deps.attachments?.sent.sessionsRemoved(removed.sessionIds, removed.sent)
       if (this.deps.threads?.reclaimSpace) {
         try {
           const reclaimed = await this.deps.threads.reclaimSpace()
