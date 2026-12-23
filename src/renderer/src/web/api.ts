@@ -1815,6 +1815,11 @@ function openWebRemoteDesktopBinaryViewer(
         const msg = raw as RemoteDesktopHostToViewerControl
         if (msg.type === 'session.closed') receivedServerClose = true
         emit({ type: 'control', message: msg })
+        // The host has not noticed yet that this window's last viewer lost its line.
+        const holder = msg.type === 'session.ready' && msg.mode === 'view' && msg.activeController
+        if (holder && controlMeta.mode === 'control' && holder.viewerId === params?.replaces) {
+          writeControl({ type: 'session.takeOver' })
+        }
       }
     })
     controlStream.onClose(() => {
@@ -1878,7 +1883,7 @@ function openWebRemoteDesktopBinaryViewer(
       cleanup()
     })
 
-    emit({ type: 'phase', phase: 'live', routeKind: activeRoute })
+    emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
 
   return {

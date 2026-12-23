@@ -150,6 +150,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     },
   })
   const log: string[] = []
+  const viewerLog: string[] = []
   let picture: PortChannel | undefined
   const env = await setupRdRelayServer({
     log: (_level, message) => void log.push(message),
@@ -191,7 +192,8 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     const [bridge, ui] = memoryPorts()
     const events: RemoteDesktopViewerInbound[] = []
     ui.onMessage((raw) => events.push(raw as RemoteDesktopViewerInbound))
-    attachRemoteDesktopViewerPort(client, hostId, {}, bridge, () => {}, env.dir)
+    const heard = (_level: string, line: string): void => void viewerLog.push(line)
+    attachRemoteDesktopViewerPort(client, hostId, {}, bridge, heard, env.dir)
     return { events, ui }
   }
   /** A window that shows its first picture, which the user agreed to. */
@@ -232,6 +234,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     refuse: (end: 'pair' | 'host', code: number) =>
       (end === 'pair' ? accepted : registration)?.close(code),
     log,
+    viewerLog,
     online: () => client.hostRouteInfo(hostId).online,
     live: () => sockets.clients.size,
     videoBytes: () => bytes,
@@ -494,7 +497,7 @@ describe('the paired desktop relay path', () => {
     await vi.waitFor(() => expect(env.live()).toBe(0))
   })
 
-  it('refreshes one refusal, then propagates bandwidth pressure after joining', async () => {
+  it('refreshes one refusal, then names bandwidth pressure in the log after joining', async () => {
     const env = await setup()
     onTestFinished(env.close)
     env.policy.code = 4403
@@ -502,13 +505,13 @@ describe('the paired desktop relay path', () => {
     const { events } = await env.watch()
     env.disconnect(4430)
     await vi.waitFor(() =>
-      expect(events.at(-1)).toMatchObject({
+      expect(events.at(-1)).toEqual({
         type: 'closed',
         transportDropped: true,
         routeKind: 'rd-relay',
-        error: { relayReason: 'busy', nodeName: 'Bluebird' },
       }),
     )
+    expect(env.viewerLog.at(-1)).toMatch(/: rd-relay dropped after \d+ s \(busy\)$/)
     await vi.waitFor(() => expect(env.live()).toBe(0))
   })
 

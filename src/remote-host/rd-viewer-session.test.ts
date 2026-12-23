@@ -9,6 +9,7 @@ import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   RemoteDesktopControlDecoder,
   type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopCodec,
   type RemoteDesktopFrameKind,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopMode,
@@ -36,6 +37,8 @@ class Line implements ViewerLane {
   silent = false
   /** Pictures sent on this line never arrive. */
   dark = false
+  /** One way, for what its streams carry. */
+  delay = RTT / 2
   readonly streams = new Set<Stream>()
 
   constructor(
@@ -62,7 +65,6 @@ class Line implements ViewerLane {
   }
 }
 
-/** One stream of a line, with half a round trip each way. */
 class Stream {
   closed = false
   read: (message: Record<string, unknown>) => void = () => {}
@@ -82,7 +84,7 @@ class Stream {
       if (this.closed) return
       if (this.hear) this.hear(bytes)
       else this.early.push(bytes)
-    }, RTT / 2)
+    }, this.line.delay)
   }
 
   onData(listener: (chunk: Uint8Array) => void): void {
@@ -99,7 +101,7 @@ class Stream {
       if (this.line.closed) return
       const decoded = this.decoder.push(bytes)
       if (decoded.ok) for (const one of decoded.messages) this.read(one as never)
-    }, RTT / 2)
+    }, this.line.delay)
   }
 
   consume(): void {}
@@ -162,15 +164,20 @@ class Host {
       viewer.closed = true
       if (this.controller === id) this.controller = null
     }
+    this.ready(viewer)
+  }
+
+  /** Said at the start, and again whenever the picture is made another way. */
+  ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     this.say(viewer, {
       type: 'session.ready',
-      viewerId: id,
+      viewerId: viewer.id,
       mode: viewer.mode,
       displays: [
         { id: 1, index: 0, name: 'Main', width: 64, height: 48, scaleFactor: 1, primary: true },
       ],
       activeDisplayIndex: 0,
-      codec: 'h264',
+      codec,
       hardware: true,
       width: 64,
       height: 48,
@@ -568,8 +575,23 @@ describe('moving a picture from a relay to a better way', () => {
     expect(punched!.acked).toEqual([1, 2])
   })
 
+  it('passes on what the host says of the new viewer, under the id the window knows', async () => {
+    const t = await relayed(3_500)
+    await passed(5_000)
+    const [node, punched] = t.viewers()
+    t.host.ready(punched!, 'jpeg')
+    await passed(100)
+    const heard = t
+      .of('control')
+      .flatMap(({ message: { message } }) => (message.type === 'session.ready' ? [message] : []))
+    const known = { viewerId: node!.id, mode: 'control', activeController: { viewerId: node!.id } }
+    for (const message of heard) expect(message).toMatchObject(known)
+    expect(heard.at(-1)!.codec).toBe('jpeg')
+  })
+
   it('keeps every key in order and in one viewer, whichever holds the control', async () => {
     const t = await relayed(3_500)
+    t.line('node')!.delay = 4 * RTT
     const typed: string[] = []
     for (let i = 0; i < 200; i++) {
       t.type(`Key${i}`)

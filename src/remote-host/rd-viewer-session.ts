@@ -152,8 +152,6 @@ export class ViewerSession {
   private moving = false
   private live = false
   private liveAt = 0
-  /** The one the window's viewer was opened as. */
-  private opened: Carrier | null = null
   /** The ids of this window's viewers at the host, by the first of which the window goes. */
   private readonly ids: string[] = []
   /** What a frame number of the shown viewer is short of the window's. */
@@ -285,7 +283,7 @@ export class ViewerSession {
       if (this.over) return
       if (!attempt) return this.fail(this.reason())
       const carrier = this.carrierOn(attempt)
-      this.opened = this.hands = carrier
+      this.hands = carrier
       this.show(carrier)
       for (const message of this.early.splice(0)) this.control(message)
       try {
@@ -422,17 +420,10 @@ export class ViewerSession {
     carrier: Carrier,
     message: Extract<RemoteDesktopHostToViewerControl, { type: 'session.ready' }>,
   ): void {
-    const { displays, activeDisplayIndex } = message
-    // The window had this once, from the viewer its session began with.
-    if (carrier !== this.opened) {
-      if (displays.length > 0) {
-        this.toWindow({ type: 'displays.changed', displays, activeDisplayIndex })
-      }
-      return
-    }
     const { replaces } = this.options.params
     const holder = message.activeController?.viewerId
-    let mode = message.mode ?? this.mode
+    // One that only brings the picture so far says nothing about the window's control.
+    let mode = (carrier === this.hands && message.mode) || this.mode
     // The host has not noticed yet that this window's last viewer lost its line.
     if (this.mode === 'control' && mode === 'view' && holder && holder === replaces) {
       carrier.viewer.write({ type: 'session.takeOver' })
@@ -607,12 +598,7 @@ export class ViewerSession {
     const lasted = Math.round((performance.now() - this.liveAt) / 1000)
     const route = this.route()
     this.options.log(`${route} dropped after ${lasted} s${error ? ` (${wordOf(error)})` : ''}`)
-    this.options.send({
-      type: 'closed',
-      transportDropped: true,
-      routeKind: route,
-      ...(error ? { error } : {}),
-    })
+    this.options.send({ type: 'closed', transportDropped: true, routeKind: route })
     this.end()
   }
 

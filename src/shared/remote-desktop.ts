@@ -736,8 +736,6 @@ export type RemoteDesktopViewerInbound =
       reason?: RemoteDesktopCloseReason
       transportDropped?: boolean
       routeKind?: RemoteDesktopRouteKind
-      /** Why a relay dropped it, where it said so. */
-      error?: RemoteDesktopViewerError
     }
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
