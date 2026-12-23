@@ -368,8 +368,13 @@ class YuyuAccount(
      * Returns how it ended. A company server is asked first whether it renews sign-ins, and without an answer the
      * browser stays closed. A company sign-in that is renewed can be replaced while it is good, as just before its
      * end: it goes on until the new one is there, and [status] stays as it is if that never comes.
+     *
+     * [isWanted] is asked once the sign-in is saved. One that was given up in that moment is signed out again.
      */
-    suspend fun signIn(openWeb: suspend (url: String) -> String): AccountStatus {
+    suspend fun signIn(
+        isWanted: () -> Boolean = { true },
+        openWeb: suspend (url: String) -> String,
+    ): AccountStatus {
         if (isUnread) {
             withStoredLock { readAgainLocked() }
             if (_status.value is AccountStatus.SignedIn) return _status.value
@@ -417,7 +422,7 @@ class YuyuAccount(
             return giveUp(trying, if (isGivenUp) null else SignInFailure.LOCAL)
         }
         dropPending()
-        return finishSignIn(trying, callbackUrl)
+        return finishSignIn(trying, callbackUrl, isWanted)
     }
 
     /**
@@ -491,7 +496,11 @@ class YuyuAccount(
         withContext(NonCancellable + dispatcher) { runCatching { store.removePending() } }
     }
 
-    private suspend fun finishSignIn(trying: Attempt, callbackUrl: String): AccountStatus {
+    private suspend fun finishSignIn(
+        trying: Attempt,
+        callbackUrl: String,
+        isWanted: () -> Boolean = { true },
+    ): AccountStatus {
         val query = parseQueryParams(callbackUrl)
         val code = query["code"]?.takeIf { it.isNotEmpty() }
         val failure = when (query["error"]) {
@@ -521,6 +530,8 @@ class YuyuAccount(
                 keepLocked(exchanged, reading.account)
                 given = null
             }
+            // One that took the place of another stays, since there is no way back to that.
+            if (!trying.replaces && !isWanted()) signOut()
             _status.value
         } catch (e: Throwable) {
             given?.let { unkept ->

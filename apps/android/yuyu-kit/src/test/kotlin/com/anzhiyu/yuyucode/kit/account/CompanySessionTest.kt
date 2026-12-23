@@ -43,6 +43,9 @@ class CompanySessionTest {
         val items = HashMap<String, ByteArray>()
         var refused = emptySet<Use>()
 
+        /** Hears of each item right after it is written. */
+        var onWrite: (account: String) -> Unit = {}
+
         private fun <T> use(use: Use, items: (HashMap<String, ByteArray>) -> T): T {
             check(use !in refused) { "The store is locked" }
             return items(this.items)
@@ -52,7 +55,10 @@ class CompanySessionTest {
 
         override fun add(secret: ByteArray, account: String): ByteArray = use(Use.WRITE) { it.getOrPut(account) { secret } }
 
-        override fun write(secret: ByteArray, account: String) = use(Use.WRITE) { it[account] = secret }
+        override fun write(secret: ByteArray, account: String) {
+            use(Use.WRITE) { it[account] = secret }
+            onWrite(account)
+        }
 
         override fun delete(account: String) {
             use(Use.DELETE) { it.remove(account) }
@@ -876,6 +882,36 @@ class CompanySessionTest {
         phone.pass(900)
         app.account.clients()
         assertEquals(listOf(phone.record?.refreshToken), phone.company.good)
+    }
+
+    /** What the page says goes for the account, whichever of the two was first. */
+    @Test
+    fun `a sign-in given up while it is saved is signed out again`() {
+        for ((renews, replaces) in listOf(true to false, false to false, true to true)) onPhone(renews) { phone ->
+            val app = if (replaces) phone.signedIn() else phone.start()
+            val before = phone.record?.refreshToken
+            var isWanted = true
+            phone.vault.onWrite = { item ->
+                if (item == AccountStore.ITEM_KEY) {
+                    isWanted = false
+                    launch { app.account.cancelSignIn() }
+                }
+            }
+            val outcome = app.account.signIn({ isWanted }) { phone.company.approve(it) }
+            runCurrent()
+            assertFalse(isWanted)
+            assertEquals(outcome, app.account.status.value)
+            if (replaces) {
+                // The one before is gone already, so signing out would leave the user with none.
+                assertEquals("emp_42", app.signedIn?.profile?.id)
+                assertEquals(listOf(before), phone.company.revoked)
+                app.account.clients()
+            } else {
+                assertEquals(AccountStatus.PlainSignedOut, outcome)
+                assertTrue(phone.vault.items.isEmpty() && phone.company.good.isEmpty())
+                assertEquals(1, phone.company.revoked.size)
+            }
+        }
     }
 
     /** Before the browser opens there is nothing to end, and while the code is exchanged there is. */
