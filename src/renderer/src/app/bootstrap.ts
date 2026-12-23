@@ -294,6 +294,7 @@ import {
   hostRequestsClosed,
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
+import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { reportWindowContent } from './window-content'
@@ -1057,6 +1058,7 @@ export function bootstrap(): Promise<unknown> {
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
     void removeEmptySessions()
     void tellDamagedRecords(null) // yuyu: ours
+    draftReportHostOpened(null)
     void loadHostState()
     artifactsChanged()
     refreshHostPlugins(null, { loadSurfaces: true })
@@ -1162,6 +1164,7 @@ export function bootstrap(): Promise<unknown> {
       event: (hostId, event) => onHostEvent(event, hostId),
       connected: (hostId) => rewatchHost(hostId),
       opened: (hostId) => {
+        draftReportHostOpened(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
@@ -1191,6 +1194,7 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
@@ -1274,6 +1278,7 @@ export function bootstrap(): Promise<unknown> {
   void takeReturnedMessages()
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
+  draftReportHostOpened(null)
   refreshLocalArtifacts()
   followBotOrders(receiveBotOrder)
   const sessionState = loadSessionState()

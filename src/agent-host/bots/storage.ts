@@ -2618,6 +2618,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2918,6 +2921,7 @@ export class BotStorage {
     damaged: readonly unknown[] | null,
     save: () => Promise<void>,
   ): Promise<void> {
+    this.workUnread = true
     await original.found(damaged)
     await save().catch((error: Error) =>
       this.log('error', `Could not write a Bot ledger without its damage: ${error.message}`),

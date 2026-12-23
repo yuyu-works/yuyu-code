@@ -4077,6 +4077,54 @@ export class BotManager {
   }
 
   /**
+   * yuyu: Whether a session is an open chat of the user's beside its Bot's main one, with something
+   * in it. The main chat always stays, one bound to an outside chat still gets that chat's messages,
+   * and archiving an empty one would delete it.
+   */
+  isSideChat(sessionId: string): boolean {
+    const found = this.loaded && !this.disposed ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    const { bot, chat } = found
+    return (
+      chat.kind === 'user' &&
+      !chat.archived &&
+      !bot.relocatedTo &&
+      bot.mainSessionId !== sessionId &&
+      !isBotDefaultChat(bot, chat) &&
+      this.deps.sessions.isBotMainNonEmpty?.(sessionId) === true
+    )
+  }
+
+  /** yuyu: Archives such a chat, in the Bot's list and with its session; false when it is not one. */
+  async archiveSideChat(sessionId: string): Promise<boolean> {
+    const found = this.isSideChat(sessionId) ? this.findBotChatBySession(sessionId) : null
+    if (!found) return false
+    await this.archiveChat(found.bot.id, found.chat.id)
+    return true
+  }
+
+  /** yuyu: Whether what the Bots still have to do is not known: not read yet, or damaged. */
+  get workUnread(): boolean {
+    return !this.loaded || this.storage.workUnread
+  }
+
+  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
+  hasOpenWorkFrom(sessionId: string): boolean {
+    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
+      for (const handoff of handoffs.values()) {
+        if (handoff.sourceSessionId === sessionId) return true
+      }
+    }
+    for (const req of this.requests.values()) {
+      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
+      if (hasPendingBotDelivery(req.delivery)) return true
+    }
+    return false
+  }
+
+  /**
    * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
    * or a pending completion report debounce, used by SessionManager to hold the main agent warm
    * across idle release windows until in-flight work settles.

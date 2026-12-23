@@ -332,6 +332,7 @@ import {
 } from '@shared/attachments'
 import { baseRefProblem, branchFormatProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import {
   QUEUED_COMMENTS_TEXT,
   isAgentId,
@@ -574,6 +575,7 @@ const URL_CHARS = 2_048
 const PROMPT_ITEMS = 1_000
 // Sessions with a draft, which the one-time removal keeps.
 const KEPT_SESSIONS = 10_000
+const KEPT_TASKS = 1_000 // yuyu: that a client may have open or hold text for
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
 // The Marketplace's search, which the registry matches against server names.
@@ -6440,6 +6442,20 @@ export function createValidators(
       if (o.sessionId === undefined) return {}
       return { sessionId: o.sessionId === null ? null : sessionId(o) }
     },
+    'sessions.reportDrafts': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.sessionIds) || o.sessionIds.length > KEPT_SESSIONS) {
+        throw invalidParams(`sessionIds must be an array of at most ${KEPT_SESSIONS} session ids`)
+      }
+      return { sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })) }
+    },
+    'sessions.countInactive': (params) => {
+      const { days } = fields(params)
+      if (!isIdleArchiveDays(days)) {
+        throw invalidParams(`days must be one of ${IDLE_ARCHIVE_DAYS.join(', ')}`)
+      }
+      return { days }
+    },
     'sessions.removeEmpty': (params) => {
       const keep = fields(params).keep
       if (!Array.isArray(keep) || keep.length > KEPT_SESSIONS) {
@@ -7378,6 +7394,13 @@ export function createValidators(
     'tasks.list': none,
     'tasks.get': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.sessions': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.reportInUse': (params) => {
+      const { taskIds } = fields(params)
+      if (!Array.isArray(taskIds) || taskIds.length > KEPT_TASKS) {
+        throw invalidParams(`taskIds must be an array of at most ${KEPT_TASKS} task ids`)
+      }
+      return { taskIds: taskIds.map((value) => taskId({ taskId: value })) }
+    },
     'tasks.start': (params) => taskStart(params, platform),
     'tasks.review': (params) => {
       const o = fields(params)
