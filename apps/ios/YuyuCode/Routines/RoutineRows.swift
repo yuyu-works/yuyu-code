@@ -126,7 +126,11 @@ struct RoutineStatusLine: View {
         }
       case .paused(let reached):
         Image(icon: .pause).font(Typography.icon(13))
-        reached ? Text("Paused · plan limit reached") : Text("Paused · near plan limit")
+        if !reached, let percent = routine.pausePercent {
+          Text("Paused · plan use reached \(UsageFormat.wholePercent(percent))", tableName: "Yuyu")
+        } else {
+          reached ? Text("Paused · plan limit reached") : Text("Paused · near plan limit")
+        }
       case .next(let at):
         Text(verbatim: RoutineFormat.rowWhen(at, now: now))
         Text(verbatim: "· \(RoutineFormat.away(at, now: now))").foregroundStyle(Palette.faint)

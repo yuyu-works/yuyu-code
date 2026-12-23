@@ -500,6 +500,7 @@
   "routines.pausedTitle": {"en":"Routines paused for {{agent}}","zh":"{{agent}} 的定时任务已暂停"},
   "routines.pausedUsed": {"en":"{{limit}} limit {{percent}}% used · resets {{time}}","zh":"{{limit}}限额已用 {{percent}}% · {{time}} 重置"},
   "routines.pausedUsedNoReset": {"en":"{{limit}} limit {{percent}}% used","zh":"{{limit}}限额已用 {{percent}}%"},
+  "routines.pausesAt": {"en":"routines pause at {{percent}}%","zh":"用到 {{percent}}% 就停"},
   "routines.scheduleFrequent": {"en":"Scheduled runs must be at least 5 minutes apart","zh":"定时任务的运行间隔不能短于 5 分钟"},
   "routines.scheduleInvalid": {"en":"Invalid schedule ({{detail}})","zh":"定时计划无效（{{detail}}）"},
   "routines.scheduleNever": {"en":"This schedule has no upcoming run in the next five years","zh":"这个定时计划在未来五年内不会触发"},
