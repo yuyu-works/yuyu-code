@@ -352,6 +352,9 @@ func (c *computer) lookAsNobody() {
 func TestAStuffedFolderIsLeftAlone(t *testing.T) {
 	c := newComputer(t)
 	dir := c.add("0.3.0", "echo 0.3.0 >>\"$OUT\"\nexit 4\n", "good")
+	// Not taken instead when 0.3.0 alone is stuffed: only the program that came with the launcher
+	// clears that away.
+	c.add("0.2.5", "echo 0.2.5 >>\"$OUT\"\nexit 5\n", "good")
 	var said []string
 	c.Logf = func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }
 	leftAlone := func(what string) {
