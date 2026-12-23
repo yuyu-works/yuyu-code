@@ -44,8 +44,12 @@ async function runGit(
   return code === 0 ? stdout.trim() : null
 }
 
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
 /** Whether a commit has submodules, at any depth. Throws when that cannot be found out. */
 export async function hasSubmodules(repoRoot: string, commit: string): Promise<boolean> {
+  // Anything else could be a branch, which moves, or an option.
+  if (!COMMIT.test(commit)) throw new Error('A commit is named by its whole hash')
   // `-d` leaves the files out. It names folders, and submodules by their own mode.
   const args = ['ls-tree', '-r', '-d', commit]
   const folders = await runGit(git.exec, repoRoot, args, 64 * 1024 * 1024)

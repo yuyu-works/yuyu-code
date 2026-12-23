@@ -219,12 +219,14 @@ export class TeamTaskRunner {
 
   /**
    * The member may no longer work for the team, or for one project of it. What still runs ends at
-   * once. What the runs left can be looked at and deleted, but not worked on.
+   * once. What the runs left can be looked at and deleted, but not worked on. `teamDir` is the
+   * folder of this member's team: another account on this computer may still be in the same one.
    */
-  async left(teamId: string, projectId?: string): Promise<void> {
+  async left(teamDir: string, projectId?: string): Promise<void> {
     const theirs = () =>
       [...this.known.values()].filter(
-        ({ stored }) => stored.teamId === teamId && (!projectId || stored.projectId === projectId),
+        ({ stored, store }) =>
+          store.teamDir === teamDir && (!projectId || stored.projectId === projectId),
       )
     // This needs no file, so none can be in its way.
     for (const run of theirs()) {

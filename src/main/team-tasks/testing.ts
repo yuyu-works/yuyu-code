@@ -37,6 +37,7 @@ import {
   type SigningDevice,
   type TeamTaskStatus,
 } from '@shared/teams'
+import type { WireModelOrigin } from '../teams/http'
 import type {
   TeamAccount,
   TeamProjectScope,
@@ -202,8 +203,12 @@ export class TaskWorld {
   lists = { activations: 0, teamWithdrawals: 0, projectWithdrawals: 0 }
   /** Until when somebody whose sign-in ran out may still finish what runs. */
   graceEndsAt: number | null = null
-  readonly allowedModelEndpoints = ['https://models.shanque.example']
+  readonly modelOrigins: WireModelOrigin[] = [{ origin: 'https://models.shanque.example' }]
+  /** What the company has set on its computers. */
+  readonly allowedModelEndpoints: string[] = []
   readonly clock = new WorldClock()
+  /** The alarms that computers had recorded. */
+  readonly alarms: Json[] = []
   /** What was asked, in order, as `POST /tasks/query`. */
   readonly requests: string[] = []
   /** All that was sent with it. */
@@ -465,6 +470,10 @@ export class TaskWorld {
       await this.before(request)
       const body = typeof init?.body === 'string' ? init.body : ''
       this.bodies.push(body)
+      if (pathname === `/api/v1/teams/${this.teamId}/security-alarms`) {
+        this.alarms.push(JSON.parse(body) as Json)
+        return Response.json({ recorded: true })
+      }
       if (pathname === `/api/v1/teams/${this.teamId}/poll`) {
         const { cursor } = JSON.parse(body) as { cursor: number }
         const answer = await this.poll(cursor)

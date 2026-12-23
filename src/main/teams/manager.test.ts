@@ -89,6 +89,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** The alarms that computers had recorded, as they sent them. */
+  readonly alarms: Array<Record<string, unknown>> = []
   /** Those that run the company's server, who can read the record of every project. */
   readonly administrators = new Set<string>()
   /** Company recovery as its discovery document names it, when it offers that. */
@@ -994,6 +996,16 @@ class FakeTeamServer {
         return this.json(200, { stored: list.length })
       }
 
+      if (method === 'POST' && sub === '/security-alarms') {
+        this.alarms.push(body)
+        return this.json(200, { recorded: true })
+      }
+
+      if (method === 'GET' && sub === '/model-origins') {
+        const origin = 'https://ai.shanque.example'
+        return this.json(200, { modelOrigins: [{ origin }], policyVersion: 3 })
+      }
+
       // Rekey tasks
       if (method === 'GET' && sub === '/rekey') {
         return this.json(200, { tasks: team.rekeyTasks.filter((t) => !t.doneSeq) })
@@ -1751,6 +1763,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       omitReceiptPk?: boolean
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
+      wait?: TeamManagerOptions['wait']
     },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
@@ -1798,6 +1811,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       changed: () => {},
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
+      wait: opts?.wait,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -2991,6 +3005,69 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   it.each(['team', 'project'] as const)(
+    '2 has the server record an alarm of a %s once, by its reason, its place and the last good head',
+    async (which) => {
+      const { earlier, teamId, projectId, scope, chain, lockOf } = await alarmed(which)
+      const { seq, hash } = chain.commits.at(-2)!
+      const place = which === 'project' ? { projectId } : {}
+      const alarm = { reasonCode: 'invalid_receipt', ...place, seq, hash }
+      await vi.waitFor(() => expect(server.alarms).toEqual([alarm]))
+
+      const last = chain.commits.at(-1)!
+      const { receipt } = last
+      last.receipt = chain.commits[0]!.receipt
+      const restarted = makeManager(secondDevDir, ownerId)
+      for (const manager of [earlier, restarted]) {
+        await manager.syncTeam(server.instanceId, teamId)
+        await manager.resyncScope(teamId, scope ?? undefined)
+        expect(lockOf(manager).level).toBe('alarm')
+      }
+      expect(server.alarms).toHaveLength(1)
+
+      // One that comes up after the first was over is another one.
+      last.receipt = receipt
+      expect((await earlier.resyncScope(teamId, scope ?? undefined)).ok).toBe(true)
+      last.receipt = chain.commits[0]!.receipt
+      const fresh = { ...last, seq: last.seq + 1 }
+      last.receipt = receipt
+      chain.commits.push(fresh)
+      await earlier.syncTeam(server.instanceId, teamId)
+      expect(lockOf(earlier).level).toBe('alarm')
+      await vi.waitFor(() => expect(server.alarms).toHaveLength(2))
+      expect(server.alarms[1]).toMatchObject({ ...place, seq: last.seq, hash: last.hash })
+    },
+  )
+
+  it.each([
+    ['refuses to record it', { status: 403, body: '{"error":"forbidden"}' }],
+    ['has had too many of them', { status: 429, body: '{"error":"rate_limited","retryAfter":1}' }],
+    ['cannot be reached for it', 'network'],
+  ] as const)('2 locks and warns just the same when the server %s', async (_, how) => {
+    const path = /\/security-alarms$/
+    drop = { path, how }
+    const { earlier, teamId } = await alarmed('team')
+    const asked = () => sent.filter((request) => path.test(request)).length
+    await vi.waitFor(() => expect(asked()).toBe(1))
+    expect(summaryOf(earlier, teamId)?.lockState).toMatchObject({
+      ...{ level: 'alarm', reasonCode: 'invalid_receipt' },
+      message: expect.any(String),
+    })
+    await earlier.syncTeam(server.instanceId, teamId)
+    const restarted = makeManager(secondDevDir, ownerId)
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(restarted, teamId)?.lockState.level).toBe('alarm')
+    expect(asked()).toBe(1)
+  })
+
+  it('2 locks and warns before the server has answered for an alarm', async () => {
+    between = async (path, forward) =>
+      path.endsWith('/security-alarms') ? new Promise(() => {}) : forward()
+    const { earlier, teamId } = await alarmed('team')
+    expect(sent.filter((request) => request.endsWith('/security-alarms'))).toHaveLength(1)
+    expect(summaryOf(earlier, teamId)?.lockState.level).toBe('alarm')
+  })
+
+  it.each(['team', 'project'] as const)(
     '2 ends the alarm of a %s only once all of it was checked again',
     async (which) => {
       const { earlier, teamId, scope, shown, lockOf } = await alarmed(which)
@@ -3326,9 +3403,13 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       requestId,
     })
     force(team, approval, teamId)
+    team.members.set(memberId, { accountId: memberId, role: 'member', status: 'active' })
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+    const { seq, hash } = team.commits.at(-1)!
+    const recorded = reasonCode.endsWith('_mismatch') ? 'chain_conflict' : reasonCode
+    await vi.waitFor(() => expect(server.alarms).toEqual([{ reasonCode: recorded, seq, hash }]))
   })
 
   it('lets a company recover a team only when the owner has the fingerprint of its key', async () => {
@@ -3803,10 +3884,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     drop = null
     await member.syncAllTeams()
     expect(leftProject).not.toHaveBeenCalled()
+    expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(projectId)
     team.restoreReplayMode = false
     await member.syncAllTeams()
     const dir = teamDir(memberDir, memberId, teamId)
     expect(leftProject).toHaveBeenCalledExactlyOnceWith(teamId, projectId, dir)
+    expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toEqual({})
 
     // Nothing is deleted at the word of a server whose record of the team did not check out.
     const newest = team.commits.at(-1)!
@@ -3816,6 +3899,87 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncAllTeams()
     expect(summaryOf(member, teamId)?.lockState.level).toBe('alarm')
     expect(leftProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the keys of a project that the member led', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const project = server.teams.get(teamId)!.projects.get(projectId)!
+    server.teams.get(teamId)!.projects.delete(projectId)
+    const leftProject = vi.fn()
+    await makeManager(ownerDir, ownerId, { leftProject }).syncAllTeams()
+    expect(leftProject).toHaveBeenCalled()
+    expect((await secretsOf(ownerDir, ownerId, teamId))!.projectKeys).toHaveProperty(projectId)
+    server.teams.get(teamId)!.projects.set(projectId, project)
+  })
+
+  const refusedAs = (error: string, status = 403) => ({
+    status,
+    body: JSON.stringify({ error }),
+  })
+
+  it.each([
+    ['device_not_allowed', { connection: 'partial', deviceNotAllowed: true }],
+    ['reauth_required', { connection: 'signed-out' }],
+  ] as const)('takes %s for no word about the team, and tells what to do', async (error, shown) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const online = contentOf(owner, teamId)
+    // Everything, then only what the server closes to a computer that was shut out.
+    for (const path of [/\/teams\/[^/]+\//, /\/(?:rekey|requests|envelopes|withdrawals)(?:\/|$)/]) {
+      drop = { path, how: refusedAs(error) }
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(summaryOf(owner, teamId)).toMatchObject({ ...shown, myDeviceStatus: 'approved' })
+      expect(contentOf(owner, teamId)).toEqual(online)
+    }
+    drop = { path: /\/chain\/from\//, how: refusedAs(error) }
+    expect(await owner.syncTeam(server.instanceId, teamId)).toMatchObject({ code: error })
+    expect(await owner.openProject(teamId, projectId, true)).toMatchObject({
+      access: 'ready',
+      failed: { errorCode: error },
+    })
+    expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(owner, teamId)?.connection).toBe('online')
+    expect(summaryOf(owner, teamId)?.deviceNotAllowed).toBeUndefined()
+  })
+
+  it('sends an invite once more after a second when the server was only busy', async () => {
+    const waits: number[] = []
+    const wait = async (ms: number) => void waits.push(ms)
+    const owner = makeManager(ownerDir, ownerId, { wait })
+    const { teamId } = await bootstrapTeam(owner)
+    let refusals = 0
+    const refuse = (times: number, retryAfter: number) => {
+      refusals = 0
+      sent.length = 0
+      waits.length = 0
+      between = async (path, forward) =>
+        path.endsWith('/invites') && sent.at(-1)!.startsWith('POST') && refusals++ < times
+          ? Response.json({ error: 'rate_limited', retryAfter }, { status: 429 })
+          : forward()
+    }
+    const posts = () => sent.filter((r) => r.startsWith('POST') && r.endsWith('/invites')).length
+
+    refuse(1, 1)
+    expect((await owner.createInvite({ teamId })).ok).toBe(true)
+    expect([posts(), waits]).toEqual([2, [1_000]])
+    refuse(9, 1)
+    expect((await owner.createInvite({ teamId })).ok).toBe(false)
+    expect([posts(), waits]).toEqual([2, [1_000]])
+    refuse(9, 1_800)
+    expect((await owner.createInvite({ teamId })).ok).toBe(false)
+    expect([posts(), waits]).toEqual([1, []])
+  })
+
+  it('tells which of its limits a new team or project has reached', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    drop = { path: /\/(?:teams|projects)$/, how: refusedAs('quota_exceeded', 409) }
+    const created = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+    expect(created).toEqual({ ok: false, code: 'project_limit' })
+    await expect(bootstrapTeam(owner)).rejects.toThrow('team_limit')
   })
 
   it('learns the receipt key that the server has now when it opens a project for its tasks', async () => {
@@ -3860,7 +4024,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await earlier.syncAllTeams()
     const before = await earlier.runContent(teamId, projectId)
     expect(before).toMatchObject({
-      policyVersion: 1,
+      policyVersion: 3,
+      modelOrigins: [{ origin: 'https://ai.shanque.example' }],
       table: 1,
       latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
     })
@@ -3880,6 +4045,9 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       drop = { path, how: 'network' }
       expect(await earlier.runContent(teamId, projectId)).toBeNull()
     }
+    // A run that goes on needs no list of model services to hear of what was withdrawn.
+    drop = { path: /\/model-origins$/, how: 'network' }
+    expect(await earlier.runContent(teamId, projectId)).toMatchObject({ modelOrigins: null })
     drop = null
     const after = await earlier.runContent(teamId, projectId)
     expect(after!.latest.teamWithdrawals).toBe(2)
