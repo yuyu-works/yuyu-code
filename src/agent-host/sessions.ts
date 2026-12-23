@@ -50613,10 +50613,7 @@ export class SessionManager {
    * Waits for a steer's answer, but not for long once its turn has ended: an agent that hangs may
    * never answer, and the delivery lock its caller holds would keep every later message queued.
    */
-  private async steerUntilTurnEnds(
-    turn: Turn,
-    sent: Promise<SteerOutcome>,
-  ): Promise<SteerOutcome> {
+  private async steerUntilTurnEnds(turn: Turn, sent: Promise<SteerOutcome>): Promise<SteerOutcome> {
     let timer: ReturnType<typeof setTimeout> | undefined
     let onTurnEnded = (): void => {}
     const abandoned = new Promise<'promptRequired'>((resolve) => {
