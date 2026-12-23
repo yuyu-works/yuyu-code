@@ -327,7 +327,7 @@ object YuyuTeamStrings {
         "Approval code. Scan it with another device." to "核准码，用另一台设备扫描",
         "This phone’s fingerprint" to "这台手机的指纹",
         "Start the check on your computer" to "在电脑上开始核对",
-        "Start the check on your other phone" to "在那台手机上开始核对",
+        "Start the check on your other phone" to "在另一台手机上开始核对",
         "Open Members & approvals in %@, find this phone and choose Start security check." to
             "打开%@的「成员与核准」，找到这台手机，点「开始安全码核对」。",
         "On that phone, open %@, tap Scan at the top, then Use a security code instead." to
@@ -363,10 +363,10 @@ object YuyuTeamStrings {
             "打电话或者当面念，不要截图发过去。%@说都对上了，再点「对上了」。",
         "This page moves on once %@ approves." to "%@点了核准，这里会自己往下走。",
         "It’s been a while. Check with %@ before you tap." to "隔得有点久了，先问一声%@再点。",
-        "Enter these 3 groups on your other phone" to "把这 3 组数字填到你的另一台手机上",
-        "Enter them in order. When your other phone says it’s approved, come back and tap “They match”." to
+        "Enter these 3 groups on your other phone" to "把这 3 组数字填到另一台手机上",
+        "Enter them in order. When that phone says it’s approved, come back and tap “They match”." to
             "按顺序填。那台手机说核准好了，再回来点「对上了」。",
-        "This page moves on once it’s approved on that phone." to "那台手机核准好，这里会自己往下走。",
+        "This page moves on once it’s approved on that phone." to "那边核准好，这里会自己往下走。",
         "It’s been a while. Check that your other phone says it’s approved before you tap." to
             "隔得有点久了，先看看那台手机上是不是核准好了，再点。",
         "Enter these 3 groups on your computer" to "把这 3 组数字填到电脑上",
@@ -379,7 +379,8 @@ object YuyuTeamStrings {
         "Confirm this team" to "再确认一次团队信息",
         "You joined with a web link, so these couldn’t be checked at first. Now they have been. Take a look." to
             "你是用网页链接加入的，加入前这些没法核对。现在核对过了，看看对不对。",
-        "You’re approved. Check that this is your team before you open it." to "核准好了。看看是不是你的团队，对了再打开。",
+        "These couldn’t be checked before the approval. Now they have been. Take a look." to
+            "核准之前，这些没法核对。现在核对过了，看看对不对。",
         "Confirm and keep access" to "确认无误，继续使用",
         "Not my team" to "不是我要加的团队",
         "Leave %@?" to "退出%@？",
@@ -520,7 +521,7 @@ object YuyuTeamStrings {
         "Scan the code on your new device" to "扫新设备上的二维码",
         "Open %@ there and request approval to show it." to "在新设备上打开%@，申请核准以后会出现。",
         "No camera access. You can use a security code instead." to "没有相机权限。可以改用安全码。",
-        "The camera can’t be used right now. You can use a security code instead." to "现在用不了相机。可以改用安全码。",
+        "This device can’t scan codes. You can use a security code instead." to "这台设备用不了扫码。可以改用安全码。",
         "It joins %@ as you and sees the projects you can see." to "它会用你的账号进%@，看到你能看到的项目。",
         "The same fingerprint is next to the code on the new device." to "新设备的二维码旁边有同一串指纹，可以对一下。",
         "Approve" to "核准",
@@ -541,9 +542,9 @@ object YuyuTeamStrings {
         "This device doesn’t match its request" to "这台设备和登记的不一样",
         "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT." to
             "没有核准，团队操作也先停了。不要再试，把详情发给公司 IT。",
-        "This request is already being checked with a security code" to "这条申请已经在核对安全码",
-        "The approval code no longer works. Finish that check, or request again on the new device." to
-            "核准码用不了了。接着把数字核对完，或者在新设备上重新申请。",
+        "Its code no longer works" to "它的核准码用不了了",
+        "This request is already being checked with a security code. Finish that check, or request again on the new device." to
+            "这条申请已经在核对安全码。接着把数字核对完，或者在新设备上重新申请。",
         // Taking a device out
         "Revoke this %@?" to "注销这台%@？",
         "It gets nothing new, and clears what it saved as soon as it’s online. Team keys update on their own. If you find it, approve it again." to
@@ -560,6 +561,7 @@ object YuyuTeamStrings {
         "You’re also in %@. Revoke this %@ there too." to "你还在%@。这台%@在那边也要注销一次。",
         "Go to %@" to "去%@",
         // The overview
+        "%@ decisions recorded" to "%@ 条拍板留痕",
         "Teams" to "团队",
         "Device" to "设备",
         "Approve %@’s phone" to "核准%@的手机",

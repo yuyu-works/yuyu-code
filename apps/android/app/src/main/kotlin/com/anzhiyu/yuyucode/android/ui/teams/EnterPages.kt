@@ -50,7 +50,6 @@ import com.anzhiyu.yuyucode.android.ui.common.StepDialog
 import com.anzhiyu.yuyucode.android.ui.common.StepDisclosure
 import com.anzhiyu.yuyucode.android.ui.common.StepFact
 import com.anzhiyu.yuyucode.android.ui.common.StepFacts
-import com.anzhiyu.yuyucode.android.ui.common.StepNote
 import com.anzhiyu.yuyucode.android.ui.common.StepPage
 import com.anzhiyu.yuyucode.android.ui.common.StepRemark
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -459,7 +458,7 @@ private fun digitsTexts(check: DeviceCheck): DigitsTexts {
         )
         check.kind == TeamDeviceKind.PHONE -> DigitsTexts(
             title = t("Enter these 3 groups on your other phone"),
-            lead = t("Enter them in order. When your other phone says it’s approved, come back and tap “They match”."),
+            lead = t("Enter them in order. When that phone says it’s approved, come back and tap “They match”."),
             movesOn = t("This page moves on once it’s approved on that phone."),
             isLate = t("It’s been a while. Check that your other phone says it’s approved before you tap."),
         )
@@ -489,7 +488,7 @@ private fun ConfirmTeamPage(place: ErrandPlace, request: RequestView) {
             if (view.joinedBy == JoinedBy.WEB_LINK || view.joinedBy == JoinedBy.OPEN_INVITE) {
                 "You joined with a web link, so these couldn’t be checked at first. Now they have been. Take a look."
             } else {
-                "You’re approved. Check that this is your team before you open it."
+                "These couldn’t be checked before the approval. Now they have been. Take a look."
             },
         ),
         primary = StepAction(t("Confirm and keep access"), isBusy = isConfirmed) {
@@ -580,7 +579,14 @@ internal fun ChangedFacts(before: TeamFacts, now: TeamFacts) {
         facts.fingerprint != null -> fingerprintFact(facts.fingerprint!!, label)
         else -> StepFact(label, t("None"), isBelow = true)
     }
-    StepNote(t(if (isWho) "Who can decrypt" else "Company recovery key fingerprint"), modifier = Modifier.padding(bottom = 8.dp))
+    Text(
+        text = t(if (isWho) "Who can decrypt" else "Company recovery key fingerprint"),
+        style = YuyuType.facts,
+        color = Palette.colors.ink2,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    )
     StepFacts(listOf(fact(t("Before you joined"), before), fact(t("Now"), now)))
 }
 

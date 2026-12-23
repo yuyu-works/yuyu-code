@@ -123,7 +123,12 @@ internal fun OverviewResolvedView(
                         color = colors.ink,
                     )
                     Text(
-                        text = YuyuStrings.tf("%lld decisions recorded", entries.size.toLong()),
+                        // A device that was let in or turned down cannot be reopened, which the other text promises.
+                        text = if (entries.any { it is OverviewResolvedEntry.Device }) {
+                            YuyuTeamStrings.tf("%@ decisions recorded", entries.size)
+                        } else {
+                            YuyuStrings.tf("%lld decisions recorded", entries.size.toLong())
+                        },
                         style = YuyuType.facts,
                         color = colors.ink3,
                     )

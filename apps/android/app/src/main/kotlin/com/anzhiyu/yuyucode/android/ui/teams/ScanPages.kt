@@ -149,7 +149,7 @@ private fun CameraPage(place: ErrandPlace, onRead: (String) -> Unit, onDigits: (
                 NoCamera(
                     t(
                         if (isBroken) {
-                            "The camera can’t be used right now. You can use a security code instead."
+                            "This device can’t scan codes. You can use a security code instead."
                         } else {
                             "No camera access. You can use a security code instead."
                         },
@@ -282,9 +282,9 @@ internal fun ScannedPages(place: ErrandPlace, device: ScannedDevice) {
         trouble == TeamTrouble.CHECK_STARTED -> StepPage(
             reach = Reach.Cut,
             marks = YuyuIcon.Phone to device.kind.icon,
-            title = YuyuTeamStrings.t("This request is already being checked with a security code"),
+            title = YuyuTeamStrings.t("Its code no longer works"),
             lead = YuyuTeamStrings.t(
-                "The approval code no longer works. Finish that check, or request again on the new device.",
+                "This request is already being checked with a security code. Finish that check, or request again on the new device.",
             ),
             primary = StepAction(YuyuTeamStrings.t("Got it"), run = app.teams::leave),
         )

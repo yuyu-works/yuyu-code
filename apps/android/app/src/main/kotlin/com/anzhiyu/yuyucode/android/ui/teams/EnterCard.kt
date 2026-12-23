@@ -136,7 +136,7 @@ private fun RequestView.nextStep(view: TeamView, now: Long): Pair<String, String
             title to null
         }
         RequestStage.CONFIRMING ->
-            t("Confirm this team") to t("You’re approved. Check that this is your team before you open it.")
+            t("Confirm this team") to t("These couldn’t be checked before the approval. Now they have been. Take a look.")
         RequestStage.TIMED_OUT ->
             t("This check timed out") to t("The code works for 10 minutes. Agree on a time, then request again.")
     }
