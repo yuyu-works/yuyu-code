@@ -24,6 +24,7 @@ import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from
 import { CompareTimer, PathPings, PathTimes, rankPaths, shouldMove } from './PathTimes';
 import type { PathRef } from './PathTimes';
 import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_URL } from './Relay';
+import { reconnectsAfter } from './RelayDial';
 import type { RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import {
@@ -138,6 +139,8 @@ export class HostLink {
   private nextWire: number = 1;
   private nextUploadStream: number = 1;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When `retryTimer` ends, or null when none runs. */
+  private retryAt: number | null = null;
   private attemptTimer: ReturnType<typeof setTimeout> | undefined;
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -188,6 +191,15 @@ export class HostLink {
     this.key = key;
     this.callbacks.onState(this.signal);
     this.dial();
+  }
+
+  /**
+   * The ms until it dials the computer: 0 while it does or is connected, null when it does not plan to. `signal`
+   * does not tell: after the first try it keeps saying how the last one ended.
+   */
+  get timeToDial(): number | null {
+    if (this.connection !== null) return 0;
+    return this.retryAt === null ? null : Math.max(0, this.retryAt - Date.now());
   }
 
   get carriesBytes(): boolean {
@@ -999,6 +1011,7 @@ export class HostLink {
     const key = this.key;
     if (host === null || key === null || this.connection !== null || this.stopped || !this.foreground) return;
     clearTimeout(this.retryTimer);
+    this.retryAt = null;
     if (this.belongsElsewhere()) {
       this.setSignal('unreachable', 'other_account');
       return;
@@ -1839,7 +1852,7 @@ export class HostLink {
         this.failRequests('offline', false);
         return;
       }
-      if (['update_client', 'update_host', 'invalid', 'removed', 'rejected', 'other_account'].includes(reason)) {
+      if (!reconnectsAfter(reason)) {
         this.stopped = true;
         clearTimeout(this.signalTimer);
         this.setSignal('unreachable', reason);
@@ -1870,7 +1883,10 @@ export class HostLink {
         this.setSignal('unreachable', reason);
       }
       const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
-      if (this.foreground) this.retryTimer = setTimeout((): void => this.dial(), delay);
+      if (this.foreground) {
+        this.retryTimer = setTimeout((): void => this.dial(), delay);
+        this.retryAt = Date.now() + delay;
+      }
     }
   }
 
@@ -1891,6 +1907,7 @@ export class HostLink {
     this.cancelPaths();
     clearTimeout(this.attemptTimer);
     clearTimeout(this.retryTimer);
+    this.retryAt = null;
     const link = this.connection;
     this.connection = null;
     this.retireDesktop();

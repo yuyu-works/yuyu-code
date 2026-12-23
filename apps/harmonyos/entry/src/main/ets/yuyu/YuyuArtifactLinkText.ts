@@ -18,6 +18,14 @@ export function artifactLinkNoticeText(
       return zh
         ? '未连接电脑，请先配对电脑后再打开此产物。'
         : 'No computer connected. Pair a computer first to open this artifact.';
+    case 'host_unanswered':
+      return name.length > 0
+        ? (zh ? `暂时打不开这个产物，${name} 还没有回应。` : `Can't open this artifact yet. ${name} hasn't answered.`)
+        : (zh ? '暂时打不开这个产物，该电脑还没有回应。' : "Can't open this artifact yet. That computer hasn't answered.");
+    case 'some_unanswered':
+      return zh
+        ? '暂时打不开这个产物，部分电脑还没有回应。'
+        : "Can't open this artifact yet. Some computers haven't answered.";
     case 'host_offline':
       return name.length > 0
         ? (zh ? `${name} 已离线，连接后才能打开此产物。` : `${name} is offline. Connect to open this artifact.`)
@@ -45,6 +53,19 @@ export function artifactLinkNoticeText(
     default:
       return zh ? '无法打开此产物。' : 'Could not open this artifact.';
   }
+}
+
+/** What the toast says while a link waits for its computer. */
+export function artifactLinkOpeningText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '正在打开产物…' : 'Opening artifact…';
+}
+
+export function artifactLinkCancelText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '取消' : 'Cancel';
+}
+
+export function artifactLinkRetryText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '重试' : 'Try again';
 }
 
 /** Notice shown when an external artifact deep link opened on another online computer. */

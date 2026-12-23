@@ -19,6 +19,23 @@ import Testing
     #expect(whole.place == nil)
   }
 
+  @Test func opensLinksFromOutsideUnderTheSchemeOfTheApp() throws {
+    func link(_ raw: String) throws -> ArtifactLink? {
+      ArtifactLink(try #require(ArtifactLink.address(from: URL(string: raw)!)))
+    }
+    for scheme in ["yuyu", "YUYU", "kettu"] {
+      let link = try #require(try link("\(scheme)://artifact/\(id)/file/docs/q4%20report.html"))
+      #expect(link.id == id)
+      #expect(link.place == .file("docs/q4 report.html"))
+    }
+    for path in ["", "/", "/\(id)?host=other", "/\(id)/file/../page.html"] {
+      #expect(try link("yuyu://artifact\(path)") == nil)
+    }
+    for raw in ["yuyu://session?host=a&id=b", "yuyu://artifacts/\(id)", "https://artifact/\(id)"] {
+      #expect(ArtifactLink.address(from: URL(string: raw)!) == nil)
+    }
+  }
+
   @Test func restrictsInternalReplyActionsToArtifacts() {
     #expect(ReplyLink.canOpen(URL(string: "kettu://artifact/\(id)")!))
     #expect(!ReplyLink.canOpen(URL(string: "kettu://artifact/\(id)/file/../page.html")!))

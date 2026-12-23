@@ -1370,6 +1370,39 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func tellsWhenItDialsWhileTheStateStillSaysHowTheLastTryEnded() async throws {
+    let setup = await Setup()
+    let host = setup.host
+    let tries = Mutex(0)
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    var timing = fastTiming
+    timing.backoff = .seconds(30)
+    timing.maxBackoff = .seconds(30)
+    let channel = setup.channel(timing: timing) { _ in
+      let isFirst = tries.withLock { tries in
+        tries += 1
+        return tries == 1
+      }
+      if isFirst { throw TransportError.closed }
+      for await _ in gate {}
+      return await host.connect()
+    }
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .unreachable }
+    let pause = try #require(await channel.timeToDial)
+    #expect(pause > .seconds(20) && pause <= .seconds(30))
+
+    await channel.setForeground(false)
+    await channel.setForeground(true)
+    try await waitFor { tries.withLock { $0 } == 2 }
+    #expect(await channel.timeToDial == .zero)
+    #expect(recorder.states == [.connecting, .unreachable])
+    open.finish()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(await channel.timeToDial == .zero)
+    await channel.stop()
+  }
+
   /// A channel to a host of version 3 that left the foreground and stayed away past the host's
   /// silence limit, its connection silent the while, as a suspended app's is.
   private func awayPastTheHostsSilence(
