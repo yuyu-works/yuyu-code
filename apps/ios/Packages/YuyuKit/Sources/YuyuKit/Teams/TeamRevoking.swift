@@ -1,0 +1,82 @@
+import Foundation
+import os
+
+/// Taking devices of this account out of a team for good: one that is lost, one that was replaced, or this phone.
+extension TeamSync {
+  /// Takes devices of this account out of a team. A phone that is in it signs that, and everybody who is left gets a
+  /// new key. One that is not has the server shut them out, which a device that is left makes final later.
+  ///
+  /// It is safe to do this again when no answer came. While the team is getting new keys it throws `updating`, and is
+  /// to be tried again every few seconds.
+  public func revoke(_ devices: Set<TeamOwnDevice.ID>, in team: String) async throws(TeamObstacle) {
+    try await tryInTurn(team) { () async throws(TeamObstacle) in
+      try await tryTwice { () async throws(TeamObstacle) in try await takeOut(devices, team) }
+    }
+  }
+
+  /// Takes this phone out of all its teams, for a user who removes the server from it. What a slow server has not
+  /// heard of within `limit` is left at that.
+  public func revokeThisPhone(within limit: Duration = .seconds(10)) async {
+    let own = teams.compactMapValues { $0.device.map { TeamIDs.text($0.id) } }
+    let work = Task {
+      await withTaskGroup { group in
+        for (team, device) in own { group.addTask { try? await self.revoke([device], in: team) } }
+      }
+    }
+    let clock = Task {
+      guard (try? await time.sleep(time.now() + limit)) != nil else { return }
+      work.cancel()
+      stopWaiting()
+    }
+    await work.value
+    clock.cancel()
+  }
+
+  private func takeOut(_ devices: Set<TeamOwnDevice.ID>, _ team: String) async throws(TeamObstacle) {
+    let api = account.api.forOneSync()
+    let isThis = teams[team]?.device.map { devices.contains(TeamIDs.text($0.id)) } ?? false
+    let (held, record): (Held, TeamRecord)
+    do { (held, record) = try await current(team, api) } catch {
+      // It went through the last time, and only the answer got lost.
+      if isThis, teams[team]?.saved.detail.ending?.why == .revoked { return }
+      throw error
+    }
+    let out = record.state.devices.filter { id, device in
+      device.account == account.bytes && !device.revoked && devices.contains(TeamIDs.text(id))
+    }.map(\.key)
+    guard !out.isEmpty else { return }
+    guard let own = held.device else { return try await shutOut(out, held, api) }
+
+    let anchors: [TeamAnchor]
+    do { anchors = try await api.anchors(of: out, in: team) } catch { throw TeamObstacle(error) }
+    guard anchors.allSatisfy({ agrees($0, held) }) else {
+      await mistrust(held, api, .chainConflict)
+      throw .paused
+    }
+    let draft: TeamDraft
+    do {
+      draft = try record.draft(
+        out.map { .revokeDevice(device: $0, reason: 1) }, rotates: true, by: own, at: time.date(), anchors: anchors)
+    } catch { throw refused(error) }
+    do { try await api.append(draft, to: team) } catch { throw TeamObstacle(error) }
+    if out.contains(own.id) { leave(held, .revoked) } else { _ = try? await current(team, account.api.forOneSync()) }
+  }
+
+  /// Has the server let devices do nothing more. That takes no key, but a sign-in from just now.
+  private func shutOut(_ devices: [Data], _ held: Held, _ api: TeamServer) async throws(TeamObstacle) {
+    let team = held.saved.detail.id
+    for device in devices {
+      do { try await api.shutOut(device, in: team) } catch {
+        guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
+        switch refusal.code {
+        // By now it is out for good.
+        case "team_conflict": break
+        // A sign-in that had a device here does nothing more either once that one is out.
+        case "reauth_required", "device_not_allowed": throw .signInAgain
+        default: throw obstacle(error)
+        }
+      }
+    }
+    _ = try? await current(team, account.api.forOneSync())
+  }
+}
