@@ -55,17 +55,23 @@ export interface PluginApiCall {
   /** Sensitive calls must start and finish on the same active script. */
   requiresActiveScript?: boolean
   /**
-   * Only for what the user just did on the plugin's own page. Anywhere else, such as in a timer, an
-   * event or a tool, the call is refused before the user is asked for the permission it needs.
+   * Only for what the user just did on the plugin's own page, while that is open. Anywhere else, such
+   * as in a timer, an event or a tool, the call is refused before the user is asked for the permission
+   * it needs.
    */
   requiresPageAction?: boolean
   /** `args` come from the plugin's script: validate each one. A secret goes in a `SecretAnswer`. */
   run(context: PluginCallContext, args: unknown[]): unknown
 }
 
-/** Whether a call is made where it may be, for one that needs the user's own action on a page. */
-export function madeInAction(call: PluginApiCall, invocation?: PluginInvocationContext): boolean {
-  return !call.requiresPageAction || invocation?.kind === 'pageAction'
+/** Whether a call is made where it may be, for one that needs the user's own action on an open page. */
+export function madeInAction(
+  call: PluginApiCall,
+  invocation?: PluginInvocationContext,
+  pageOpen?: (action: PluginInvocationContext) => boolean,
+): boolean {
+  if (!call.requiresPageAction) return true
+  return invocation?.kind === 'pageAction' && pageOpen?.(invocation) === true
 }
 
 /** The permission a plugin lacks for a call, as the error names it; null when it has it. */

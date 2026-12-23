@@ -114,6 +114,14 @@ export struct FleetUpdateSheet {
     return this.store.fleetUpdateSummary();
   }
 
+  /** Computers whose last request failed, without those whose own row says why. */
+  private failures(): FleetHostSnapshot[] {
+    return this.summary().hosts.filter((host: FleetHostSnapshot): boolean => {
+      const reason = this.store.hostUpdateErrorByHost[host.id];
+      return reason !== undefined && !(host.phase === 'failed' && host.error === reason);
+    });
+  }
+
   private phaseLabel(host: FleetHostSnapshot): string {
     const s = hostAdminStrings(this.language);
     switch (host.phase) {
@@ -185,13 +193,13 @@ export struct FleetUpdateSheet {
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
-            .onClick((): void => { void this.store.restartHostUpdate(item.id); });
+            .onClick((): void => { void this.store.restartHostUpdate(item.id).catch((): void => {}); });
         } else if (item.phase === 'available' || item.phase === 'failed') {
           Button(hostAdminStrings(this.language).updateDownloadNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
-            .onClick((): void => { void this.store.downloadHostUpdate(item.id); });
+            .onClick((): void => { void this.store.downloadHostUpdate(item.id).catch((): void => {}); });
         }
       }
       .width('100%');
@@ -217,7 +225,7 @@ export struct FleetUpdateSheet {
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
                 .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'whenIdle');
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'whenIdle').catch((): void => {});
                 });
             }
             if (item.confirmation.choices.includes('now')) {
@@ -225,7 +233,7 @@ export struct FleetUpdateSheet {
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
                 .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'now');
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'now').catch((): void => {});
                 });
             }
             if (item.confirmation.choices.includes('cancel')) {
@@ -233,7 +241,7 @@ export struct FleetUpdateSheet {
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint).borderRadius(12)
                 .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'cancel');
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'cancel').catch((): void => {});
                 });
             }
           }
@@ -255,7 +263,7 @@ export struct FleetUpdateSheet {
           Text(hostAdminStrings(this.language).updateCancel)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontColor(this.palette.dangerStrong)
-            .onClick((): void => { void this.store.cancelHostUpdate(item.id); });
+            .onClick((): void => { void this.store.cancelHostUpdate(item.id).catch((): void => {}); });
         }
         .width('100%');
       }
@@ -320,6 +328,14 @@ export struct FleetUpdateSheet {
           .onClick((): void => { void this.store.fleetUpdateAll(); });
       }
       .width('100%');
+
+      // The sheet covers the toasts, so what failed is said here.
+      ForEach(this.failures(), (item: FleetHostSnapshot) => {
+        Text(`${item.name}: ${this.store.hostUpdateErrorByHost[item.id]}`)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .width('100%');
+      }, (item: FleetHostSnapshot): string => `${item.id}:${this.store.hostUpdateErrorByHost[item.id]}`);
 
       Scroll() {
         Column({ space: 10 }) {

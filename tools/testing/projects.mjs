@@ -183,6 +183,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/settings/pages.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
+  'src/renderer/src/features/team/tasks/off.test.ts',
+  'src/renderer/src/features/team/tasks/wiring.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',

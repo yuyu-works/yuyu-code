@@ -473,11 +473,14 @@ class YuyuAccount(
     /**
      * Completes a sign-in whose callback came with no sign-in waiting for it, as after Android
      * ended the app while the browser was open, with the verifier and state kept when it started;
-     * null when no such sign-in was started, or another one is under way.
+     * null when this is not the answer to such a sign-in, or another one is under way. [isWanted] is asked as in
+     * [signIn].
      */
-    suspend fun completeSignIn(callbackUrl: String): AccountStatus? {
+    suspend fun completeSignIn(callbackUrl: String, isWanted: () -> Boolean = { true }): AccountStatus? {
         val pending = withContext(dispatcher) { runCatching { store.readPending() }.getOrNull() } ?: return null
         if (pending.instanceKey != null && pending.instanceKey != instanceKey) return null
+        // The answer to another sign-in, and this one still waits for its own.
+        if (parseQueryParams(callbackUrl)["state"] != pending.state) return null
         dropPending()
         val trying = mutex.withLock {
             val replaces = renewing != null
@@ -491,7 +494,7 @@ class YuyuAccount(
                 key = pending.key?.let(SessionKey::fromStore),
             ).also(::beginLocked)
         }
-        return finishSignIn(trying, callbackUrl)
+        return finishSignIn(trying, callbackUrl, isWanted)
     }
 
     private fun beginLocked(trying: Attempt) {
@@ -540,7 +543,7 @@ class YuyuAccount(
     private suspend fun finishSignIn(
         trying: Attempt,
         callbackUrl: String,
-        isWanted: () -> Boolean = { true },
+        isWanted: () -> Boolean,
     ): AccountStatus {
         val query = parseQueryParams(callbackUrl)
         val code = query["code"]?.takeIf { it.isNotEmpty() }

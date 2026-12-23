@@ -58,6 +58,7 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MAX_WEBHOOKS,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_EXPORT_MAX_BYTES,
@@ -958,10 +959,13 @@ export interface BotSessionBridge {
   /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
   syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
-   * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
-   * Bot moves to another home computer, without turning any Bot session into a regular session.
+   * After a Bot moves to another home computer, archives its local chats with a message, deletes
+   * the empty ones and updates local `bot_work` sessions' `homeHostId`, without turning any Bot
+   * session into a regular session. Returns the ids of the deleted chats.
    */
-  rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
+  rebindBotSessionsHome?(botId: string, hostId: string, hostName: string): Promise<string[] | void>
+  /** Takes the mark of a move off the chats a Bot left here, once it lives here again. */
+  botCameHome?(botId: string): void
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
@@ -2154,7 +2158,7 @@ export class BotManager {
   private readonly workStallSessionToRequest = new Map<string, string>()
   /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
   private readonly seenSignatures = new Map<string, number>()
-  /** Webhook work being started, by entry and key, which a call with the same key waits for. */
+  /** Webhook calls being taken, by entry and key or by delivery; one with the same waits for it. */
   private readonly webhookStarts = new Map<string, Promise<void>>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
@@ -4575,11 +4579,14 @@ export class BotManager {
     return this.expandLocalRootPaths(roots)
   }
 
-  /** Whether `canonical` is the workspace directory of any Bot on this host. */
+  /** Whether `canonical` is the workspace of a Bot on this host, or of one that left chats here. */
   async isWorkspaceDir(canonical: string): Promise<boolean> {
     await this.load()
-    for (const bot of this.bots.values()) {
-      const dir = this.storage.workspaceDir(bot.id)
+    const left = (await this.storage.botDirIds()).filter(
+      (botId) => !this.bots.has(botId) && this.hasLeftChats(botId),
+    )
+    for (const botId of [...this.bots.keys(), ...left]) {
+      const dir = this.storage.workspaceDir(botId)
       const resolved = await canonicalizePath(dir, this.deps.platform, realpath).catch(() => null)
       if (resolved !== null && samePath(canonical, resolved, this.deps.platform)) {
         return true
@@ -8006,6 +8013,7 @@ export class BotManager {
       return { status: 'skipped', warning: 'Preserved locally modified ROLE.md during Bot sync.' }
     }
     this.bots.set(created.id, created)
+    this.deps.sessions.botCameHome?.(created.id)
     this.roles.set(created.id, syncedRole.snapshot)
     this.markPersonalBotContextsDirty()
     await this.emitBotChanged(created)
@@ -8063,7 +8071,9 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; hostName: string },
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -8095,11 +8105,9 @@ export class BotManager {
       await this.returnAssistantCards(bot)
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
-          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId, mode.hostName)
         } else {
-          for (const sid of retiringSessionIds) {
-            await this.deps.sessions.deleteSession(sid).catch(() => {})
-          }
+          for (const sid of retiringSessionIds) await this.retireMainSession(sid)
         }
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
@@ -8220,8 +8228,9 @@ export class BotManager {
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
+    const leftChats = mode.kind === 'moved' && this.hasLeftChats(botId)
     await Promise.all([
-      this.storage.deleteBotDir(botId),
+      leftChats ? this.storage.keepOnlyMedia(botId) : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
@@ -8246,6 +8255,20 @@ export class BotManager {
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
+  }
+
+  /** Whether chats of a Bot that moved to another computer are still in the archive here. */
+  private hasLeftChats(botId: string): boolean {
+    return (this.deps.sessions.countBotMainSessions?.(botId) ?? 0) > 0
+  }
+
+  /** Once the last chat a Bot left here is deleted, removes the pictures kept for those chats. */
+  async onLeftChatRemoved(botId: string): Promise<void> {
+    await this.load()
+    await this.writeBot(botId, async () => {
+      if (this.bots.has(botId) || this.hasLeftChats(botId)) return
+      await this.storage.deleteLeftDir(botId)
+    })
   }
 
   /**
@@ -8366,8 +8389,8 @@ export class BotManager {
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
-   * by the Bot with their home host updated.
+   * once no work of its own still runs; its chats stay in the archive here and work sessions stay
+   * owned by the Bot with their home host updated.
    */
   async moveHome(botId: string, hostId: string): Promise<void> {
     await this.load()
@@ -8421,7 +8444,7 @@ export class BotManager {
     }
     const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
-    await this.removeBotRecord(botId, { kind: 'moved', hostId })
+    await this.removeBotRecord(botId, { kind: 'moved', hostId, hostName: target.name })
     if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
     this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
   }
@@ -8454,7 +8477,8 @@ export class BotManager {
       ...parsed,
       grants,
       mainSessionId: null,
-      chats: mainChatOnly(parsed),
+      // It names a session of the computer it came from, or an archived one of an earlier stay here.
+      chats: mainChatOnly(parsed).map((chat) => ({ ...chat, sessionId: null })),
       unread: false,
       homeClaimedAt: this.now(),
       updatedAt: this.now(),
@@ -8471,6 +8495,9 @@ export class BotManager {
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(bot.id, async () => {
+      // The files it brings go in a folder of its own, not over the user's behind a link that an
+      // earlier stay left.
+      await this.storage.dropWorkspaceLink(bot.id)
       await this.storage.saveBotConfig(bot)
       movedRole.snapshot = await this.storage.saveRole(bot.id, movedRoleMarkdown)
     })
@@ -8484,6 +8511,7 @@ export class BotManager {
       )
     }
     this.bots.set(bot.id, bot)
+    this.deps.sessions.botCameHome?.(bot.id)
     this.markPersonalBotContextsDirty()
     if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.requests.set(request.id, request)
@@ -16130,6 +16158,8 @@ export class BotManager {
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
   private resetRequestForRestart(request: BotRequest): void {
     this.rememberIgnoredRemoteSession(request)
+    // The next session starts from the prompt, which lacks what was sent into the last one.
+    if (request.startedAt !== null) delete request.joinedDedupKeys
     request.sessionId = null
     request.startedAt = null
     request.archivedAt = null
@@ -19362,7 +19392,7 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call, secret)
+    const outcome = this.takeWebhookCall(bot, hook, call, secret)
       .catch((error: unknown): RoutedWebhookCall => {
         if (isQueueFull(error)) {
           return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
@@ -19435,28 +19465,70 @@ export class BotManager {
     )
   }
 
-  private async routeWebhookCall(
+  /**
+   * The work a delivery was taken for, which it started or joined. Work that failed or expired,
+   * and its latest retry too, leaves the delivery free to start it again; work the user stopped,
+   * took over or gave to another Bot does not.
+   */
+  private workOfDelivery(dedupKey: string): BotRequest | undefined {
+    return [...this.requests.values()].find(
+      (r) =>
+        (r.dedupKey === dedupKey || r.joinedDedupKeys?.includes(dedupKey)) &&
+        [r, this.latestAttempt(r)].some(
+          ({ status }) => status !== 'failed' && status !== 'expired',
+        ),
+    )
+  }
+
+  /**
+   * Routes a call unless its delivery was taken before. A sender that waited too long for the
+   * answer sends the same delivery again, often while the first call is still on its way to a
+   * session, so calls of one delivery go one at a time.
+   */
+  private async takeWebhookCall(
     bot: Bot,
     hook: BotWebhook,
     call: WebhookCall,
     redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
     const deliveryKey =
       headerToken(call.headers['x-github-delivery']) ??
       headerToken(call.headers['x-kettu-delivery'])
     // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
-    const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
-    const findDelivered = () =>
-      dedupKey
-        ? [...this.requests.values()].find(
-            (r) => r.dedupKey === dedupKey && r.status === 'delivered',
-          )
-        : undefined
-    const delivered = findDelivered()
-    if (delivered) {
-      return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: delivered.id }
+    if (!deliveryKey) return this.routeWebhookCall(bot, hook, call, redactSecret, null)
+    const dedupKey = `webhook:${hook.id}:${deliveryKey}`
+    while (true) {
+      const taken = this.workOfDelivery(dedupKey)
+      if (taken) {
+        return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: taken.id }
+      }
+      const taking = this.webhookStarts.get(dedupKey)
+      if (!taking) break
+      await taking
     }
+    let release!: () => void
+    this.webhookStarts.set(
+      dedupKey,
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
+    try {
+      return await this.routeWebhookCall(bot, hook, call, redactSecret, dedupKey)
+    } finally {
+      this.webhookStarts.delete(dedupKey)
+      release()
+    }
+  }
+
+  private async routeWebhookCall(
+    bot: Bot,
+    hook: BotWebhook,
+    call: WebhookCall,
+    redactSecret: string | null,
+    dedupKey: string | null,
+  ): Promise<RoutedWebhookCall> {
+    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
     const slot = key ? `${hook.id}\n${key}` : null
     if (slot) {
       while (true) {
@@ -19464,18 +19536,10 @@ export class BotManager {
         if (!starting) break
         await starting
       }
-      const deliveredAfterWait = findDelivered()
-      if (deliveredAfterWait) {
-        return {
-          answer: { status: 'accepted' },
-          outcome: 'repeat',
-          requestId: deliveredAfterWait.id,
-        }
-      }
     }
     const open = key ? this.openWebhookWork(bot, hook, key) : undefined
     if (open) {
-      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
+      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret, dedupKey)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     // Claim the singleflight slot synchronously before any async work (such as refreshRole)
@@ -19542,16 +19606,24 @@ export class BotManager {
     call: WebhookCall,
     key: string | null,
     redactSecret: string | null,
+    dedupKey: string | null,
   ): Promise<void> {
     const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
       await this.sendToWorkSession(request.id, data, {
         from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
       })
-      return
+      if (dedupKey === null) return
+    } else {
+      request.prompt = `${request.prompt}\n\n${data}`
+      request.updatedAt = this.now()
     }
-    request.prompt = `${request.prompt}\n\n${data}`
-    request.updatedAt = this.now()
+    // Only now: a delivery that did not reach the work may come again.
+    if (dedupKey !== null) {
+      request.joinedDedupKeys = [...(request.joinedDedupKeys ?? []), dedupKey].slice(
+        -BOT_MAX_JOINED_DEDUP_KEYS,
+      )
+    }
     await this.persistRequests()
   }
 
@@ -26799,17 +26871,20 @@ function projectRequestForClient(request: BotRequest): BotRequest {
     prompt === request.prompt &&
     summary === request.summary &&
     error === request.error &&
-    asked === request.source.asked
+    asked === request.source.asked &&
+    request.joinedDedupKeys === undefined
   ) {
     return request
   }
-  return {
+  const view: BotRequest = {
     ...request,
     prompt,
     summary,
     error,
     source: asked === request.source.asked ? request.source : { ...request.source, asked },
   }
+  delete view.joinedDedupKeys
+  return view
 }
 
 /** A request as a row of the receipt in the chat that handed it out. */

@@ -243,13 +243,16 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
             <div className="yy-team-qr-box">
               <QrCode text={qrPayload} label={t('teamWorkspace.devices.qrAriaLabel')} />
             </div>
-            <Button
-              size="md"
-              icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-              onClick={() => void copy()}
-            >
-              {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
-            </Button>
+            <div className="grid min-w-0 flex-1 basis-56 justify-items-start gap-2">
+              <Button
+                size="md"
+                icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+                onClick={() => void copy()}
+              >
+                {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
+              </Button>
+              <p className="yy-team-status-hero__sub">{t('teamWorkspace.devices.copyCodeNote')}</p>
+            </div>
           </div>
         )}
         <p className="yy-team-status-hero__sub">

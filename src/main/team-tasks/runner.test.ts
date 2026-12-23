@@ -337,9 +337,22 @@ describe('a preview', () => {
     expect(await policy('own')).not.toHaveProperty('allowedApiCidrs')
     expect(await policy('intranet')).toMatchObject({ allowedApiCidrs: ['10.1.2.0/24'] })
     // What the company has set on the computer still narrows the list.
-    world.allowedModelEndpoints.push('10.1.2.3')
+    world.allowedModelEndpoints = ['10.1.2.3']
     const narrowed = (await looked(ann, task)).models
     expect(narrowed.flatMap((m) => (m.unavailable ? [] : m.providerId))).toEqual(['intranet'])
+  })
+
+  it('runs nothing where the company settings leave no model service or no code server', async () => {
+    const task = await given()
+    const ann = desk()
+    expect((await looked(ann, task)).problems).toEqual([])
+    world.allowedModelEndpoints = []
+    expect((await looked(ann, task)).problems).toEqual(['model_not_allowed'])
+    world.allowedModelEndpoints = undefined
+    world.allowedGitHosts = []
+    expect((await looked(ann, task)).problems).toEqual(['repository_mismatch'])
+    world.allowedGitHosts = undefined
+    expect((await looked(ann, task)).problems).toEqual([])
   })
 
   it('takes less than the task allows, never more', async () => {

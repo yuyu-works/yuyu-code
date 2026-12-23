@@ -42,6 +42,9 @@ import {
   safetyCode,
   confirmCode,
   parseInvite,
+  parseScanCode,
+  scanAnswer,
+  scanCode,
 } from './identity'
 import { envelopeInfo, openEnvelope, sealEnvelope } from './envelope'
 import {
@@ -59,11 +62,15 @@ import {
 type Data = Record<string, string>
 type Vector = { name: string; kind: string; input: Data; output?: Data; expect: string }
 const source = readFileSync(new URL('./testdata/suite1.json', import.meta.url))
-const vectors: Vector[] = JSON.parse(source.toString('utf8'))
+const scans = readFileSync(new URL('./testdata/scan.json', import.meta.url))
+const vectors = [source, scans].flatMap((file) => JSON.parse(file.toString('utf8')) as Vector[])
 const byName = new Map(vectors.map((v) => [v.name, v]))
 it('matches cloud suite 1 byte for byte', () => {
   expect(hex(sha256(source))).toBe(
     '01502d9849aa9984aacb35871b01003ed2b81581d30639ee4ca1d292ec491131',
+  )
+  expect(hex(sha256(scans))).toBe(
+    '636eb18396f5935a420c08822c58c49c0bbeeb127f8a769e490d77660ff1a379',
   )
   expect(byName.size).toBe(vectors.length)
 })
@@ -276,6 +283,14 @@ async function run({ name, kind, input: i, output: o = {} }: Vector) {
       const link = parseInvite(i.uri, i.instance, true)
       expect(hex(link.token)).toBe(o.token)
       expect(link.method).toBe(o.parts === '1' ? 4 : 3)
+      break
+    }
+    case 'scan': {
+      const scan = parseScanCode(i.code)
+      expect(scanCode(scan.body, scan.secret)).toBe(i.code)
+      const answer = scanAnswer(scan, scan.secret, { sign: read('sign'), kem: read('kem') })
+      expect(hex(answer)).toBe(o.answer)
+      check(equalBytes(answer, read('nonce')), 'invalid_signature')
       break
     }
     case 'accept': {

@@ -45,6 +45,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { fullTime, sentTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
@@ -629,6 +630,8 @@ export function QueueStack({
               (item.comments
                 ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
                 : promptText(item)))
+          const answeredAt =
+            item.from?.event?.kind === 'inbox_answer' ? item.from.event.answeredAt : undefined
           const attachments = queuedAttachments(item).length
           return (
             <div
@@ -715,6 +718,11 @@ export function QueueStack({
                     {t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title })}
                   </span>
                 )}
+              {answeredAt !== undefined && (
+                <span className="kettu-queue__from tabular-nums" title={fullTime(answeredAt)}>
+                  {sentTime(answeredAt)}
+                </span>
+              )}
               {item.kettu && !report && !decisionEvent && (
                 <span className="kettu-queue__from">{t('queue.fromKettu')}</span>
               )}

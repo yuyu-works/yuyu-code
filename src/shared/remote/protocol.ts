@@ -117,6 +117,12 @@ export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
 /**
+ * The welcome's feature of a host that keeps the chats of a Bot it moves to another computer, in
+ * its archive. Older hosts omit it and delete them, which clients say before the move.
+ */
+export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats'
+
+/**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
  * `projectPath` within `authorizedRoots` for remote Bot subdirectory dispatches.
  */

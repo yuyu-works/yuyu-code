@@ -585,12 +585,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
       tone={headerState.tone}
       aside={
         showAside && discovery ? (
-          <ServerAsideCards
-            egress={discovery.egress}
-            recovery={discovery.recovery}
-            allowedModelEndpoints={policyEval?.allowedModelEndpoints ?? []}
-            allowedGitHosts={policyEval?.allowedGitHosts ?? []}
-          />
+          <ServerAsideCards server={discovery} policy={policyEval} />
         ) : undefined
       }
       dock={dock}

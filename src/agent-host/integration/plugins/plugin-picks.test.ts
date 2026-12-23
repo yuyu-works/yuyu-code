@@ -81,10 +81,12 @@ async function probe(name: string): Promise<string> {
           ],
         }
       })
-      const closed = new Promise((resolve) => kettu.on('yuyu.page.closed', resolve))
-      kettu.on('yuyu.page.action', async ({ values }) => {
+      const closed = new Set()
+      kettu.on('yuyu.page.closed', ({ instance }) => closed.add(instance))
+      kettu.on('yuyu.page.action', async ({ instance, values }) => {
         const [call, input, late] = JSON.parse(values.call)
-        if (late) await closed
+        // What follows a call of the host is still part of the action, and after a timer it is not.
+        while (late && !closed.has(instance)) await kettu.call('yuyu.api.info')
         await run(call, call, input)
         setTimeout(() => run('in a timer', 'yuyu.files.pick'), 0)
       })
@@ -396,25 +398,33 @@ it('gives images to no other plugin, page or window, and to no one once the page
   expect(heard(one, 'result')).toHaveLength(1)
 })
 
-it('opens no picker for an action that asks once its page has closed', async () => {
-  const { install, open, decide, pickers, picker, next } = await start()
+it('asks nothing for an action whose page has closed, though another page is open', async () => {
+  const { install, open, asks, decide, pickers, picker, next } = await start()
   const plugin = await install(await probe('one'))
-  const page = await open(plugin)
-  // The permission is held from here on, so that only the page decides below.
-  void page.run('yuyu.files.pick')
+  const beside = await open(plugin)
+  const closing = async () => {
+    const page = await open(plugin)
+    void page.run('yuyu.files.pick', {}, true)
+    await page.close()
+  }
+  await closing()
+  expect(await next(plugin, 'yuyu.files.pick', 1)).toBe('permission_denied')
+  expect(asks()).toEqual([])
+
+  // The permission is held from here on, so that a picker is all there is to ask for.
+  void beside.run('yuyu.files.pick')
   await decide(true)
   ;(await picker()).cancel()
   await next(plugin, 'result', 1)
-
-  void page.run('yuyu.files.pick', {}, true)
-  await page.close()
-  expect(await next(plugin, 'yuyu.files.pick', 2)).toBe('permission_denied')
+  await closing()
+  expect(await next(plugin, 'yuyu.files.pick', 3)).toBe('permission_denied')
   expect(pickers()).toHaveLength(1)
 })
 
 it('opens no picker when the page closed before its user allowed the permission', async () => {
   const { window, install, open, asks, decide, pickers, next } = await start()
   const plugin = await install(await probe('one'))
+  await open(plugin)
   const page = await open(plugin)
   void page.run('yuyu.files.pick')
   await window.until(() => asks().length === 1)

@@ -4534,24 +4534,14 @@
 .ks-plan-ring [data-status='in_progress'] {
   stroke: color-mix(in srgb, var(--thread-trail) 45%, transparent);
 }
-/* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
-   and hairline shadow. */
-.ks-plan-pop {
-  padding: 0;
-  overflow: visible;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  box-shadow: none;
-}
+/* The popover is the panel, so the Agent Trail drops its own card. The panel is as wide as the
+   steps need within the trail's limits: a popover's own would lose to phone.css in a narrow
+   window. */
 .ui-atrc.ks-plan-trail {
-  max-width: none;
+  min-width: min(280px, calc(100vw - 24px));
+  max-width: min(380px, calc(100vw - 24px));
   max-height: min(460px, 70vh);
   overflow: hidden auto;
-}
-/* Inside the header overflow popover the trail drops its card, since that popover is the panel. */
-.ui-atrc.ks-plan-trail--flat {
-  padding: 2px 8px 8px;
   border-radius: 0;
   background: transparent;
   box-shadow: none;

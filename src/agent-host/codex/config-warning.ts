@@ -132,6 +132,12 @@ export function isMissingModelMetadataWarningMessage(message: string): boolean {
   return trimmed !== '' && MISSING_MODEL_METADATA_WARNING.test(trimmed)
 }
 
+/** yuyu: The model that notice is about, or null for any other warning. */
+export function modelWithoutMetadata(message: string): string | null {
+  if (!isMissingModelMetadataWarningMessage(message)) return null
+  return /`([^`]+)`/.exec(message)?.[1] ?? null
+}
+
 // yuyu: Codex advises against the model the user has just switched a session to.
 const SWITCHED_MODEL_WARNING =
   /^This session was recorded with model `[^`]+` but is resuming with `[^`]+`\.\s*Consider switching back/i

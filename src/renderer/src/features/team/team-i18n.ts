@@ -110,6 +110,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.sas_mismatch')
     case 'sas_expired':
       return t('teamWorkspace.errors.sas_expired')
+    case 'check_started':
+      return t('teamWorkspace.errors.check_started')
     case 'request_expired':
       return t('teamWorkspace.errors.request_expired')
     case 'anchor_mismatch':
@@ -130,6 +132,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.team_limit')
     case 'project_limit':
       return t('teamWorkspace.errors.project_limit')
+    case 'new_owner_limit':
+      return t('teamWorkspace.errors.new_owner_limit')
     case 'validation':
       return t('teamWorkspace.errors.validation')
     case 'needs_server':

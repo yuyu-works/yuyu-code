@@ -406,7 +406,7 @@ fun BotChatScreen(
 
     // Resolve target conversation (default, parallel user chat, channel DM/group, or blank chat).
     val currentChat: BotChat? = remember(bot, selectedChatId) {
-        bot.chat(selectedChatId) ?: bot.defaultChat ?: bot.allChats.firstOrNull()
+        bot.shownChat(selectedChatId)
     }
     val activeChatId = currentChat?.id ?: selectedChatId
     val isDefaultChat = bot.isDefaultChat(currentChat)

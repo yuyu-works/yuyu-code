@@ -85,6 +85,7 @@ import {
   isKeptRunSessions,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ROUTINE_REPORT_POLICY,
+  routineSourceOf,
   ROUTINE_ID,
   ROUTINE_NAME_CHARS,
   ROUTINE_OPTION_CHARS,
@@ -1106,6 +1107,8 @@ function routineOf(value: unknown): Routine | null {
   if (value.inheritBotAgent !== undefined && typeof value.inheritBotAgent !== 'boolean') {
     return null
   }
+  // Only a label: one that cannot be read is not worth setting the routines aside for.
+  const syncedFrom = routineSourceOf(value.syncedFrom)
   return {
     id,
     name,
@@ -1133,6 +1136,7 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
+    ...(syncedFrom ? { syncedFrom } : {}),
     enabled: value.enabled,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
@@ -1698,6 +1702,7 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
       ...(value.homeHostId === null || isString(value.homeHostId)
         ? { homeHostId: value.homeHostId }
         : {}),
+      ...(isString(value.homeHostName) ? { homeHostName: value.homeHostName } : {}),
       ...(isString(value.botName) ? { botName: value.botName } : {}),
       ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
       ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),

@@ -27,6 +27,7 @@ import {
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
+  type SessionOptions,
   type SessionTarget,
   type SideTurnSteerHandle,
 } from '../connection'
@@ -523,6 +524,7 @@ describe('context estimates', () => {
         { name: 'empty', tokens: 0 },
         { name: 'offline', tokens: null },
       ],
+      toolsOnDemand: true,
     })
     expect(server.sent('skills/list').at(-1)).toEqual({ cwds: ['/repo'] })
     expect(server.sent('mcpServerStatus/list')).toEqual([
@@ -530,6 +532,44 @@ describe('context estimates', () => {
       { cursor: 'next', detail: 'toolsAndAuthOnly', threadId: sessionId },
     ])
     expect(server.sent('turn/start')).toEqual([])
+  })
+
+  // Codex holds MCP tools back for the models in its own list, sends every one each time to a model it
+  // has nothing on, and follows a relay's own catalog without telling what that says.
+  it('says whether the tools wait until the model asks for them, when it is sure', async () => {
+    const { server, connection } = await connect()
+    const launch = (model: string) => ({
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_relay',
+          model,
+          config: { model_provider: 'kettu_relay', model },
+        },
+      },
+    })
+    const onDemand = async (options?: SessionOptions, unknown?: string) => {
+      const { sessionId } = await connection.newSession('/repo', options)
+      if (unknown) {
+        server.notify('warning', {
+          threadId: sessionId,
+          message: `Model metadata for \`${unknown}\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`,
+        })
+        await tick()
+      }
+      return (await connection.readContextEstimates(sessionId, '/repo')).toolsOnDemand
+    }
+    const listed = (await connection.newSession('/repo')).config.find(
+      (option) => option.category === 'model',
+    )!.value as string
+    expect(await onDemand()).toBe(true)
+    expect(await onDemand(launch(`relay/${listed}`))).toBe(true)
+    expect(await onDemand(launch('glm-5'), 'glm-5')).toBe(false)
+    expect(await onDemand(undefined, listed)).toBe(false)
+    expect(await onDemand(launch('glm-5'))).toBeUndefined()
+    expect(await onDemand(launch('glm-5'), 'the-model-before')).toBeUndefined()
+    expect(connection.defersMcpToolsFor(listed)).toBe(true)
+    expect(connection.defersMcpToolsFor('glm-5')).toBe(false)
   })
 
   it('keeps the skill estimate when the thread’s MCP catalog is unavailable', async () => {

@@ -12,6 +12,7 @@ import {
   allBotChats,
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_GRANT_LEVELS,
+  BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTING_MAX_SPECIALTIES,
   BOT_ROUTING_SPECIALTY_CHARS,
   BOT_SSH_GRANT_LEVELS,
@@ -102,6 +103,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
+import { movedBotChatsText } from '../yuyu/YuyuBotMoveText';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPage';
@@ -742,9 +744,15 @@ export struct BotSettingsPage {
     const b = this.bot();
     if (b === undefined) return;
     const s = botV2Strings(this.lang());
+    let message = s.moveHomeConfirmBody;
+    // A chat has a session from its first message on.
+    if (allBotChats(b).some((c: BotChat): boolean => (c.sessionId ?? '').length > 0)) {
+      const kept = this.store.hostWelcomeFeatures(this.hostId).includes(BOT_MOVE_KEEPS_CHATS_FEATURE);
+      message += `\n\n${movedBotChatsText(this.lang(), this.hostName(), kept)}`;
+    }
     this.getUIContext().showAlertDialog({
       title: s.moveHomeConfirmTitle.replace('{name}', b.name).replace('{host}', targetHost.name),
-      message: s.moveHomeConfirmBody,
+      message,
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.moveAction,

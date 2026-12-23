@@ -2604,6 +2604,9 @@ export const BOT_MAX_IGNORED_REMOTE_SESSIONS = 64
 
 const BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS = 256
 
+/** Maximum number of joined webhook deliveries a single Bot request knows again, the newest. */
+export const BOT_MAX_JOINED_DEDUP_KEYS = 100
+
 /**
  * Normalizes excluded prior remote session IDs from storage or runtime input: trims entries,
  * drops non-strings, blanks, and oversized values, deduplicates keeping the latest occurrence
@@ -2718,6 +2721,8 @@ export interface BotRequest extends ErrorTemplate {
   error: string | null
   /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
   dedupKey: string | null
+  /** The keys of webhook deliveries that joined it while it was open, which only the host uses. */
+  joinedDedupKeys?: string[]
   createdAt: number
   updatedAt: number
   startedAt: number | null
@@ -2829,6 +2834,16 @@ export function isBotWorkSession(
   session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
 ): boolean {
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
+}
+
+/**
+ * Whether a Bot's chat stayed on its computer when the Bot moved to another one: it is in the
+ * archive to read, and neither restored nor gone on with.
+ */
+export function isLeftBotChat<T extends { origin?: string; bot?: BotSessionRef | null }>(
+  session: T | null | undefined,
+): session is T & { bot: BotSessionRef & { homeHostId: string } } {
+  return session?.origin === 'bot_main' && Boolean(session.bot?.homeHostId)
 }
 
 /**
@@ -3039,6 +3054,11 @@ export interface BotSessionRef {
   role: 'main' | 'work'
   requestId?: string
   homeHostId?: string | null
+  /**
+   * Name of the computer in `homeHostId`, on a chat (`role: 'main'`) the Bot left here when it
+   * moved there: the chat stays in the archive, to read and not to go on with.
+   */
+  homeHostName?: string
   botName?: string
   botHandle?: string
   /** Source kind of this Bot session (external sessions trigger memory write confirmation). */

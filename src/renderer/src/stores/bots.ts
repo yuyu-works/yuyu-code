@@ -643,9 +643,8 @@ function scopeReassignRef(
   return scopedBotId === ref.botId ? ref : { ...ref, botId: scopedBotId }
 }
 
-/** Points the work another host sent here at that host's Bot, once its requests are known. */
-function relinkSentWork(hostId: string | null): void {
-  if (hostId === null) return
+/** Points work one computer sent another at its sender's Bot, once more is known of the sender. */
+export function relinkSentWork(): void {
   const sessions = useSessionsStore.getState()
   sessions.upsertMany(relinkBotWork(Object.values(sessions.byId)), { hydrated: true })
 }
@@ -1287,7 +1286,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     )
     if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
-    relinkSentWork(hostId)
+    if (hostId !== null) relinkSentWork()
   },
 
   async refreshTargets(home = null, options) {
@@ -2261,7 +2260,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
       syncedAt: { ...state.syncedAt, [resolvedHost ?? '']: Date.now() },
     }))
-    relinkSentWork(resolvedHost)
+    if (resolvedHost !== null) relinkSentWork()
   },
 
   receiveRequestsRemoved(botId, requestIds, hostId = botHost(botId)) {

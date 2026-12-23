@@ -28036,6 +28036,131 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('agentInbox list read in pages (#1005)', () => {
+    type Item = import('@shared/agent-inbox').AgentInboxItem
+    type Page = { items: Item[]; nextCursor?: string | null }
+    const REMOTE_HOST = 'e'.repeat(32)
+
+    const message = (id: string, overrides: Partial<Item> = {}): Item => ({
+      id,
+      sessionId: `sess-${id}`,
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: `Message ${id}`,
+      taskTitle: 'Task',
+      status: 'open',
+      unread: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      ...overrides,
+    })
+
+    /** The store as it starts, and the pages asked for, each answered by the test. */
+    const setup = async (known: Item[] = []) => {
+      const { useAgentInboxStore: store } = await import('./agent-inbox')
+      store.setState({
+        byId: Object.fromEntries(known.map((item) => [item.id, item])),
+        hosts: Object.fromEntries(known.map((item) => [item.id, null])),
+        loadedHosts: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+      const asked: { params: unknown; answer: Deferred<Page> }[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method !== 'agentInbox.list') return new Promise(() => {})
+        const answer = deferred<Page>()
+        asked.push({ params, answer })
+        return answer.promise
+      })
+      const answer = async (index: number, page: Page): Promise<void> => {
+        asked[index]!.answer.resolve(page)
+        await flushMicrotasks()
+      }
+      return { store, asked, answer }
+    }
+
+    it('shows the first page at once and reads on, dropping what no page had only at the end', async () => {
+      const gone = message('gone')
+      const elsewhere = message('elsewhere')
+      const { store, asked, answer } = await setup([gone, elsewhere])
+      store.setState((s) => ({ hosts: { ...s.hosts, elsewhere: REMOTE_HOST } }))
+      const load = store.getState().load(null)
+      expect(asked.map((ask) => ask.params)).toEqual([{ status: 'all', cursor: null }])
+
+      await answer(0, { items: [message('a'), message('b')], nextCursor: 'after-b' })
+      expect(store.getState().loaded).toBe(true)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'elsewhere', 'gone'])
+      expect(asked[1]?.params).toEqual({ status: 'all', cursor: 'after-b' })
+
+      await answer(1, { items: [message('c')], nextCursor: null })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(2)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'c', 'elsewhere'])
+      expect(store.getState().hosts).toEqual({ a: null, b: null, c: null, elsewhere: REMOTE_HOST })
+    })
+
+    it('takes the whole list of a host from before the pages in one answer', async () => {
+      const { store, asked, answer } = await setup([message('gone')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')] })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(1)
+      expect(Object.keys(store.getState().byId)).toEqual(['a'])
+    })
+
+    it('keeps what changed since the list was asked for, though a page still has it as it was', async () => {
+      const { store, answer } = await setup([message('answered'), message('renamed')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('first')], nextCursor: 'after-first' })
+
+      // While the second page is on its way: news of messages known here, and of ones that are not.
+      const { archive, receive } = store.getState()
+      void archive('answered')
+      const renamed = message('renamed', { title: 'New title' })
+      receive({ item: renamed }, null)
+      receive({ removedId: 'deleted' }, null)
+      receive({ removedId: 'on-another-host' }, REMOTE_HOST)
+      receive({ allRead: true }, null)
+      const unread = message('unread-again')
+      receive({ item: unread }, null)
+      const posted = message('posted')
+      receive({ item: posted }, null)
+
+      await answer(1, {
+        items: [
+          message('answered'),
+          message('renamed'),
+          message('deleted'),
+          message('on-another-host'),
+          message('unread-again', { unread: false }),
+          message('older'),
+        ],
+        nextCursor: null,
+      })
+      await load
+      const { byId } = store.getState()
+      expect(byId.answered?.status).toBe('done')
+      expect(byId.renamed).toEqual({ ...renamed, unread: false })
+      expect(byId.deleted).toBeUndefined()
+      expect(byId['on-another-host']).toBeDefined()
+      expect(byId['unread-again']).toBe(unread)
+      expect(byId.posted).toBe(posted)
+      expect(byId.first?.unread).toBe(false)
+      expect(byId.older?.unread).toBe(false)
+    })
+
+    it('keeps the pages it has when a later one fails, and drops nothing', async () => {
+      const { store, asked, answer } = await setup([message('known')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')], nextCursor: 'after-a' })
+      asked[1]!.answer.reject(new Error('Request timed out'))
+      expect(await load).toEqual({ ok: false, error: 'Request timed out' })
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'known'])
+      expect(store.getState().error).toBe('Request timed out')
+    })
+  })
+
   describe('swarm coordinator action draft preservation (#7175) and stale focus cleanup (#7178)', () => {
     it('appends switch-model instruction while preserving unsent text, comments, attachments, and persisted draft (#7175)', async () => {
       const draftsMod = await import('@renderer/features/session/composer/drafts')

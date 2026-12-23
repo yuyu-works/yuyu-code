@@ -138,6 +138,8 @@ import {
 } from './inbox-model'
 import { OverviewAlertStrip } from './overview-alerts'
 import { PanoramaView } from './panorama-view'
+import { QueueRows } from './queue-rows'
+import { revealQueueRow } from './queue-scroll'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
@@ -877,17 +879,17 @@ export default function OverviewPage() {
     [clearBlockingHold, clearMessageSentHold, setPicked, narrow],
   )
 
-  const scrollRowIntoView = useCallback((key: string) => {
-    const container = listRef.current
-    if (!container) return
-    const rowsEls = container.querySelectorAll<HTMLElement>('[data-home-row-key]')
-    for (const el of rowsEls) {
-      if (el.dataset.homeRowKey === key) {
-        el.scrollIntoView({ block: 'nearest' })
-        break
+  const scrollRowIntoView = useCallback(
+    (key: string) => {
+      const container = listRef.current
+      if (!container) return
+      for (const group of ['blocking', 'delivery', 'failure'] as const) {
+        const index = visibleGrouped[group].findIndex((entry) => entry.key === key)
+        if (index >= 0) revealQueueRow(container, group, index)
       }
-    }
-  }, [])
+    },
+    [visibleGrouped],
+  )
 
   const openMessageSession = useCallback(
     (item: Pick<AgentInboxItem, 'sessionId' | 'taskId' | 'projectPath' | 'botId'>) => {
@@ -2260,36 +2262,40 @@ export default function OverviewPage() {
                             </span>
                           </div>
                         </div>
-                        {visibleGrouped.blocking.map((entry) => {
-                          if (entry.kind !== 'blocking') return null
-                          const tag = blockingTagOf(entry.item)
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          const projectLabel =
-                            entry.item.source === 'task'
-                              ? basename(hostPath(entry.item.task.projectPath))
-                              : entry.item.summary.scratch
-                                ? ts('project.noProject')
-                                : basename(hostPath(entry.item.projectPath))
-                          return (
-                            <QueueBlockingRow
-                              key={entry.key}
-                              item={entry.item}
-                              selected={!picking && entry.key === activeKey}
-                              checked={batchSet.has(entry.key)}
-                              sending={answeredHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              projectLabel={projectLabel || entry.item.subtitleSession}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                              onToggleBatch={toggleBatchKey}
-                            />
-                          )
-                        })}
+                        <QueueRows group="blocking" items={visibleGrouped.blocking}>
+                          {(entry, index) => {
+                            if (entry.kind !== 'blocking') return null
+                            const tag = blockingTagOf(entry.item)
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            const projectLabel =
+                              entry.item.source === 'task'
+                                ? basename(hostPath(entry.item.task.projectPath))
+                                : entry.item.summary.scratch
+                                  ? ts('project.noProject')
+                                  : basename(hostPath(entry.item.projectPath))
+                            return (
+                              <QueueBlockingRow
+                                key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.blocking.length}
+                                item={entry.item}
+                                selected={!picking && entry.key === activeKey}
+                                checked={batchSet.has(entry.key)}
+                                sending={answeredHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
+                                projectLabel={projectLabel || entry.item.subtitleSession}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                                onToggleBatch={toggleBatchKey}
+                              />
+                            )
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2301,42 +2307,48 @@ export default function OverviewPage() {
                             {visibleGrouped.delivery.length}
                           </span>
                         </div>
-                        {visibleGrouped.delivery.map((entry) => {
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          if (entry.kind === 'bot_delivery') {
+                        <QueueRows group="delivery" items={visibleGrouped.delivery}>
+                          {(entry, index) => {
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            if (entry.kind === 'bot_delivery') {
+                              return (
+                                <QueueBotDeliveryRow
+                                  key={entry.key}
+                                  position={index + 1}
+                                  total={visibleGrouped.delivery.length}
+                                  rowKey={entry.key}
+                                  request={entry.request}
+                                  selected={!picking && entry.key === activeKey}
+                                  remoteHost={remoteHost}
+                                  now={now}
+                                  onSelect={selectRow}
+                                />
+                              )
+                            }
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
                             return (
-                              <QueueBotDeliveryRow
+                              <QueueMessageRow
                                 key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.delivery.length}
                                 rowKey={entry.key}
-                                request={entry.request}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
                                 selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
                                 remoteHost={remoteHost}
                                 now={now}
                                 onSelect={selectRow}
                               />
                             )
-                          }
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2348,29 +2360,33 @@ export default function OverviewPage() {
                             {visibleGrouped.failure.length}
                           </span>
                         </div>
-                        {visibleGrouped.failure.map((entry) => {
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                        <QueueRows group="failure" items={visibleGrouped.failure}>
+                          {(entry, index) => {
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            return (
+                              <QueueMessageRow
+                                key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.failure.length}
+                                rowKey={entry.key}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
+                                selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                              />
+                            )
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2887,6 +2903,8 @@ const HomeMark = memo(function HomeMark({
 
 const QueueBlockingRow = memo(function QueueBlockingRow({
   item,
+  position,
+  total,
   selected,
   checked,
   sending,
@@ -2899,6 +2917,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
   onToggleBatch,
 }: {
   item: InboxRequestItem
+  position: number
+  total: number
   selected: boolean
   checked: boolean
   sending: boolean
@@ -2920,6 +2940,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
       role="option"
       tabIndex={0}
       aria-selected={selected || checked}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       data-batchable={batchable || undefined}
       data-checked={checked || undefined}
@@ -3002,6 +3024,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
 
 const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   rowKey,
+  position,
+  total,
   request,
   selected,
   remoteHost,
@@ -3009,6 +3033,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   onSelect,
 }: {
   rowKey: string
+  position: number
+  total: number
   request: BotRequest
   selected: boolean
   remoteHost: string | null
@@ -3025,6 +3051,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
       role="option"
       tabIndex={0}
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       className="k-ov-q-row"
       title={title}
@@ -3077,6 +3105,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
 
 const QueueMessageRow = memo(function QueueMessageRow({
   rowKey,
+  position,
+  total,
   msg,
   msgHostId,
   selected,
@@ -3088,6 +3118,8 @@ const QueueMessageRow = memo(function QueueMessageRow({
   onSelect,
 }: {
   rowKey: string
+  position: number
+  total: number
   msg: AgentInboxItem
   msgHostId: string | null
   selected: boolean
@@ -3107,6 +3139,8 @@ const QueueMessageRow = memo(function QueueMessageRow({
       role="option"
       tabIndex={0}
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       data-sending={sending || undefined}
       className="k-ov-q-row"

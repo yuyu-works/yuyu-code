@@ -294,7 +294,8 @@ class InstanceRegistryStore(
 
     /**
      * Takes in what the server behind [instanceKey] answered at [nowMs]. Hearing from a server is no
-     * choice of it, so this neither selects it nor ends a recovery state.
+     * choice of it, so this neither selects it nor ends a recovery state. Null when nothing is taken in, as from
+     * one that says it is hosted.
      *
      * @throws InstanceIdentityMismatchException when another installation answers at its address.
      */
@@ -306,6 +307,7 @@ class InstanceRegistryStore(
             if (discovery.instanceId != known.instanceId) {
                 throw InstanceIdentityMismatchException(known.origin, known.instanceId, discovery.instanceId)
             }
+            if (discovery.mode != InstanceMode.SELF_HOSTED) return@synchronized null
             val updated = known.copy(
                 name = discovery.name,
                 mode = discovery.mode,

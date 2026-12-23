@@ -7,7 +7,7 @@ import type { BotRequest, BotView } from './bots'
 import {
   applyAgentInboxArchiveReports,
   applyAgentInboxEvent,
-  applyAgentInboxList,
+  applyAgentInboxListPage,
   applyAgentInboxMarkAllRead,
   applyOverviewUndoResult,
   blockingTagToneOf,
@@ -41,8 +41,10 @@ import {
   selectOpenAgentInboxItems,
   selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
+  startAgentInboxListRead,
   summarizeOverviewRefresh,
   undoOverviewSessions,
+  type AgentInboxStoreState,
   type HomeKeyInput,
   type OverviewDecisionSource,
   type OverviewUndoableHold,
@@ -67,6 +69,15 @@ function makeInboxItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem 
     status: overrides.status ?? 'open',
     ...overrides,
   }
+}
+
+/** A host's whole list in one page. */
+function applyAgentInboxList(
+  state: AgentInboxStoreState,
+  hostId: string | null,
+  items: readonly AgentInboxItem[],
+): AgentInboxStoreState {
+  return applyAgentInboxListPage(state, startAgentInboxListRead(state, hostId), { items })
 }
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {

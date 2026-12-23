@@ -187,6 +187,8 @@ export class TeamTasks {
   private readonly stores = new Map<string, TaskStore>()
   /** What was read of tasks, by the team's folder and the task. */
   private readonly saved = new Map<string, SavedTask>()
+  /** What a server was asked to record about a project, as its folder, reason and head. */
+  private readonly alarmed = new Set<string>()
   private readonly outboxes = new Map<TaskStore, Promise<Map<string, Sent>>>()
   private readonly asked = new Once<TeamTaskDetail>()
   private readonly toLoad = new Map<string, TeamTaskRef>()
@@ -514,10 +516,14 @@ export class TeamTasks {
 
   private async take(asked: Command): Promise<Outcome> {
     // A commit to one of the chains after they were read makes the server refuse what was signed.
+    let begunIn: string | null = null
     for (let signings = 0; signings < 3; signings++) {
       const opening = await this.open(asked.ref.teamId, asked.ref.projectId, true)
       if (!opening.ok) return opening
       const opened = opening.data
+      // Each account has a folder of its own. What one was asked to sign is not for another.
+      begunIn ??= opened.scope.teamDir
+      if (opened.scope.teamDir !== begunIn) return fail('account_changed')
       const blocked = this.blocked(opened)
       if (blocked) return blocked
       const { store } = opened
@@ -749,6 +755,7 @@ export class TeamTasks {
       // looks wrong once.
       const opening = await this.open(ref.teamId, ref.projectId, true, true)
       if (!opening.ok) return opening
+      if (opening.data.scope.teamDir !== opened.scope.teamDir) return fail('account_changed')
       if (opening.data.scope.access === 'locked') return fail('scope_locked')
       // The caller goes on with what was just read, new names and heads included.
       Object.assign(opened, opening.data)
@@ -871,7 +878,12 @@ export class TeamTasks {
     if (ctx && chains && !(known?.reason === reason && known.seq === seq)) {
       const [last, hash] = chains.newestProject.head!
       const head = { seq: last, hash: toBase64(hash) }
-      reportAlarm(ctx, ref.teamId, { reason: code, projectId: ref.projectId, head })
+      // Nothing in it tells the tasks of a project apart, so one speaks for all of them.
+      const report = [opened.scope.teamDir, ref.projectId, code, last, head.hash].join('|')
+      if (!this.alarmed.has(report)) {
+        this.alarmed.add(report)
+        reportAlarm(ctx, ref.teamId, { reason: code, projectId: ref.projectId, head })
+      }
     }
     return kept
   }

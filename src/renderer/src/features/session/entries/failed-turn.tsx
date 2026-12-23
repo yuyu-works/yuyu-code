@@ -10,6 +10,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
+import { isLeftBotChat } from '@shared/bots'
 import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
@@ -34,8 +35,9 @@ import { splitLinks } from './text-links'
 
 function useFailedTurnRetry(sessionId: string, entryId: string) {
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
+  const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
   const content = useThreadsStore((s) =>
-    failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
+    readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)

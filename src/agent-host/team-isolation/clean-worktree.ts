@@ -807,6 +807,19 @@ export async function verifyIsolatedWorktreeGitIntegrity(
   }
 }
 
+/** The files that `git status --porcelain=v1 -z` lists, without the two letters of their state. */
+function changedFiles(status: string): string[] {
+  const files: string[] = []
+  const entries = status.split('\0').values()
+  for (const entry of entries) {
+    if (!entry) continue
+    files.push(entry.slice(3))
+    // One that was renamed or copied is followed by the name it comes from.
+    if (/^.?[RC]/.test(entry)) entries.next()
+  }
+  return files
+}
+
 /** Inspects a preserved isolated worktree for uncommitted files and unpushed commits. */
 export async function inspectIsolatedWorktree(input: {
   runId: string
@@ -839,6 +852,8 @@ export async function inspectIsolatedWorktree(input: {
     canonicalWorkspace,
     'status',
     '--porcelain=v1',
+    // Without it, a name with a space or letters outside ASCII comes in quotes and escapes.
+    '-z',
     '-uall',
     // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
     '--ignore-submodules=all',
@@ -846,10 +861,7 @@ export async function inspectIsolatedWorktree(input: {
   if (statusRes.code !== 0) {
     throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
   }
-  const dirtyFiles = statusRes.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
+  const dirtyFiles = changedFiles(statusRes.stdout)
   const aheadRes = await runGit([
     ...safeDirArgs,
     '-C',
