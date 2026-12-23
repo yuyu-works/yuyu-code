@@ -63,6 +63,15 @@ class TeamApprovingTest {
         return new
     }
 
+    /** A phone of [person] that came with an invitation and asks to be let in. */
+    private suspend fun joining(person: Person, link: String): WorldPhone {
+        val new = newPhone(person)
+        val invitation = TeamInvitation.of(link)!!
+        val seen = (new.app.read(invitation) as InviteAnswer.Shown).preview
+        assertNull(new.app.join(invitation, seen))
+        return new
+    }
+
     private val WorldPhone.request get() = view(team).request!!
     private val WorldPhone.codes get() = app.state.value.codes.getValue(team.id)
     private val WorldPhone.code get() = ScannedDevice.of(codes.scan!!)!!
@@ -495,6 +504,24 @@ class TeamApprovingTest {
         assertEquals(new.keys(team)!!.team.keys, (1..records.state.epoch).toSet())
     }
 
+    @Test
+    fun `a key that is not the signed one is not handed on`() = runTest {
+        settle()
+        team.admit(Gear(tang))
+        phone.app.refresh()
+        val keys = phone.keys(team)!!
+        phone.store.saveKeys(lin.account, team.id, keys.with(null, mapOf(1L to ByteArray(32))))
+        phone.restart()
+        phone.app.load()
+        val new = asking()
+        assertNull(phone.app.approve(new.code))
+        phone.app.tend(team.id)
+        assertEquals(listOf(2L), team.handedOver.map { it.second })
+        // Reading all of the team gets the right one, which goes on from here.
+        phone.look()
+        assertEquals(listOf(2L, 1L), team.handedOver.map { it.second })
+    }
+
     // By digits.
 
     @Test
@@ -677,6 +704,18 @@ class TeamApprovingTest {
         assertHeld { it.checks[0] = Asking.Check(phone.gear, TeamSuite.randomBytes(16), it.checks[0].untilMs) }
     }
 
+    @Test
+    fun `a check that the server has otherwise is not begun again`() = runTest {
+        settle()
+        val new = asking()
+        val id = new.request.id
+        phone.look()
+        assertNull(start(id))
+        val asked = team.requests.getValue(id)
+        asked.checks[0] = Asking.Check(phone.gear, TeamSuite.randomBytes(16), asked.checks[0].untilMs)
+        assertStopped(records.rows.size, start(id))
+    }
+
     // Somebody else's first device.
 
     @Test
@@ -748,6 +787,54 @@ class TeamApprovingTest {
         phone.app.refresh()
         assertEquals(1, records.items.values.single().wraps.size)
         assertTrue(store(phone).unwrapped.isEmpty())
+    }
+
+    @Test
+    fun `what another device has wrapped already is not wrapped again`() = runTest {
+        settle()
+        records.resource(desk, UUID.randomUUID().toString(), "Release checklist", "Check twice.")
+        phone.app.refresh()
+        team.invite(tang)
+        val id = team.ask(Gear(tang))
+        assertNull(approve(id, compare(id)))
+        records.rewrap(desk)
+        val mark = world.asked.size
+        follow()
+        assertEquals(0, askedSince(mark, "/wraps"))
+        assertTrue(store(phone).unwrapped.isEmpty())
+    }
+
+    @Test
+    fun `it is told how somebody came to the team`() = runTest {
+        settle()
+        val (first, second, third) = List(3) { Person("Somebody") }
+        val byApp = joining(first, team.appLink(team.send(first)))
+        val byWeb = joining(second, team.send(second).webLink())
+        val byOpen = joining(third, team.send().webLink())
+        fun ways() = listOf(byApp, byWeb, byOpen).map { waiting(it.request.id).joinedBy }
+        phone.look()
+        assertEquals(listOf(JoinedBy.APP_LINK, JoinedBy.WEB_LINK, JoinedBy.OPEN_INVITE), ways())
+        // A request that follows later names no invitation. One that is still open is found all the same.
+        for (new in listOf(byApp, byWeb, byOpen)) assertNull(new.app.ask(team.id))
+        phone.look()
+        assertEquals(listOf(null, null, JoinedBy.OPEN_INVITE), ways())
+    }
+
+    @Test
+    fun `whoever does not name their open invitation is taken in with it all the same`() = runTest {
+        settle()
+        val invite = team.send()
+        val new = joining(tang, invite.webLink())
+        assertNull(new.app.ask(team.id))
+        assertNull(team.requests.getValue(new.request.id).enrollment.invite)
+        assertNull(approve(new.request.id, compare(new)))
+        assertTrue(invite.isConfirmed)
+        new.app.answer(team.id, isSame = true)
+        new.look()
+        new.app.confirm(team.id, new.request.facts!!)
+        new.look()
+        assertTrue(new.isIn)
+        assertTrue(world.alarms.isEmpty())
     }
 
     @Test
@@ -881,6 +968,24 @@ class TeamApprovingTest {
         assertUntouched(rows)
         phone.look()
         assertTrue(view.waiting.isEmpty())
+    }
+
+    @Test
+    fun `a member does nothing about somebody else's device, whatever the server shows`() = runTest {
+        settle()
+        val member = Gear(tang)
+        team.admit(member)
+        phone = approved(tang, by = member)
+        team.invite(he)
+        val request = team.ask(Gear(he))
+        team.isOpenToAll = true
+        phone.look()
+        assertTrue(view.waiting.isEmpty())
+        val (rows, mark) = records.rows.size to world.asked.size
+        assertEquals(TeamTrouble.NOT_ALLOWED, start(request))
+        assertEquals(TeamTrouble.NOT_ALLOWED, approve(request, List(3) { "00000" }))
+        assertEquals(0, askedSince(mark, "/sas") + askedSince(mark, "/approve"))
+        assertUntouched(rows)
     }
 
     @Test

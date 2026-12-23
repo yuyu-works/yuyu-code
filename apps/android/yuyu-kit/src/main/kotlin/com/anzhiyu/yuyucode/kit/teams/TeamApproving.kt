@@ -12,7 +12,6 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamWriter
 import com.anzhiyu.yuyucode.kit.teamcrypto.WrittenRecord
 import com.anzhiyu.yuyucode.kit.teams.TeamWaiting.Companion.devicesOf
 import com.anzhiyu.yuyucode.kit.teams.TeamWaiting.Companion.keys
-import kotlinx.coroutines.delay
 
 /**
  * Lets other devices in to one team: another one of this account by the code that it shows or by digits,
@@ -367,17 +366,6 @@ internal class TeamApproving(
         }
     }
 
-    /** Runs [block] a second time when the server only asks for a moment. */
-    private suspend fun unlessBusy(block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (e: TeamCallException.Refused) {
-            val wait = e.retryAfterMs?.takeIf { e.status == TOO_MANY_REQUESTS && it <= MAX_WAIT_MS } ?: throw e
-            delay(wait)
-            block()
-        }
-    }
-
     private fun WrittenRecord.sealed() = envelopes.map { (device, sealed) -> SealedKey(TeamIds.textOfHex(device), sealed) }
 
     // What is shown.
@@ -412,7 +400,5 @@ internal class TeamApproving(
         const val BY_DIGITS = 2
 
         const val MAX_DEVICES = 20
-        const val TOO_MANY_REQUESTS = 429
-        const val MAX_WAIT_MS = 5_000L
     }
 }

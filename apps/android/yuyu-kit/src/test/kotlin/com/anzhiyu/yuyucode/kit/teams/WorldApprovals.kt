@@ -33,6 +33,11 @@ internal class WorldInvite(
     val untilMs: Long,
     val target: Person? = null,
 ) {
+    /** What it is taken up with. */
+    val token: String = webSafe(TeamSuite.randomBytes(32))
+
+    /** What the links for the app bring as well. The server never hears of it. */
+    val secret: ByteArray = TeamSuite.randomBytes(16)
     var claimedBy: Person? = null
     var isConfirmed = false
     var isRevoked = false

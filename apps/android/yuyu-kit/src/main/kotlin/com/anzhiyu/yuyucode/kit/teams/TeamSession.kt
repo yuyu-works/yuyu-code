@@ -63,6 +63,24 @@ internal data class SavedCheck(
     val request: String,
 )
 
+/**
+ * The invitation that this account came to a team with, while this phone is not in. It is kept before it is
+ * taken up, and nobody can take it up with what is kept.
+ */
+@Serializable
+internal data class SavedInvite(
+    /** Whether it was taken up. When no answer to that came the server's lists say so later. */
+    val isClaimed: Boolean = false,
+    /** The account is not in the team yet. That takes somebody who manages it, when anybody could take the invitation up. */
+    val isPending: Boolean = true,
+    /** The name of who sent it. */
+    val inviter: String? = null,
+    /** What was shown about the team before, when nothing could be checked then. */
+    val facts: TeamFacts? = null,
+    /** A record that the team has to have. */
+    val anchor: SavedHead? = null,
+)
+
 /** Something that did not pass, still to be told to whoever runs the server. */
 @Serializable
 internal data class SavedAlarm(val reason: String, val project: String? = null, val head: SavedHead? = null)
@@ -96,6 +114,7 @@ internal data class SavedTeam(
     val handed: Map<String, Set<Long>> = emptyMap(),
     /** This phone has nothing left to tell a scanned code by, so its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
+    val invited: SavedInvite? = null,
     /** The keys and the content are being cleared, and [view] says what is left once they are gone. */
     val isClearing: Boolean = false,
 ) {
@@ -168,6 +187,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
 
     val device: GeneratedDevice? get() = keys.device
 
+    /** Whether the account is not in the team yet, so that the server lets it see next to nothing of it. */
+    val isGuest: Boolean get() = saved.invited?.isPending == true
+
     /** This phone's id in the team. */
     val deviceId: ByteArray? get() = keys.device?.let { TeamSuite.deviceId(it.keys()) }
 
@@ -236,6 +258,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         store.saveKeys(account, id, entered)
         keys = entered
         dropRequest(store, account)
+        saved = saved.copy(invited = null)
     }
 
     /** Reads the keys and the checked records, all of them or none. */

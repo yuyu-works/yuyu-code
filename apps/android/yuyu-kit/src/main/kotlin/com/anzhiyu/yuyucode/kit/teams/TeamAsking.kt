@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.kit.teams
 
-import com.anzhiyu.yuyucode.kit.teamcrypto.ChainState
 import com.anzhiyu.yuyucode.kit.teamcrypto.ProtocolReason
 import com.anzhiyu.yuyucode.kit.teamcrypto.Scope
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamChain
@@ -49,10 +48,13 @@ internal class TeamAsking(
 
     // What the user does.
 
-    /** Asks with new keys, and leaves nothing of what was read while this phone was not in and did not pass. */
-    suspend fun ask(scope: Scope): TeamTrouble? {
+    /**
+     * Asks with new keys, and leaves nothing of what was read while this phone was not in and did not pass.
+     * [invite] is the invitation when it was taken up just now.
+     */
+    suspend fun ask(scope: Scope, invite: InviteProof? = null): TeamTrouble? {
         if (session.saved.stops.isNotEmpty()) session.forgetRecords(store, account)
-        val request = OwnRequest.of(scope, account, hasCode = !session.saved.isDigitsOnly)
+        val request = OwnRequest.of(scope, account, hasCode = !session.saved.isDigitsOnly, invite)
         session.keepRequest(store, account, request)
         view = view.copy(standing = TeamStanding.NOT_APPROVED, ending = null, lastRequest = null)
         show(request)
@@ -61,8 +63,9 @@ internal class TeamAsking(
             send(request)
             null
         } catch (e: TeamCallException.Refused) {
-            if (e.status != TOO_MANY_REQUESTS) throw e
-            if (countWaiting() >= MAX_WAITING) TeamTrouble.TOO_MANY_WAITING else TeamTrouble.TOO_OFTEN
+            if (!e.isTooOften) throw e
+            // Who is not in the team yet is not told of any other request.
+            if (!session.isGuest && countWaiting() >= MAX_WAITING) TeamTrouble.TOO_MANY_WAITING else TeamTrouble.TOO_OFTEN
         }
     }
 
@@ -115,6 +118,7 @@ internal class TeamAsking(
     fun giveUp(): TeamTrouble? {
         val request = session.request ?: return TeamTrouble.GONE
         clear(request, ended = null, alarm = null)
+        session.saved = session.saved.copy(invited = null)
         return null
     }
 
@@ -169,11 +173,13 @@ internal class TeamAsking(
         val isForThis = approval.kind == asked.kind && approval.account?.contentEquals(asked.account) == true &&
             approval.request?.contentEquals(asked.request) == true
         if (!isForThis) return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.INVALID_SIGNATURE)
-        if (request.anchor != null && !ledger.holds(request.anchor)) {
+        val invited = session.saved.invited
+        if (invited?.anchor != null && !ledger.holds(invited.anchor.toHead())) {
             return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.CHAIN_CONFLICT)
         }
 
-        val isByNamedRecord = approval.method == BY_LINK && request.anchor != null
+        // Whoever let it in by the invitation had to see from the request that this phone has all of that.
+        val isByNamedRecord = approval.method == BY_LINK && asked.mac != null && invited?.anchor != null
         if (approval.method == BY_CODE) {
             if (request.secret == null) return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.INVALID_SIGNATURE)
             // The server clears a request away some time after it was over, and nothing is left to go by then.
@@ -193,8 +199,11 @@ internal class TeamAsking(
             return Look.SAME
         }
 
-        if (approval.method == BY_DIGITS_WITH_A_MANAGER) {
-            val facts = factsOf(state)
+        val before = invited?.facts
+        // Nobody who let in another device of their own has to look at their team again.
+        if (approval.method == BY_DIGITS_WITH_A_MANAGER || (approval.method == BY_LINK && before != null)) {
+            val facts = TeamJoining.factsOf(state)
+            if (before != null && before != facts) return changed(request, before, facts)
             if (session.confirmed != facts) {
                 val shown = request.shown(account, RequestStage.CONFIRMING)
                 view = view.copy(
@@ -210,11 +219,6 @@ internal class TeamAsking(
         session.enter(store, account, request)
         view = view.copy(standing = TeamStanding.APPROVED, ending = null, lastRequest = null)
         return Look.IN
-    }
-
-    private fun factsOf(state: ChainState): TeamFacts {
-        val company = state.devices.values.firstOrNull { it.kind == COMPANY_RECOVERY && !it.revoked }
-        return TeamFacts(isRecoverable = state.recovery == RECOVERY_BY_COMPANY, fingerprint = company?.let { TeamIdentity.fingerprint(it.keys()) })
     }
 
     private suspend fun readAnswer(request: OwnRequest): Look {
@@ -324,6 +328,14 @@ internal class TeamAsking(
         return Look.OVER
     }
 
+    /** The team is not what was shown [before] the invitation to it was taken up. Once that was said, it counts as it is. */
+    private fun changed(request: OwnRequest, before: TeamFacts, now: TeamFacts): Look {
+        val ended = EndedRequest(request.id, RequestEnd.CHANGED, before = before, now = now)
+        clear(request, ended, SavedAlarm(ProtocolReason.CHAIN_CONFLICT.code, head = session.ledger?.head?.let(::SavedHead)))
+        session.saved = session.saved.copy(invited = session.saved.invited?.copy(facts = null))
+        return Look.OVER
+    }
+
     /** Clears the keys of the request and all that was read with it. The next one goes by digits only. */
     private fun clear(request: OwnRequest, ended: EndedRequest?, alarm: SavedAlarm?) {
         val saved = session.saved
@@ -342,6 +354,7 @@ internal class TeamAsking(
                 alarms = saved.alarms + listOfNotNull(alarm),
                 withdrawals = saved.withdrawals + request.id,
                 isDigitsOnly = true,
+                invited = saved.invited,
             ),
         )
     }
@@ -352,9 +365,6 @@ internal class TeamAsking(
         const val BY_LINK = 3
         const val BY_DIGITS_WITH_A_MANAGER = 4
 
-        const val COMPANY_RECOVERY = 5
-        const val RECOVERY_BY_COMPANY = 2
         const val MAX_WAITING = 5
-        const val TOO_MANY_REQUESTS = 429
     }
 }

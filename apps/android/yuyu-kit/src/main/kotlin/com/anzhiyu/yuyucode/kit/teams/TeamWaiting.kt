@@ -38,7 +38,9 @@ internal class TeamWaiting(
         val present = members.filterNot { it.isRemoved || it.isSuspended }.mapTo(HashSet()) { it.accountId }
         val rows = api.deviceRequests(team)
         val asked = rows.mapNotNull { row -> enrollmentOf(row.record, row.requestId)?.let { row to it } }
-        val invites = invitesFor(asked.map { it.second })
+        // Whoever is not in the team yet waits for an invitation to be confirmed.
+        val isInvited = asked.any { (_, asked) -> asked.invite != null || TeamIds.text(asked.account) !in present }
+        val invites = if (isInvited) openInvites() else emptyList()
         val now = asked.mapNotNull { (row, asked) ->
             val invite = inviteOf(asked, invites)
             if (isOpen(row.requestId, asked, invite, present)) shown(asked, row.name, row.expiresAtMs, invite) else null
@@ -83,9 +85,9 @@ internal class TeamWaiting(
         }
     }
 
-    /** The open invitations, when one of [asked] could have come with one. */
-    private suspend fun invitesFor(asked: List<Enrollment>): List<InviteRow> {
-        if (!TeamChain.manager(state, me) || asked.all { it.invite == null }) return emptyList()
+    /** The invitations that nobody was let in with so far, as far as this account may know them. */
+    private suspend fun openInvites(): List<InviteRow> {
+        if (!TeamChain.manager(state, me)) return emptyList()
         return try {
             api.invites(team)
         } catch (e: TeamCallException.Refused) {
@@ -95,13 +97,14 @@ internal class TeamWaiting(
         }
     }
 
-    /** The invitation for anybody that [asked] came with, while nobody was let in with it. */
+    /** The invitation for anybody that [asked] came with, while nobody was let in with it. A request does not have to name it. */
     fun inviteOf(asked: Enrollment, invites: List<InviteRow>): InviteRow? {
-        val id = asked.invite?.let(TeamIds::text) ?: return null
-        return invites.firstOrNull { it.id == id && it.accountId == null && it.claimedBy == TeamIds.text(asked.account) }
+        val named = asked.invite?.let(TeamIds::text)
+        val person = TeamIds.text(asked.account)
+        return invites.firstOrNull { it.accountId == null && it.claimedBy == person && (named == null || it.id == named) }
     }
 
-    suspend fun openInvite(asked: Enrollment): InviteRow? = inviteOf(asked, invitesFor(listOf(asked)))
+    suspend fun openInvite(asked: Enrollment): InviteRow? = inviteOf(asked, openInvites())
 
     /** How the device that sent [asked] is shown to who can let it in. */
     fun shown(asked: Enrollment, name: String?, expiresAtMs: Long, invite: InviteRow?): WaitingDevice {
@@ -118,8 +121,9 @@ internal class TeamWaiting(
             fingerprint = TeamIdentity.fingerprint(asked.keys()),
             isMine = isMine,
             joinedBy = when {
-                isMine || asked.invite == null -> null
+                isMine -> null
                 invite != null -> JoinedBy.OPEN_INVITE
+                asked.invite == null -> null
                 asked.mac != null -> JoinedBy.APP_LINK
                 else -> JoinedBy.WEB_LINK
             },

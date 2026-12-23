@@ -382,8 +382,12 @@ object TeamIdentity {
     fun parseInvite(input: String, instance: String, directed: Boolean): ParsedInvite {
         protocolCheck(UUIDV4_LOWER_REGEX.matches(instance))
         val prefix = "yuyu://team/invite/$instance#"
-        val fragment = if (input.startsWith(prefix)) input.substring(prefix.length) else input
-        val parts = fragment.split('.')
+        return parseInviteCode(if (input.startsWith(prefix)) input.substring(prefix.length) else input, directed)
+    }
+
+    /** Reads an invite without what says where it is from. */
+    fun parseInviteCode(code: String, directed: Boolean): ParsedInvite {
+        val parts = code.split('.')
         val token = decodeCanonicalBase64Url(parts[0], 32)
         if (parts.size == 1) return ParsedInvite(token = token, method = 4)
         protocolCheck(directed && parts.size == 4 && CANONICAL_SEQ_REGEX.matches(parts[2]))

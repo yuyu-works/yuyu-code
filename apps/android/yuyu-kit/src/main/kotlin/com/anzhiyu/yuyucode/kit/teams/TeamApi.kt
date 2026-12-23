@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -36,6 +37,8 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         /** What the request was about is not there, or not for this account. */
         val isNotThere: Boolean
             get() = (status == 403 || status == 404) && code != DEVICE_NOT_ALLOWED && code != REAUTH_REQUIRED
+
+        val isTooOften: Boolean get() = status == 429
     }
 
     companion object {
@@ -55,6 +58,16 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         const val REKEY_PENDING: String = "rekey_pending"
     }
 }
+
+/** Runs [block] a second time when the service only asks for a moment. */
+internal suspend fun <T> unlessBusy(block: suspend () -> T): T = try {
+    block()
+} catch (e: TeamCallException.Refused) {
+    delay(e.retryAfterMs?.takeIf { e.isTooOften && it <= MAX_MOMENT_MS } ?: throw e)
+    block()
+}
+
+private const val MAX_MOMENT_MS = 5_000L
 
 /** Whose sign-in a request carries. */
 interface TeamSignIn {
@@ -118,6 +131,28 @@ internal data class InviteRow(
     val expiresAtMs: Long,
 )
 
+/** What an invitation is to, by the server's word alone. */
+internal class InviteDetails(
+    /** The server that the team is on, by the id it gives itself. */
+    val instance: String,
+    val team: String,
+    val name: String,
+    val inviter: String,
+    val inviterName: String?,
+    val project: String?,
+    /** Whether anybody can take it up, and somebody who manages the team has to agree after that. */
+    val isOpen: Boolean,
+    val expiresAtMs: Long,
+)
+
+/** An invitation that was taken up. */
+internal class ClaimAnswer(
+    val team: String,
+    val invite: String,
+    /** Whether the account is in the team from now on. Otherwise that takes somebody who manages it. */
+    val isIn: Boolean,
+)
+
 /** A key sealed for one device, with the generation when it is not the one that a record brings. */
 internal class SealedKey(val deviceId: String, val sealed: ByteArray, val epoch: Long? = null)
 
@@ -155,7 +190,7 @@ internal class DeviceRequestAnswer(
  * empty list, and a refusal without a reason is somebody else's.
  */
 internal class TeamApi(
-    origin: String,
+    val origin: String,
     private val fetcher: AccountHttpFetcher,
     private val signIn: TeamSignIn,
 ) {
@@ -262,6 +297,46 @@ internal class TeamApi(
         return "${TeamPlace(team).path}/devices/requests/$id"
     }
 
+    // For who was invited. The token is as good as the invitation, so it goes to the server it is for and nowhere else.
+
+    /** What the invitation with [token] is to, which leaves it as it is. */
+    suspend fun invitation(token: String): InviteDetails = call("$INVITES/preview", "POST", tokenBody(token)) { answer ->
+        InviteDetails(
+            instance = answer.text("instanceId"),
+            team = answer.id("teamId"),
+            name = answer.name("name").orEmpty(),
+            inviter = answer.id("inviterId"),
+            inviterName = answer.name("inviterDisplayName"),
+            project = answer.name("projectCode")?.takeIf { it.isNotBlank() },
+            isOpen = (answer["requiresConfirmation"] as? JsonPrimitive)?.booleanOrNull ?: throw NotTheServiceException(),
+            expiresAtMs = answer.time("expiresAt"),
+        )
+    }
+
+    /** The records of the team that the invitation with [token] is to, as [chain] gives them to its members. */
+    suspend fun invitedChain(token: String, from: Long): ChainPage {
+        val body = buildJsonObject {
+            put("token", JsonPrimitive(token))
+            put("fromSeq", JsonPrimitive(from))
+        }
+        return call("$INVITES/chain", "POST", body) { it.chainPage() }
+    }
+
+    /** Takes up the invitation with [token], which works once. */
+    suspend fun claim(token: String): ClaimAnswer = call("$INVITES/claim", "POST", tokenBody(token)) { answer ->
+        val isIn = when (answer.text("status")) {
+            "active" -> true
+            "pending" -> false
+            else -> throw NotTheServiceException()
+        }
+        ClaimAnswer(answer.id("teamId"), answer.id("inviteId"), isIn)
+    }
+
+    /** Turns down the invitation with [token], which nobody can take up after that. */
+    suspend fun declineInvite(token: String) = call("$INVITES/decline", "POST", tokenBody(token)) { }
+
+    private fun tokenBody(token: String) = buildJsonObject { put("token", JsonPrimitive(token)) }
+
     // For who lets others in.
 
     /** The invitations that are still open. Only for who manages the team. */
@@ -362,18 +437,20 @@ internal class TeamApi(
     )
 
     /** Signed records from number [from] on, at most a few hundred at a time. */
-    suspend fun chain(place: TeamPlace, from: Long): ChainPage = get("${place.path}/chain/from/$from") { answer ->
-        val head = answer["head"] as? JsonObject ?: throw NotTheServiceException()
-        ChainPage(
+    suspend fun chain(place: TeamPlace, from: Long): ChainPage = get("${place.path}/chain/from/$from") { it.chainPage() }
+
+    private fun JsonObject.chainPage(): ChainPage {
+        val head = this["head"] as? JsonObject ?: throw NotTheServiceException()
+        return ChainPage(
             head = ChainHead(head.number("seq"), head.bytes("hash", 32)),
-            commits = answer.rows("commits").map { row ->
+            commits = rows("commits").map { row ->
                 CommitRow(
                     seq = row.number("seq"),
                     record = SignedRecord(row.bytes("body"), row.bytes("signature", 64)),
                     receipt = row.bytes("receipt"),
                 )
             },
-            hasMore = (answer["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: throw NotTheServiceException(),
+            hasMore = (this["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: throw NotTheServiceException(),
         )
     }
 
@@ -518,6 +595,7 @@ internal class TeamApi(
     }
 
     private companion object {
+        const val INVITES = "/team-invites"
         val ERROR_CODE = Regex("[a-z][a-z0-9_]*")
         const val MAX_RETRY_AFTER_S = 24L * 60 * 60
     }

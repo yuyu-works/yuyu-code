@@ -4,7 +4,6 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.CborBytes
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborText
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborUint
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborValue
-import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.DeviceKeys
 import com.anzhiyu.yuyucode.kit.teamcrypto.Enrollment
 import com.anzhiyu.yuyucode.kit.teamcrypto.GeneratedDevice
@@ -62,6 +61,9 @@ internal class OfferedCheck(
     }
 }
 
+/** The invitation that a request follows, with what it says that no server knows. Only one for a single person has that. */
+internal class InviteProof(val id: ByteArray, val secret: ByteArray?)
+
 /**
  * This phone's request to be let in to a team, with what only this phone may know of it. The keys in it
  * become the phone's own once it is in. Printing it shows none of that.
@@ -74,8 +76,6 @@ internal data class OwnRequest(
     val nonce: ByteArray,
     /** Only in the code that this phone shows. Null when it shows none. */
     val secret: ByteArray?,
-    /** A record that an invitation named, which the team's records have to hold. */
-    val anchor: ChainHead? = null,
     /** How long the server keeps the request. Null until it said that it has it. */
     val expiresAtMs: Long? = null,
     /** The one device to compare digits with, chosen before anything was given away. */
@@ -116,6 +116,7 @@ internal data class OwnRequest(
         stage = stage,
         fingerprint = TeamIdentity.fingerprint(device.keys()),
         canBeScanned = secret != null,
+        isByLink = enrollment.mac != null,
         expiresAtMs = expiresAtMs,
         checks = (check?.let(::listOf) ?: offers).map { it.shown(me) },
     )
@@ -131,7 +132,6 @@ internal data class OwnRequest(
             CborBytes(record.signature),
             CborBytes(nonce),
             secret?.let(::CborBytes),
-            anchor?.let(TeamSuite::headToCbor),
             expiresAtMs?.let(::CborUint),
             check?.encoded(),
             flag(isRevealed),
@@ -146,8 +146,11 @@ internal data class OwnRequest(
 
         private fun flag(value: Boolean) = CborUint(if (value) 1 else 0)
 
-        /** A request with new keys, for a phone of [account]. Without [hasCode] only digits count for it. */
-        fun of(scope: Scope, account: String, hasCode: Boolean): OwnRequest {
+        /**
+         * A request with new keys, for a phone of [account]. Without [hasCode] it shows no code. When it follows an
+         * invitation it names that, and shows whoever sent it that this phone has [InviteProof.secret] too.
+         */
+        fun of(scope: Scope, account: String, hasCode: Boolean, invite: InviteProof? = null): OwnRequest {
             val device = TeamSuite.generateDevice()
             val nonce = TeamSuite.randomBytes(16)
             val enrollment = Enrollment(
@@ -159,10 +162,12 @@ internal data class OwnRequest(
                 kind = PHONE,
                 commitment = TeamIdentity.nonceCommit(nonce),
                 request = TeamIds.bytes(UUID.randomUUID().toString()),
+                invite = invite?.id,
             )
+            val mac = invite?.secret?.let { TeamIdentity.enrollMac(enrollment.applicant(), invite.id, it) }
             return OwnRequest(
                 device = device,
-                record = TeamIdentity.signEnrollment(enrollment, device.seed),
+                record = TeamIdentity.signEnrollment(enrollment.copy(mac = mac), device.seed),
                 nonce = nonce,
                 secret = if (hasCode) TeamSuite.randomBytes(16) else null,
             )
@@ -171,18 +176,17 @@ internal data class OwnRequest(
         /** Reads what [encoded] wrote. */
         @Throws(TeamCryptoException::class)
         fun decode(raw: ByteArray): OwnRequest {
-            val kept = TeamCbor.map(TeamCbor.decode(raw, allowText = true), intArrayOf(0, 1, 2, 3, 4, 5, 10, 11), intArrayOf(6, 7, 8, 9))
+            val kept = TeamCbor.map(TeamCbor.decode(raw, allowText = true), intArrayOf(0, 1, 2, 3, 4, 5, 9, 10), intArrayOf(6, 7, 8))
             TeamCbor.uint(kept[0], FORMAT, FORMAT)
             return OwnRequest(
                 device = TeamKeys.device(TeamCbor.bytes(kept[1], 32), TeamCbor.bytes(kept[2], 32)),
                 record = SignedRecord(TeamCbor.bytes(kept[3]), TeamCbor.bytes(kept[4], 64)),
                 nonce = TeamCbor.bytes(kept[5], 16),
                 secret = kept[6]?.let { TeamCbor.bytes(it, 16) },
-                anchor = kept[7]?.let(TeamSuite::head),
-                expiresAtMs = kept[8]?.let { TeamCbor.uint(it) },
-                check = kept[9]?.let(OfferedCheck::decode),
-                isRevealed = TeamCbor.uint(kept[10], 0, 1) == 1L,
-                isMatched = TeamCbor.uint(kept[11], 0, 1) == 1L,
+                expiresAtMs = kept[7]?.let { TeamCbor.uint(it) },
+                check = kept[8]?.let(OfferedCheck::decode),
+                isRevealed = TeamCbor.uint(kept[9], 0, 1) == 1L,
+                isMatched = TeamCbor.uint(kept[10], 0, 1) == 1L,
             )
         }
     }

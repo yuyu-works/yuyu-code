@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -132,15 +133,6 @@ class TeamApiTest {
 
     @Test
     fun `the service's own sample answers are read`() = runTest {
-        val samples = samples()
-
-        /** Asks the sample of that name, which has to be asked for by its own address. */
-        fun sample(name: String) = api { request ->
-            val fields = samples.getValue(name)
-            assertEquals("https://yuyu.example" + fields.text("path"), request.url)
-            answer(fields.text("status").toInt(), fields.getValue("response").toString())
-        }
-
         val members = sample("members").members(TEAM)
         assertEquals(3, members.size)
         assertEquals("5a3c0000-0000-4000-8000-000000000003", members[0].accountId)
@@ -177,24 +169,14 @@ class TeamApiTest {
 
     @Test
     fun `a request to be let in is filed and taken back as the service expects it`() = runTest {
-        val samples = samples()
-        val filed = samples.getValue("request_create")
+        val filed = samples().getValue("request_create")
         val sent = filed.getValue("body").jsonObject
-
-        /** Answers one sample, as long as what was asked is what the sample asks. */
-        fun sample(name: String) = api { request ->
-            val fields = samples.getValue(name)
-            assertEquals("https://yuyu.example" + fields.text("path"), request.url)
-            assertEquals(fields.text("method"), request.method)
-            answer(fields.text("status").toInt(), fields.getValue("response").toString())
-        }
 
         val record = SignedRecord(TeamBytes.decode(sent.text("body"))!!, TeamBytes.decode(sent.text("signature"))!!)
         val expiresAtMs = sample("request_create").ask(TEAM, record, sent.text("deviceModel"))
         assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), expiresAtMs)
-        val asked = Json.parseToJsonElement(asked.last().body!!.toString(Charsets.UTF_8)).jsonObject
         // The phone does not say what its user calls it.
-        assertEquals(sent - "deviceName", asked.toMap())
+        assertEquals(sent - "deviceName", sentLast())
 
         val id = filed.getValue("response").jsonObject.text("requestId")
         sample("request_withdraw").withdraw(TEAM, "${TEAM.dropLast(2)}10")
@@ -205,6 +187,30 @@ class TeamApiTest {
         assertEquals(429, limited.status)
         assertEquals(1_800_000L, limited.retryAfterMs)
     }
+
+    @Test
+    fun `an invitation is read as the service gives it`() = runTest {
+        val sent = samples().getValue("invite_preview").getValue("body").jsonObject
+        val invited = sample("invite_preview").invitation(sent.text("token"))
+        assertEquals(sent.toMap(), sentLast())
+        assertEquals("${TEAM.dropLast(1)}1", invited.instance)
+        assertEquals(TEAM to "Team", invited.team to invited.name)
+        assertEquals("${TEAM.dropLast(1)}3" to "林晓", invited.inviter to invited.inviterName)
+        assertTrue(invited.isOpen)
+        assertNull(invited.project)
+        assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), invited.expiresAtMs)
+    }
+
+    /** Answers one sample, as long as what was asked is what the sample asks. */
+    private fun sample(name: String) = api { request ->
+        val fields = samples().getValue(name)
+        assertEquals("https://yuyu.example" + fields.text("path"), request.url)
+        assertEquals(fields.text("method"), request.method)
+        answer(fields.text("status").toInt(), fields.getValue("response").toString())
+    }
+
+    private fun sentLast(): Map<String, JsonElement> =
+        Json.parseToJsonElement(asked.last().body!!.toString(Charsets.UTF_8)).jsonObject.toMap()
 
     private suspend fun refusal(call: suspend () -> Unit): TeamCallException.Refused = try {
         call()

@@ -36,7 +36,6 @@ class TeamStoreTest {
     private fun request(): OwnRequest {
         val checker = TeamSuite.generateDevice()
         return OwnRequest.of(Scope(TeamIds.bytes(OTHER_TEAM), TeamIds.bytes(TEAM)), ME, hasCode = true).copy(
-            anchor = ChainHead(3, TeamSuite.randomBytes(32)),
             expiresAtMs = 1_700_000_000_000,
             check = OfferedCheck(checker.keys(), 1, OTHER, "林晓", TeamSuite.randomBytes(16), 1_700_000_600_000),
             isRevealed = true,
@@ -84,7 +83,6 @@ class TeamStoreTest {
             val kept = TeamStore(File(folder, "teams"), secrets).request(ME, TEAM)!!
             assertEquals(asked.device, kept.device)
             assertEquals(asked.record, kept.record)
-            assertEquals(asked.anchor, kept.anchor)
             // What the other side sees of it and compares is the same as before.
             assertEquals(asked.code, kept.code)
             assertEquals(asked.digits, kept.digits)

@@ -25,10 +25,16 @@ enum class TeamEnding {
     SUSPENDED,
 
     /** This phone was taken out, while the account stayed. */
-    REVOKED;
+    REVOKED,
 
-    /** Whether nobody but somebody who manages the team can bring this account back in. */
+    /** The invitation ran out or was taken back before anybody took the account in. */
+    INVITE_OVER;
+
+    /** Whether nobody but somebody who manages the team can bring this account in again. */
     val isOfAccount: Boolean get() = this != REVOKED
+
+    /** Whether there is nothing left to wait for, so that the team can go off the list. */
+    val isOver: Boolean get() = this == REMOVED || this == INVITE_OVER
 }
 
 @Serializable
@@ -151,8 +157,10 @@ data class RequestView(
     val id: String,
     val stage: RequestStage,
     val fingerprint: String,
-    /** Whether there is a code for another device to scan. Otherwise only digits count. */
+    /** Whether there is a code for another device to scan. */
     val canBeScanned: Boolean = false,
+    /** Whether the computer that sent the invitation can let this phone in without comparing digits. */
+    val isByLink: Boolean = false,
     /** Until when the server keeps it. Null until it said so. */
     val expiresAtMs: Long? = null,
     /** The devices to compare digits with, or the one that was chosen. */
@@ -339,6 +347,10 @@ data class TeamView(
     /** Whether no [resources] mean that there are none. Otherwise nobody could tell so far. */
     val areResourcesRead: Boolean = false,
     val devices: List<TeamDeviceView> = emptyList(),
+    /** Who sent the invitation that this account came with, while this phone is not in. */
+    val invitedBy: String? = null,
+    /** The account is not in the team before somebody who manages it lets this phone in. */
+    val isGuest: Boolean = false,
     /** This phone's own request, while it waits to be let in. */
     val request: RequestView? = null,
     /** How the one before came to nothing, until there is a new one. */
@@ -407,7 +419,7 @@ enum class TeamTrouble {
     /** Somebody else did it first. */
     ALREADY,
 
-    /** Something about it is not what this phone knows, so it was not done and the team is stopped. */
+    /** Something about it is not what this phone knows, so it was not done. A team that is on this phone is stopped. */
     DIFFERENT,
 
     /** The digits are not the ones that this phone has. */

@@ -61,7 +61,7 @@ internal fun WorldTeam.isRevoked(gear: Gear) = records.state.devices[gear.hex]?.
 internal fun WorldTeam.write(person: Person, method: String, parts: List<String>, body: JsonObject?): AccountHttpResponse {
     if (isRestoring) return TeamWorld.refusal(409, "restore_replay_mode")
     if (parts.isEmpty()) return file(person, body!!)
-    val asking = requests[parts[0]]?.takeIf { it.gear.person === person || manages(person) } ?: return TeamWorld.refusal(404, "not_found")
+    val asking = requests[parts[0]]?.takeIf { it.gear.person === person || manages(person) || isOpenToAll } ?: return TeamWorld.refusal(404, "not_found")
     return when {
         method == "POST" && parts[1] == "sas" -> putIn(person, asking, body!!)
         method == "POST" && parts[1] == "approve" -> letIn(person, asking, body!!)
@@ -85,6 +85,7 @@ private fun WorldTeam.file(person: Person, body: JsonObject): AccountHttpRespons
     val public = GeneratedDevice(seed = ByteArray(32), secret = ByteArray(32), sign = enrollment.sign, kem = enrollment.kem)
     val asking = Asking(Gear(person, enrollment.kind, model, public), record, world.now)
     val own = requests.values.filter { it.gear.person === person && it.outcome != "approved" }
+    if (!names(person, enrollment)) return TeamWorld.refusal(400, "invalid_request")
     return when {
         asking.id in requests || asking.gear.hex in records.state.devices -> TeamWorld.refusal(409, "team_conflict")
         gear.values.count { it.person === person && !isRevoked(it) } >= 20 -> TeamWorld.refusal(409, "quota_exceeded")
@@ -124,7 +125,7 @@ private fun WorldTeam.reveal(asking: Asking, nonce: ByteArray): AccountHttpRespo
 
 /** All there is about one request, for its own account and for managers. */
 internal fun WorldTeam.readRequest(person: Person, id: String): AccountHttpResponse {
-    val asking = requests[id]?.takeIf { it.gear.person === person || manages(person) } ?: return TeamWorld.refusal(404, "not_found")
+    val asking = requests[id]?.takeIf { it.gear.person === person || manages(person) || isOpenToAll } ?: return TeamWorld.refusal(404, "not_found")
     return TeamWorld.answer {
         put("requestId", id)
         put("accountId", asking.gear.person.account)

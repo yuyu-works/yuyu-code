@@ -44,6 +44,48 @@ internal class TeamServerSource(private var known: TeamServer?, private val read
     }
 }
 
+/** Reads signed records on to the last one that the server has. Each is checked before it is taken in. */
+internal class RecordReader(private val server: TeamServerSource) {
+    private var hasReadServerAgain = false
+
+    /**
+     * Reads [ledger] on with the pages that [next] gives. False when the server's last record is before the
+     * last one here, which is only right while it is being put back from a backup.
+     */
+    suspend fun pull(ledger: TeamLedger, isRestoring: Boolean, next: suspend (from: Long) -> ChainPage): Boolean {
+        while (true) {
+            val page = next(ledger.size)
+            val last = ledger.size - 1
+            if (page.head.seq <= last) {
+                val isRight = ledger.holds(page.head) && (page.head.seq == last || isRestoring)
+                if (!isRight) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+                return page.head.seq == last
+            }
+            for (row in page.commits) {
+                if (row.seq != ledger.size) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+                take(ledger, row)
+                yield()
+            }
+            if (page.hasMore && page.commits.isNotEmpty()) continue
+            // It names a last record that it does not give.
+            if (page.head.seq >= ledger.size) throw TeamCryptoException(ProtocolReason.SYNC_REQUIRED)
+            if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+            return true
+        }
+    }
+
+    private suspend fun take(ledger: TeamLedger, row: CommitRow) {
+        try {
+            ledger.append(row.record, row.receipt, server.get().receiptKeys)
+        } catch (e: TeamCryptoException) {
+            if (e.reason != ProtocolReason.INVALID_RECEIPT || hasReadServerAgain) throw e
+            // The server may sign its receipts with a new key.
+            hasReadServerAgain = true
+            ledger.append(row.record, row.receipt, server.again().receiptKeys)
+        }
+    }
+}
+
 /**
  * Brings one team on this phone up to what its server has. Everything is checked before it is kept
  * or shown. What does not pass ends the run with a [TeamStopException], and an answer that does not
@@ -65,7 +107,7 @@ internal class TeamSync(
 ) {
     private val team = session.id
     private val me = TeamIds.hex(account)
-    private var hasReadServerAgain = false
+    private val reader = RecordReader(server)
     private var rejected = 0
     private var isFilling = false
 
@@ -258,7 +300,7 @@ internal class TeamSync(
         if (!ledger.scope.instance.contentEquals(server.get().instance)) throw TeamCallException.Unreachable()
         val known = listOfNotNull(ledger.head, former?.ledgerOf(project)?.head, session.keys.head.takeIf { project == null })
         try {
-            val isCurrent = pull(ledger, TeamPlace(team, project))
+            val isCurrent = reader.pull(ledger, isRestoring) { api.chain(TeamPlace(team, project), it) }
             val later = known.filter { it.seq >= ledger.size }
             if ((later.isNotEmpty() && !isRestoring) || !(known - later.toSet()).all(ledger::holds)) {
                 throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
@@ -282,40 +324,6 @@ internal class TeamSync(
             if (ledger.size > 0) {
                 if (project == null) session.ledger = ledger else session.projects[project] = ledger
             }
-        }
-    }
-
-    private suspend fun pull(ledger: TeamLedger, place: TeamPlace): Boolean {
-        while (true) {
-            val page = api.chain(place, ledger.size)
-            val last = ledger.size - 1
-            if (page.head.seq <= last) {
-                // Fewer records than there were before are only right while the server is put back.
-                val isRight = ledger.holds(page.head) && (page.head.seq == last || isRestoring)
-                if (!isRight) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-                return page.head.seq == last
-            }
-            for (row in page.commits) {
-                if (row.seq != ledger.size) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-                take(ledger, row)
-                yield()
-            }
-            if (page.hasMore && page.commits.isNotEmpty()) continue
-            // It names a last record that it does not give.
-            if (page.head.seq >= ledger.size) throw TeamCryptoException(ProtocolReason.SYNC_REQUIRED)
-            if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-            return true
-        }
-    }
-
-    private suspend fun take(ledger: TeamLedger, row: CommitRow) {
-        try {
-            ledger.append(row.record, row.receipt, server.get().receiptKeys)
-        } catch (e: TeamCryptoException) {
-            if (e.reason != ProtocolReason.INVALID_RECEIPT || hasReadServerAgain) throw e
-            // The server may sign its receipts with a new key.
-            hasReadServerAgain = true
-            ledger.append(row.record, row.receipt, server.again().receiptKeys)
         }
     }
 

@@ -12,6 +12,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.CborText
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborUint
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborValue
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainDevice
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainMember
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainState
 import com.anzhiyu.yuyucode.kit.teamcrypto.Enrollment
@@ -135,8 +136,9 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** What a member writes. */
     private fun write(person: Person, method: String, path: String, body: JsonObject?): AccountHttpResponse {
         val parts = path.split('/').drop(2)
-        val team = teams[parts[0]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
+        if (path.startsWith("/team-invites/")) return invitation(person, parts.single(), body!!)
         val rest = parts.drop(1)
+        val team = teams[parts[0]]?.takeIf { it.lets(person, method, rest) } ?: return refusal(404, "not_found")
         return when {
             rest == listOf("security-alarms") -> {
                 alarms.add(body!!)
@@ -166,7 +168,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
             }
         }
         val parts = path.split('/').drop(2)
-        val team = teams[parts[0]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
+        val team = teams[parts[0]]?.takeIf { it.lets(person, "GET", parts.drop(1)) } ?: return refusal(404, "not_found")
         when (val rest = parts.drop(1).joinToString("/")) {
             "members" -> return answer {
                 putJsonArray("members") {
@@ -234,6 +236,16 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
         /** The same when it was asked too often, which always says how long to wait. */
         fun tooMany(seconds: Long = 60) =
             AccountHttpResponse(429, """{"error":"rate_limited","retryAfter":$seconds}""".toByteArray(), mapOf("Retry-After" to "$seconds"))
+
+        /** A page of records that names [head] as the last one, and gives none. */
+        fun naming(head: ChainHead) = answer {
+            putJsonObject("head") {
+                put("seq", head.seq)
+                put("hash", TeamBytes.encode(head.hash))
+            }
+            putJsonArray("commits") {}
+            put("hasMore", false)
+        }
 
         /** What a proxy or a maintenance page says. */
         fun foreign(status: Int) = AccountHttpResponse(status, "<html>$status</html>".toByteArray())
@@ -498,6 +510,9 @@ internal class WorldTeam(
 
     /** Whether it goes on naming what revoked devices put in, which it should not. */
     var namesRevoked = false
+
+    /** Whether it tells and takes from everybody what is only for who manages the team, which it should not. */
+    var isOpenToAll = false
 
     /** Whether the keys have to change before anybody is let in. */
     var isRekeying = false

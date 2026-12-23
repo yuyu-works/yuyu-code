@@ -9,9 +9,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCbor
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -62,16 +60,6 @@ class TeamDirectoryTest {
     }
 
     private fun askedSince(mark: Int, part: String): Int = world.asked.drop(mark).count { part in it }
-
-    /** An answer that names [head] as the last record, and gives none. */
-    private fun naming(head: ChainHead) = TeamWorld.answer {
-        putJsonObject("head") {
-            put("seq", head.seq)
-            put("hash", TeamBytes.encode(head.hash))
-        }
-        putJsonArray("commits") {}
-        put("hasMore", false)
-    }
 
     private fun viewOf(project: WorldProject) = view.projects.single { it.id == project.id }
 
@@ -470,7 +458,7 @@ class TeamDirectoryTest {
         // The last record is named before it is there, of the project and then of the team.
         for (chain in listOf("/teams/${team.id}/projects/${project.id}/chain/", "/teams/${team.id}/chain/")) {
             val mark = world.asked.size
-            world.instead = { path -> naming(ChainHead(99, ByteArray(32))).takeIf { path.startsWith(chain) } }
+            world.instead = { path -> TeamWorld.naming(ChainHead(99, ByteArray(32))).takeIf { path.startsWith(chain) } }
             phone.app.refresh()
             assertTrue(askedSince(mark, chain) > 0)
             assertNull(view.stop)
@@ -646,7 +634,7 @@ class TeamDirectoryTest {
         team.admit(Gear(Person("Zhou Yuan")))
         val chain = "/teams/${team.id}/chain/"
         // The next look can have what was made in between.
-        val wasAsked = once(chain, naming(team.records.state.head!!))
+        val wasAsked = once(chain, TeamWorld.naming(team.records.state.head!!))
         phone.app.refresh()
         assertTrue(wasAsked())
         assertNull(view.stop)
@@ -654,7 +642,7 @@ class TeamDirectoryTest {
 
         val before = view
         team.admit(Gear(Person("He Jia")))
-        world.instead = { path -> naming(team.records.state.head!!).takeIf { path.startsWith(chain) } }
+        world.instead = { path -> TeamWorld.naming(team.records.state.head!!).takeIf { path.startsWith(chain) } }
         val mark = world.asked.size
         phone.app.refresh()
         assertEquals(4, askedSince(mark, chain))
