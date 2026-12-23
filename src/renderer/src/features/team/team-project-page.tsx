@@ -34,6 +34,7 @@ import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
+import { RolledBackNotice } from './team-restore'
 import { formatResyncError, formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { useConfirmDialog } from './confirm-dialog'
 import { emptyText, personName } from './team-status-format'
@@ -394,6 +395,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
   const isLocked = project.lockState.level !== 'none'
   const isAlarm = project.lockState.level === 'alarm'
+  // With the team paused as well, one answer under Devices & security covers both.
+  const wentBack = isWebShrinkOnly ? [] : (project.lockState.rolledBack ?? [])
   const paused = teamPaused || isLocked
   const readOnly = away || paused
   const projectMembers = project.members
@@ -555,6 +558,19 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
   }
 
+  const handleGoOnWithOlder = async () => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy('go-on')
+    setError(null)
+    try {
+      const res = await api.acceptRolledBack(teamId, wentBack)
+      if (!res.ok) setError(formatResyncError(t, res.code))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const handleRotateProjectRecovery = async () => {
     const api = window.kettu?.teams
     if (!api) return
@@ -682,7 +698,17 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         <>
           <TeamConnectionNotice summary={detail.summary} />
           <TeamPausedNotice summary={detail.summary} />
-          {isLocked && (
+          {wentBack.length > 0 && !teamPaused && (
+            <RolledBackNotice
+              detail={detail}
+              items={wentBack}
+              disabled={away || busy !== null}
+              confirm={confirm}
+              onGoOn={() => void handleGoOnWithOlder()}
+              onResync={() => void handleResync()}
+            />
+          )}
+          {isLocked && wentBack.length === 0 && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">

@@ -9,6 +9,7 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRolledBackItems,
   parseWithdrawResourceInput,
 } from './ipc-validate'
 
@@ -241,5 +242,25 @@ describe('team IPC field-level validators', () => {
         mode: 'security-stop',
       }),
     ).toThrow(TypeError)
+  })
+
+  it('validates the list of what went back and rejects one that names no older version', () => {
+    const item = { kind: 'resource', id: VALID_UUID, projectId: null, known: 2, found: 1 }
+    const list = [item, { ...item, kind: 'activations', projectId: VALID_UUID_2, found: 0 }]
+    expect(parseRolledBackItems(list.map((i) => ({ ...i, extra: 'dropped' })))).toEqual(list)
+    for (const wrong of [
+      { kind: 'device' },
+      { id: 'not-a-uuid' },
+      { projectId: undefined },
+      { found: 2 },
+      { found: -1 },
+      { known: 2.5 },
+      { known: '2' },
+    ]) {
+      expect(() => parseRolledBackItems([{ ...item, ...wrong }])).toThrow(TypeError)
+    }
+    for (const none of [[], item, null, Array(10_001).fill(item)]) {
+      expect(() => parseRolledBackItems(none)).toThrow(TypeError)
+    }
   })
 })

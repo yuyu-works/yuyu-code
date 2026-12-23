@@ -207,6 +207,8 @@ export interface WireSecurityAlarm {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000
+/** A batch of a long record is large, and the server checks every commit of it. */
+const REPLAY_TIMEOUT_MS = 60_000
 
 /** The team server names its errors in snake_case; gateways answer in prose, HTML or nothing. */
 const SERVER_ERROR_CODE = /^[a-z][a-z0-9_]*$/
@@ -344,6 +346,14 @@ export class TeamHttpClient {
     teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
     return this.request('POST', '/api/v1/teams', body, { fields: ['receipt'] })
+  }
+
+  /**
+   * Asks for a team without saying which, only to learn whether the server takes any changes: one
+   * that is being restored refuses that first, and any other finds the request incomplete.
+   */
+  tryToWrite(): Promise<TeamHttpResult<unknown>> {
+    return this.request('POST', '/api/v1/teams', {})
   }
 
   postSecurityAlarm(teamId: string, alarm: WireSecurityAlarm): Promise<TeamHttpResult<unknown>> {
@@ -498,11 +508,20 @@ export class TeamHttpClient {
     })
   }
 
+  private replay(
+    scope: string,
+    commits: Array<{ body: string; signature: string; receipt: string }>,
+  ): Promise<TeamHttpResult<{ head: { seq: number; hash: string }; applied: number }>> {
+    const shape = { fields: ['head', 'applied'] }
+    const extra = { timeoutMs: REPLAY_TIMEOUT_MS }
+    return this.request('POST', `${scope}/chain/replay`, { commits }, shape, extra)
+  }
+
   replayTeamChain(
     teamId: string,
     commits: Array<{ body: string; signature: string; receipt: string }>,
   ): Promise<TeamHttpResult<{ head: { seq: number; hash: string }; applied: number }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/chain/replay`, { commits })
+    return this.replay(`/api/v1/teams/${teamId}`, commits)
   }
 
   createDeviceRequest(
@@ -700,9 +719,7 @@ export class TeamHttpClient {
     projectId: string,
     commits: Array<{ body: string; signature: string; receipt: string }>,
   ): Promise<TeamHttpResult<{ head: { seq: number; hash: string }; applied: number }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/chain/replay`, {
-      commits,
-    })
+    return this.replay(`/api/v1/teams/${teamId}/projects/${projectId}`, commits)
   }
 
   putProjectMember(
