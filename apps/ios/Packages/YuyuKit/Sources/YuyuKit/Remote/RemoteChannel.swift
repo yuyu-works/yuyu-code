@@ -481,7 +481,9 @@ public actor RemoteChannel: HostChannel {
   private var comparing = false
   /// A comparison waits until nothing in use would end with a move.
   private var putOff = false
+  /// Leaves the path unless `putOffPing` is answered.
   private var putOffTimer: Task<Void, Never>?
+  private var putOffPing: ContinuousClock.Instant?
   /// How many comparisons are under way to leave a path that fails; no other gets in their way.
   private var leaving = 0
   /// Somebody picked a relay, and no comparison has looked at it yet.
@@ -2155,17 +2157,18 @@ public actor RemoteChannel: HostChannel {
   private func putOffCompare() {
     putOff = true
     useEnded()
-    guard putOff, isPingPending else { return }
+    guard putOff, isPingPending, putOffPing != pingedAt else { return }
     // As after the network changed: a connection that went is left before its ping is given up.
+    putOffPing = pingedAt
     putOffTimer?.cancel()
-    putOffTimer = Task { [weak self, connection, wait = timing.relayWaitingEarlyCompare] in
+    putOffTimer = Task { [weak self, connection, pingedAt, wait = timing.relayWaitingEarlyCompare] in
       guard (try? await Task.sleep(for: wait)) != nil else { return }
-      await self?.compareUnanswered(on: connection)
+      await self?.compareUnanswered(pingedAt, on: connection)
     }
   }
 
-  private func compareUnanswered(on connection: Int) async {
-    guard self.connection == connection, isPingPending else { return }
+  private func compareUnanswered(_ ping: ContinuousClock.Instant?, on connection: Int) async {
+    guard self.connection == connection, pingedAt == ping, isPingPending else { return }
     earlyCompareConnection = connection
     await compareNow()
   }
@@ -2181,6 +2184,7 @@ public actor RemoteChannel: HostChannel {
     putOff = false
     putOffTimer?.cancel()
     putOffTimer = nil
+    putOffPing = nil
   }
 
   /// `reach` as ranking knows it, with what its relay counts slower for its load.
