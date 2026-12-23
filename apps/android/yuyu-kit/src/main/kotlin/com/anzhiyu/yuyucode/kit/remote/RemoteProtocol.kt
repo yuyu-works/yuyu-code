@@ -85,6 +85,12 @@ const val QUEUE_REORDER_FEATURE: String = "queue-reorder"
  */
 const val BROWSER_CONTROL_FEATURE: String = "browser-control"
 
+/**
+ * welcome feature: host keeps the chats of a Bot it moves to another computer, in its archive.
+ * Without it they are deleted, which the phone says before the move.
+ */
+const val BOT_MOVE_KEEPS_CHATS_FEATURE: String = "bot-move-keeps-chats"
+
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
     CONTROL("control"),
