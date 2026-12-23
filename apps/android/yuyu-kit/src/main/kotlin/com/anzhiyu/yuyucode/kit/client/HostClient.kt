@@ -49,6 +49,8 @@ class HostClient(
     internal val cloudSharing: Boolean = YuyuBrand.CLOUD_SHARING,
     /** Whether the policies in force let content go online from this phone. */
     internal val maySharePublicly: () -> Boolean = { true },
+    /** The pictures this device sent to the host or fetched from it. */
+    val pictures: PictureCache = PictureCache(),
 ) {
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(
@@ -187,7 +189,7 @@ class HostClient(
             if (role != null) put("role", role)
             if (provider != null) put("provider", provider.toJsonElement())
         }
-        return call("sessions.create", params)
+        return call<SessionSummary>("sessions.create", params).also { sent(prompt, it.id) }
     }
 
     /** Opens this connection's prepared session to fetch live model-specific config options. */
@@ -302,6 +304,7 @@ class HostClient(
             put("sessionId", sessionId)
             put("content", ModelJson.encodeToJsonElement(content))
         })
+        sent(content, sessionId)
     }
 
     /** 将消息排入运行中轮次的队列；若主机直接发送则返回 null，否则返回队列项 ID。 */
@@ -316,6 +319,7 @@ class HostClient(
             if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
         }
         val result = channel.request("sessions.queue", params) as? JsonObject
+        sent(content, sessionId)
         return result?.str("itemId")
     }
 
@@ -439,10 +443,7 @@ class HostClient(
     }
 
     suspend fun fork(sessionId: String, entryId: String? = null): SessionSummary =
-        call("sessions.fork", buildJsonObject {
-            put("sessionId", sessionId)
-            if (entryId != null) put("entryId", entryId)
-        })
+        forkSession(sessionId, entryId)
 
     /**
      * Rewinds the session to before [entryId], setting aside turns from it onward until the next
@@ -531,6 +532,7 @@ class HostClient(
             if (summarize) put("summarize", true)
             if (provider != null) put("provider", provider.toJsonElement())
         })
+        sent(content, sessionId)
     }
 
     suspend fun answerDeviceAccess(

@@ -47,10 +47,12 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
+import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.MobileDeviceClient
 import com.anzhiyu.yuyucode.kit.client.MobileDeviceListWatcher
+import com.anzhiyu.yuyucode.kit.client.PictureCache
 import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
@@ -908,6 +910,8 @@ class HostModel(
     private val deviceIdOverride: String? = null,
     /** Optional global toast sink used in tests when [app] is null. */
     private val onToast: ((String) -> Unit)? = null,
+    /** The pictures this device keeps of this computer. */
+    pictures: PictureCache = PictureCache(),
 ) {
     companion object {
         internal const val FOREGROUND_REFRESH_STALE_MS = 5 * 60_000L
@@ -933,7 +937,11 @@ class HostModel(
     val remote: RemoteChannel? = channel as? RemoteChannel
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val asking = AskingChannel(channel, scope)
-    val client = HostClient(asking, maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false })
+    val client = HostClient(
+        asking,
+        maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false },
+        pictures = pictures,
+    )
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
@@ -1846,6 +1854,8 @@ class HostModel(
                     botAvatarCache.clear()
                     BotAvatarRegistry.evictHost(id)
                     deviceCache?.remove(id)
+                    client.pictures.clearAll()
+                    sessionBlobCache.clear()
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
@@ -2044,6 +2054,7 @@ class HostModel(
                         syncShownSessions()
                     }
                     saveDraft(parsed.sessionId, SessionDraft())
+                    client.pictures.forget(setOf(parsed.sessionId))
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
                 sessionModels.values.toList().forEach { model ->
@@ -2507,12 +2518,14 @@ class HostModel(
         if (ListDomain.TASKS in domainsToApply) {
             fetched.tasks?.onSuccess {
                 hasLiveTasks = true
+                val summariesBefore = hostCache.summaries
                 hostCache.loadTasks(it)
                 if (endRevisions[ListDomain.TASKS.ordinal] != startRevisions[ListDomain.TASKS.ordinal]) {
                     for (event in recordedEvents[ListDomain.TASKS].orEmpty()) {
                         hostCache.apply(event)
                     }
                 }
+                client.pictures.forget(hostCache.deletedSessions(summariesBefore))
                 tasksApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2633,6 +2646,7 @@ class HostModel(
     ) {
         val keepPrepared = stayedOnlineSinceSync && isOnline
         val preparedBefore = hostCache.prepared?.id
+        val summariesBefore = hostCache.summaries
         when (result) {
             is SessionsFetchResult.Delta -> {
                 val delta = result.delta
@@ -2696,6 +2710,7 @@ class HostModel(
                 sessionsRevision = null
             }
         }
+        client.pictures.forget(hostCache.deletedSessions(summariesBefore))
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -3426,6 +3441,7 @@ class HostModel(
                 removeSessionModel(sid)
                 saveDraft(sid, SessionDraft())
             }
+            client.pictures.forget(pendingDraftIds)
         }
         publishCache()
         persistLists()

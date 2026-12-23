@@ -1441,7 +1441,7 @@ export class AppStore {
   overviewDismissedAlerts: string[] = [];
 
   private agentInboxUnsupportedHosts: Set<string> = new Set();
-  private sessionBlobInFlight: Set<string> = new Set();
+  private sessionBlobInFlight: Map<string, Promise<string>> = new Map();
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
   private hostLoadRenewTimers: Map<string, number> = new Map();
@@ -8591,6 +8591,11 @@ export class AppStore {
   }
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
+    if (update.listedSessionIds !== undefined) {
+      this.deviceCache?.pictures?.of(hostId).forgetMissing(this.allHostSessions(hostId)
+        .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId)),
+      update.listedSessionIds);
+    }
     if (update.publishedMarks !== undefined) {
       const marks = new Map(this.publishedArtifacts);
       marks.set(hostId, update.publishedMarks);
@@ -11164,6 +11169,7 @@ export class AppStore {
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
+      this.deviceCache?.pictures?.of(id),
     ));
     try {
       await link.connect(host);
@@ -11361,6 +11367,7 @@ export class AppStore {
     this.artifacts = this.artifacts.filter(a => a.hostId !== hostId);
     this.deletedArtifacts = this.deletedArtifacts.filter(a => a.hostId !== hostId);
     this.sessionViewers = recordDropPrefix(this.sessionViewers, hostId + '/');
+    this.sessionBlobsByKey = recordDropPrefix(this.sessionBlobsByKey, hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');
     this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, hostId);
@@ -11518,44 +11525,41 @@ export class AppStore {
     return this.sessionBlobsByKey[`${fullSessionId}:${hash}`];
   }
 
-  async fetchSessionBlobUrl(fullSessionId: string, hash: string): Promise<string> {
-    if (hash.length === 0) return '';
+  /** One read at a time for each picture, whoever asks for it meanwhile. */
+  fetchSessionBlobUrl(fullSessionId: string, hash: string): Promise<string> {
+    if (hash.length === 0) return Promise.resolve('');
     const key = `${fullSessionId}:${hash}`;
     const existing = this.sessionBlobsByKey[key];
-    if (existing !== undefined && existing.length > 0) return existing;
+    if (existing !== undefined && existing.length > 0) return Promise.resolve(existing);
+    const underWay = this.sessionBlobInFlight.get(key);
+    if (underWay !== undefined) return underWay;
+    const reading = this.readSessionBlob(fullSessionId, hash).then((url: string): string => {
+      if (url.length > 0) {
+        this.sessionBlobsByKey = recordSet(this.sessionBlobsByKey, key, url);
+        this.sessionBlobsRevision++;
+      }
+      return url;
+    }).catch((): string => '').finally((): void => {
+      this.sessionBlobInFlight.delete(key);
+    });
+    this.sessionBlobInFlight.set(key, reading);
+    return reading;
+  }
+
+  /** The picture as this device kept it, asked of the computer only when it is not here. */
+  private async readSessionBlob(fullSessionId: string, hash: string): Promise<string> {
+    const slash = fullSessionId.indexOf('/');
+    const kept = await this.deviceCache?.pictures?.of(fullSessionId.substring(0, slash))
+      .picture(hash, fullSessionId.substring(slash + 1));
+    if (kept !== undefined) return kept;
     const target = this.target(fullSessionId);
     if (target === undefined) return '';
-    try {
-      const res = await target.client.call(target.client.wire.getSessionBlob(target.id, hash));
-      if (res.sessionBlob !== undefined && res.sessionBlob.dataUrl.length > 0) {
-        this.sessionBlobsByKey = recordSet(this.sessionBlobsByKey, key, res.sessionBlob.dataUrl);
-        this.sessionBlobsRevision++;
-        return res.sessionBlob.dataUrl;
-      }
-    } catch {
-      // Ignore fetch failure.
-    }
-    return '';
+    const res = await target.client.call(target.client.wire.getSessionBlob(target.id, hash));
+    return res.sessionBlob?.dataUrl ?? '';
   }
 
   ensureSessionBlob(fullSessionId: string, hash: string): void {
-    if (hash.length === 0) return;
-    const key = `${fullSessionId}:${hash}`;
-    if (this.sessionBlobsByKey[key] !== undefined || this.sessionBlobInFlight.has(key)) return;
-    const target = this.target(fullSessionId);
-    if (target === undefined) return;
-    this.sessionBlobInFlight.add(key);
-    void target.client.call(target.client.wire.getSessionBlob(target.id, hash))
-      .then((res: LiveSessionUpdate): void => {
-        if (res.sessionBlob !== undefined && res.sessionBlob.dataUrl.length > 0) {
-          this.sessionBlobsByKey = recordSet(this.sessionBlobsByKey, key, res.sessionBlob.dataUrl);
-          this.sessionBlobsRevision++;
-        }
-      })
-      .catch((): void => {})
-      .finally((): void => {
-        this.sessionBlobInFlight.delete(key);
-      });
+    void this.fetchSessionBlobUrl(fullSessionId, hash);
   }
 
   async hydrateToolEntry(fullSessionId: string, entryId: string): Promise<boolean> {

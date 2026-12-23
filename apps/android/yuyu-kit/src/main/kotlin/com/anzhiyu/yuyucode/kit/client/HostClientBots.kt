@@ -234,7 +234,7 @@ suspend fun HostClient.sendBotChat(
     text: String,
     content: List<UserContent>? = null,
     start: BotChatStart? = null,
-): BotSendMainResult = call(
+): BotSendMainResult = call<BotSendMainResult>(
     "bots.sendChat",
     buildJsonObject {
         put("botId", botId)
@@ -243,7 +243,7 @@ suspend fun HostClient.sendBotChat(
         if (content != null) put("content", ModelJson.encodeToJsonElement(content))
         if (start != null) put("start", start.toJsonObject())
     },
-)
+).also { sent(content, it.sessionId) }
 
 /** Sends a message to a Bot's isolated main conversation, creating the main session lazily if needed (`bots.sendMain`). */
 suspend fun HostClient.sendBotMain(
@@ -253,7 +253,7 @@ suspend fun HostClient.sendBotMain(
     sourceSessionId: String? = null,
     sourceHostId: String? = null,
     start: BotChatStart? = null,
-): BotSendMainResult = call(
+): BotSendMainResult = call<BotSendMainResult>(
     "bots.sendMain",
     buildJsonObject {
         put("botId", botId)
@@ -263,7 +263,7 @@ suspend fun HostClient.sendBotMain(
         if (sourceHostId != null) put("sourceHostId", sourceHostId)
         if (start != null) put("start", start.toJsonObject())
     },
-)
+).also { sent(content, it.sessionId) }
 
 /** Hands off a prompt from a regular session to a Bot (`bots.handoff`). */
 suspend fun HostClient.handoffToBot(
@@ -476,10 +476,13 @@ suspend fun HostClient.unarchiveBotRequests(requestIds: List<String>): List<BotR
 }
 
 /** Copies a Bot work session into a regular user-owned project session (`bots.copyAsMySession`). */
-suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult = call(
+suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult = call<BotCopiedSessionResult>(
     "bots.copyAsMySession",
     buildJsonObject { put("sessionId", sessionId) },
-)
+).also {
+    // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
+    if (it.hostId == null) pictures.copied(sessionId, to = it.session.id)
+}
 
 /** Detaches a single Bot work session and promotes it into a regular user project session (`bots.detachSession`). */
 suspend fun HostClient.detachBotSession(sessionId: String): Boolean {

@@ -32,6 +32,7 @@ data class InstanceStorageLayout(
     val avatarsDir: File,
     val faviconsDir: File,
     val artifactsCacheDir: File,
+    val picturesDir: File,
     val relayRegionsFile: File,
     val deviceIdDir: File,
 ) {
@@ -48,6 +49,7 @@ data class InstanceStorageLayout(
         ensurePrivateDir(avatarsDir)
         ensurePrivateDir(faviconsDir)
         ensurePrivateDir(artifactsCacheDir)
+        ensurePrivateDir(picturesDir)
         ensurePrivateDir(deviceCacheDir)
     }
 
@@ -69,6 +71,12 @@ data class InstanceStorageLayout(
         private const val COMPANY_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.instance_key.v1."
         private const val COMPANY_VAULT_PREFIX = "yuyu_secure_vault_"
         private const val COMPANY_PREFS_PREFIX = "yuyu_instance_prefs_"
+
+        private const val PICTURES_DIR = "pictures"
+
+        /** Where the servers this app has been used with keep pictures, which share one limit. */
+        fun allPicturesDirs(appCacheDir: File): List<File> =
+            (listOf(appCacheDir) + File(appCacheDir, "instances").listFiles().orEmpty()).map { File(it, PICTURES_DIR) }
 
         internal fun ensurePrivateDir(dir: File?) {
             if (dir == null) return
@@ -113,6 +121,7 @@ data class InstanceStorageLayout(
                     avatarsDir = File(appFilesDir, "account_avatars"),
                     faviconsDir = File(appCacheDir, "favicons"),
                     artifactsCacheDir = File(appCacheDir, "artifacts"),
+                    picturesDir = File(appCacheDir, PICTURES_DIR),
                     relayRegionsFile = File(appFilesDir, "relay_regions.json"),
                     deviceIdDir = appNoBackupDir,
                 )
@@ -134,6 +143,7 @@ data class InstanceStorageLayout(
                 avatarsDir = File(instFiles, "account_avatars"),
                 faviconsDir = File(instCache, "favicons"),
                 artifactsCacheDir = File(instCache, "artifacts"),
+                picturesDir = File(instCache, PICTURES_DIR),
                 relayRegionsFile = File(instFiles, "relay_regions.json"),
                 deviceIdDir = instNoBackup,
             )

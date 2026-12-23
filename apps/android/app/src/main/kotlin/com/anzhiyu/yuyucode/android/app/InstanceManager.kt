@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceTlsClientFactory
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.client.PictureStore
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
@@ -85,6 +86,7 @@ class InstanceScope(
     val deviceKeyStore: DeviceKeyStore,
     val knownHostStore: KnownHostStore,
     val deviceCache: DeviceCache,
+    val pictures: PictureStore,
     val drafts: DraftStore,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
@@ -134,6 +136,7 @@ class InstanceScope(
  */
 private class ServerStores(
     val deviceCache: DeviceCache,
+    val pictures: PictureStore,
     val drafts: DraftStore,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
@@ -142,6 +145,7 @@ private class ServerStores(
     /** Leaves the disk alone from now on, whoever still holds one of these. */
     fun stopWriting() {
         deviceCache.stopWriting()
+        pictures.stopWriting()
         drafts.stopWriting()
         pendingBotShares.close()
         companySession?.close()
@@ -283,6 +287,10 @@ class InstanceManager(
         val stores = storesByServer.getOrPut(instance.key) {
             ServerStores(
                 deviceCache = DeviceCache(layout.deviceCacheDir),
+                pictures = PictureStore(
+                    root = layout.picturesDir,
+                    sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
+                ),
                 drafts = DraftStore(layout.draftsDir),
                 pendingBotShares = PendingBotShareStore(
                     storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
@@ -456,6 +464,7 @@ class InstanceManager(
             deviceKeyStore = deviceKeyStore,
             knownHostStore = knownHostStore,
             deviceCache = stores.deviceCache,
+            pictures = stores.pictures,
             drafts = stores.drafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
