@@ -24,8 +24,14 @@ describe('listenLoopback', () => {
   const active: Loopback[] = []
   const sockets: net.Socket[] = []
 
-  const open = async (options: Parameters<typeof listenLoopback>[0]): Promise<Loopback> => {
-    const loopback = await listenLoopback(options)
+  const open = async (
+    options: Pick<Parameters<typeof listenLoopback>[0], 'state' | 'timeoutMs' | 'flushTimeoutMs'>,
+  ): Promise<Loopback> => {
+    const loopback = await listenLoopback({
+      signInServer: 'https://www.kettu.sh',
+      mustNameServer: false,
+      ...options,
+    })
     active.push(loopback)
     return loopback
   }

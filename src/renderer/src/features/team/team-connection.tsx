@@ -18,6 +18,7 @@ import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
 import { companySignInProblem, ownSignInProblem } from './server-sign-in'
 import { useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
+import { isKeptSignIn } from './team-status-format'
 
 const ENDS_SOON_MS = 60 * 60_000
 
@@ -81,6 +82,10 @@ export function TeamConnectionNotice({
   const signedOut = connection === 'signed-out'
   // Its server can be reached, and signing in again in the browser may be all it takes.
   const unconfirmed = connection === 'offline' && session?.failure === 'sign-in-unconfirmed'
+  // So it may where the server only turns every renewal down.
+  const canSignInAgain =
+    unconfirmed ||
+    (connection === 'offline' && session?.failure === 'service' && isKeptSignIn(session))
   const problem =
     !signedOut && !unconfirmed
       ? null
@@ -158,7 +163,7 @@ export function TeamConnectionNotice({
               {t('teamWorkspace.common.retry')}
             </Button>
           )}
-          {(signedOut || unconfirmed) && (official || !isWeb) && (
+          {(signedOut || canSignInAgain) && (official || !isWeb) && (
             <Button
               size="sm"
               variant="secondary"
@@ -167,9 +172,7 @@ export function TeamConnectionNotice({
               }
             >
               {problem?.fix?.text ??
-                ty(
-                  unconfirmed ? 'teamInstances.common.signInAgain' : 'teamInstances.common.signIn',
-                )}
+                ty(signedOut ? 'teamInstances.common.signIn' : 'teamInstances.common.signInAgain')}
             </Button>
           )}
         </div>

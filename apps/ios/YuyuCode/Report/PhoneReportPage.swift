@@ -1,8 +1,8 @@
 import ImageIO
-import YuyuKit
 import OSLog
 import PhotosUI
 import SwiftUI
+import YuyuKit
 
 /// Reporting a problem from this iPhone: what happened (auto-drafted or redrafted by an online
 /// computer's agent), up to 4 screenshots, this iPhone's logs/crash/performance reports, selected
@@ -584,7 +584,8 @@ struct PhoneBundle {
         let diag = AppGroupFile.pushDiagnostics(in: container).read(),
         !diag.entries.isEmpty
       {
-        try Data(diag.formattedText().utf8).write(to: folder.appending(path: "push-diagnostics.txt"))
+        try Data(SignInSecrets.masked(diag.formattedText()).utf8)
+          .write(to: folder.appending(path: "push-diagnostics.txt"))
       }
     }
     for crash in crashes { try manager.copyItem(at: crash, to: folder.appending(path: crash.lastPathComponent)) }
@@ -621,16 +622,16 @@ struct PhoneBundle {
 }
 
 /// This run's records of Kettu's own log, one line each. What the app marks private stays
-/// redacted, as iOS reads it back.
+/// redacted, as iOS reads it back, and so does what only a sign-in may hold.
 enum PhoneLog {
   nonisolated static let subsystem = "com.anzhiyu.yuyucode.ios"
 
   nonisolated static func text() throws -> String {
     let store = try OSLogStore(scope: .currentProcessIdentifier)
     let entries = try store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem))
-    return entries.compactMap { $0 as? OSLogEntryLog }
+    let lines = entries.compactMap { $0 as? OSLogEntryLog }
       .map { "\($0.date.ISO8601Format()) \(level($0.level)) \($0.category): \($0.composedMessage)" }
-      .joined(separator: "\n")
+    return SignInSecrets.masked(lines.joined(separator: "\n"))
   }
 
   private nonisolated static func level(_ level: OSLogEntryLog.Level) -> String {

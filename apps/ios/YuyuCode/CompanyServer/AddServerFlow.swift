@@ -203,10 +203,14 @@ final class AddServerFlow {
     ask(from: page) { [self] in
       let account = app.account(of: server)
       defer { account.stop() }
-      let status = await account.signIn(using: session)
+      let status = await account.signIn(using: session) { self.isInFront(page) }
       guard isInFront(page) else {
-        // Left in the meantime, so nothing is to change here any more.
-        if case .signedIn = status { await account.signOut() }
+        // Left in the meantime, so nothing is to change here any more. The server in use shares its sign-in with this
+        // one, and goes on with the new one.
+        if case .signedIn = status, server.id != app.activeInstance.id {
+          // In a task of its own, since this one is cancelled by then, and the server would not hear of it.
+          await Task { await account.signOut() }.value
+        }
         return
       }
       switch status {
