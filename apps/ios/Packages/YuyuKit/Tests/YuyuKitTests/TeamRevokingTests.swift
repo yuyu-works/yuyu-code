@@ -187,6 +187,16 @@ struct TeamRevokingTests {
     #expect(setting.length == before && setting.tries == 0)
   }
 
+  @Test func aProjectThatIsNotNamedRightIsNoAnswer() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = await setting.opened()
+    let anchor: JSONValue = ["projectId": .string(setting.project), "seq": 1, "hash": "?"]
+    world.change { $0.instead["/anchors"] = .json(200, ["anchors": [anchor]]) }
+    await #expect(throws: TeamObstacle.unreached) { try await sync.revoke([setting.computer], in: world.id) }
+    #expect(setting.tries == 0 && setting.alarms.isEmpty)
+  }
+
   // MARK: - From one that is not
 
   /// All of somebody's devices are gone. The server shuts them out first, and then others can let in a new one.
@@ -244,6 +254,7 @@ struct TeamRevokingTests {
     #expect(await sync.step == .over(.mismatch))
     #expect(await sync.team?.devices.map(\.id) == [past])
     #expect(await sync.team?.devices.map(\.standing) == [.abandoned])
+    #expect(await sync.team?.wayIn == .lostDevices)
     // Also when the app was started again.
     let next = phone.start()
     await next.refresh(open: world.id)

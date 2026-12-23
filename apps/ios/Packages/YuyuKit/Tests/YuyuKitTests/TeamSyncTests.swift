@@ -308,6 +308,7 @@ struct TeamSyncTests {
     let team = try await phone.look(sync)
     var nothing = TeamDetail(id: world.id, name: "支付组")
     nothing.ending = TeamEnding(why: .removed, at: world.time.date())
+    nothing.takesDigits = true
     #expect(team == nothing && team.standing == .ended)
     #expect(try phone.vault.read(.device, of: phone.place, as: TeamVault.Device.self) == nil && phone.keys == nil)
     #expect(try !phone.files.names(of: phone.place).contains { $0.hasPrefix("text-") })

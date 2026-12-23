@@ -218,6 +218,7 @@ struct TeamInvitingTests {
     #expect(joining.step == .waiting && joining.inviter == setting.lin.id)
     #expect(joining.request?.isScannable == false && joining.request?.isByInvite == false)
     #expect(await sync.scanCode(in: world.id) == nil)
+    #expect(await sync.team?.takesDigits == true)
     let asked = try setting.request.enrollment
     #expect(asked.invite.map(TeamIDs.text) == world.now.invites[0].id && asked.mac == nil)
     try await setting.compare(sync)
@@ -445,15 +446,20 @@ struct TeamInvitingTests {
     #expect(try await phone.look(sync).phone == .approved)
   }
 
-  @Test func afterDigitsThatDifferAnInviteIsNoGood() async throws {
+  /// Also when its page is still open.
+  @Test(arguments: [true, false]) func afterDigitsThatDifferAnInviteIsNoGood(isAgain: Bool) async throws {
     let setting = try Setting()
     let (world, phone) = (setting.world, setting.phone)
-    let sync = try await setting.joined(world.invite(setting.tang).app)
+    let invitation = try #require(TeamInvitation(world.invite(setting.tang).app))
+    let sync = phone.start()
+    let preview = try await sync.preview(invitation)
+    try await sync.join(invitation, as: preview)
     try await setting.compare(sync, isSame: false)
     #expect(await sync.step == .over(.mismatch))
-    try await sync.ask(world.id)
+    if isAgain { try await sync.join(invitation, as: preview) } else { try await sync.ask(world.id) }
     let asked = try setting.request.enrollment
     #expect(world.now.requests.count == 2 && asked.invite == nil && asked.mac == nil)
+    #expect(setting.asked("claim") == 1)
     #expect(await sync.scanCode(in: world.id) == nil)
     try setting.approve(method: 3)
     #expect(try await phone.look(sync).joining?.step == .over(.unproven))
@@ -479,6 +485,21 @@ struct TeamInvitingTests {
     let team = try await phone.look(sync)
     #expect(team.phone == .approved && team.pause == nil)
     #expect(try phone.keys.map { $0.team.keys.contains { before.keys.contains($0) } } == false)
+  }
+
+  /// The account's list does not have the team before somebody says yes to an open invite.
+  @Test func whoeverWasRemovedCanTakeAnOpenInvite() async throws {
+    let world = TeamWorld()
+    let tang = world.join("唐棠")
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    #expect(try await phone.look(sync).phone == .approved)
+    world.remove(tang)
+    #expect(try await phone.look(sync).ending?.why == .removed)
+    let invitation = try #require(TeamInvitation(world.invite().web))
+    try await sync.join(invitation, as: try await sync.preview(invitation))
+    #expect(await sync.step == .waiting)
+    #expect(await sync.team?.ending == nil)
   }
 
   // MARK: - What is kept

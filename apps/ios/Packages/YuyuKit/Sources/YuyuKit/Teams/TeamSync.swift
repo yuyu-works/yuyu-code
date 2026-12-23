@@ -728,6 +728,7 @@ public actor TeamSync {
   private func fillIn(_ held: Held) {
     held.saved.fillIn()
     held.saved.detail.joining = joining(held)
+    held.saved.detail.takesDigits = takesDigits(held)
     for index in held.saved.detail.waiting.indices {
       held.saved.detail.waiting[index].check = check(of: held.saved.detail.waiting[index].id, held)
     }

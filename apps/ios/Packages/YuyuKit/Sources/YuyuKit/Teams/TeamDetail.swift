@@ -13,6 +13,8 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
   public var wasApproved = false
   /// Nil while this phone has not asked to be let in, and once it is.
   public var joining: TeamJoining?
+  /// This phone gets in by comparing digits only, and shows no code to scan.
+  public var takesDigits = false
   public var projects: [TeamProject] = []
   /// How many projects there are, which is known before their names are.
   public var projectCount = 0
@@ -44,7 +46,8 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
     self.name = name
   }
 
-  /// All that is written down: not `joining`, which has digits in it and is put together from the phone's request.
+  /// All that is written down: not `joining`, which has digits in it and is put together from the phone's request, nor
+  /// `takesDigits`, which is kept next to it.
   private enum CodingKeys: CodingKey {
     case id, name, role, readAt, phone, wasApproved, projects, projectCount, names, people, waiting, handled, devices
     case resources, notices, isRestoring, updatingSince, unverified, lacksOlderContent, pause, ending, reach
@@ -306,6 +309,27 @@ extension TeamDetail {
     if pause != nil { return .paused }
     if phone == .unapproved { return .unapproved }
     return waiting.isEmpty ? .normal : .devicesWaiting(waiting.count)
+  }
+
+  /// Who can let this phone in, as far as the record tells.
+  public enum WayIn: Equatable, Sendable {
+    /// Another device of this account, which is the only one that may.
+    case ownPhone, ownComputer
+    /// The owner or an admin, as this account has no device in the team.
+    case others
+    /// The same, once the devices are taken out that nobody has any more.
+    case lostDevices
+    /// Nobody, since nobody lets the owner in. It takes a computer and the recovery code.
+    case recoveryCode
+  }
+
+  public var wayIn: WayIn {
+    let mine = devices.filter { !$0.isThis && $0.standing != .leaving }
+    let usable = mine.filter { $0.standing == .active }
+    if usable.contains(where: { $0.kind == .phone }) { return .ownPhone }
+    if !usable.isEmpty { return .ownComputer }
+    if role == .owner { return .recoveryCode }
+    return mine.isEmpty ? .others : .lostDevices
   }
 
   /// What to send to IT about a pause of the team or one of its projects: when, which team and what for, and nothing

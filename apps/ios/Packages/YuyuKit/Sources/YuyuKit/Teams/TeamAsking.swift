@@ -42,6 +42,27 @@ extension TeamSync {
     }
   }
 
+  /// The devices of this account that wait to be let into a team, for a phone that is not in it either. Only so many
+  /// of them may wait at a time.
+  public func ownRequests(in team: String) async throws(TeamObstacle) -> [TeamWaitingDevice] {
+    guard !isOver, let identity = await identity(), let id = TeamIDs.bytes(team) else { throw .unreached }
+    let rows: [TeamWire.Request]
+    do { rows = try await account.api.forOneSync().requests(team) } catch { throw TeamObstacle(error) }
+    let scope = TeamScope(instance: identity.instance, team: id)
+    return rows.compactMap { row in
+      TeamApplication(row, in: scope).flatMap { $0.account == account.bytes ? waiting($0, row) : nil }
+    }
+  }
+
+  /// Takes back the request of another device of this account, so that nobody approves it any more.
+  public func withdraw(_ device: TeamWaitingDevice, in team: String) async throws(TeamObstacle) {
+    do { try await account.api.forOneSync().withdraw(device.id, in: team) } catch {
+      // It waits no longer when somebody has seen to it, or when the server does not have it.
+      if case .refused(let refusal) = error, refusal.code == "team_conflict" || refusal.deniesAccess { return }
+      throw TeamObstacle(error)
+    }
+  }
+
   /// The code that another phone of the account scans to approve this one. It has a secret in it: it is to be shown,
   /// and never written down or sent.
   public func scanCode(in team: String) -> String? {
@@ -160,8 +181,6 @@ extension TeamSync {
     let id = UUID().uuidString.lowercased()
     let device = TeamSuite.generateDevice()
     let nonce = Self.random()
-    // Somebody who came by a link that says nothing of the team has nobody to scan it either.
-    let isScannable = !held.saved.needsDigits && held.invite?.preview == nil
     do {
       let applicant = TeamApplicant(
         instance: identity.instance, team: team, account: account.bytes, keys: device.keys,
@@ -178,7 +197,7 @@ extension TeamSync {
         seed: device.signSeed)
       let request = TeamVault.Request(
         id: id, isByInvite: mac != nil, device: TeamVault.Device(device), nonce: TeamSecret(nonce),
-        scan: isScannable ? TeamSecret(Self.random()) : nil, body: signed.body, signature: signed.signature,
+        scan: takesDigits(held) ? nil : TeamSecret(Self.random()), body: signed.body, signature: signed.signature,
         model: model)
       try vault.write(request, as: .request, of: held.place)
       held.request = request
@@ -194,6 +213,9 @@ extension TeamSync {
     held.saved[nil].alarms = alarms
     save(held)
   }
+
+  /// Somebody who came by a link that says nothing of the team has nobody to scan a code either.
+  func takesDigits(_ held: Held) -> Bool { held.saved.needsDigits || held.invite?.preview != nil }
 
   static func random() -> Data { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
 

@@ -149,6 +149,54 @@ struct TeamAskingTests {
     #expect(world.now.requests.count == 1 && world.now.requests[0].model == nil)
   }
 
+  /// A phone that is not in the team sees which ones take up the room, and makes some.
+  @Test func devicesThatWaitCanBeTakenBack() async throws {
+    let setting = try Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let sync = await setting.opened()
+    let ids = (0..<5).map { _ in world.ask(TeamSuite.generateDevice(), of: tang) }
+    world.ask(TeamSuite.generateDevice(), of: world.somebody("何佳"))
+    await #expect(throws: TeamObstacle.tooManyWaiting) { try await sync.ask(world.id) }
+    // An owner's phone would be told of everybody's.
+    world.change { $0.listsAll = true }
+    let waiting = try await sync.ownRequests(in: world.id)
+    #expect(waiting.map(\.id) == ids && waiting.allSatisfy { $0.isMine && $0.model == "iPhone 15" })
+    world.change { $0.lost = [ids[1]] }
+    await #expect(throws: TeamObstacle.unreached) { try await sync.withdraw(waiting[1], in: world.id) }
+    try await sync.withdraw(waiting[1], in: world.id)
+    #expect(try await sync.ownRequests(in: world.id).count == 4)
+    // Somebody let one of them in meanwhile.
+    world.approve(ids[0], by: tang.device, method: 2)
+    try await sync.withdraw(waiting[0], in: world.id)
+    #expect(world.now.requests[0].status == "approved")
+    try await sync.ask(world.id)
+    #expect(await sync.step == .waiting)
+  }
+
+  @Test func whoLetsThisPhoneInIsToldByTheRecord() async throws {
+    let setting = try Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let sync = await setting.opened()
+    #expect(await sync.team?.wayIn == .ownComputer)
+    let tablet = TeamSuite.generateDevice()
+    world.add(tablet, of: tang)
+    await sync.refresh(open: world.id)
+    #expect(await sync.team?.wayIn == .ownPhone)
+    world.disown(tablet)
+    await sync.refresh(open: world.id)
+    #expect(await sync.team?.wayIn == .ownComputer)
+    world.disown(tang.device)
+    await sync.refresh(open: world.id)
+    #expect(await sync.team?.wayIn == .others)
+    // Nobody lets the owner in.
+    let owners = try TestPhone(world, world.owner, isApproved: false).start()
+    await owners.refresh(open: world.id)
+    #expect(await owners.team?.wayIn == .ownComputer)
+    world.disown(world.owner.device)
+    await owners.refresh(open: world.id)
+    #expect(await owners.team?.wayIn == .recoveryCode)
+  }
+
   @Test func oneThatIsOverMakesRoomForAnother() async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
@@ -282,6 +330,7 @@ struct TeamAskingTests {
     try await next.ask(world.id)
     #expect(await next.team?.joining?.request?.isScannable == false)
     #expect(await next.scanCode(in: world.id) == nil)
+    #expect(await next.team?.takesDigits == true)
     let last = try #require(world.now.requests.last)
     world.approve(last.id, by: tang.device, method: 1)
     #expect(try await phone.look(next).joining?.step == .over(.unproven))
