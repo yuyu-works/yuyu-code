@@ -28,7 +28,9 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   isHosted: false,
   platform: 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
+  menuCollisionPadding: undefined,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 // A static render runs no effects, and the pages read what they show in theirs.

@@ -2,6 +2,7 @@
 // setup is loaded; the pane beside it shows exactly what that is, and every command it asked about.
 
 import {
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import type { TeamTaskDetail, TeamTaskRun } from '@shared/teams'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
@@ -42,7 +44,7 @@ import { taskTitle, whenText } from './say'
 import { useSending } from './store'
 import { failureText, useTaskText, type TaskTextKey, type TaskTranslate } from './text'
 
-/** Under this width the pane lies over the run instead of beside it. */
+/** Under this width the pane covers the run instead of standing beside it. */
 const BESIDE_PX = 820
 
 export function RunPage({
@@ -67,6 +69,8 @@ export function RunPage({
   // Beside the run it starts open, and over it closed.
   const [picked, setPicked] = useState<boolean | null>(null)
   const isPaneOpen = picked ?? !isNarrow
+  const isCovered = isPaneOpen && isNarrow
+  const reachesEnd = useContext(RowEndContext)
   const isOver = run.endedAt !== null
   const isStopping = run.phase === 'stopping' || sending === 'stop'
 
@@ -88,81 +92,74 @@ export function RunPage({
 
   return (
     <div ref={area} className="yy-task-run" data-narrow={isNarrow || undefined}>
-      <div className="yy-task-run__main">
-        <TaskSheet>
-          <div className="flex h-full flex-col">
-            <TopBar>
-              <NoDrag className="yy-task-run__place">
-                <Crumb wide>{team.summary.instanceName}</Crumb>
-                <Crumb wide>{team.summary.name}</Crumb>
-                <Crumb onClick={() => openTeamTasks(task.teamId, { projectId: task.projectId })}>
-                  {project.name ?? project.code}
-                </Crumb>
-                <span className="ks-title flex h-6.5 min-w-0 items-center gap-1.5 text-label font-medium text-foreground">
-                  <TaskRing task={taskRing(task, turnOf(task, lead, detail))} size={14} />
-                  <span className="truncate">{taskTitle(t, task)}</span>
-                </span>
-                <span className="ks-chip yy-task-run__only" title={t('run.nonePersonal')}>
-                  <Icon icon={Shield01Icon} size={14} />
-                  {t('run.onlyTeam')}
-                </span>
-              </NoDrag>
-              <span className="flex-1" />
-              <NoDrag className="shrink-0 gap-1.5">
-                {!isOver && (
-                  <Button variant="outline" size="xs" disabled={isStopping} onClick={stop}>
-                    {isStopping ? (
-                      <Spinner className="size-3" />
-                    ) : (
-                      <Icon icon={StopCircleIcon} size={13} />
-                    )}
-                    <span>{t(isStopping ? 'run.stopping' : 'run.stop')}</span>
+      <div className="yy-task-run__main" inert={isCovered}>
+        <RowEndContext value={reachesEnd && !isPaneOpen}>
+          <TaskSheet>
+            <div className="flex h-full flex-col">
+              <TopBar>
+                <NoDrag className="yy-task-run__place">
+                  <Crumb wide>{team.summary.instanceName}</Crumb>
+                  <Crumb wide>{team.summary.name}</Crumb>
+                  <Crumb onClick={() => openTeamTasks(task.teamId, { projectId: task.projectId })}>
+                    {project.name ?? project.code}
+                  </Crumb>
+                  <span className="ks-title flex h-6.5 min-w-0 items-center gap-1.5 text-label font-medium text-foreground">
+                    <TaskRing task={taskRing(task, turnOf(task, lead, detail))} size={14} />
+                    <span className="truncate">{taskTitle(t, task)}</span>
+                  </span>
+                  <span className="ks-chip yy-task-run__only" title={t('run.nonePersonal')}>
+                    <Icon icon={Shield01Icon} size={14} />
+                    {t('run.onlyTeam')}
+                  </span>
+                </NoDrag>
+                <span className="flex-1" />
+                <NoDrag className="shrink-0 gap-1.5">
+                  {!isOver && (
+                    <Button variant="outline" size="xs" disabled={isStopping} onClick={stop}>
+                      {isStopping ? (
+                        <Spinner className="size-3" />
+                      ) : (
+                        <Icon icon={StopCircleIcon} size={13} />
+                      )}
+                      <span>{t(isStopping ? 'run.stopping' : 'run.stop')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    ref={toggle}
+                    variant="quiet"
+                    size="icon-sm"
+                    aria-label={t(isPaneOpen ? 'run.paneHide' : 'run.paneShow')}
+                    title={t(isPaneOpen ? 'run.paneHide' : 'run.paneShow')}
+                    aria-pressed={isPaneOpen}
+                    onClick={() => setPicked(!isPaneOpen)}
+                  >
+                    <Icon icon={SidebarRightIcon} size={15} />
                   </Button>
-                )}
-                <Button
-                  ref={toggle}
-                  variant="quiet"
-                  size="icon-sm"
-                  aria-label={t(isPaneOpen ? 'run.paneHide' : 'run.paneShow')}
-                  title={t(isPaneOpen ? 'run.paneHide' : 'run.paneShow')}
-                  aria-pressed={isPaneOpen}
-                  onClick={() => setPicked(!isPaneOpen)}
-                >
-                  <Icon icon={SidebarRightIcon} size={15} />
-                </Button>
-              </NoDrag>
-            </TopBar>
-            <div className="yy-task-run__scroll">
-              <div className="yy-task-run__column ui-ss kettu-settings">
-                <SettingsStyles />
-                <ScopeNotices team={team} project={project} read={detail} />
-                <TaskNotices detail={detail} lead={lead} />
-                <LeaseNotice run={run} instanceId={team.summary.instanceId} />
-                {failure && !mayGoOn(run) && (
-                  <Banner icon={Alert02Icon} tone="warn">
-                    {failureText(t, failure)}
-                  </Banner>
-                )}
-                <RunProgress run={run} detail={detail} onLeave={onLeave} />
+                </NoDrag>
+              </TopBar>
+              <div className="yy-task-run__scroll">
+                <div className="yy-task-run__column ui-ss kettu-settings">
+                  <SettingsStyles />
+                  <ScopeNotices team={team} project={project} read={detail} />
+                  <TaskNotices detail={detail} lead={lead} />
+                  <LeaseNotice run={run} instanceId={team.summary.instanceId} />
+                  {failure && !mayGoOn(run) && (
+                    <Banner icon={Alert02Icon} tone="warn">
+                      {failureText(t, failure)}
+                    </Banner>
+                  )}
+                  <RunProgress run={run} detail={detail} onLeave={onLeave} />
+                </div>
               </div>
             </div>
-          </div>
-        </TaskSheet>
+          </TaskSheet>
+        </RowEndContext>
       </div>
       {isPaneOpen && (
-        <>
-          {isNarrow && (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-hidden
-              className="yy-task-run__scrim"
-              onClick={closePane}
-            />
-          )}
+        <div className="yy-task-run__side">
           <RunPane
             run={run}
-            isOver={isNarrow}
+            covers={isNarrow}
             onClose={closePane}
             onKeyDown={(event: KeyboardEvent) => {
               if (!isNarrow || event.key !== 'Escape') return
@@ -170,7 +167,7 @@ export function RunPage({
               closePane()
             }}
           />
-        </>
+        </div>
       )}
     </div>
   )

@@ -42,16 +42,14 @@
   outline-offset: -2px;
 }
 
-.yy-task-row:first-child {
-  border-radius: 9px 9px 0 0;
+.yy-task-row:nth-child(1 of .yy-task-row) {
+  border-start-start-radius: 9px;
+  border-start-end-radius: 9px;
 }
 
-.yy-task-row:last-child {
-  border-radius: 0 0 9px 9px;
-}
-
-.yy-task-row:only-child {
-  border-radius: 9px;
+.yy-task-row:nth-last-child(1 of .yy-task-row) {
+  border-end-start-radius: 9px;
+  border-end-end-radius: 9px;
 }
 
 .yy-task-row .k-ov-live-row__ops {
@@ -120,13 +118,8 @@
   transform: rotate(180deg);
 }
 
-/* As high as the bar of a task's page, so that going from one to the other moves nothing. */
-.yy-task-list > .k-ov-topbar {
-  height: var(--top-bar);
-}
-
 /* The project's name gives way to the three views beside it. Where that is not enough, they get a
-   line of their own. */
+   line of their own under the title row, on the card. */
 .yy-task-list .k-ov-topbar__left > .app-region-no-drag {
   min-width: 0;
 }
@@ -145,9 +138,10 @@
     /* A line is as high as its buttons, also when it has none. */
     grid-auto-rows: minmax(26px, auto);
     align-content: start;
+    row-gap: calc((var(--head-height) - 26px) / 2 + 8px);
     height: auto;
-    min-height: var(--top-bar);
-    padding-block: 12px 8px;
+    min-height: var(--head-height);
+    padding-block: calc((var(--head-height) - 26px) / 2) 0;
   }
 
   .yy-task-list > .k-ov-topbar > .k-ov-topbar__center {
@@ -243,14 +237,29 @@
   text-wrap: pretty;
 }
 
-/* In a narrow page the bar's buttons go on a line below, rather than cut the title short. */
-@container k-page (max-width: 720px) {
+.yy-task-page {
+  container: yy-task-page / inline-size;
+}
+
+/* In a narrow page the head's buttons go on a line below, on the card, rather than cut the title
+   short. */
+@container yy-task-page (max-width: 720px) {
   .yy-task-page .k-routine__bar {
     height: auto;
-    min-height: 52px;
+    min-height: var(--head-height);
     flex-wrap: wrap;
     align-content: start;
-    padding-block: 12px 8px;
+    row-gap: calc((var(--head-height) - 28px) / 2 + 8px);
+    padding-block: calc((var(--head-height) - 28px) / 2) 0;
+  }
+
+  /* Room for the window's own buttons on every line, since the last one would take it along. */
+  .yy-task-page .k-routine__bar:has(> [data-caption-space]) {
+    padding-right: calc(12px + var(--caption-room));
+  }
+
+  .yy-task-page .k-routine__bar > [data-caption-space] {
+    display: none;
   }
 
   .yy-task-page .k-routine__title {
@@ -382,7 +391,9 @@
   color: var(--attention);
 }
 
-.yy-task-steps {
+/* Their rows' hover is cut to the card's corners. */
+.yy-task-steps,
+.yy-task-folds {
   overflow: hidden;
 }
 
@@ -436,10 +447,6 @@
 
 .yy-task-earlier > summary::-webkit-details-marker {
   display: none;
-}
-
-.yy-task-earlier > summary:hover {
-  background: var(--hover);
 }
 
 .yy-task-earlier > summary:focus-visible {
@@ -733,6 +740,9 @@
 /* ---------- Dialogs ---------- */
 
 .yy-task-pick {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: grid;
   max-height: 264px;
   overflow-y: auto;
@@ -752,10 +762,6 @@
 
 .yy-task-pick > label + label {
   box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
-}
-
-.yy-task-pick > label:hover {
-  background: var(--bg-hover);
 }
 
 /* In a dialog the kit's accent is the color of a hovered row, on which initials do not show. */
@@ -814,26 +820,23 @@
   min-width: 0;
 }
 
-.yy-task-run__pane.kp-pane {
+.yy-task-run__side {
+  display: flex;
   flex: none;
   width: 336px;
 }
 
-.yy-task-run[data-narrow] > .yy-task-run__pane {
-  position: absolute;
-  inset: 0 0 0 auto;
-  z-index: 11;
-  width: min(336px, calc(100% - 32px));
-  box-shadow: var(--elevation-popover);
-}
-
-.yy-task-run__scrim {
+.yy-task-run[data-narrow] > .yy-task-run__side {
   position: absolute;
   inset: 0;
-  z-index: 10;
-  border-radius: var(--radius-card);
-  background: var(--scrim);
-  -webkit-app-region: no-drag;
+  z-index: 20;
+  width: auto;
+  background: var(--bg-desk);
+}
+
+.yy-task-run__pane.kp-pane {
+  flex: 1;
+  min-width: 0;
 }
 
 .yy-task-run__place {

@@ -9,13 +9,16 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { useCornered } from '@renderer/features/shell/corner'
+import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { mediumAgo, runningFor } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { openTeamTasks } from '@renderer/stores/view'
 import { TeamFace, TeamIcon } from '../team-parts'
 import { useAsked } from './asked'
@@ -57,6 +60,8 @@ const FILTER_TEXT = {
   review: 'board.filterReview',
 } as const
 
+const glideTasks = pageGlide('.yy-task-row')
+
 interface Placed {
   task: TeamTaskSummary
   turn: TaskTurn | null
@@ -72,6 +77,7 @@ export function TaskBoard({
   const t = useTaskText()
   const now = useNow()
   const cornered = useCornered()
+  const captioned = useCaptioned()
   const { teamId } = team.summary
   const projects = taskProjects(team.projects)
   const lastProjectId = useTaskStore((s) => s.project[teamId])
@@ -136,7 +142,7 @@ export function TaskBoard({
 
   const rows = (placed: Placed[]) =>
     scope && (
-      <div className="k-ov-surface-card">
+      <div ref={glideTasks} className="k-ov-surface-card">
         {placed.map((one) => (
           <TaskRow
             key={one.task.taskId}
@@ -158,11 +164,14 @@ export function TaskBoard({
       <div className="k-ov yy-task-list">
         <header
           data-kettu-region="topbar"
-          className="k-ov-topbar app-region-drag"
+          className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
           data-cornered={cornered || undefined}
         >
           <div className="k-ov-topbar__left">
             {cornered && <CornerControlsSpace />}
+            <span className="k-ov-topbar__icon">
+              <TeamIcon icon={Task01Icon} size={16} />
+            </span>
             <h1 className="k-ov-topbar__title">{t('board.title')}</h1>
             {project && (
               <div className="app-region-no-drag">
@@ -218,6 +227,7 @@ export function TaskBoard({
                 <span>{t(lead ? 'board.newLead' : 'board.newMember')}</span>
               </Button>
             )}
+            {captioned && <CaptionSpace />}
           </div>
         </header>
 

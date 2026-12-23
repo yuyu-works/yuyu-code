@@ -17,8 +17,10 @@ import type { TeamAuditEvent, TeamExecutionManifest } from '@shared/team-isolati
 import type { TeamTaskRun } from '@shared/teams'
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { SHEET } from '@renderer/features/shell/sheet'
+import { SHEET, SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { clockTime } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -36,13 +38,13 @@ type Tab = (typeof TABS)[number]['id']
 
 export function RunPane({
   run,
-  isOver,
+  covers,
   onClose,
   onKeyDown,
 }: {
   run: TeamTaskRun
-  /** It lies over the run, so it takes the focus and has a button to close it. */
-  isOver: boolean
+  /** It covers the run, so it takes the focus and has a button to close it. */
+  covers: boolean
   onClose: () => void
   onKeyDown: (event: KeyboardEvent) => void
 }) {
@@ -51,10 +53,12 @@ export function RunPane({
   const [tab, setTab] = useState<Tab>('loaded')
   const tabs = useRef<HTMLDivElement>(null)
   const manifest = run.run?.manifest ?? null
+  const cornered = useCornered() && covers
+  const captioned = useCaptioned()
 
   useEffect(() => {
-    if (isOver) tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
-  }, [isOver])
+    if (covers) tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+  }, [covers])
 
   const pick = (next: Tab) => {
     setTab(next)
@@ -67,7 +71,14 @@ export function RunPane({
       aria-label={t('run.tabs')}
       onKeyDown={onKeyDown}
     >
-      <div className="kp-head kp-head--tabs app-region-drag">
+      <div
+        className={cn(
+          'kp-head kp-head--tabs app-region-drag',
+          SHEET_HEAD,
+          cornered && 'kp-head--cornered',
+        )}
+      >
+        {cornered && <CornerControlsSpace className="mr-1" />}
         <div className="kp-head__main">
           <div ref={tabs} role="tablist" aria-label={t('run.tabs')} className="kp-stabs">
             {TABS.map(({ id: one, text, icon }) => (
@@ -96,7 +107,7 @@ export function RunPane({
             ))}
           </div>
         </div>
-        {isOver && (
+        {covers && (
           <div className="kp-head__tools app-region-no-drag">
             <button
               type="button"
@@ -109,6 +120,7 @@ export function RunPane({
             </button>
           </div>
         )}
+        {captioned && <CaptionSpace />}
       </div>
       <div
         role="tabpanel"

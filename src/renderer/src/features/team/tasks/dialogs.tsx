@@ -30,6 +30,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { openTeamTasks } from '@renderer/stores/view'
 import { TeamFace } from '../team-parts'
 import { isUnderWay, lastAttempt, peopleOf, utf8Bytes } from './model'
@@ -37,6 +38,8 @@ import type { TaskScope } from './parts'
 import { presenceWord } from './say'
 import { command, usePresence, useSending, useTaskStore } from './store'
 import { failureText, useTaskText } from './text'
+
+const glideChoices = rowGlide('label')
 
 /** One thing to do to a task: what it means, what it still needs to know, and its two buttons. */
 export function TaskDialog({
@@ -157,6 +160,7 @@ export function DeclineDialog({
       }}
     >
       <RadioGroup
+        ref={glideChoices}
         className="yy-task-pick gap-0"
         aria-label={t('accept.declineReason')}
         value={code}
@@ -253,6 +257,7 @@ export function AssignDialog({
       )}
       {(others.length > 0 || assignee) && (
         <RadioGroup
+          ref={glideChoices}
           className="yy-task-pick gap-0"
           aria-label={t('change.to')}
           value={to}

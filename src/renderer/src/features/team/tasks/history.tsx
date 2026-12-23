@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TeamTaskAttempt, TeamTaskDetail, TeamTaskStep } from '@shared/teams'
 import { runningFor } from '@renderer/lib/format'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { TeamCard, TeamIcon } from '../team-parts'
 import type { Names } from './people'
 import { reasonText, whenText } from './say'
@@ -23,6 +24,7 @@ interface Moment {
 const TURNS_BACK: readonly TeamTaskStep['action'][] = ['reject', 'return', 'release', 'cancel']
 /** With more than this the earlier ones start folded. */
 const SHOWN = 6
+const glideSteps = pageGlide('button.k-run')
 
 function stepText(t: TaskTranslate, { name, startName }: Names, step: TeamTaskStep): string {
   const by = { name: startName(step.by) }
@@ -104,7 +106,7 @@ export function TaskHistory({
   const hidden = showsAll || moments.length <= SHOWN ? 0 : moments.length - (SHOWN - 1)
   const waits = task.status === 'assigned' && task.assignee
   return (
-    <TeamCard className="yy-task-steps">
+    <TeamCard ref={glideSteps} className="yy-task-steps">
       {hidden > 0 && (
         <button type="button" className="k-run" onClick={() => setShowsAll(true)}>
           <MomentMark tone="quiet" />

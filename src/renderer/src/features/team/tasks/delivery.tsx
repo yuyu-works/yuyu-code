@@ -3,6 +3,7 @@
 import { LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import type { TeamTaskDelivery } from '@shared/teams'
 import { LinkButton } from '@renderer/features/settings/controls'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { Pill, TeamCard, TeamIcon, TeamLine } from '../team-parts'
 import { hostOf } from './model'
 import { Banner, Commit, LongText } from './parts'
@@ -71,6 +72,8 @@ export function ReviewWord({ delivery, names }: { delivery: TeamTaskDelivery; na
   )
 }
 
+const glideEarlier = pageGlide('.yy-task-earlier > summary')
+
 /** The results before the last one, each folded to who sent it and what became of it. */
 export function EarlierDeliveries({
   deliveries,
@@ -83,7 +86,7 @@ export function EarlierDeliveries({
 }) {
   const t = useTaskText()
   return (
-    <TeamCard>
+    <TeamCard ref={glideEarlier} className="yy-task-folds">
       {deliveries.map((delivery) => (
         <details key={delivery.deliveryId} className="yy-task-earlier">
           <summary>
