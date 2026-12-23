@@ -50595,6 +50595,157 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
   })
 })
 
+describe('sessions another computer starts beside a prepared session', () => {
+  const target = (agentId: 'claude-code' | 'gemini') => ({
+    agentId,
+    projectPath: path.join(dir, 'repo-prepared-step'),
+  })
+
+  /** Two agents with a Full access mode, noting the mode each prompt runs in. */
+  async function preparedHost() {
+    await mkdir(target('gemini').projectPath, { recursive: true })
+    const configs = new Map<string, ConfigOption[]>()
+    const ran: { text: string; mode: unknown }[] = []
+    let opened = 0
+    const runtime = (agentId: 'claude-code' | 'gemini') => {
+      const full = agentId === 'gemini' ? 'yolo' : 'bypassPermissions'
+      return {
+        agentId,
+        init: {
+          capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+        },
+        connection: {
+          isClosed: false,
+          closed: new Promise<void>(() => {}),
+          register: () => {},
+          unregister: () => {},
+          reopen: () => {},
+          newSession: async (_cwd: string, options: SessionOptions = {}) => {
+            const sessionId = `acp-${++opened}`
+            const config: ConfigOption[] = [
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                type: 'select',
+                value: options.fullAccess ? full : 'default',
+                choices: [
+                  { value: 'default', name: 'Ask' },
+                  { value: full, name: 'Full access' },
+                ],
+              },
+            ]
+            configs.set(sessionId, config)
+            return { sessionId, config }
+          },
+          setConfigOption: async (id: string, optionId: string, value: string) => {
+            const config = configs
+              .get(id)!
+              .map((option) => (option.id === optionId ? { ...option, value } : option))
+            configs.set(id, config as ConfigOption[])
+            return config
+          },
+          prompt: async (id: string, content: { type: string; text?: string }[]) => {
+            const text = content.map((part) => part.text ?? '').join('')
+            ran.push({ text, mode: configs.get(id)!.find((o) => o.id === 'mode')?.value })
+            return { stopReason: 'end_turn', tokens: null, models: [] }
+          },
+          cancel: async () => {},
+          deleteSession: async () => {},
+        },
+      }
+    }
+    const runtimes = { 'claude-code': runtime('claude-code'), gemini: runtime('gemini') }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: (id: string) => id,
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: runtimes.gemini.init.capabilities, limits: [] }),
+          runtime: (id: 'claude-code' | 'gemini') => runtimes[id],
+          ensureReady: async (id: 'claude-code' | 'gemini') => runtimes[id],
+        },
+      },
+    )
+    await sessions.load()
+    return { sessions, ran }
+  }
+
+  const remoteStartedBy = { hostId: 'host-a', hostName: 'Desk', sessionId: 'task-1' }
+
+  it.each<{
+    agentId: 'gemini' | 'claude-code'
+    full: string
+    opened: boolean
+    options: Record<string, string>
+  }>([
+    // How the prepared session came to Full access, and what the step's request says of the mode.
+    { agentId: 'gemini', full: 'yolo', opened: false, options: {} },
+    { agentId: 'gemini', full: 'yolo', opened: true, options: {} },
+    { agentId: 'claude-code', full: 'bypassPermissions', opened: false, options: {} },
+    { agentId: 'claude-code', full: 'bypassPermissions', opened: true, options: {} },
+    {
+      agentId: 'claude-code',
+      full: 'bypassPermissions',
+      opened: false,
+      options: { mode: 'default' },
+    },
+    {
+      agentId: 'claude-code',
+      full: 'bypassPermissions',
+      opened: true,
+      options: { mode: 'default' },
+    },
+  ])(
+    'runs a step at its own level, not in the prepared Full access session: $agentId, opened in it $opened, $options',
+    async ({ agentId, full, opened, options }) => {
+      const { sessions, ran } = await preparedHost()
+      const port = 'desktop-1'
+      const prepared = await sessions.prepare(
+        { ...target(agentId), ...(opened ? { options: { mode: full } } : {}) },
+        port,
+      )
+      if (!opened) await sessions.setConfigOption(prepared.id, 'mode', full)
+      expect((await sessions.toolMode(prepared.id))?.id).toBe(full)
+
+      const step = await sessions.create(
+        {
+          ...target(agentId),
+          options,
+          permissionMode: 'ask',
+          title: 'Docs step',
+          remoteStartedBy,
+          prompt: [{ type: 'text', text: 'Run the step' }],
+        },
+        port,
+      )
+      await vi.waitFor(() => expect(ran).toHaveLength(1))
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === step.id)
+      expect(ran[0]?.mode).toBe('default')
+      expect(step.id).not.toBe(prepared.id)
+      expect(saved).toMatchObject({
+        remoteStartedBy,
+        permissionPolicy: { source: 'explicit', level: 'ask' },
+      })
+
+      // The prepared session still waits for the user's own first message.
+      const own = await sessions.create(
+        { ...target(agentId), prompt: [{ type: 'text', text: 'My own message' }] },
+        port,
+      )
+      expect(own.id).toBe(prepared.id)
+      await vi.waitFor(() => expect(ran).toHaveLength(2))
+      expect(ran[1]?.mode).toBe(full)
+      sessions.shutdown()
+      await sessions.flush()
+    },
+  )
+})
+
 describe('server-side unranked mode ceiling and Pi enforcedPermissionMode (#6374, #6375, #6390)', () => {
   it('enforces unranked harness mode ceilings server-side for startedBy and remoteStartedBy sessions (#6374)', async () => {
     const repo = path.join(dir, 'repo-unranked-ceiling')
