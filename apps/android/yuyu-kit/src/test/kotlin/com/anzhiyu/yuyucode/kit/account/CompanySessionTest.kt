@@ -1089,6 +1089,27 @@ class CompanySessionTest {
         assertTrue("emp_42" in masked && "yca_***" in masked)
     }
 
+    @Test
+    fun `what is stored does not print its secrets`() {
+        for (renews in listOf(true, false)) onPhone(renews) { phone ->
+            val store = AccountStore(phone.vault)
+            val printed = ArrayList<String>()
+            val secrets = ArrayList<String?>()
+            phone.start().account.signIn {
+                val pending = store.readPending()!!
+                printed += "$pending"
+                secrets += listOf(pending.verifier, pending.state, pending.key)
+                phone.company.approve(it)
+            }
+            val record = phone.record!!
+            printed += "$record"
+            secrets += listOf(record.refreshToken, record.accessToken, record.session?.key, record.account.profile.id)
+            assertEquals(2, printed.size)
+            assertEquals(if (renews) 6 else 4, secrets.filterNotNull().size)
+            for (secret in secrets.filterNotNull()) assertTrue(printed.none { secret in it }) { "$printed" }
+        }
+    }
+
     private companion object {
         const val START_MS = 1_797_897_600_000L
         const val OTHER_ID = "0190f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506"

@@ -50,7 +50,9 @@ class AccountStore(
         val accessExpiresAtMs: Long? = null,
         /** Set with [refreshToken] for a company sign-in that is renewed, which [CompanySession] reads and writes. */
         val session: Session? = null,
-    )
+    ) {
+        override fun toString(): String = "Stored(accessExpiresAtMs=$accessExpiresAtMs, session=$session)"
+    }
 
     /** What it takes to renew a company sign-in, beside its refresh token. */
     @Serializable
@@ -91,7 +93,9 @@ class AccountStore(
         val instanceKey: String? = null,
         /** [SessionKey.forStore] of the key it was started with, where the company server renews sign-ins. */
         val key: String? = null,
-    )
+    ) {
+        override fun toString(): String = "PendingSignIn(instanceKey=$instanceKey)"
+    }
 
     internal fun readPending(): PendingSignIn? {
         val raw = store.read(PENDING_KEY) ?: return null
