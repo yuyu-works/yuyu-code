@@ -214,7 +214,7 @@ import {
   RememberedSitesList,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
-  RoutinePausePercentChoice,
+  RoutinePausePercent,
   RunningSend,
   SendKey,
   ShellPicker,
@@ -1370,7 +1370,7 @@ export function useAgentsSection(): SectionDef {
                 id: 'routine-pause-percent',
                 setting: 'general.routine-pause-percent',
                 group: sessions,
-                render: () => <RoutinePausePercentChoice />,
+                render: () => <RoutinePausePercent />,
               },
             ] satisfies RowDef[])
           : []),

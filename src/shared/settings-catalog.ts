@@ -24,7 +24,7 @@ import {
 } from './notification-sounds'
 import type { Platform } from './platform'
 import { PLUGIN_SETTING_CHARS } from './plugins'
-import { ROUTINE_PAUSE_PERCENTS } from './routines'
+import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from './routines'
 import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
@@ -718,12 +718,11 @@ const ENTRIES = {
     keywords: 'general.routinePausePercent.keywords',
     part: 'host',
     access: 'change',
-    ...pick(
-      'general',
-      'routinePausePercent',
-      (file) => file.general.routinePausePercent,
-      ROUTINE_PAUSE_PERCENTS.map((n) => ({ value: n, label: { text: `${n}%` } })),
-    ),
+    kind: 'number',
+    min: ROUTINE_PAUSE_PERCENT_MIN,
+    max: ROUTINE_PAUSE_PERCENT_MAX,
+    get: (file) => file.general.routinePausePercent,
+    patch: (value) => ({ general: { routinePausePercent: Number(value) } }),
   },
   'general.prompt-suggestions': {
     section: 'conversation',

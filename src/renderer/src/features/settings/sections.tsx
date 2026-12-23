@@ -16,7 +16,7 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { NotificationToggleKey } from '@shared/attention'
 import { originLabel } from '@shared/browser'
-import { AUTOFIX_FAILURES_NUMBER_FIELD } from '@shared/number-field'
+import { AUTOFIX_FAILURES_NUMBER_FIELD, ROUTINE_PAUSE_NUMBER_FIELD } from '@shared/number-field'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
   appliesCustomProxyToBrowser,
@@ -37,7 +37,6 @@ import {
   type SettingsFile,
   type ThinkingTranslationModel,
 } from '@shared/settings'
-import { ROUTINE_PAUSE_PERCENTS, type RoutinePausePercent } from '@shared/routines'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import { ProxyTestRow } from './proxy-test-row'
 import type { LoginItemStatus, ProxyTestResult } from '@shared/ipc'
@@ -270,22 +269,22 @@ export function NewSessionListChoice() {
   )
 }
 
-const PAUSE_PERCENTS = ROUTINE_PAUSE_PERCENTS.map((n) => ({ value: String(n), label: `${n}%` }))
-
-export function RoutinePausePercentChoice() {
+/** The use of a plan limit that pauses an agent's routines. */
+export function RoutinePausePercent() {
   const { t } = useTranslation('settings')
   const value = useSettings().general.routinePausePercent
   const [apply, error] = useApply()
   return (
     <>
       <ControlError error={error} />
-      <SettingSelect
+      <NumberField
         label={t('general.routinePausePercent.name')}
-        value={String(value)}
-        options={PAUSE_PERCENTS}
-        onChange={(v) =>
-          apply({ general: { routinePausePercent: Number(v) as RoutinePausePercent } })
-        }
+        value={value}
+        spec={ROUTINE_PAUSE_NUMBER_FIELD}
+        data-number-field="routine-pause-percent"
+        onChange={(next) => {
+          if (next !== null) apply({ general: { routinePausePercent: next } })
+        }}
       />
     </>
   )

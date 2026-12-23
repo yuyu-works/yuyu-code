@@ -126,12 +126,12 @@ export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
 export type KeptRunSessions = (typeof KEPT_RUN_SESSIONS)[number]
 
-/** The use of a plan limit, in percent, that pauses an agent's routines, as the user may choose. */
-export const ROUTINE_PAUSE_PERCENTS = [50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100] as const
-export type RoutinePausePercent = (typeof ROUTINE_PAUSE_PERCENTS)[number]
+/** The use of a plan limit, in percent, that pauses an agent's routines: what the user may set. */
+export const ROUTINE_PAUSE_PERCENT_MIN = 50
+export const ROUTINE_PAUSE_PERCENT_MAX = 100
 
 /** Also what a host without the setting goes by, and a skip recorded before it. */
-export const DEFAULT_ROUTINE_PAUSE_PERCENT: RoutinePausePercent = 90
+export const DEFAULT_ROUTINE_PAUSE_PERCENT = 90
 
 export const PROMPT_CHARS = 100_000
 export const ROUTINE_NAME_CHARS = 120
