@@ -38,6 +38,11 @@ const (
 	// queuedMessages is how many messages wait for one slow reader, 64 KiB each at most.
 	queuedMessages = 4
 
+	// quickRetries is how many heartbeats in a row without an answer are sent again early. Two fit
+	// in a desktop lease even when each one times out, and a third when they fail at once. After
+	// that the service is down rather than the line, and nodes must not press it together.
+	quickRetries = 3
+
 	operatorOfficial = "yuyu"
 	operatorSponsor  = "sponsor"
 )
@@ -52,6 +57,9 @@ type Timing struct {
 	JoinRetry, JoinPatience time.Duration
 	// Heartbeat replaces what the service asks for, and Jitter is the most added to it.
 	Heartbeat, Jitter time.Duration
+	// HeartbeatTimeout is how long one heartbeat may take, and HeartbeatRetry the wait after one that
+	// got no answer, before Jitter.
+	HeartbeatTimeout, HeartbeatRetry time.Duration
 	// Distrust is the wait after the service refused the node's signature.
 	Distrust time.Duration
 	// Alone is how long a node takes new clients without hearing from the service.
@@ -70,6 +78,8 @@ func (t Timing) withDefaults() Timing {
 		{&t.JoinRetry, 20 * time.Second},
 		{&t.JoinPatience, 10 * time.Minute},
 		{&t.Jitter, 5 * time.Second},
+		{&t.HeartbeatTimeout, 10 * time.Second},
+		{&t.HeartbeatRetry, 10 * time.Second},
 		{&t.Distrust, time.Hour},
 		{&t.Alone, 24 * time.Hour},
 		{&t.Leave, time.Minute},
@@ -113,6 +123,9 @@ type Node struct {
 	relay    *relay.Relay
 	verifier *tokencheck.Verifier
 	meter    *meter
+
+	// unanswered counts the heartbeats since the last one taken that got no answer. Only live uses it.
+	unanswered int
 
 	// saveMu keeps an older state from being written over a newer one.
 	saveMu sync.Mutex
@@ -636,8 +649,14 @@ func (n *Node) beat(ctx context.Context, stun *stunserver.Server) (wait time.Dur
 	case ctx.Err() != nil:
 		return 0, false
 	case err == nil:
+		n.unanswered = 0
 	case refused == nil:
 		n.opts.Logf("heartbeat not sent: %v", err)
+		var silent *noAnswer
+		if errors.As(err, &silent) && n.unanswered < quickRetries {
+			n.unanswered++
+			every = min(every, t.HeartbeatRetry+rand.N(t.Jitter))
+		}
 	case refused.Status == http.StatusGone:
 		return 0, true
 	case refused.Status == http.StatusUnauthorized && refused.Code != "clock_skew":
@@ -695,6 +714,8 @@ func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
 		return err
 	}
 	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, n.opts.Timing.HeartbeatTimeout)
+	defer cancel()
 	var answer heartbeatAnswer
 	err = n.post(ctx, heartbeatPath, body, http.Header{
 		"X-Node": {id}, "X-Node-Time": {strconv.FormatInt(at, 10)}, "X-Node-Signature": {signHeartbeat(n.key, at, body)},

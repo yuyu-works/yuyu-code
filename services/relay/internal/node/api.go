@@ -107,6 +107,11 @@ func (r *refusal) Error() string {
 	return fmt.Sprintf("the account service answered %d %s", r.Status, r.Code)
 }
 
+// noAnswer is why a request got no answer, or only part of a good one.
+type noAnswer struct{ error }
+
+func (e *noAnswer) Unwrap() error { return e.error }
+
 // newClient reaches the account service over IPv4 and without a proxy, since it takes the
 // address a request comes from for the node's own.
 func newClient() *http.Client {
@@ -137,7 +142,7 @@ func (n *Node) post(ctx context.Context, path string, body []byte, header http.H
 	req.Header.Set("User-Agent", "yuyu-relay/"+n.opts.Version)
 	res, err := n.client.Do(req)
 	if err != nil {
-		return err
+		return &noAnswer{err}
 	}
 	defer res.Body.Close()
 	limit := maxAnswer
@@ -146,6 +151,9 @@ func (n *Node) post(ctx context.Context, path string, body []byte, header http.H
 	}
 	answer, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil {
+		if res.StatusCode == http.StatusOK {
+			return &noAnswer{err}
+		}
 		return err
 	}
 	if len(answer) > limit {
