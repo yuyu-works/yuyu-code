@@ -117,7 +117,7 @@ class ServerTeams(
     }
 
     private suspend fun readServer(): TeamServer? =
-        (InstanceDiscoveryClient.fetch(server.origin, fetcher) as? InstanceDiscoveryResult.Success)
+        (InstanceDiscoveryClient.fetch(server.origin, server.mode, fetcher) as? InstanceDiscoveryResult.Success)
             ?.discovery?.let(TeamServer::of)
 
     /** The sign-in of [account], and of nobody else: the answer to another's would be about other teams. */
