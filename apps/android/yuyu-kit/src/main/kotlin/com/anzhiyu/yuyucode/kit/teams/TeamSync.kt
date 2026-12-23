@@ -60,6 +60,8 @@ internal class TeamSync(
     private val isRestoring: Boolean,
     /** The team as this phone had it, when [session] reads it again from its first record. */
     private val former: TeamSession? = null,
+    /** Looks after this phone's request to be let in. */
+    private val asking: TeamAsking? = null,
 ) {
     private val team = session.id
     private val me = TeamIds.hex(account)
@@ -103,8 +105,11 @@ internal class TeamSync(
         data class Out(val ending: TeamEnding) : Outcome
     }
 
-    /** Reads the team. Projects in [skipped] stay as they are. */
-    suspend fun run(skipped: Set<String>, onProgress: () -> Unit): Outcome {
+    /**
+     * Reads the team. Projects in [skipped] stay as they are. With [isShort] a phone that is not in
+     * only finds out what became of its request.
+     */
+    suspend fun run(skipped: Set<String>, isShort: Boolean = false, onProgress: () -> Unit): Outcome {
         view = view.copy(isRestoring = isRestoring)
         try {
             if (!withNewest(null) { pull(null) }) return Outcome.Behind
@@ -118,6 +123,17 @@ internal class TeamSync(
             throw e
         }
         ending()?.let { return Outcome.Out(it) }
+        if (asking != null && session.device == null && session.request != null) {
+            if (asking.look() == TeamAsking.Look.READ_ON) {
+                if (!withNewest(null) { pull(null) }) return Outcome.Behind
+                ending()?.let { return Outcome.Out(it) }
+                asking.look()
+            }
+            onProgress()
+            // An approval that does not count leaves nothing of what was read.
+            if (session.ledger == null) return Outcome.Read
+        }
+        if (isShort && session.device == null && view.request?.facts == null) return Outcome.Read
         val ledger = session.ledger!!
         val state = ledger.state!!
         val deviceId = session.deviceId
@@ -139,7 +155,7 @@ internal class TeamSync(
     }
 
     /** Reads nothing but the records of a stopped team on, for how this phone came to be out of it. Null while it is in. */
-    suspend fun look(): TeamEnding? {
+    suspend fun findEnding(): TeamEnding? {
         try {
             pull(null)
         } catch (_: TeamStopException) {
@@ -154,7 +170,9 @@ internal class TeamSync(
     private fun ending(): TeamEnding? {
         val ledger = session.ledger ?: return null
         val state = ledger.state!!
-        val device = session.deviceId?.let { state.devices[TeamSuite.hexEncode(it)] } ?: return null
+        // One that was let in and out again meanwhile only has its request.
+        val id = session.deviceId ?: session.request?.deviceId
+        val device = id?.let { state.devices[TeamSuite.hexEncode(it)] } ?: return null
         // Someone who left and came back has to have the phone let in again as well.
         if (me in state.members) return TeamEnding.REVOKED.takeIf { device.revoked }
         val removal = ledger.entries.asReversed().firstNotNullOfOrNull { entry ->
@@ -352,7 +370,7 @@ internal class TeamSync(
             val approval = ledger.entries[device.added.toInt()].verified
             TeamDeviceView(
                 id = TeamIds.textOfHex(id),
-                kind = kindOf(device.kind),
+                kind = deviceKindOf(device.kind),
                 model = models[TeamIds.textOfHex(id)],
                 approvedAtMs = approval.commit.time * 1000,
                 approvedBy = approval.account?.takeIf { device.added > 0 }?.let { nameOf(TeamSuite.hexEncode(it)) },
@@ -379,6 +397,8 @@ internal class TeamSync(
             return@mapNotNull null
         }
         val person = TeamSuite.hexEncode(asked!!.account)
+        // This phone's own is shown apart, and one that is over here is on its way out.
+        if (row.requestId == session.request?.id || row.requestId in saved.withdrawals) return@mapNotNull null
         // Let in between the two answers.
         val device = TeamSuite.deviceId(DeviceKeys(asked.sign, asked.kem))
         if (TeamSuite.hexEncode(device) in state.devices) return@mapNotNull null
@@ -389,7 +409,7 @@ internal class TeamSync(
             request = row.requestId,
             account = TeamIds.textOfHex(person),
             name = nameOf(person) ?: row.name,
-            kind = kindOf(asked.kind),
+            kind = deviceKindOf(asked.kind),
             isMine = person == me,
             isFromWeb = asked.invite != null && asked.mac == null,
             askedAtMs = row.expiresAtMs - REQUEST_LIFETIME_MS,
@@ -905,8 +925,6 @@ internal class TeamSync(
             TeamChain.manager(state, account) -> TeamRole.ADMIN
             else -> TeamRole.MEMBER
         }
-
-        private fun kindOf(kind: Int) = if (kind == 1) TeamDeviceKind.COMPUTER else TeamDeviceKind.PHONE
 
         private fun CborValue.field(key: Int): CborValue? = (this as? CborMap)?.entries?.get(key)
     }

@@ -72,8 +72,12 @@ internal data class SavedTeam(
     val stops: List<TeamStop> = emptyList(),
     val alarms: List<SavedAlarm> = emptyList(),
     val readNotices: Set<String> = emptySet(),
-    /** How it ended, while its keys and content are being cleared. */
-    val clearing: TeamEnding? = null,
+    /** Requests that are over here, which the server has yet to hear. */
+    val withdrawals: Set<String> = emptySet(),
+    /** This phone has nothing left to tell a scanned code by, so its next requests go by digits only. */
+    val isDigitsOnly: Boolean = false,
+    /** The keys and the content are being cleared, and [view] says what is left once they are gone. */
+    val isClearing: Boolean = false,
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 
@@ -112,6 +116,17 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
 
     val unopened = HashMap<String, Unopened>()
 
+    /** This phone's request to be let in, while there is one. */
+    var request: OwnRequest? = null
+        private set
+    private var isRequestRead = false
+
+    /** The devices to compare digits with, as the server last had them. */
+    var offers: List<OfferedCheck> = emptyList()
+
+    /** What the user looked at and said is right about the team. */
+    var confirmed: TeamFacts? = null
+
     /** What the server has been told while the app runs, so that it hears of each thing once. */
     val reported = HashSet<SavedAlarm>()
 
@@ -123,6 +138,8 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
      * checking everything again ends that.
      */
     var isStateLost = false
+
+    private var writtenState: SavedTeam? = null
 
     val device: GeneratedDevice? get() = keys.device
 
@@ -148,9 +165,58 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         )
     }
 
+    /** Reads this phone's request, which says where it was left. */
+    fun readRequest(store: TeamStore, account: String) {
+        if (isRequestRead) return
+        val found = store.request(account, id)
+        isRequestRead = true
+        request = found
+        val before = saved.view.request?.takeIf { it.id == found?.id && it.stage in SAID_ELSEWHERE }
+        saved = saved.copy(view = saved.view.copy(request = before ?: found?.shown(account)))
+    }
+
+    /** Keeps the request before anything else is done about it. */
+    fun keepRequest(store: TeamStore, account: String, request: OwnRequest) {
+        if (request != this.request) store.saveRequest(account, id, request)
+        isRequestRead = true
+        this.request = request
+    }
+
+    fun dropRequest(store: TeamStore, account: String) {
+        store.deleteRequest(account, id)
+        forgetRequest()
+        saved = saved.copy(view = saved.view.copy(request = null))
+    }
+
+    private fun forgetRequest() {
+        isRequestRead = true
+        request = null
+        offers = emptyList()
+        confirmed = null
+    }
+
+    /** Takes over what [former] has of the request, for the same team read anew. */
+    fun takeRequest(former: TeamSession) {
+        request = former.request
+        isRequestRead = former.isRequestRead
+        offers = former.offers
+        confirmed = former.confirmed
+    }
+
+    /** Makes the keys of the request this phone's own in the team, once its approval counts. */
+    fun enter(store: TeamStore, account: String, request: OwnRequest) {
+        // The records come first, as the keys say how far these go.
+        saveRecords(store, account)
+        val entered = TeamKeys(device = request.device, head = ledger!!.head)
+        store.saveKeys(account, id, entered)
+        keys = entered
+        dropRequest(store, account)
+    }
+
     /** Reads the keys and the checked records, all of them or none. */
     fun open(store: TeamStore, account: String) {
         if (isOpen) return
+        readRequest(store, account)
         val foundKeys = store.keys(account, id) ?: TeamKeys()
         val foundProjects = LinkedHashMap<String, TeamLedger>()
         val found = store.read(account, id, TEAM_RECORDS)?.let { restored(it, TEAM_RECORDS, null) }
@@ -170,6 +236,45 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         found?.let { written[TEAM_RECORDS] = it.size }
         for ((project, ledger) in foundProjects) written[PROJECT_RECORDS + project] = ledger.size
         isOpen = true
+        // It was in, and what it was in with is gone.
+        if (device == null && saved.view.standing == TeamStanding.APPROVED) saved = saved.copy(isDigitsOnly = true)
+    }
+
+    /**
+     * Clears the keys and the content of the team, and leaves [left] of it. What that says about how it
+     * ended is shown only once they are gone.
+     */
+    fun clear(store: TeamStore, account: String, left: SavedTeam) {
+        saved = left.copy(isClearing = true)
+        keys = TeamKeys()
+        forgetRequest()
+        ledger = null
+        projects.clear()
+        written.clear()
+        unopened.clear()
+        isOpen = true
+        isStateLost = false
+        // A full disk may not take the note, and is no reason to keep the keys.
+        val note = runCatching { saveState(store, account) }
+        store.deleteKeys(account, id)
+        note.getOrThrow()
+        deleteFiles(store, account)
+        saved = left.copy(isClearing = false)
+        saveState(store, account)
+    }
+
+    /** Has a team that this phone is not in read from its first record again. */
+    fun forgetRecords(store: TeamStore, account: String) {
+        check(device == null) { "The records of a team this phone is in stay" }
+        ledger = null
+        projects.clear()
+        written.clear()
+        deleteFiles(store, account)
+        saved = saved.copy(stops = emptyList())
+    }
+
+    private fun deleteFiles(store: TeamStore, account: String) {
+        for (name in store.names(account, id)) if (name != STATE) store.delete(account, id, name)
     }
 
     private fun restored(raw: ByteArray, name: String, team: TeamLedger?): TeamLedger = try {
@@ -187,8 +292,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         projects[project] = restored(known.encoded(), PROJECT_RECORDS + project, ledger)
     }
 
-    /** Writes the records first and then what goes by them. */
-    fun save(store: TeamStore, account: String) {
+    private fun saveRecords(store: TeamStore, account: String) {
         check(isOpen) { "What is kept has not been read" }
         fun save(name: String, ledger: TeamLedger) {
             if (written[name] == ledger.size) return
@@ -197,24 +301,39 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         }
         ledger?.let { save(TEAM_RECORDS, it) }
         for ((project, ledger) in projects) save(PROJECT_RECORDS + project, ledger)
-        // Only a phone with an identity here has something to lose when the records are gone.
-        if (keys.device != null && keys.head != ledger?.head) {
-            val upToNow = keys.upTo(ledger?.head)
-            store.saveKeys(account, id, upToNow)
-            keys = upToNow
+    }
+
+    /** Writes the records first and then what goes by them. */
+    fun save(store: TeamStore, account: String) {
+        saveRecords(store, account)
+        if (keys.device != null) {
+            // Only a phone with an identity here has something to lose when the records are gone.
+            if (keys.head != ledger?.head) {
+                val upToNow = keys.upTo(ledger?.head)
+                store.saveKeys(account, id, upToNow)
+                keys = upToNow
+            }
+            // What let it in is of no more use.
+            if (request != null) dropRequest(store, account)
         }
         saveState(store, account)
     }
 
     fun saveState(store: TeamStore, account: String) {
         check(isOpen) { "What is kept has not been read" }
-        store.write(account, id, STATE, saved.encoded())
+        val state = saved
+        if (state == writtenState) return
+        store.write(account, id, STATE, state.encoded())
+        writtenState = state
     }
 
     companion object {
         const val STATE = "state"
         const val TEAM_RECORDS = "records"
         const val PROJECT_RECORDS = "records-"
+
+        /** What the request itself does not say, as it came from the server or the records. */
+        private val SAID_ELSEWHERE = setOf(RequestStage.CONFIRMING, RequestStage.TIMED_OUT)
 
         /** Null when nothing is kept of the team. */
         fun read(store: TeamStore, account: String, team: String): TeamSession? {

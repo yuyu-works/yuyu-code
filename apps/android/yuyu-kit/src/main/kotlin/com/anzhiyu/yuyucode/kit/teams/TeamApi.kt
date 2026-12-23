@@ -42,6 +42,11 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         const val DEVICE_NOT_ALLOWED: String = "device_not_allowed"
         const val REAUTH_REQUIRED: String = "reauth_required"
         const val NOT_INITIALIZED: String = "not_initialized"
+
+        /** Something was there first, or is over. */
+        const val CONFLICT: String = "team_conflict"
+        const val RESTORING: String = "restore_replay_mode"
+        const val QUOTA_EXCEEDED: String = "quota_exceeded"
     }
 }
 
@@ -94,6 +99,34 @@ internal class DeviceRequestRow(
     val name: String?,
     val expiresAtMs: Long,
 )
+
+/** What an approved device put in to compare digits, or to show that it read a code. */
+internal class CheckRow(
+    val deviceId: String,
+    val name: String?,
+    val nonce: ByteArray,
+    val expiresAtMs: Long,
+    val isOver: Boolean,
+)
+
+/** All there is about one request to be let in. */
+internal class DeviceRequestAnswer(
+    val record: SignedRecord,
+    /** One of [PENDING], [APPROVED], [DECLINED] and [WITHDRAWN]. Any other means that it is over. */
+    val status: String,
+    val expiresAtMs: Long,
+    val revealed: ByteArray?,
+    val checks: List<CheckRow>,
+    val declinedBy: String?,
+    val declinedByName: String?,
+) {
+    companion object {
+        const val PENDING = "pending"
+        const val APPROVED = "approved"
+        const val DECLINED = "declined"
+        const val WITHDRAWN = "withdrawn"
+    }
+}
 
 /**
  * The team service of one server, for one account. Reads only what this app needs, and takes an
@@ -154,6 +187,59 @@ internal class TeamApi(
                 )
             }
         }
+
+    /** Files a request to be let in, and gives the time until which it waits. */
+    suspend fun ask(team: String, record: SignedRecord, model: String?): Long {
+        suspend fun file(model: String?): Long {
+            val body = buildJsonObject {
+                put("body", JsonPrimitive(TeamBytes.encode(record.body)))
+                put("signature", JsonPrimitive(TeamBytes.encode(record.signature)))
+                model?.let { put("deviceModel", JsonPrimitive(it)) }
+            }
+            return call("${TeamPlace(team).path}/devices/requests", "POST", body) { it.time("expiresAt") }
+        }
+        return try {
+            file(model)
+        } catch (e: TeamCallException.Refused) {
+            // An older service does not know about models.
+            if (model == null || e.status != 400) throw e
+            file(null)
+        }
+    }
+
+    suspend fun request(team: String, id: String): DeviceRequestAnswer = get(requestPath(team, id)) { answer ->
+        DeviceRequestAnswer(
+            record = SignedRecord(answer.bytes("body"), answer.bytes("signature", 64)),
+            status = answer.text("status"),
+            expiresAtMs = answer.time("expiresAt"),
+            revealed = answer["revealedNonce"]?.takeUnless { it is JsonNull }?.let { answer.bytes("revealedNonce", 16) },
+            checks = answer.rows("challenges").map { row ->
+                CheckRow(
+                    deviceId = row.id("approverDeviceId"),
+                    name = row.name("approverDisplayName"),
+                    nonce = row.bytes("nonce", 16),
+                    expiresAtMs = row.time("expiresAt"),
+                    isOver = (row["expired"] as? JsonPrimitive)?.booleanOrNull ?: throw NotTheServiceException(),
+                )
+            },
+            declinedBy = answer.textOrNull("declinedBy"),
+            declinedByName = answer.name("declinedByDisplayName"),
+        )
+    }
+
+    /** Takes back a request of this account. */
+    suspend fun withdraw(team: String, id: String) = call(requestPath(team, id), "DELETE", null) { }
+
+    /** Gives away what the digits of a request depend on. The service takes that once. */
+    suspend fun reveal(team: String, id: String, nonce: ByteArray) {
+        val body = buildJsonObject { put("nonce", JsonPrimitive(TeamBytes.encode(nonce))) }
+        call("${requestPath(team, id)}/reveal", "POST", body) { }
+    }
+
+    private fun requestPath(team: String, id: String): String {
+        require(TeamIds.isCanonical(id)) { "Not an id of the team service" }
+        return "${TeamPlace(team).path}/devices/requests/$id"
+    }
 
     /** Signed records from number [from] on, at most a few hundred at a time. */
     suspend fun chain(place: TeamPlace, from: Long): ChainPage = get("${place.path}/chain/from/$from") { answer ->
@@ -248,13 +334,14 @@ internal class TeamApi(
             // Without a reason of its own, nor can one trouble tell from another, the server said nothing.
             code == null || response.statusCode >= 500 -> TeamCallException.Unreachable(response.statusCode)
             response.statusCode == 401 -> TeamCallException.SignInNeeded()
-            else -> TeamCallException.Refused(
-                status = response.statusCode,
-                code = code,
-                retryAfterMs = response.headers.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
-                    ?.value?.trim()?.toLongOrNull()?.takeIf { it in 0..MAX_RETRY_AFTER_S }?.times(1000),
-            )
+            else -> TeamCallException.Refused(response.statusCode, code, retryAfterMs(response, answer))
         }
+    }
+
+    private fun retryAfterMs(response: AccountHttpResponse, answer: JsonObject?): Long? {
+        val header = response.headers.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value
+        val seconds = header?.trim()?.toLongOrNull() ?: (answer?.get("retryAfter") as? JsonPrimitive)?.longOrNull
+        return seconds?.takeIf { it in 0..MAX_RETRY_AFTER_S }?.times(1000)
     }
 
     private fun noToken(): TeamCallException =

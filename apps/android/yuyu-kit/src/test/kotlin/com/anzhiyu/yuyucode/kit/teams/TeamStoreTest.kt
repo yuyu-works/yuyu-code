@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
+import com.anzhiyu.yuyucode.kit.teamcrypto.Scope
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -30,6 +31,18 @@ class TeamStoreTest {
         projects = mapOf(PROJECT to mapOf(4L to TeamSuite.randomBytes(32))),
         head = ChainHead(7, TeamSuite.randomBytes(32)),
     )
+
+    /** A request that is as far as it goes, with everything in it that one can have. */
+    private fun request(): OwnRequest {
+        val checker = TeamSuite.generateDevice()
+        return OwnRequest.of(Scope(TeamIds.bytes(OTHER_TEAM), TeamIds.bytes(TEAM)), ME, hasCode = true).copy(
+            anchor = ChainHead(3, TeamSuite.randomBytes(32)),
+            expiresAtMs = 1_700_000_000_000,
+            check = OfferedCheck(checker.keys(), 1, OTHER, "林晓", TeamSuite.randomBytes(16), 1_700_000_600_000),
+            isRevealed = true,
+            isMatched = true,
+        )
+    }
 
     private fun file(account: String, team: String, name: String) = File(File(File(File(folder, "teams"), account), team), name)
 
@@ -62,6 +75,44 @@ class TeamStoreTest {
     }
 
     @Test
+    fun `a request to be let in comes back as it was`() {
+        assertNull(store.request(ME, TEAM))
+        val whole = request()
+        val fresh = OwnRequest.of(Scope(TeamIds.bytes(OTHER_TEAM), TeamIds.bytes(TEAM)), ME, hasCode = false)
+        for (asked in listOf(whole, fresh)) {
+            store.saveRequest(ME, TEAM, asked)
+            val kept = TeamStore(File(folder, "teams"), secrets).request(ME, TEAM)!!
+            assertEquals(asked.device, kept.device)
+            assertEquals(asked.record, kept.record)
+            assertEquals(asked.anchor, kept.anchor)
+            // What the other side sees of it and compares is the same as before.
+            assertEquals(asked.code, kept.code)
+            assertEquals(asked.digits, kept.digits)
+            assertEquals(asked.shown(ME), kept.shown(ME))
+        }
+        assertNotNull(whole.code)
+        assertNotNull(whole.digits)
+        assertNull(fresh.code)
+        // It is no key of the team, and another account has none.
+        assertNull(store.keys(ME, TEAM))
+        assertNull(store.request(OTHER, TEAM))
+    }
+
+    @Test
+    fun `printing a request shows nothing that only this phone may know`() {
+        val asked = request()
+        val codes = RequestCodes(asked.code, asked.digits)
+        val printed = listOf(asked, codes, listOf(asked), mapOf(TEAM to codes), runCatching { error("With $asked") }.exceptionOrNull()).joinToString()
+        for (raw in listOf(asked.device.seed, asked.device.secret, asked.nonce, asked.secret!!, asked.check!!.nonce)) {
+            assertFalse(TeamSuite.hexEncode(raw) in printed, printed)
+            assertFalse(TeamBytes.encode(raw) in printed, printed)
+            assertFalse(raw.joinToString() in printed, printed)
+        }
+        assertFalse(asked.code!! in printed, printed)
+        assertFalse(asked.digits!!.filter(Char::isDigit) in printed.filter(Char::isDigit), printed)
+    }
+
+    @Test
     fun `what is there and cannot be read is not taken for missing`() {
         assertNull(store.read(ME, TEAM, "state"))
         store.write(ME, TEAM, "state", "kept".toByteArray())
@@ -82,9 +133,12 @@ class TeamStoreTest {
         }
         assertThrows(TeamStoreException::class.java) { TeamStore(File(folder, "teams"), silent).read(ME, TEAM, "state") }
         assertThrows(TeamStoreException::class.java) { TeamStore(File(folder, "teams"), silent).keys(ME, TEAM) }
+        assertThrows(TeamStoreException::class.java) { TeamStore(File(folder, "teams"), silent).request(ME, TEAM) }
 
         secrets.write("no keys".toByteArray(), "team/$ME/$TEAM")
         assertThrows(TeamStoreException::class.java) { store.keys(ME, TEAM) }
+        secrets.write("no request".toByteArray(), "team-request/$ME/$TEAM")
+        assertThrows(TeamStoreException::class.java) { store.request(ME, TEAM) }
     }
 
     @Test
@@ -105,6 +159,7 @@ class TeamStoreTest {
     fun `forgetting one team leaves the others`() {
         for (team in listOf(TEAM, OTHER_TEAM)) {
             store.saveKeys(ME, team, keys())
+            store.saveRequest(ME, team, request())
             store.write(ME, team, "state", team.toByteArray())
         }
         assertEquals(listOf(TEAM, OTHER_TEAM).sorted(), store.teams(ME))
@@ -112,8 +167,10 @@ class TeamStoreTest {
         store.forget(ME, TEAM)
         assertEquals(listOf(OTHER_TEAM), store.teams(ME))
         assertNull(store.keys(ME, TEAM))
+        assertNull(store.request(ME, TEAM))
         assertNull(store.read(ME, TEAM, "state"))
         assertNotNull(store.keys(ME, OTHER_TEAM))
+        assertNotNull(store.request(ME, OTHER_TEAM))
         assertEquals(OTHER_TEAM, store.read(ME, OTHER_TEAM, "state")!!.toString(Charsets.UTF_8))
     }
 
@@ -130,14 +187,17 @@ class TeamStoreTest {
 
     @Test
     fun `keys that stay do not count as deleted`() {
-        store.saveKeys(ME, TEAM, keys())
-        val stubborn = TeamStore(
-            File(folder, "teams"),
-            object : SecretStore by secrets {
-                override fun delete(account: String) = Unit
-            },
-        )
-        assertThrows(TeamStoreException::class.java) { stubborn.deleteKeys(ME, TEAM) }
+        for (kept in listOf("team", "team-request")) {
+            store.saveKeys(ME, TEAM, keys())
+            store.saveRequest(ME, TEAM, request())
+            val stubborn = TeamStore(
+                File(folder, "teams"),
+                object : SecretStore by secrets {
+                    override fun delete(account: String) = if (account.startsWith("$kept/")) Unit else secrets.delete(account)
+                },
+            )
+            assertThrows(TeamStoreException::class.java) { stubborn.deleteKeys(ME, TEAM) }
+        }
     }
 
     @Test

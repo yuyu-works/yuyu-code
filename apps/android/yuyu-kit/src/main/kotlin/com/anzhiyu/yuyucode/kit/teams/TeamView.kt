@@ -34,6 +34,9 @@ enum class TeamEnding {
 @Serializable
 enum class TeamDeviceKind { COMPUTER, PHONE }
 
+/** What the records' number for a kind of device stands for. Only computers and phones ask to be let in. */
+internal fun deviceKindOf(kind: Int): TeamDeviceKind = if (kind == 1) TeamDeviceKind.COMPUTER else TeamDeviceKind.PHONE
+
 @Serializable
 enum class TeamResourceKind { SKILL, PROMPT }
 
@@ -90,6 +93,103 @@ data class TeamDeviceView(
     val approvedBy: String? = null,
     val fingerprint: String,
     val isThisPhone: Boolean = false,
+)
+
+/** How far this phone is with being let in. */
+@Serializable
+enum class RequestStage {
+    /** No answer says yet that the server has the request. It is sent again. */
+    SENDING,
+
+    /** Another device has to deal with it. */
+    WAITING,
+
+    /** One or more devices are there to compare digits with. */
+    READY,
+
+    /** One of them was chosen, and the server has not said yet that the digits can be shown. */
+    CHOSEN,
+
+    /** Both sides have the digits, and the user has yet to say whether they are the same. */
+    COMPARING,
+
+    /** The user said that they are. The other device has yet to let this phone in. */
+    MATCHED,
+
+    /** It was let in, and nothing is opened before the user has looked at whose team this is. */
+    CONFIRMING,
+
+    /** The time for comparing digits is over, and it takes a new request to do it again. */
+    TIMED_OUT,
+}
+
+/** A device to compare digits with, as the team's records have it. */
+@Serializable
+data class DeviceCheck(
+    val device: String,
+    /** To tell people apart. It is never shown. */
+    val account: String,
+    val name: String? = null,
+    val kind: TeamDeviceKind,
+    val fingerprint: String,
+    val expiresAtMs: Long,
+    val isMine: Boolean = false,
+)
+
+/** Who can read a team apart from its members. */
+@Serializable
+data class TeamFacts(
+    /** Whether the company can get back in without them. */
+    val isRecoverable: Boolean,
+    /** The fingerprint of the key it would do that with. */
+    val fingerprint: String? = null,
+)
+
+/** This phone's own request to be let in. */
+@Serializable
+data class RequestView(
+    val id: String,
+    val stage: RequestStage,
+    val fingerprint: String,
+    /** Whether there is a code for another device to scan. Otherwise only digits count. */
+    val canBeScanned: Boolean = false,
+    /** Until when the server keeps it. Null until it said so. */
+    val expiresAtMs: Long? = null,
+    /** The devices to compare digits with, or the one that was chosen. */
+    val checks: List<DeviceCheck> = emptyList(),
+    /** What the user has to look at before the team opens, by its records. */
+    val facts: TeamFacts? = null,
+    /** The accounts of who the team belongs to and of who let this phone in, next to [facts]. */
+    val owner: String? = null,
+    val approver: String? = null,
+)
+
+/** Why this phone's request came to nothing. */
+@Serializable
+enum class RequestEnd {
+    EXPIRED,
+    DECLINED,
+
+    /** The user said that the digits are not the same on both sides. */
+    DIFFERENT,
+
+    /** Nothing shows that the device which let this phone in is the one the user meant. */
+    UNCONFIRMED,
+
+    /** The team is not the one that was shown before. */
+    CHANGED,
+}
+
+@Serializable
+data class EndedRequest(
+    val id: String,
+    val reason: RequestEnd,
+    /** Who said no, where somebody did. */
+    val byName: String? = null,
+    val isByMe: Boolean = false,
+    /** What was shown before, and what the records say, where these are not the same. */
+    val before: TeamFacts? = null,
+    val now: TeamFacts? = null,
 )
 
 /** A device that waits to be let in. */
@@ -192,6 +292,11 @@ data class TeamView(
     /** Whether no [resources] mean that there are none. Otherwise nobody could tell so far. */
     val areResourcesRead: Boolean = false,
     val devices: List<TeamDeviceView> = emptyList(),
+    /** This phone's own request, while it waits to be let in. */
+    val request: RequestView? = null,
+    /** How the one before came to nothing, until there is a new one. */
+    val lastRequest: EndedRequest? = null,
+    /** The other devices that wait. */
     val waiting: List<WaitingDevice> = emptyList(),
     val notices: List<TeamNotice> = emptyList(),
     /** Why nothing new is taken from the whole team. A project that is stopped says so itself. */
@@ -220,8 +325,51 @@ data class TeamView(
 /** Whether the team service of a server answers. */
 enum class TeamReach { UNKNOWN, ANSWERED, UNREACHABLE, SIGN_IN }
 
+/** What this phone shows to be let in. It is for the user's eyes only, so printing it shows none of it. */
+data class RequestCodes(
+    /** For another device of the same person to scan. */
+    val scan: String? = null,
+    /** The digits to compare, once there are any. */
+    val digits: String? = null,
+) {
+    override fun toString(): String = "RequestCodes(scan=${scan != null}, digits=${digits != null})"
+}
+
+/** Why something the user asked for was not done. */
+enum class TeamTrouble {
+    UNREACHABLE,
+    SIGN_IN,
+
+    /** The phone does not give or take what is kept on it. */
+    STORAGE,
+
+    /** The company is putting its server back from a backup. */
+    RESTORING,
+
+    /** Nothing is taken from the team until all of it has been checked again. */
+    STOPPED,
+
+    /** What it was about is not there any more. */
+    GONE,
+
+    /** The time for comparing digits was over. */
+    TIMED_OUT,
+
+    /** As many devices of this person are waiting as may. */
+    TOO_MANY_WAITING,
+
+    /** As many devices of this person are in as may. */
+    TOO_MANY_DEVICES,
+    TOO_OFTEN,
+
+    /** The server had a reason of its own that nobody can do anything about here. */
+    FAILED,
+}
+
 data class TeamsState(
     val teams: List<TeamView> = emptyList(),
+    /** What to show for the requests of this phone, by team. It is kept with the keys, and not with [teams]. */
+    val codes: Map<String, RequestCodes> = emptyMap(),
     val reach: TeamReach = TeamReach.UNKNOWN,
     val isRefreshing: Boolean = false,
     /** What was kept has been read, so that an empty list means there is nothing. */
