@@ -1,21 +1,20 @@
-// What this device keeps of a team, in a folder of its own with three files:
+// What this device keeps of a team, in a folder of its own with these files:
 //
 // - `record.json`: the commits, as the server has them. Nothing in there is secret.
 // - `keys`: this device's private keys in the team, the keys of the team and its projects, and the last commits that
 //   were checked. Sealed by the system's key store with a key that never leaves it, so a copy opens nowhere else.
 // - `content`: what people read, such as names and texts. Sealed with a key that lies in `keys`.
+// - `marks.json`: what became of this device's own requests to be let in, as long as the team is on this device.
 //
-// A fourth, `farewell.json`, takes their place when this device is no longer in the team. The folder of the server has
-// a file `last.json` besides: which account was signed in there last, and which team was open.
+// `farewell.json` takes the place of the first three when this device is no longer in the team. The folder of the
+// server has a file `last.json` besides: which account was signed in there last, and which team was open.
 
-import { concatBytes, decodeHex, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { concatBytes, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
-import { decodeTeamCbor, encodeTeamCbor, TeamCborValue, teamCryptoCheck } from '../crypto/TeamCbor';
-import type { TeamVersionRef } from '../crypto/TeamLocal';
-import { encodeTeamHead, parseTeamHead } from '../crypto/TeamSuite';
-import type { TeamChainHead } from '../crypto/TeamSuite';
 import { isTeamUuid } from './TeamHttp';
 import type { TeamChainRow, TeamJson } from './TeamHttp';
+import { decodeTeamKeys, encodeTeamKeys, newTeamKeys } from './TeamKeys';
+import type { TeamKeys, TeamRecovery } from './TeamKeys';
 
 /** The app's own files. Paths are relative to one folder. Whatever goes wrong is thrown. */
 export interface TeamFiles {
@@ -39,60 +38,50 @@ export interface TeamSafe {
   forget(name: string): Promise<void>;
 }
 
-/** Holds a key in a way that shows none of it when its owner is printed or turned into text. */
-export class TeamSecret {
-  private readonly read: () => Uint8Array;
-
-  constructor(bytes: Uint8Array) {
-    this.read = (): Uint8Array => bytes;
-  }
-
-  bytes(): Uint8Array {
-    return this.read();
-  }
-
-  toString(): string {
-    return '[secret]';
-  }
-
-  toJSON(): string {
-    return '[secret]';
-  }
-}
-
-/** This device in a team. Its keys are only used for that one. */
-export interface TeamOwnDevice {
-  id: string;
-  sign: Uint8Array;
-  kem: Uint8Array;
-  signSeed: TeamSecret;
-  kemSecret: TeamSecret;
-}
-
-export interface TeamScopeKeys {
-  /** The last commit this device checked. */
-  head: TeamChainHead | null;
-  /** The keys of the scope, by epoch. */
-  keys: Map<number, TeamSecret>;
-  /** The newest version this device was shown of every skill and prompt. */
-  seen: Map<string, TeamVersionRef>;
-  /** Why this scope is paused, '' when it is not. */
-  fault: string;
-  faultAt: number;
-}
-
-export interface TeamKeys {
-  content: TeamSecret;
-  device: TeamOwnDevice | null;
-  /** The projects by ID, and the team itself as ''. */
-  scopes: Map<string, TeamScopeKeys>;
-}
-
 export interface TeamRows {
   /** This device in the team once it was approved, else ''. It is still known when its keys are gone. */
   deviceId: string;
   /** The commits of the projects by ID, and those of the team itself as ''. */
   scopes: Map<string, TeamChainRow[]>;
+}
+
+/** A request of this device whose keys are gone. */
+export interface TeamDroppedRequest {
+  requestId: string;
+  deviceId: string;
+  /** Somebody may still approve it, so it has to be taken back. */
+  isOpen: boolean;
+}
+
+/**
+ * - `timed-out`: nobody approved it in the time that there is to compare digits.
+ * - `invite-gone`: the invitation that the account came by expired or was taken back.
+ * - `mismatch`: the user said that the digits are not the same.
+ * - `unproven`: nothing shows that the device which approved it has read the code or compared digits.
+ * - `changed`: the team is not what the user was told before they joined.
+ */
+export type TeamRequestEndReason =
+  'expired' | 'timed-out' | 'declined' | 'invite-gone' | 'mismatch' | 'unproven' | 'changed';
+
+/** How this device's last request ended without letting it in. */
+export interface TeamRequestEnd {
+  reason: TeamRequestEndReason;
+  /** The account that declined it, '' when nobody told. */
+  by: string;
+  /** Who can open the team by what the user was told, and by its record. Only when that `changed`. */
+  before: TeamRecovery | null;
+  now: TeamRecovery | null;
+}
+
+/** What outlives the keys of a request. */
+export interface TeamMarks {
+  /** From now on this device is let in by digits that the user compares, and by no code. */
+  needsDigits: boolean;
+  end: TeamRequestEnd | null;
+  /** The latest last. */
+  dropped: TeamDroppedRequest[];
+  /** Why this device refused something, as far as the server was not told yet. */
+  alarms: string[];
 }
 
 /** The account was taken out of the team, for good or for a while, or only this device was. */
@@ -108,6 +97,7 @@ export interface TeamFarewell {
 export interface TeamSaved {
   rows: TeamRows;
   keys: TeamKeys;
+  marks: TeamMarks;
   /** What was written as content, or null. */
   content: string | null;
   /** This device was approved, but its keys did not come along: another phone, or a restored one. */
@@ -137,135 +127,16 @@ const FORMAT = 1;
 const RECORD = 'record.json';
 const KEYS = 'keys';
 const CONTENT = 'content';
+const MARKS = 'marks.json';
 const FAREWELL = 'farewell.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
 
-export function emptyTeamScopeKeys(): TeamScopeKeys {
-  return {
-    head: null, keys: new Map<number, TeamSecret>(), seen: new Map<string, TeamVersionRef>(), fault: '', faultAt: 0,
-  };
-}
+/** How many of the requests that are over stay known. */
+const MOST_DROPPED = 20;
 
-/** The keys of one scope, which are there from now on. */
-export function teamScopeKeys(keys: TeamKeys, scope: string): TeamScopeKeys {
-  const known = keys.scopes.get(scope);
-  if (known !== undefined) {
-    return known;
-  }
-  const added = emptyTeamScopeKeys();
-  keys.scopes.set(scope, added);
-  return added;
-}
-
-function newKeys(): TeamKeys {
-  return {
-    content: new TeamSecret(currentCryptoPrimitives().randomBytes(32)),
-    device: null,
-    scopes: new Map<string, TeamScopeKeys>(),
-  };
-}
-
-export function teamIdBytes(id: string): Uint8Array {
-  return decodeHex(id.split('-').join(''));
-}
-
-export function teamIdText(bytes: Uint8Array): string {
-  const hex = encodeHex(bytes);
-  return [hex.substring(0, 8), hex.substring(8, 12), hex.substring(12, 16), hex.substring(16, 20), hex.substring(20)]
-    .join('-');
-}
-
-function writeKeys(keys: TeamKeys): Uint8Array {
-  const device = keys.device;
-  const scopes: TeamCborValue[] = [];
-  keys.scopes.forEach((scope: TeamScopeKeys, id: string): void => {
-    const epochs: TeamCborValue[] = [];
-    scope.keys.forEach((key: TeamSecret, epoch: number): void => {
-      epochs.push(TeamCborValue.array([TeamCborValue.uint(epoch), TeamCborValue.bytes(key.bytes())]));
-    });
-    const seen: TeamCborValue[] = [];
-    scope.seen.forEach((at: TeamVersionRef, resource: string): void => {
-      seen.push(TeamCborValue.fields([
-        TeamCborValue.bytes(teamIdBytes(resource)), TeamCborValue.uint(at.version), encodeTeamHead(at.team),
-        at.project !== undefined ? encodeTeamHead(at.project) : undefined,
-      ]));
-    });
-    scopes.push(TeamCborValue.fields([
-      id.length > 0 ? TeamCborValue.bytes(teamIdBytes(id)) : undefined,
-      scope.head !== null ? encodeTeamHead(scope.head) : undefined,
-      TeamCborValue.array(epochs),
-      TeamCborValue.array(seen),
-      TeamCborValue.text(scope.fault),
-      TeamCborValue.uint(scope.faultAt),
-    ]));
-  });
-  return encodeTeamCbor(TeamCborValue.fields([
-    TeamCborValue.uint(FORMAT),
-    TeamCborValue.bytes(keys.content.bytes()),
-    device !== null
-      ? TeamCborValue.fields([
-        TeamCborValue.bytes(teamIdBytes(device.id)),
-        TeamCborValue.bytes(device.sign),
-        TeamCborValue.bytes(device.kem),
-        TeamCborValue.bytes(device.signSeed.bytes()),
-        TeamCborValue.bytes(device.kemSecret.bytes()),
-      ])
-      : undefined,
-    TeamCborValue.array(scopes),
-  ]), true);
-}
-
-function field(map: Map<number, TeamCborValue>, key: number): TeamCborValue {
-  const value = map.get(key);
-  teamCryptoCheck(value !== undefined);
-  return value as TeamCborValue;
-}
-
-function readKeys(plain: Uint8Array): TeamKeys {
-  const map = decodeTeamCbor(plain, true).asMap();
-  if (field(map, 0).asUint() > FORMAT) {
-    throw new TeamStoreError('newer');
-  }
-  const scopes = new Map<string, TeamScopeKeys>();
-  for (const row of field(map, 3).asArray()) {
-    const scope = row.asMap();
-    const id = scope.get(0);
-    const head = scope.get(1);
-    const keys = new Map<number, TeamSecret>();
-    for (const pair of field(scope, 2).asArray()) {
-      const [epoch, key] = pair.asArray(2, 2);
-      keys.set(epoch.asUint(1), new TeamSecret(key.asBytes(32)));
-    }
-    const seen = new Map<string, TeamVersionRef>();
-    for (const line of field(scope, 3).asArray()) {
-      const at = line.asMap();
-      const project = at.get(3);
-      seen.set(teamIdText(field(at, 0).asBytes(16)), {
-        version: field(at, 1).asUint(1), team: parseTeamHead(at.get(2)),
-        project: project === undefined ? undefined : parseTeamHead(project),
-      });
-    }
-    scopes.set(id === undefined ? '' : teamIdText(id.asBytes(16)), {
-      head: head === undefined ? null : parseTeamHead(head),
-      keys,
-      seen,
-      fault: field(scope, 4).asText(),
-      faultAt: field(scope, 5).asUint(),
-    });
-  }
-  let device: TeamOwnDevice | null = null;
-  const own = map.get(2)?.asMap();
-  if (own !== undefined) {
-    device = {
-      id: teamIdText(field(own, 0).asBytes(16)),
-      sign: field(own, 1).asBytes(32),
-      kem: field(own, 2).asBytes(32),
-      signSeed: new TeamSecret(field(own, 3).asBytes(32)),
-      kemSecret: new TeamSecret(field(own, 4).asBytes(32)),
-    };
-  }
-  return { content: new TeamSecret(field(map, 1).asBytes(32)), device, scopes };
+export function emptyTeamMarks(): TeamMarks {
+  return { needsDigits: false, end: null, dropped: [], alarms: [] };
 }
 
 function readRows(list: unknown): TeamChainRow[] {
@@ -301,6 +172,18 @@ function readRecord(text: string): TeamRows {
   return { deviceId: isTeamUuid(file['deviceId']) ? file['deviceId'] : '', scopes };
 }
 
+function readMarks(text: string): TeamMarks {
+  const file = JSON.parse(text) as TeamJson;
+  if (typeof file['format'] === 'number' && file['format'] > FORMAT) {
+    throw new TeamStoreError('newer');
+  }
+  const { needsDigits, end, dropped, alarms } = file as unknown as TeamMarks;
+  if (typeof needsDigits !== 'boolean' || !Array.isArray(dropped) || !Array.isArray(alarms)) {
+    throw new Error('no marks');
+  }
+  return { needsDigits, end, dropped, alarms };
+}
+
 /** What this device keeps of the teams of one account on one server. */
 export class TeamStore {
   private readonly files: TeamFiles;
@@ -331,18 +214,19 @@ export class TeamStore {
 
   async read(teamId: string): Promise<TeamSaved> {
     const farewell = await this.readFarewell(teamId);
+    const marks = await this.readMarks(teamId);
     if (farewell !== null) {
       // The app may have been closed before everything else was gone.
       await this.wipe(teamId);
-      return { rows: noRows(), keys: newKeys(), content: null, hasLostKeys: false, farewell };
+      return { rows: noRows(), keys: newTeamKeys(), marks, content: null, hasLostKeys: false, farewell };
     }
     const rows = await this.readRows(teamId);
     const keys = await this.readKeys(teamId);
     const content = keys === null ? null : await this.readContent(teamId, keys);
-    const hasDevice = keys !== null && keys.device !== null;
-    return {
-      rows, keys: keys ?? newKeys(), content, hasLostKeys: !hasDevice && rows.deviceId.length > 0, farewell: null,
-    };
+    // The rows are written first, so they may name a device whose keys still lie with its request.
+    const own = keys?.device ?? keys?.request?.device ?? null;
+    const hasLostKeys = rows.deviceId.length > 0 && keys?.device == null && own?.id !== rows.deviceId;
+    return { rows, keys: keys ?? newTeamKeys(), marks, content, hasLostKeys, farewell: null };
   }
 
   /** The commits go first: a head that is saved without its commit could not be told from a changed record. */
@@ -357,8 +241,16 @@ export class TeamStore {
     await this.files.write(this.path(teamId, RECORD), utf8Encode(text));
   }
 
+  /** These go before the keys as well: a request that is over must not begin again with the keys it had. */
+  async writeMarks(teamId: string, marks: TeamMarks): Promise<void> {
+    const { needsDigits, end, alarms } = marks;
+    const dropped = marks.dropped.slice(-MOST_DROPPED);
+    const text = JSON.stringify({ format: FORMAT, needsDigits, end, dropped, alarms });
+    await this.files.write(this.path(teamId, MARKS), utf8Encode(text));
+  }
+
   async writeKeys(teamId: string, keys: TeamKeys): Promise<void> {
-    const plain = writeKeys(keys);
+    const plain = encodeTeamKeys(keys);
     try {
       const sealed = await this.safe.seal(await this.keyName(teamId), plain, this.bound(teamId, KEYS));
       await this.files.write(this.path(teamId, KEYS), sealed);
@@ -375,14 +267,21 @@ export class TeamStore {
     await this.files.write(this.path(teamId, CONTENT), concatBytes([nonce, sealed]));
   }
 
-  /** Destroys what this device has of a team, and keeps only why. */
+  /** Destroys what this device has of a team, and keeps why, and what became of its requests. */
   async sayFarewell(teamId: string, farewell: TeamFarewell): Promise<void> {
     const text = JSON.stringify({ format: FORMAT, reason: farewell.reason, name: farewell.name, at: farewell.at });
     await this.files.write(this.path(teamId, FAREWELL), utf8Encode(text));
     await this.wipe(teamId);
   }
 
-  /** Destroys everything, also why. */
+  /** Goes on without a farewell. Whoever was in the team before is let in by digits. */
+  async startAnew(teamId: string, marks: TeamMarks): Promise<void> {
+    await this.writeMarks(teamId, { ...marks, needsDigits: true, end: null });
+    await this.wipe(teamId);
+    await this.files.remove(this.path(teamId, FAREWELL));
+  }
+
+  /** Destroys everything there is. */
   async forget(teamId: string): Promise<void> {
     await this.safe.forget(await this.keyName(teamId));
     await this.files.remove(`${this.folder}/${teamId}`);
@@ -428,7 +327,7 @@ export class TeamStore {
   private async wipe(teamId: string): Promise<void> {
     await this.safe.forget(await this.keyName(teamId));
     for (const name of await this.files.list(`${this.folder}/${teamId}`)) {
-      if (name !== FAREWELL) {
+      if (name !== FAREWELL && name !== MARKS) {
         await this.files.remove(this.path(teamId, name));
       }
     }
@@ -453,6 +352,19 @@ export class TeamStore {
     };
   }
 
+  private async readMarks(teamId: string): Promise<TeamMarks> {
+    const bytes = await this.load(teamId, MARKS);
+    try {
+      return bytes === null ? emptyTeamMarks() : readMarks(utf8Decode(bytes));
+    } catch (error) {
+      if (error instanceof TeamStoreError) {
+        throw error;
+      }
+      // Nobody knows any more whether there was a reason for it.
+      return { ...emptyTeamMarks(), needsDigits: true };
+    }
+  }
+
   private async readRows(teamId: string): Promise<TeamRows> {
     const bytes = await this.load(teamId, RECORD);
     if (bytes === null) {
@@ -474,23 +386,27 @@ export class TeamStore {
     if (sealed === null) {
       return null;
     }
-    let plain: Uint8Array | null = null;
+    let plain: Uint8Array | null;
     try {
       plain = await this.safe.open(await this.keyName(teamId), sealed, this.bound(teamId, KEYS));
     } catch {
       throw new TeamStoreError('unreadable');
     }
+    let keys: TeamKeys | null = null;
+    let isNewer = false;
     try {
-      if (plain !== null) {
-        return readKeys(plain);
-      }
-    } catch (error) {
-      if (error instanceof TeamStoreError) {
-        throw error;
-      }
+      keys = plain === null ? null : decodeTeamKeys(plain);
+      isNewer = plain !== null && keys === null;
+    } catch {
+      // It is damaged, as when it does not open at all.
     }
-    await this.setAside(teamId, KEYS);
-    return null;
+    if (isNewer) {
+      throw new TeamStoreError('newer');
+    }
+    if (keys === null) {
+      await this.setAside(teamId, KEYS);
+    }
+    return keys;
   }
 
   private async readContent(teamId: string, keys: TeamKeys): Promise<string | null> {

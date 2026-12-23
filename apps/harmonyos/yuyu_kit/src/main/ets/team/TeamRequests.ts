@@ -7,7 +7,7 @@ import type { TeamScope } from '../crypto/TeamHpke';
 import { verifyTeamEnrollment } from '../crypto/TeamIdentity';
 import type { TeamEnrollment } from '../crypto/TeamIdentity';
 import type { TeamRequestRow } from './TeamHttp';
-import { teamIdText } from './TeamStore';
+import { teamIdText } from './TeamKeys';
 
 /** A request that its device signed the way the server tells it. */
 export interface TeamCheckedRequest extends TeamRequestRow {

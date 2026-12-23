@@ -8,7 +8,7 @@ import type { TeamDeviceRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow } from 
 import type { TeamListEntry, TeamOpenedObject, TeamRepository } from './TeamObjects';
 import type { TeamNotice, TeamRecord } from './TeamRecord';
 import type { TeamCheckedRequest } from './TeamRequests';
-import { teamIdText } from './TeamStore';
+import { teamIdText } from './TeamKeys';
 
 export type TeamRole = 'owner' | 'admin' | 'member';
 
@@ -188,26 +188,32 @@ export function teamHex(id: string): string {
   return id.split('-').join('');
 }
 
-function idOf(hex: string): string {
+/** The same ID the way the server writes it. */
+export function teamIdOf(hex: string): string {
   return [hex.substring(0, 8), hex.substring(8, 12), hex.substring(12, 16), hex.substring(16, 20), hex.substring(20)]
     .join('-');
 }
 
-/** How many devices of each account are approved. */
-function countDevices(record: TeamRecord): Map<string, number> {
+/** How many devices of each account are approved, without `except`. */
+function countDevices(record: TeamRecord, except: string = ''): Map<string, number> {
   const devices = new Map<string, number>();
   record.state.devices.forEach((device: TeamDevice): void => {
-    if (!device.revoked && device.kind <= 2) {
+    if (!device.revoked && device.kind <= 2 && teamIdText(device.id) !== except) {
       devices.set(device.account, (devices.get(device.account) ?? 0) + 1);
     }
   });
   return devices;
 }
 
-/** Everybody in the record and in the server's list. Who is only in the list has no approved device yet. */
-export function teamPeople(record: TeamRecord, rows: TeamPersonRow[], names: Record<string, string>): TeamPerson[] {
+/**
+ * Everybody in the record and in the server's list. Who is only in the list has no approved device yet. `except` is a
+ * device that does not count.
+ */
+export function teamPeople(
+  record: TeamRecord, rows: TeamPersonRow[], names: Record<string, string>, except: string = '',
+): TeamPerson[] {
   const { state } = record;
-  const devices = countDevices(record);
+  const devices = countDevices(record, except);
   const people: TeamPerson[] = [];
   const add = (accountId: string, isSuspended: boolean): void => {
     const hex = teamHex(accountId);
@@ -223,7 +229,7 @@ export function teamPeople(record: TeamRecord, rows: TeamPersonRow[], names: Rec
   }
   for (const hex of state.members.keys()) {
     if (!listed.has(hex)) {
-      add(idOf(hex), false);
+      add(teamIdOf(hex), false);
     }
   }
   const rank = (role: TeamRole): number => (role === 'owner' ? 0 : role === 'admin' ? 1 : 2);
@@ -235,19 +241,20 @@ export function teamProjectPeople(project: TeamRecord, team: TeamRecord): TeamPr
   const people: TeamProjectPerson[] = [];
   project.state.members.forEach((_: TeamMember, hex: string): void => {
     if (isActiveTeamMember(project.state, team.state, hex)) {
-      people.push({ accountId: idOf(hex), isLead: isProjectLead(project.state, team.state, hex) });
+      people.push({ accountId: teamIdOf(hex), isLead: isProjectLead(project.state, team.state, hex) });
     }
   });
   return people.sort((a: TeamProjectPerson, b: TeamProjectPerson): number => Number(b.isLead) - Number(a.isLead));
 }
 
-/** The approved devices of an account, the newest first. */
+/** The approved devices of an account, the newest first, without `except`. */
 export async function teamDevicesOf(
-  record: TeamRecord, accountId: string, rows: TeamDeviceRow[],
+  record: TeamRecord, accountId: string, rows: TeamDeviceRow[], except: string = '',
 ): Promise<TeamDeviceEntry[]> {
   const mine: TeamDevice[] = [];
   record.state.devices.forEach((device: TeamDevice): void => {
-    if (!device.revoked && device.kind <= 2 && device.account === teamHex(accountId)) {
+    if (!device.revoked && device.kind <= 2 && device.account === teamHex(accountId) &&
+      teamIdText(device.id) !== except) {
       mine.push(device);
     }
   });
@@ -259,7 +266,7 @@ export async function teamDevicesOf(
     const signer = record.states[device.added].devices.get(encodeHex(commit.signer));
     return {
       id, kind: kindOf(device.kind), name: row?.name ?? '', model: row?.model ?? '', approvedAt: commit.time,
-      approvedBy: signer === undefined || signer.account.length === 0 ? '' : idOf(signer.account),
+      approvedBy: signer === undefined || signer.account.length === 0 ? '' : teamIdOf(signer.account),
       fingerprint: await teamFingerprint(device.sign, device.kem),
     };
   }));
@@ -299,7 +306,7 @@ export function teamHandledDevices(
       const { commit } = record.commits[seq];
       const by = record.states[seq].devices.get(encodeHex(commit.signer))?.account ?? '';
       added.push({
-        requestId, accountId, kind, name, by: by.length > 0 ? idOf(by) : '', at: commit.time * 1000,
+        requestId, accountId, kind, name, by: by.length > 0 ? teamIdOf(by) : '', at: commit.time * 1000,
       });
     }
   }
@@ -317,7 +324,8 @@ export function teamNoticesOf(record: TeamRecord, accountId: string, dismissed: 
     .map(({ kind, seq, account, from }: TeamNotice): TeamContentNotice => {
       const id = `${kind}-${seq}`;
       return {
-        id, kind, accountId: idOf(account), fromId: from.length > 0 ? idOf(from) : '', isNew: !dismissed.includes(id),
+        id, kind, accountId: teamIdOf(account), fromId: from.length > 0 ? teamIdOf(from) : '',
+        isNew: !dismissed.includes(id),
       };
     });
 }

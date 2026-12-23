@@ -1,7 +1,11 @@
 // A phone with an account in a pretend team: its storage, and what it shows of the teams.
 
-import { currentCryptoPrimitives, teamScopeKeys, TeamSecret, TeamStore, TeamSync } from '../main/ets/index.ts';
+import assert from 'node:assert/strict';
+import {
+  currentCryptoPrimitives, TeamObstacle, teamScopeKeys, TeamSecret, TeamStore, TeamSync,
+} from '../main/ets/index.ts';
 import { MemoryFiles, MemorySafe } from './team-files.mjs';
+import { paymentsTeam } from './team-world.mjs';
 
 export class Phone {
   files = new MemoryFiles();
@@ -55,6 +59,30 @@ export class Phone {
     return this.team.content;
   }
 
+  /** How the phone's own request stands. */
+  get asking() {
+    return this.team.asking;
+  }
+
+  /** What another phone of the account reads from its screen. */
+  get code() {
+    return this.sync.scanCode(this.world.teamId);
+  }
+
+  ask(model) {
+    return this.sync.ask(this.world.teamId, model);
+  }
+
+  /** The look at the request that a page takes every few seconds. */
+  check() {
+    return this.sync.checkRequest(this.world.teamId);
+  }
+
+  /** What the files have. */
+  saved() {
+    return this.store.read(this.world.teamId);
+  }
+
   project(name) {
     return this.content.projects.find((project) => project.name === name);
   }
@@ -69,4 +97,25 @@ export class Phone {
 /** Puts a network between a phone and its server that nothing gets through. */
 export function cut(world) {
   world.answer = async () => { throw new Error('no network'); };
+}
+
+/** 唐棠 has a computer in 林晓's team, and a new phone that is not in it. */
+export async function newPhone() {
+  const team = await paymentsTeam();
+  const { world, tang } = team;
+  const computer = await world.join(tang);
+  const phone = new Phone(world, tang);
+  await phone.sync.refresh();
+  return { ...team, computer, phone };
+}
+
+/** What stood in the way of something that the user asked for, or ''. */
+export async function obstacleOf(work) {
+  try {
+    await work;
+    return '';
+  } catch (error) {
+    assert.ok(error instanceof TeamObstacle, error);
+    return error.reason;
+  }
 }

@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   applyTeamCommit, cloneTeamState, currentCryptoPrimitives, decodeTeamCbor, deriveTeamRecoveryKeys, encodeBase64,
-  encodeHex, encodeTeamCbor, encodeTeamHead, generateTeamDevice, initialTeamState, isActiveTeamMember, rewrapTeamObject,
-  sealTeamEnvelope, sealTeamObject, signTeamBody, signTeamEnrollment, TeamCborValue, teamDeviceId, teamDomainMessage,
-  teamKeyCheck, teamNonceCommit, teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, unwrapTeamDek,
-  teamWrapAad,
+  encodeHex, encodeTeamCbor, encodeTeamHead, generateTeamDevice, initialTeamState, isActiveTeamMember,
+  parseTeamEnrollment, parseTeamScanCode, rewrapTeamObject, sealTeamEnvelope, sealTeamObject, signTeamBody,
+  signTeamEnrollment, TeamCborValue, teamDeviceId, teamDomainMessage, teamKeyCheck, teamNonceCommit, teamObjectDigest,
+  teamObjectKey, teamRecipientIds, teamRecipientsHash, teamSafetyCode, teamScanAnswer, unwrapTeamDek, teamWrapAad,
 } from '../main/ets/index.ts';
 import { reply } from './company-server.mjs';
+import { base64Of, bytesOf, Gate } from './team-gate.mjs';
 
 export const LEAD = 1;
 export const MEMBER = 2;
@@ -84,6 +85,10 @@ export class TeamWorld {
   isRestoring = false;
   /** Unix seconds, for commits. */
   now = Date.UTC(2026, 11, 3, 2) / 1000;
+  /** What the server's clock says for everything else, in milliseconds. */
+  time = Date.UTC(2026, 11, 23, 1, 10);
+  /** A server from before devices had names. */
+  isOld = false;
   /** Every request, and what answers in the server's place: null leaves it to the server. */
   seen = [];
   answer = null;
@@ -92,6 +97,8 @@ export class TeamWorld {
   rekeys = [];
   people = new Map();
   suspended = new Set();
+  /** Accounts that came in by an invitation and have no device in the record yet. */
+  invited = new Set();
   /** What the server knows of devices beyond their keys. */
   deviceNames = new Map();
   codes = new Map();
@@ -99,12 +106,16 @@ export class TeamWorld {
   devices = [];
   /** What clients told the server that they refused. */
   alarms = [];
+  gate = new Gate(this);
 
   /** A team with an owner, who has a computer. */
-  static async start(owner, { company = false, mode = 'self-hosted', instanceId = randomUUID() } = {}) {
+  static async start(owner, {
+    company = false, mode = 'self-hosted', instanceId = randomUUID(), teamId = randomUUID(),
+  } = {}) {
     const world = new TeamWorld();
     world.mode = mode;
     world.instanceId = instanceId;
+    world.teamId = teamId;
     const receipt = await generateTeamDevice();
     world.receiptSeed = receipt.seed;
     world.receiptKey = receipt.sign;
@@ -253,6 +264,50 @@ export class TeamWorld {
     return added;
   }
 
+  /** Lets the server take somebody in by an invitation. The record has them with their first device. */
+  invite(who) {
+    this.people.set(who.id, who);
+    this.invited.add(who.id);
+  }
+
+  request(id) {
+    return this.requests.find(({ requestId }) => requestId === id);
+  }
+
+  /** Something that one of the team's devices asks the server for. */
+  async act(device, id, action, body = {}) {
+    const answer = await this.gate.route('POST', `/${id}/${action}`, JSON.stringify(body), device.owner);
+    assert.equal(answer.status, 200, answer.body);
+  }
+
+  /** A device of the team gets ready to compare digits with the one that asked. */
+  check(id, device, nonce = randomBytes(16)) {
+    return this.act(device, id, 'sas', { approverDeviceId: device.id, nonce: base64Of(nonce) });
+  }
+
+  /** The digits that a device of the team shows, once the other one gave its part. */
+  digits(id, device) {
+    const { body, revealedNonce, checks } = this.request(id);
+    const nonce = bytesOf(checks.find(({ deviceId }) => deviceId === device.id).nonce);
+    return teamSafetyCode(parseTeamEnrollment(bytesOf(body)), bytesOf(revealedNonce), device, nonce, nonce);
+  }
+
+  /** Another phone or computer of the account reads a code and leaves its answer. */
+  async readCode(code, device) {
+    const { enrollment, secret } = parseTeamScanCode(code);
+    await this.check(idText(enrollment.request), device, await teamScanAnswer(enrollment, secret, device));
+  }
+
+  /** `signer` lets in the device that asked, whatever was compared before. */
+  async approve(id, signer, method) {
+    const row = this.request(id);
+    const { sign, kem, kind } = parseTeamEnrollment(bytesOf(row.body));
+    const device = { sign, kem, kind, id: row.deviceId, owner: this.people.get(row.accountId) };
+    if (method <= 2) await this.addDevice(device.owner, signer, { method, request: id, device });
+    else await this.admit(device, { method, request: id, signer });
+    Object.assign(row, { status: 'approved', approvedBy: signer.id });
+  }
+
   /** Gives a device the keys since its owner came in. */
   async handOver(device, signer) {
     const hex = hexOf(device.owner.id);
@@ -333,6 +388,7 @@ export class TeamWorld {
     });
     for (const { id } of devices) this.dropEnvelopes(idText(id));
     if (reason === 2 || reason === 3) this.suspended.add(who.id);
+    this.invited.delete(who.id);
   }
 
   async addProject(name, { about, lead = this.computer, code = `P-${this.projects.size + 1}` } = {}) {
@@ -453,7 +509,8 @@ export class TeamWorld {
   }
 
   isMember(accountId) {
-    return this.team.state.members.has(hexOf(accountId)) && !this.suspended.has(accountId);
+    return (this.team.state.members.has(hexOf(accountId)) || this.invited.has(accountId)) &&
+      !this.suspended.has(accountId);
   }
 
   roleOf(accountId) {
@@ -487,6 +544,7 @@ export class TeamWorld {
     const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
     if (team !== this.teamId || !this.isMember(who.id)) return reply(404, { error: 'not_found' });
     if (method === 'POST' && rest === 'security-alarms') return this.takeAlarm(JSON.parse(body));
+    if (rest.startsWith('devices/requests')) return this.gate.route(method, rest.slice(16), body, who);
     if (method !== 'GET') return reply(405, { error: 'method_not_allowed' });
     const [, project, inner = ''] = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/) ?? [];
     if (project === undefined) return this.teamRoute(rest, who);
@@ -537,11 +595,6 @@ export class TeamWorld {
               ...(isTheirs || isManager ? this.deviceNames.get(id) : {}),
             };
           }),
-        });
-      case 'devices/requests':
-        return reply(200, {
-          requests: this.requests.filter(({ status = 'pending', accountId }) =>
-            status === 'pending' && (accountId === who.id || isManager)),
         });
       case 'rekey':
         return reply(200, { tasks: this.rekeys });
@@ -594,7 +647,7 @@ export class TeamWorld {
 
 /** Leaves the request of a new device of `who` with the server. `invite` is the link that brought them, if one did. */
 export async function askToJoin(world, who, {
-  kind = PHONE, invite = '', id = '11111111-1111-4111-8111-11111111111' + world.requests.length, ...names
+  kind = PHONE, invite = '', id = `11111111-1111-4111-8111-${String(world.requests.length).padStart(12, '1')}`, ...names
 } = {}) {
   const device = await newDevice(who, kind);
   const signed = await signTeamEnrollment({

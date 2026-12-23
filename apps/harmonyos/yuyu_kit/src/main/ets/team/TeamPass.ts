@@ -13,6 +13,7 @@ import type { TeamEnvelopeContext, TeamScope } from '../crypto/TeamHpke';
 import { checkTeamVersion, evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
 import type { TeamEffectiveState, TeamVersionRef } from '../crypto/TeamLocal';
 import type { ServerSigner } from '../protocol/AccountClient';
+import { TeamAsker } from './TeamAsking';
 import {
   emptyTeamLists, teamDevicesOf, teamHandledDevices, teamHex, teamNoticesOf, teamPeople, teamProjectPeople,
   teamWaitingDevices,
@@ -25,6 +26,8 @@ import { cleanTeamName, cleanTeamText, TeamRequestError } from './TeamHttp';
 import type {
   TeamApi, TeamChainRow, TeamListing, TeamObjectRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow, TeamResourceRow,
 } from './TeamHttp';
+import { teamIdBytes, teamIdText, teamScopeKeys, TeamSecret } from './TeamKeys';
+import type { TeamOwnDevice } from './TeamKeys';
 import {
   openTeamObject, TEAM_ACTIVATIONS, TEAM_PROJECT_INFO, TEAM_REPOSITORY, TEAM_RESOURCE, TEAM_WITHDRAWALS, teamVersionOf,
 } from './TeamObjects';
@@ -33,25 +36,14 @@ import { emptyTeamRecord, extendTeamRecord, holdsTeamHead, pullTeamChain, reopen
 import type { TeamRecord, TeamRecordCheck } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
 import type { TeamCheckedRequest } from './TeamRequests';
-import { TeamSecret, teamIdBytes, teamIdText, teamScopeKeys } from './TeamStore';
-import type { TeamFarewellReason, TeamOwnDevice, TeamSaved } from './TeamStore';
+import type { TeamFarewellReason } from './TeamStore';
+import type { TeamWork } from './TeamWork';
 
 /** An account on a server. */
 export interface TeamPlace {
   /** Whether that is the official service, which has rules of its own. */
   isHosted: boolean;
   accountId: string;
-}
-
-/** What this device knows of a team between two passes. */
-export interface TeamWork {
-  teamId: string;
-  saved: TeamSaved;
-  content: TeamSavedContent | null;
-  /** The records that are open, by scope. */
-  records: Map<string, TeamRecord>;
-  /** What the server was told since the app runs. */
-  told: Set<string>;
 }
 
 export type TeamConnection = 'waiting' | 'online' | 'offline' | 'signed-out';
@@ -62,10 +54,10 @@ export interface TeamPassEnd {
   leaves: TeamFarewellReason | null;
   /** What people read from now on, or null when nothing new came. */
   content: TeamSavedContent | null;
-  haveRowsChanged: boolean;
-  haveKeysChanged: boolean;
   /** Something referred to commits that did not come. They may have been written meanwhile. */
   isBehind: boolean;
+  /** Everything that was asked about the team itself was answered. */
+  isTeamRead: boolean;
 }
 
 export interface TeamPassOptions {
@@ -77,6 +69,8 @@ export interface TeamPassOptions {
   isLast: boolean;
   /** In milliseconds. */
   now: number;
+  /** Writes down what is new of the team, and says whether that worked. */
+  keep: () => Promise<boolean>;
 }
 
 /** Who signs the receipts of a server, asked as seldom as that goes. */
@@ -199,8 +193,6 @@ export class TeamPass {
   private instance: Uint8Array = new Uint8Array(0);
   private wasRefused = false;
   private isFilling = false;
-  private haveRowsChanged = false;
-  private haveKeysChanged = false;
 
   constructor(place: TeamPlace, api: TeamApi, signer: TeamSigner, work: TeamWork, options: TeamPassOptions) {
     this.place = place;
@@ -229,11 +221,11 @@ export class TeamPass {
       return this.end(null, await this.isOut() ? 'removed' : null);
     }
     const { device } = saved.keys;
-    const own = device === null ? undefined : team.state.devices.get(teamHex(device.id));
-    if (own?.revoked === true) {
+    const known = device === null ? undefined : team.state.devices.get(teamHex(device.id));
+    if (known?.revoked === true) {
       return this.end(null, this.farewellIn(team));
     }
-    if (device !== null && own === undefined) {
+    if (device !== null && known === undefined) {
       // Its keys prove that the record had it once, and they may be the last ones.
       if (!this.isRestoring) {
         this.pause('', DEVICE_MISSING);
@@ -247,14 +239,17 @@ export class TeamPass {
     if (this.isPaused('')) {
       return this.end(null, null);
     }
-    await Promise.all([this.readLists(team), this.readRequests()]);
+    const asker = this.asker();
+    await this.followRequest(asker, team);
+    const isIn = saved.keys.device !== null;
+    await Promise.all([this.readLists(team), this.readRequests(), asker.tidy()]);
     const reading: Reading = {
       id: '', scope: { record: team, team, keys: teamScopeKeys(saved.keys, '').keys }, effective: null,
     };
     let keyState: TeamKeyState = 'unknown';
     let resources = this.knownResources('');
     let isPartial = this.before?.isPartial ?? true;
-    if (own !== undefined) {
+    if (isIn) {
       keyState = await this.readKeys('', team);
       const [withdrawn, texts] = await Promise.all([
         this.readPublished(reading, TEAM_WITHDRAWALS, teamId), this.readResources(reading),
@@ -264,7 +259,7 @@ export class TeamPass {
       isPartial = this.partial.has('');
     }
     const readings = await Promise.all(this.lists.projects.map((row: TeamProjectRow): Promise<ProjectReading> =>
-      this.readProject(row, reading, own !== undefined)));
+      this.readProject(row, reading, isIn)));
     if (this.found.has('')) {
       return this.end(null, null);
     }
@@ -279,15 +274,20 @@ export class TeamPass {
       this.releaseWhatPassed();
     }
     this.prune();
-    const devices = await teamDevicesOf(team, this.place.accountId, this.lists.devices);
-    const waiting = teamWaitingDevices(team, this.place.accountId, this.lists.requests, this.names);
+    const { request } = saved.keys;
+    // This device is not in before the user says so, whatever the record has by now.
+    const asking = request?.device.id ?? '';
+    const devices = await teamDevicesOf(team, this.place.accountId, this.lists.devices, asking);
+    const own = [request?.id, ...saved.marks.dropped.map(({ requestId }): string => requestId)];
+    const waiting = teamWaitingDevices(team, this.place.accountId, this.lists.requests, this.names)
+      .filter(({ requestId }: TeamWaitingDevice): boolean => !own.includes(requestId));
     const [handled, gone] = this.followUp(team, waiting);
     return this.end({
       view: {
         savedAt: this.isWhole() ? this.options.now : this.before?.savedAt ?? this.options.now,
         name: this.options.listing?.name ?? this.before?.name ?? '',
         isRecoverable: team.state.recovery === COMPANY,
-        people: teamPeople(team, this.lists.people, this.names),
+        people: teamPeople(team, this.lists.people, this.names, asking),
         names: this.names,
         projects: projects.map(({ project }): TeamProject => project),
         resources: this.arrange(resources),
@@ -322,7 +322,7 @@ export class TeamPass {
       this.troubles.some((error: TeamRequestError): boolean => error.trouble === trouble);
     return {
       connection: has('signed-out') ? 'signed-out' : has('offline') ? 'offline' : 'online', leaves, content,
-      haveRowsChanged: this.haveRowsChanged, haveKeysChanged: this.haveKeysChanged, isBehind: this.behind.size > 0,
+      isBehind: this.behind.size > 0, isTeamRead: !this.unread.has(''),
     };
   }
 
@@ -370,6 +370,27 @@ export class TeamPass {
   private miss(scope: string, error: TeamRequestError): void {
     this.troubles.push(error);
     this.unread.add(scope);
+  }
+
+  private asker(): TeamAsker {
+    return new TeamAsker({
+      api: this.api, accountId: this.place.accountId, work: this.work, keep: this.options.keep,
+      meet: (accountId: string, name: string): void => {
+        if (name.length > 0) {
+          this.names[accountId] = name;
+        }
+      },
+    });
+  }
+
+  /** Finds out what became of this device's own request. */
+  private async followRequest(asker: TeamAsker, team: TeamRecord): Promise<void> {
+    const isBehind = await this.attempt(() => asker.follow(team, this.options.isLast));
+    if (isBehind instanceof TeamRequestError) {
+      this.miss('', isBehind);
+    } else if (isBehind) {
+      this.behind.add('');
+    }
   }
 
   /**
@@ -462,8 +483,8 @@ export class TeamPass {
       if (head === null || length > head.seq + 1 || saved.rows.scopes.get(scope)?.length !== length) {
         saved.rows.scopes.set(scope, record.rows);
         keys.head = record.state.head ?? null;
-        this.haveRowsChanged = true;
-        this.haveKeysChanged = true;
+        this.work.hasNewRows = true;
+        this.work.hasNewKeys = true;
       }
     }
     if (fault === BEHIND) {
@@ -510,8 +531,8 @@ export class TeamPass {
       records.delete(scope);
       saved.rows.scopes.delete(scope);
       saved.keys.scopes.delete(scope);
-      this.haveRowsChanged = true;
-      this.haveKeysChanged = true;
+      this.work.hasNewRows = true;
+      this.work.hasNewKeys = true;
       return this.readRecord(scope, team);
     }
     return this.pause(scope, 'chain_conflict');
@@ -523,7 +544,7 @@ export class TeamPass {
     if (keys.fault !== reason) {
       keys.fault = reason;
       keys.faultAt = this.options.now;
-      this.haveKeysChanged = true;
+      this.work.hasNewKeys = true;
       if (!UNTOLD.includes(reason)) {
         this.tell(scope, reason);
       }
@@ -558,7 +579,7 @@ export class TeamPass {
     if (keys.fault.length > 0) {
       keys.fault = '';
       keys.faultAt = 0;
-      this.haveKeysChanged = true;
+      this.work.hasNewKeys = true;
     }
   }
 
@@ -699,7 +720,7 @@ export class TeamPass {
         };
         try {
           keys.set(row.epoch, new TeamSecret(await openTeamEnvelope(context, device.kemSecret.bytes(), row.sealed)));
-          this.haveKeysChanged = true;
+          this.work.hasNewKeys = true;
           broken.delete(row.epoch);
         } catch (error) {
           if (!(error instanceof TeamCryptoError)) {
@@ -915,7 +936,7 @@ export class TeamPass {
       }
     }
     seen.set(id, at);
-    this.haveKeysChanged = true;
+    this.work.hasNewKeys = true;
   }
 
   private async readProject(row: TeamProjectRow, team: Reading, isOpen: boolean): Promise<ProjectReading> {
@@ -1096,8 +1117,8 @@ export class TeamPass {
       return;
     }
     records.delete(id);
-    this.haveRowsChanged = saved.rows.scopes.delete(id) || this.haveRowsChanged;
-    this.haveKeysChanged = saved.keys.scopes.delete(id) || this.haveKeysChanged;
+    this.work.hasNewRows = saved.rows.scopes.delete(id) || this.work.hasNewRows;
+    this.work.hasNewKeys = saved.keys.scopes.delete(id) || this.work.hasNewKeys;
   }
 
   /** Forgets versions that nothing uses any more, once it is sure that nothing does. */

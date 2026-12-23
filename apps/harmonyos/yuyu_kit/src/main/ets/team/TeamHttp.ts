@@ -21,12 +21,25 @@ export class TeamRequestError extends Error {
   readonly code: string;
   /** What else came with a refusal. */
   readonly answer: TeamJson;
+  /** The status the server gave, or 0 when it gave none. */
+  readonly status: number;
 
-  constructor(trouble: TeamRequestTrouble, code: string, answer: TeamJson = {}) {
+  constructor(trouble: TeamRequestTrouble, code: string, answer: TeamJson = {}, status: number = 0) {
     super('Team request failed');
     this.trouble = trouble;
     this.code = code;
     this.answer = answer;
+    this.status = status;
+  }
+
+  /** Whether the server itself did not take what was sent. That somebody sends too much is a reason of its own. */
+  get isRefusal(): boolean {
+    return this.trouble === 'refused' || this.status === 429;
+  }
+
+  /** Whether the server says that something is not there, or not for this account. */
+  get isDenial(): boolean {
+    return this.trouble === 'refused' && (this.status === 403 || this.status === 404);
   }
 }
 
@@ -125,6 +138,31 @@ export interface TeamRequestRow {
   expiresAt: number;
 }
 
+/** A device that wants to compare digits, or the answer of one that has read a code: the server keeps both as one. */
+export interface TeamChallengeRow {
+  accountId: string;
+  personName: string;
+  deviceId: string;
+  sign: Uint8Array;
+  kem: Uint8Array;
+  nonce: Uint8Array;
+  expiresAt: number;
+  isExpired: boolean;
+}
+
+/** What became of a request. */
+export interface TeamRequestState {
+  row: TeamRequestRow;
+  /** `pending`, or how it ended. */
+  status: string;
+  /** The part of the digits that the new device gave, or null. */
+  revealed: Uint8Array | null;
+  challenges: TeamChallengeRow[];
+  /** Who declined it, '' when nobody did or the server does not tell. */
+  declinedBy: string;
+  declinedByName: string;
+}
+
 /** A change of keys that is still to be made. */
 export interface TeamRekeyRow {
   id: string;
@@ -170,11 +208,11 @@ function readRefusal(response: AccountResponse): TeamRequestError {
     return notTheServer();
   }
   if (response.status === 401 || code === 'reauth_required') {
-    return new TeamRequestError('signed-out', code);
+    return new TeamRequestError('signed-out', code, {}, response.status);
   }
   const answer = JSON.parse(response.body) as TeamJson;
   const isPassing = response.status === 429 || response.status >= 500;
-  return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer);
+  return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
 }
 
 function readJson(body: string): TeamJson {
@@ -307,11 +345,34 @@ function readRequestRow(row: TeamJson): TeamRequestRow {
   };
 }
 
+function readRequestState(answer: TeamJson): TeamRequestState {
+  const revealed = answer['revealedNonce'];
+  const declinedBy = answer['declinedBy'];
+  return {
+    row: readRequestRow(answer), status: text(answer, 'status'),
+    revealed: typeof revealed === 'string' ? decodeBase64(revealed) : null,
+    challenges: readList(answer, 'challenges', (row: TeamJson): TeamChallengeRow => ({
+      accountId: id(row, 'approverAccountId'), personName: cleanTeamName(optionalText(row, 'approverDisplayName')),
+      deviceId: id(row, 'approverDeviceId'), sign: binary(row, 'signPk'), kem: binary(row, 'kemPk'),
+      nonce: binary(row, 'nonce'), expiresAt: time(row, 'expiresAt'), isExpired: row['expired'] === true,
+    })),
+    declinedBy: isTeamUuid(declinedBy) ? declinedBy : '',
+    declinedByName: cleanTeamName(optionalText(answer, 'declinedByDisplayName')),
+  };
+}
+
 function teamPath(teamId: string, projectId: string = ''): string {
   if (!isTeamUuid(teamId) || (projectId.length > 0 && !isTeamUuid(projectId))) {
     throw new TeamRequestError('refused', 'validation');
   }
   return projectId.length > 0 ? `/api/v1/teams/${teamId}/projects/${projectId}` : `/api/v1/teams/${teamId}`;
+}
+
+function requestPath(teamId: string, requestId: string): string {
+  if (!isTeamUuid(requestId)) {
+    throw new TeamRequestError('refused', 'validation');
+  }
+  return `${teamPath(teamId)}/devices/requests/${requestId}`;
 }
 
 /** One account's questions to one server. Every method throws a `TeamRequestError` when it got no answer to them. */
@@ -361,6 +422,30 @@ export class TeamApi {
 
   async requests(teamId: string): Promise<TeamRequestRow[]> {
     return readList(await this.get(`${teamPath(teamId)}/devices/requests`), 'requests', readRequestRow);
+  }
+
+  /** One request, also after it ended. Whoever made it may ask, and whoever runs the team. */
+  async request(teamId: string, requestId: string): Promise<TeamRequestState> {
+    return readRequestState(await this.get(requestPath(teamId, requestId)));
+  }
+
+  /** Asks for a device to be let in, and says until when that holds. `model` tells people what kind of phone it is. */
+  async sendRequest(teamId: string, body: Uint8Array, signature: Uint8Array, model: string): Promise<number> {
+    const sent: TeamJson = { body: encodeBase64(body), signature: encodeBase64(signature) };
+    if (model.length > 0) {
+      sent['deviceModel'] = model;
+    }
+    return time(await this.post(`${teamPath(teamId)}/devices/requests`, sent), 'expiresAt');
+  }
+
+  /** Takes a request of this account back. */
+  async withdraw(teamId: string, requestId: string): Promise<void> {
+    await this.ask({ method: 'DELETE', path: requestPath(teamId, requestId) });
+  }
+
+  /** Gives a new device's part of the digits, which cannot be changed after that. */
+  async reveal(teamId: string, requestId: string, nonce: Uint8Array): Promise<void> {
+    await this.post(`${requestPath(teamId, requestId)}/reveal`, { nonce: encodeBase64(nonce) });
   }
 
   async rekeys(teamId: string): Promise<TeamRekeyRow[]> {
@@ -436,7 +521,7 @@ export class TeamApi {
       note['seq'] = head.seq;
       note['hash'] = encodeBase64(head.hash);
     }
-    await this.ask({ method: 'POST', path: `${teamPath(teamId)}/security-alarms`, body: JSON.stringify(note) });
+    await this.post(`${teamPath(teamId)}/security-alarms`, note);
   }
 
   private async object(path: string, version: number): Promise<TeamObjectRow> {
@@ -445,6 +530,10 @@ export class TeamApi {
 
   private async get(path: string): Promise<TeamJson> {
     return this.ask({ method: 'GET', path });
+  }
+
+  private async post(path: string, sent: TeamJson): Promise<TeamJson> {
+    return this.ask({ method: 'POST', path, body: JSON.stringify(sent) });
   }
 
   protected async ask(request: AccountRequest): Promise<TeamJson> {

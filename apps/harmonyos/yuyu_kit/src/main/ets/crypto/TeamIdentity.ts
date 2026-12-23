@@ -106,7 +106,7 @@ export async function signTeamEnrollment(
 }
 
 /** Reads what a device asked for, whoever wrote it. */
-function readEnrollment(body: Uint8Array): TeamEnrollment {
+export function parseTeamEnrollment(body: Uint8Array): TeamEnrollment {
   const m = decodeTeamCbor(body).asMap([0, 1, 2, 3, 4, 5, 6, 7], [8, 9]);
   teamCryptoCheck(!m.has(9) || m.has(8), 'invalid_format');
   const keys = parseTeamDeviceKeys(m.get(3), m.get(4));
@@ -128,7 +128,7 @@ export async function verifyTeamEnrollment(
   record: TeamSignedRecord,
   primitives: CryptoPrimitives = currentCryptoPrimitives()
 ): Promise<TeamEnrollment> {
-  const enrollment = readEnrollment(record.body);
+  const enrollment = parseTeamEnrollment(record.body);
   const ok = await teamEd25519Verify(
     enrollment.sign,
     teamDomainMessage('enroll-request', [record.body]),
@@ -155,7 +155,7 @@ export function parseTeamScanCode(text: string): TeamScanCode {
   teamCryptoCheck(parts.length === 2, 'invalid_format');
   const body = decodeCanonicalBase64Url(parts[0]);
   const secret = decodeCanonicalBase64Url(parts[1], 16);
-  return { body, enrollment: readEnrollment(body), secret };
+  return { body, enrollment: parseTeamEnrollment(body), secret };
 }
 
 /**

@@ -379,6 +379,55 @@ test('a team stays open without a sign-in, and not for somebody else or once it 
   assert.deepEqual([app.desk.state().openTeam, app.teams], ['', {}]);
 });
 
+test('what the user asks for goes to the server in use, and says what stood in the way', async () => {
+  const { app, world, chen, tang } = await chensApp();
+  const { teamId } = world;
+  world.invite(tang);
+  const computer = await world.join(tang);
+  await app.use(SHANQUE, tang);
+  const { desk } = app;
+  const asking = () => app.team().asking;
+  assert.equal(desk.scanCode(teamId), '');
+  assert.equal(await desk.ask(teamId, 'HUAWEI Mate 70'), null);
+  assert.deepEqual([asking().step, world.requests[0].deviceModel, desk.scanCode(teamId).startsWith('yuyu-team-enroll:')],
+    ['waiting', 'HUAWEI Mate 70', true]);
+  const { requestId } = asking();
+  await world.check(requestId, computer);
+  assert.equal(await desk.checkRequest(teamId), null);
+  assert.equal(await desk.pick(teamId, computer.id), null);
+  assert.equal(asking().step, 'comparing');
+  assert.equal((await desk.pick(teamId, world.computer.id)).reason, 'gone');
+  assert.equal(await desk.answer(teamId, requestId, true), null);
+  assert.equal(asking().isConfirmed, true);
+  assert.equal(await desk.answer(teamId, requestId, false), null);
+  assert.equal(asking().end.reason, 'mismatch');
+  assert.equal((await desk.review(teamId, requestId, true)).reason, 'gone');
+  assert.equal(await desk.ask(teamId), null);
+  assert.equal(await desk.withdraw(teamId), null);
+  assert.equal(asking(), null);
+  // What is known to happen is nothing for the log.
+  app.broken = () => new AccountError('network');
+  assert.equal((await desk.ask(teamId)).reason, 'unreached');
+  app.broken = null;
+  assert.deepEqual(app.logged, []);
+  await world.remove(tang);
+  await desk.refresh();
+  world.invite(tang);
+  app.files.fails = (step) => step.startsWith('remove');
+  assert.equal((await desk.ask(teamId)).reason, 'cannot-keep');
+  assert.equal(app.logged.length, 1);
+  app.files.fails = () => false;
+  // Whoever is signed out, or on another server, asks nobody for anything.
+  await app.use(OFFICIAL, chen);
+  const { length } = world.requests;
+  for (const act of [() => desk.ask(teamId), () => desk.withdraw(teamId), () => desk.answer(teamId, requestId, true)]) {
+    assert.equal((await act()).reason, 'gone');
+  }
+  app.start();
+  assert.deepEqual([(await app.desk.ask(teamId)).reason, app.desk.scanCode(teamId), world.requests.length],
+    ['unreached', '', length]);
+});
+
 test('storage that fails keeps nothing else from opening, and says nothing about anybody', async () => {
   const { app, world, chen } = await chensApp();
   const lin = person('林晓');

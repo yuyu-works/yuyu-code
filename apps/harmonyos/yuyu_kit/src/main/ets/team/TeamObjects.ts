@@ -11,8 +11,8 @@ import { parseTeamHead } from '../crypto/TeamSuite';
 import type { TeamChainHead } from '../crypto/TeamSuite';
 import type { TeamObjectRow, TeamWrapRow } from './TeamHttp';
 import type { TeamRecord } from './TeamRecord';
-import { teamIdText } from './TeamStore';
-import type { TeamSecret } from './TeamStore';
+import { teamIdText } from './TeamKeys';
+import type { TeamSecret } from './TeamKeys';
 
 export const TEAM_PROJECT_INFO = 1;
 export const TEAM_REPOSITORY = 2;

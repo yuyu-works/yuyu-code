@@ -1,0 +1,721 @@
+// This device's own way into a team. It asks to be let in, shows a code or digits to compare, and takes its place once
+// the record and the user say so. What the user says is taken down at once, also while a pass goes on. So whatever
+// waited for an answer looks again whether the request is still there.
+
+import { bytesEqual } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+import type { TeamChainState, TeamDevice } from '../crypto/TeamChain';
+import { isTeamManager } from '../crypto/TeamChain';
+import { teamDeviceId, teamFingerprint } from '../crypto/TeamHpke';
+import {
+  encodeTeamScanCode, parseTeamEnrollment, signTeamEnrollment, teamNonceCommit, teamSafetyCode, teamScanAnswer,
+} from '../crypto/TeamIdentity';
+import { generateTeamDevice } from '../crypto/TeamSuite';
+import type { TeamDeviceKeys } from '../crypto/TeamSuite';
+import { generateComputerLiveUuid } from '../remote-desktop/ComputerLive';
+import { teamHex } from './TeamContent';
+import { asTeamRequestError, TeamRequestError } from './TeamHttp';
+import type { TeamApi, TeamChallengeRow, TeamRequestState } from './TeamHttp';
+import { teamIdBytes, teamIdText, TeamSecret, wipeTeamRequest } from './TeamKeys';
+import type { TeamFacts, TeamOwnCheck, TeamOwnRequest } from './TeamKeys';
+import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
+import type { TeamRecord } from './TeamRecord';
+import type { TeamRequestEnd, TeamRequestEndReason } from './TeamStore';
+import { judgeTeamApproval } from './TeamVerdict';
+import { emptyTeamAskingNow, TeamDigits } from './TeamWork';
+import type { TeamOffer, TeamWork } from './TeamWork';
+
+/** A device that compares digits with this one, or is ready to. */
+export interface TeamChecker {
+  deviceId: string;
+  accountId: string;
+  isMine: boolean;
+  kind: 'computer' | 'phone';
+  /** Six groups of digits that stand for its keys. */
+  fingerprint: string;
+  /** Until when it can approve this one. */
+  expiresAt: number;
+}
+
+/**
+ * - `waiting`: nobody has seen to the request yet.
+ * - `offered`: the `checkers` are ready to compare digits, and the user picks one.
+ * - `revealing`: one was picked, and the server does not have this device's part of the digits yet.
+ * - `comparing`: the `digits` show. Once the user said that they are the same, only the approval may still be missing.
+ * - `reviewing`: it was approved, and the user looks at the `facts` before anything of the team is opened.
+ * - `over`: nothing comes of it any more, for the reason in `end`.
+ */
+export type TeamAskingStep = 'waiting' | 'offered' | 'revealing' | 'comparing' | 'reviewing' | 'over';
+
+/** How far this device is on its way into a team. */
+export interface TeamAsking {
+  step: TeamAskingStep;
+  /** '' when there is no request any more. */
+  requestId: string;
+  /** Six groups of digits that stand for the keys of this device. */
+  fingerprint: string;
+  /** Until when somebody can approve it, or 0 until the server has said that it has the request. */
+  expiresAt: number;
+  /** Whether another phone of the account can read the code. */
+  isScannable: boolean;
+  checkers: TeamChecker[];
+  digits: TeamDigits | null;
+  facts: TeamFacts | null;
+  /** Whether the user has said yes to the digits, or to the facts. */
+  isConfirmed: boolean;
+  end: TeamRequestEnd | null;
+}
+
+export interface TeamAskerOptions {
+  api: TeamApi;
+  accountId: string;
+  work: TeamWork;
+  /** Writes down what is new, and says whether that worked. */
+  keep: () => Promise<boolean>;
+  /** Told what people are called. Somebody who is not in the team yet cannot read that anywhere else. */
+  meet: (accountId: string, name: string) => void;
+}
+
+const PHONE = 2;
+/** How many devices of an account can wait in a team at a time. */
+const MOST_WAITING = 5;
+const NONCE_BYTES = 16;
+/** Only the user's own look at the digits, or at the code, tells that an approval is right. */
+const NOT_RIGHT = 'invalid_signature';
+
+function endOf(reason: TeamRequestEndReason, by: string = ''): TeamRequestEnd {
+  return { reason, by, before: null, now: null };
+}
+
+function random(): Uint8Array {
+  return currentCryptoPrimitives().randomBytes(NONCE_BYTES);
+}
+
+/** Whether `nonce` is what the device with these keys makes of the code of a request. */
+async function isAnswerTo(request: TeamOwnRequest, nonce: Uint8Array, keys: TeamDeviceKeys): Promise<boolean> {
+  if (request.scan === null) {
+    return false;
+  }
+  return bytesEqual(await teamScanAnswer(parseTeamEnrollment(request.body), request.scan.bytes(), keys), nonce);
+}
+
+/** Works out what is shown of a request and is not kept with it. */
+export async function prepareTeamAsking(work: TeamWork): Promise<void> {
+  const { request } = work.saved.keys;
+  if (request === null) {
+    return;
+  }
+  const { check, device } = request;
+  const fingerprint = await teamFingerprint(device.sign, device.kem);
+  const checkFingerprint = check === null ? '' : await teamFingerprint(check.sign, check.kem);
+  const digits = check === null ? null : new TeamDigits(await teamSafetyCode(
+    parseTeamEnrollment(request.body), request.nonce.bytes(), { sign: check.sign, kem: check.kem }, check.nonce,
+    check.nonce));
+  if (work.saved.keys.request === request && request.check === check) {
+    work.asking.fingerprint = fingerprint;
+    work.asking.checkFingerprint = checkFingerprint;
+    work.asking.digits = digits;
+  }
+}
+
+/** What another phone of the account reads to approve this one, or '' when no code does. It is for the screen only. */
+export function teamScanCodeOf(work: TeamWork): string {
+  const { keys, marks } = work.saved;
+  const { request } = keys;
+  return request === null || request.scan === null || request.expiresAt === 0 || marks.end !== null
+    ? ''
+    : encodeTeamScanCode(request.body, request.scan.bytes());
+}
+
+/** How this device's request stands, or null when there is nothing to say about one. */
+export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | null {
+  const { farewell, keys, marks } = work.saved;
+  const { request } = keys;
+  const { end } = marks;
+  if (keys.device !== null || farewell !== null || (request === null && end === null)) {
+    return null;
+  }
+  const { checkFingerprint, digits, fingerprint, offers } = work.asking;
+  const checkerOf = (check: TeamOwnCheck, itsFingerprint: string): TeamChecker => ({
+    deviceId: check.deviceId, accountId: check.accountId, isMine: check.accountId === accountId,
+    kind: check.kind === PHONE ? 'phone' : 'computer', fingerprint: itsFingerprint, expiresAt: check.expiresAt,
+  });
+  const check = request?.check ?? null;
+  const facts = request?.facts ?? null;
+  let step: TeamAskingStep = offers.length > 0 ? 'offered' : 'waiting';
+  if (end !== null) {
+    step = 'over';
+  } else if (facts !== null) {
+    step = 'reviewing';
+  } else if (check !== null) {
+    step = check.isRevealed && digits !== null ? 'comparing' : 'revealing';
+  }
+  return {
+    step,
+    requestId: request?.id ?? '',
+    fingerprint,
+    expiresAt: request?.expiresAt ?? 0,
+    isScannable: request !== null && request.scan !== null,
+    checkers: check !== null
+      ? [checkerOf(check, checkFingerprint)]
+      : offers.map((offer: TeamOffer): TeamChecker => checkerOf(offer.check, offer.fingerprint)),
+    digits: step === 'comparing' ? digits : null,
+    facts,
+    isConfirmed: facts !== null ? request?.isReviewed === true : check?.isConfirmed === true,
+    end,
+  };
+}
+
+/** Moves this device's request in one team forward. */
+export class TeamAsker {
+  private readonly api: TeamApi;
+  private readonly accountId: string;
+  private readonly work: TeamWork;
+  private readonly keep: () => Promise<boolean>;
+  private readonly meet: (accountId: string, name: string) => void;
+
+  constructor(options: TeamAskerOptions) {
+    this.api = options.api;
+    this.accountId = options.accountId;
+    this.work = options.work;
+    this.keep = options.keep;
+    this.meet = options.meet;
+  }
+
+  private get request(): TeamOwnRequest | null {
+    return this.work.saved.keys.request;
+  }
+
+  /** Makes a request with keys of its own and keeps it, before anybody hears of it. */
+  async begin(instance: Uint8Array, model: string): Promise<void> {
+    const { saved, teamId } = this.work;
+    const { keys, marks } = saved;
+    const made = await generateTeamDevice();
+    const id = generateComputerLiveUuid();
+    const nonce = random();
+    const { body, signature } = await signTeamEnrollment({
+      instance, team: teamIdBytes(teamId), account: teamIdBytes(this.accountId), sign: made.sign, kem: made.kem,
+      kind: PHONE, commitment: await teamNonceCommit(nonce), request: teamIdBytes(id),
+    }, made.seed);
+    marks.needsDigits = marks.needsDigits || saved.hasLostKeys;
+    const request: TeamOwnRequest = {
+      id,
+      device: {
+        id: teamIdText(await teamDeviceId(made.sign, made.kem)), sign: made.sign, kem: made.kem,
+        signSeed: new TeamSecret(made.seed), kemSecret: new TeamSecret(made.secret),
+      },
+      nonce: new TeamSecret(nonce), scan: marks.needsDigits ? null : new TeamSecret(random()), body, signature, model,
+      expiresAt: 0, check: null, facts: null, isReviewed: false,
+    };
+    const { end } = marks;
+    keys.request = request;
+    marks.end = null;
+    this.work.asking = emptyTeamAskingNow();
+    this.note(true);
+    await prepareTeamAsking(this.work);
+    if (!await this.keep()) {
+      if (this.request === request) {
+        keys.request = null;
+        marks.end = end;
+        this.note(true);
+      }
+      wipeTeamRequest(request);
+      throw new TeamObstacle('cannot-keep');
+    }
+  }
+
+  /** Sends the request that is kept. One that came through before may be sent again. */
+  async send(): Promise<void> {
+    const { request } = this;
+    if (request === null) {
+      return;
+    }
+    try {
+      const expiresAt = await this.sendIt(request);
+      if (this.request === request) {
+        request.expiresAt = expiresAt;
+        this.note();
+      }
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (!failure.isRefusal) {
+        // The server may well have it.
+        throw teamObstacleOf(failure);
+      }
+      if (this.request === request) {
+        this.finish(null, false);
+      }
+      throw failure.code === 'rate_limited' ? await this.whyNotNow() : teamObstacleOf(failure);
+    }
+  }
+
+  /** Until when the server keeps it. */
+  private async sendIt(request: TeamOwnRequest): Promise<number> {
+    const { teamId } = this.work;
+    try {
+      return await this.api.sendRequest(teamId, request.body, request.signature, request.model);
+    } catch (error) {
+      const { code, status } = asTeamRequestError(error);
+      if (code === 'team_conflict') {
+        // It came through, and only the answer got lost.
+        return (await this.api.request(teamId, request.id)).row.expiresAt;
+      }
+      if (status !== 400 || request.model.length === 0) {
+        throw error;
+      }
+      // An older server takes no names.
+      request.model = '';
+      return this.sendIt(request);
+    }
+  }
+
+  /** The server says the same about too many that wait and too many within an hour. */
+  private async whyNotNow(): Promise<TeamObstacle> {
+    try {
+      const mine = (await this.api.requests(this.work.teamId)).filter(({ accountId }): boolean =>
+        accountId === this.accountId);
+      return new TeamObstacle(mine.length >= MOST_WAITING ? 'too-many-waiting' : 'too-often');
+    } catch {
+      return new TeamObstacle('too-often');
+    }
+  }
+
+  /**
+   * Takes the request back, so that nobody approves it any more. False when somebody has seen to it already, and only
+   * the record tells how.
+   */
+  async withdraw(): Promise<boolean> {
+    const { request } = this;
+    if (request === null) {
+      return true;
+    }
+    try {
+      await this.api.withdraw(this.work.teamId, request.id);
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (failure.code === 'team_conflict') {
+        return false;
+      }
+      // One that the server does not have is over as well.
+      if (!failure.isDenial) {
+        throw teamObstacleOf(failure);
+      }
+    }
+    if (this.request === request) {
+      this.finish(null, false);
+    }
+    return true;
+  }
+
+  /**
+   * Finds out what became of the request. Only the record lets this device in, and what the server says of the request
+   * tells no more than how it goes on. True when the server knows of an approval that is not in the record yet.
+   */
+  async follow(record: TeamRecord, isLast: boolean): Promise<boolean> {
+    const { request } = this;
+    if (request === null) {
+      return false;
+    }
+    const { facts, says, signer } = await judgeTeamApproval(record, request, this.accountId);
+    if (this.request !== request) {
+      return false;
+    }
+    const { marks } = this.work.saved;
+    this.work.asking.awaitsWord = says === 'unconfirmed' || says === 'unreviewed';
+    if (says !== 'unreviewed' && request.facts !== null) {
+      request.facts = null;
+      request.isReviewed = false;
+      this.note();
+    }
+    if (says === 'nothing') {
+      return this.readState(request, record, isLast);
+    }
+    if (marks.end !== null) {
+      // It was approved in time after all.
+      marks.end = null;
+      this.note(true);
+    }
+    if (says === 'revoked') {
+      this.finish(endOf('expired'), false);
+    } else if (says === 'refused') {
+      this.stop(endOf('unproven'), NOT_RIGHT);
+    } else if (says === 'good') {
+      this.admit(request);
+    } else if (says === 'scanned') {
+      await this.readAnswer(request, signer as TeamDevice);
+    } else if (says === 'unreviewed') {
+      request.facts = facts;
+      request.isReviewed = false;
+      this.note();
+    } else if (request.check?.isRevealed === false) {
+      // Whoever approved it had the digits, so this device's part came through.
+      request.check.isRevealed = true;
+      this.note();
+    }
+    return false;
+  }
+
+  /** Whether the device that approved this one gave the answer to its code. Until that can be read, nothing changes. */
+  private async readAnswer(request: TeamOwnRequest, signer: TeamDevice): Promise<void> {
+    let state: TeamRequestState;
+    try {
+      state = await this.api.request(this.work.teamId, request.id);
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (!failure.isDenial) {
+        throw failure;
+      }
+      // The server keeps a request only for a while.
+      if (this.request === request) {
+        this.finish(endOf('expired'), false);
+      }
+      return;
+    }
+    const id = teamIdText(signer.id);
+    const answer = state.challenges.find(({ deviceId }: TeamChallengeRow): boolean => deviceId === id);
+    const isRight = answer !== undefined && await isAnswerTo(request, answer.nonce, signer);
+    if (this.request !== request) {
+      return;
+    }
+    if (isRight) {
+      this.admit(request);
+    } else {
+      this.stop(endOf('unproven'), NOT_RIGHT);
+    }
+  }
+
+  private async readState(request: TeamOwnRequest, record: TeamRecord, isLast: boolean): Promise<boolean> {
+    let state: TeamRequestState;
+    try {
+      state = await this.api.request(this.work.teamId, request.id);
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (!failure.isDenial) {
+        throw failure;
+      }
+      if (this.request === request && request.expiresAt === 0) {
+        // It never got there.
+        await this.sendAgain();
+      } else if (this.request === request) {
+        this.finish(endOf('expired'), false);
+      }
+      return false;
+    }
+    return this.request === request && await this.take(state, request, record, isLast);
+  }
+
+  private async sendAgain(): Promise<void> {
+    try {
+      await this.send();
+    } catch (error) {
+      if (this.request !== null) {
+        throw new TeamRequestError('offline', 'network');
+      }
+      if (!(error instanceof TeamObstacle)) {
+        throw error;
+      }
+    }
+  }
+
+  /** Goes by what the server says of a request that is not in the record. */
+  private async take(
+    state: TeamRequestState, request: TeamOwnRequest, record: TeamRecord, isLast: boolean
+  ): Promise<boolean> {
+    const { marks } = this.work.saved;
+    if (state.status !== 'pending') {
+      return this.close(state, isLast);
+    }
+    if (request.expiresAt === 0) {
+      request.expiresAt = state.row.expiresAt;
+      this.note();
+    }
+    for (const { accountId, personName } of state.challenges) {
+      this.meet(accountId, personName);
+    }
+    // Whoever has read the code left the answer in the same place. That is nobody to compare digits with.
+    const answers = await Promise.all(state.challenges.map(({ kem, nonce, sign }: TeamChallengeRow): Promise<boolean> =>
+      isAnswerTo(request, nonce, { sign, kem })));
+    const rows = state.challenges.filter((_: TeamChallengeRow, i: number): boolean => !answers[i]);
+    const offers = request.check === null ? await this.offersOf(rows, record.state) : [];
+    if (this.request !== request) {
+      return false;
+    }
+    const { check } = request;
+    if (check === null) {
+      this.work.asking.offers = offers;
+      // Each device compares a request once, so none of these can begin again.
+      this.setTimedOut(rows.length > 0 && rows.every(({ isExpired }: TeamChallengeRow): boolean => isExpired));
+      return false;
+    }
+    const row = rows.find(({ deviceId }: TeamChallengeRow): boolean => deviceId === check.deviceId);
+    if (row !== undefined && !(bytesEqual(row.nonce, check.nonce) && bytesEqual(row.sign, check.sign) &&
+      bytesEqual(row.kem, check.kem))) {
+      this.stop(endOf('unproven'), NOT_RIGHT);
+      return false;
+    }
+    this.setTimedOut(row === undefined || row.isExpired);
+    if (check.isRevealed || marks.end !== null) {
+      return false;
+    }
+    await this.revealTo(request, check, state.revealed);
+    return false;
+  }
+
+  /** Gives the server this device's part of the digits once the choice of the other one is written down. */
+  private async revealTo(request: TeamOwnRequest, check: TeamOwnCheck, revealed: Uint8Array | null): Promise<void> {
+    if (revealed === null || !bytesEqual(revealed, request.nonce.bytes())) {
+      if (!await this.keep() || this.request !== request || request.check !== check) {
+        return;
+      }
+      await this.api.reveal(this.work.teamId, request.id, request.nonce.bytes());
+    }
+    if (this.request === request && request.check === check) {
+      check.isRevealed = true;
+      this.note();
+    }
+  }
+
+  private setTimedOut(isOver: boolean): void {
+    const { marks } = this.work.saved;
+    if (isOver !== (marks.end !== null)) {
+      marks.end = isOver ? endOf('timed-out') : null;
+      this.note(true);
+    }
+  }
+
+  /** Whether the server has an approval that is not in the record yet. */
+  private close({ declinedBy, declinedByName, status }: TeamRequestState, isLast: boolean): boolean {
+    if (status === 'approved' && !isLast) {
+      return true;
+    }
+    if (status === 'declined') {
+      this.meet(declinedBy, declinedByName);
+      this.finish(endOf('declined', declinedBy), false);
+    } else {
+      this.finish(status === 'withdrawn' ? null : endOf('expired'), false);
+    }
+    return false;
+  }
+
+  /** The devices that want to compare digits, as far as the record says that they may let this one in. */
+  private async offersOf(rows: TeamChallengeRow[], state: TeamChainState): Promise<TeamOffer[]> {
+    const me = teamHex(this.accountId);
+    const hasDevice = [...state.devices.values()].some(({ account, kind, revoked }: TeamDevice): boolean =>
+      !revoked && kind <= PHONE && account === me);
+    const offers: TeamOffer[] = [];
+    for (const row of rows) {
+      const device = state.devices.get(teamHex(row.deviceId));
+      const isTheirs = device !== undefined && !device.revoked && device.kind <= PHONE &&
+        device.account === teamHex(row.accountId) && bytesEqual(device.sign, row.sign) &&
+        bytesEqual(device.kem, row.kem) && row.nonce.length === NONCE_BYTES && !row.isExpired;
+      // Whoever has a device in the team lets the next one in with it, and nobody else does.
+      const mayDecide = device?.account === me ||
+        (isTeamManager(state, device?.account ?? '') && !hasDevice && me !== state.owner);
+      if (isTheirs && mayDecide) {
+        const check: TeamOwnCheck = {
+          deviceId: row.deviceId, accountId: row.accountId, kind: device.kind, sign: device.sign, kem: device.kem,
+          nonce: row.nonce, expiresAt: row.expiresAt, isRevealed: false, isConfirmed: false,
+        };
+        offers.push({ check, fingerprint: await teamFingerprint(device.sign, device.kem) });
+      }
+    }
+    return offers;
+  }
+
+  /**
+   * Asks for nothing but the request, which is little enough to do every few seconds. True when the whole team has to
+   * be read to know more, and null when there is nothing to ask.
+   */
+  async poll(): Promise<boolean | null> {
+    const { request } = this;
+    const { asking, records, teamId } = this.work;
+    if (request === null || asking.awaitsWord) {
+      return null;
+    }
+    const record = records.get('');
+    if (record === undefined) {
+      return true;
+    }
+    let state: TeamRequestState;
+    try {
+      state = await this.api.request(teamId, request.id);
+    } catch (error) {
+      const failure = asTeamRequestError(error);
+      if (failure.isDenial) {
+        return true;
+      }
+      throw failure;
+    }
+    if (this.request !== request) {
+      return false;
+    }
+    let isNew = state.status !== 'pending';
+    for (const { deviceId } of state.challenges) {
+      if (!record.state.devices.has(teamHex(deviceId)) && !asking.strangers.has(deviceId)) {
+        asking.strangers.add(deviceId);
+        isNew = true;
+      }
+    }
+    return isNew || this.take(state, request, record, false);
+  }
+
+  /** Picks the device to compare digits with. There is never another one for the same request. */
+  async pick(deviceId: string): Promise<void> {
+    const { request } = this;
+    if (request === null) {
+      throw new TeamObstacle('gone');
+    }
+    this.checkPause();
+    if (request.check === null) {
+      const offer = this.work.asking.offers.find(({ check }: TeamOffer): boolean => check.deviceId === deviceId);
+      if (offer === undefined) {
+        throw new TeamObstacle('gone');
+      }
+      const check: TeamOwnCheck = { ...offer.check };
+      request.check = check;
+      this.note();
+      await prepareTeamAsking(this.work);
+      if (!await this.keep()) {
+        if (this.request === request && request.check === check && !check.isRevealed) {
+          request.check = null;
+          this.note();
+        }
+        throw new TeamObstacle('cannot-keep');
+      }
+    }
+    if (request.check?.deviceId !== deviceId) {
+      throw new TeamObstacle('gone');
+    }
+  }
+
+  /** Takes down whether the other device shows the same digits. That holds without the server. */
+  async answer(isSame: boolean): Promise<void> {
+    const { request } = this;
+    const check = request?.check ?? null;
+    if (request === null || check === null || !check.isRevealed) {
+      throw new TeamObstacle('gone');
+    }
+    if (!isSame) {
+      this.stop(endOf('mismatch'), NOT_RIGHT);
+      await this.keep();
+    } else if (!check.isConfirmed) {
+      await this.confirm(request, (value: boolean): void => {
+        check.isConfirmed = value;
+      });
+    }
+  }
+
+  /** Takes down whether this is the team that the user meant. Nothing of it was opened until now. */
+  async review(isRight: boolean): Promise<void> {
+    const { request } = this;
+    if (request === null || request.facts === null) {
+      throw new TeamObstacle('gone');
+    }
+    if (!isRight) {
+      this.stop(null, '');
+      await this.keep();
+    } else if (!request.isReviewed) {
+      await this.confirm(request, (value: boolean): void => {
+        request.isReviewed = value;
+      });
+    }
+  }
+
+  /** Writes down that the user said yes, or leaves it as it was. */
+  private async confirm(request: TeamOwnRequest, set: (value: boolean) => void): Promise<void> {
+    this.checkPause();
+    set(true);
+    this.note();
+    if (!await this.keep() && this.request === request) {
+      set(false);
+      this.note();
+      throw new TeamObstacle('cannot-keep');
+    }
+  }
+
+  /** Nothing goes on by a record that did not pass its check. */
+  private checkPause(): void {
+    if ((this.work.saved.keys.scopes.get('')?.fault ?? '').length > 0) {
+      throw new TeamObstacle('paused');
+    }
+  }
+
+  /** Takes back what was given up while nobody could be asked, and tells the server what was refused then. */
+  async tidy(): Promise<void> {
+    const { saved, teamId } = this.work;
+    const { marks } = saved;
+    for (const dropped of marks.dropped.filter(({ isOpen }): boolean => isOpen)) {
+      if (await this.isSettled(this.api.withdraw(teamId, dropped.requestId))) {
+        dropped.isOpen = false;
+        this.note(true);
+      }
+    }
+    for (const alarm of [...marks.alarms]) {
+      if (await this.isSettled(this.api.alarm(teamId, '', alarm, null))) {
+        marks.alarms.splice(marks.alarms.indexOf(alarm), 1);
+        this.note(true);
+      }
+    }
+  }
+
+  /** Whether the server took something, or says that it never will. */
+  private async isSettled(sent: Promise<void>): Promise<boolean> {
+    try {
+      await sent;
+      return true;
+    } catch (error) {
+      return asTeamRequestError(error).trouble === 'refused';
+    }
+  }
+
+  /** Makes the keys of the request this device's own. */
+  private admit(request: TeamOwnRequest): void {
+    const { keys, marks, rows } = this.work.saved;
+    keys.device = request.device;
+    keys.request = null;
+    request.nonce.bytes().fill(0);
+    request.scan?.bytes().fill(0);
+    rows.deviceId = request.device.id;
+    marks.end = null;
+    this.work.asking = emptyTeamAskingNow();
+    this.work.hasNewRows = true;
+    this.note(true);
+  }
+
+  /** Gives the request up. From here on the user has to compare digits. */
+  private stop(end: TeamRequestEnd | null, alarm: string): void {
+    const { marks } = this.work.saved;
+    marks.needsDigits = true;
+    if (alarm.length > 0) {
+      marks.alarms.push(alarm);
+    }
+    this.finish(end, true);
+  }
+
+  /** Forgets the keys of the request, and keeps how it ended. */
+  private finish(end: TeamRequestEnd | null, isOpen: boolean): void {
+    const { keys, marks } = this.work.saved;
+    const request = keys.request as TeamOwnRequest;
+    marks.end = end;
+    marks.dropped.push({ requestId: request.id, deviceId: request.device.id, isOpen });
+    keys.request = null;
+    this.work.asking = emptyTeamAskingNow();
+    this.note(true);
+    wipeTeamRequest(request);
+  }
+
+  private note(isAboutMarks: boolean = false): void {
+    this.work.hasNewKeys = true;
+    this.work.hasNewMarks = this.work.hasNewMarks || isAboutMarks;
+  }
+}
+
+/** Forgets a request that was given up, when the app was closed before its keys were gone. */
+export function dropTeamRequest(work: TeamWork): void {
+  const { keys, marks } = work.saved;
+  if (keys.request !== null && marks.dropped.some(({ requestId }): boolean => requestId === keys.request?.id)) {
+    wipeTeamRequest(keys.request);
+    keys.request = null;
+    work.hasNewKeys = true;
+  }
+}
