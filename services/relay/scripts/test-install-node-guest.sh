@@ -132,7 +132,9 @@ reaches() {
 	systemctl daemon-reload
 	systemctl reset-failed reach
 }
-understood() { ! journalctl --no-pager | grep -E '(yuyu-node|reach)\.service:[0-9]+:'; }
+# systemd says so in the log of a line that it does not know. Before version 243 that is OOMPolicy, for
+# what it did not do yet: end a service in which the kernel killed something.
+understood() { ! journalctl --no-pager | grep -E '(yuyu-node|reach)\.service:[0-9]+:' | grep -v "Unknown lvalue 'OOMPolicy'"; }
 
 # The install command run again after the node's key was lost, and the key then put back.
 other_key() {
@@ -155,6 +157,19 @@ cut_short() {
 	kill -9 "$upgrading"
 	version_is "$1" && [ -e $bin/yuyu-relay.old ]
 }
+# An upgrade that loses its terminal while the node is stopped, which takes longer here for that.
+hung_up() {
+	mkdir $unit.d
+	printf '[Service]\nExecStop=/bin/sleep 3\n' >$unit.d/slow.conf
+	systemctl daemon-reload
+	setsid sh -s -- upgrade </test/install.sh >/dev/null 2>&1 &
+	upgrading=$!
+	soon 40 stopping
+	kill -HUP -- "-$upgrading"
+	wait "$upgrading"
+	[ $? = 143 ] && stopping
+}
+stopping() { [ "$(systemctl show -p ActiveState --value yuyu-node)" = deactivating ]; }
 # What an upgrade does before it replaces anything.
 keep() {
 	ln $bin/yuyu-node-launcher $bin/yuyu-node-launcher.old
@@ -556,6 +571,14 @@ part_old() {
 			check "cut short after the switch" cut_short 0.5.0
 			publish 0.3.0
 			# It goes on to 0.3.0 at once.
+			check "comes back, then upgrades" run 0 "the version from before it is back" upgrade
+		elif [ $version = 0.2.5 ]; then
+			publish 0.3.0
+			check "loses its terminal while the node is stopped" hung_up
+			check "which starts all the same" soon 20 runs 0.3.0
+			check "with another home for its user" home_is /nonexistent
+			rm -r $unit.d
+			systemctl daemon-reload
 			check "comes back, then upgrades" run 0 "the version from before it is back" upgrade
 		else
 			publish 0.3.0
