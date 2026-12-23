@@ -218,10 +218,12 @@ func Attach() (generation int, heartbeat func()) {
 	if generation < 1 {
 		return 0, func() {}
 	}
-	pipe := os.NewFile(3, "launcher")
-	if info, err := pipe.Stat(); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+	// Looked at by its name: a file made from the descriptor closes it once nobody holds that file,
+	// and without a launcher it is something else's.
+	if info, err := os.Stat("/proc/self/fd/3"); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 		return 0, func() {}
 	}
+	pipe := os.NewFile(3, "launcher")
 	attached()
 	return generation, func() { pipe.WriteString("heartbeat\n") }
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -404,6 +405,11 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	generation, heartbeat := Attach()
+	for range 3 {
+		// A file that nobody holds closes its descriptor some time after this.
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
 	heartbeat()
 	inherited, err := exec.Command("sh", "-c", "for fd in 3 4; do (: >&$fd) 2>&- && echo $fd; done; :").Output()
 	fmt.Printf("%d %q %v", generation, inherited, err)
