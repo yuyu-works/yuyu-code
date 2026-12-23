@@ -558,6 +558,14 @@ public actor YuyuAccount {
     }
   }
 
+  /// Takes back why the last sign-in did not finish, as once the server answers again. One that began meanwhile goes
+  /// on.
+  public func forgetFailure() async {
+    guard case .signedOut(_, .some) = status else { return }
+    set(.signedOut)
+    await giveBack()
+  }
+
   /// Takes the sign-in off this device before anything else can happen, as when the app leaves its server for good.
   /// `signOut` then ends it at the service.
   public nonisolated func forgetCredentials() {

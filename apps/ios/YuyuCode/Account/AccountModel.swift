@@ -375,6 +375,9 @@ final class AccountModel {
     await core.signOut()
   }
 
+  /// Takes back why the last sign-in did not finish. One that began meanwhile goes on.
+  func forgetFailure() async { await core.forgetFailure() }
+
   /// Signs out here before this returns, so nothing is left on this device however the app ends, then at the server.
   func leaveServer() {
     core.forgetCredentials()

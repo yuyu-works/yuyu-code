@@ -1189,6 +1189,32 @@ private final class Screen: Sendable {
     #expect(await signingIn.value == .signedOut)
   }
 
+  /// The server answers again, and the user begins anew just before the screens have heard of it.
+  @Test func takingBackAFailureLeavesASignInAlone() async throws {
+    let phone = try Phone()
+    let app = try await phone.signedIn()
+    phone.company.state.withLock { $0.isAway = true }
+    await app.account.signOut()
+    let failed = AccountStatus.signedOut(reason: nil, failure: .network)
+    #expect(await app.account.signIn { phone.company.approve($0) } == failed)
+    phone.company.state.withLock { $0.isAway = false }
+    await app.account.forgetFailure()
+    #expect(await app.account.status == .signedOut)
+    // The server could not hear before that the last one ended.
+    #expect(phone.company.good.isEmpty)
+
+    phone.company.hold("GET /api/v1/instance")
+    let signingIn = Task { await app.account.signIn { phone.company.approve($0) } }
+    await until { phone.company.held == 1 }
+    await app.account.forgetFailure()
+    phone.company.release()
+    let status = await signingIn.value
+    #expect(status.account?.profile.id == "emp_42")
+    await app.account.forgetFailure()
+    #expect(await app.account.status == status)
+    _ = try await app.account.clients()
+  }
+
   @Test(arguments: [false, true]) func signingOutLeavesNothingBehind(isServerAway: Bool) async throws {
     let phone = try Phone()
     let app = try await phone.signedIn()
