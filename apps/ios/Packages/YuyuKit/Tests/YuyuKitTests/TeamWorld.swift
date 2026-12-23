@@ -366,8 +366,8 @@ final class TeamWorld: Sendable {
     let answer = change { state -> Answer in
       state.asked.append("\(method) \(path)")
       if let front = state.front { return front }
-      // The list of teams has no path of its own to go by.
-      let name = path.isEmpty ? "teams" : path
+      // The list of teams and a new one have no path of their own to go by.
+      let name = !path.isEmpty ? path : method == "GET" ? "teams" : "new team"
       if let other = state.once.first(where: { name.hasSuffix($0.key) }) {
         state.once[other.key] = nil
         return other.value
@@ -559,6 +559,10 @@ extension TeamWorld.State {
     let id = TeamIDs.text(team)
     let isMember = standing[account] == "active"
     if path == "" {
+      // The only one asked for here has no name, and it comes to nothing either way.
+      guard method == "GET" else {
+        return isRestoring ? .refusal(409, "restore_replay_mode") : .refusal(400, "invalid_request")
+      }
       let row: JSONValue = [
         "id": .string(id), "name": .string(name), "role": .string(role(account)),
         "restoreReplayMode": .bool(isRestoring),

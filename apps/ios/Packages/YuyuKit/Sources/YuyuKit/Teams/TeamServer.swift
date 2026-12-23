@@ -190,6 +190,19 @@ extension TeamServer {
     return answer.teams
   }
 
+  /// Whether the server is being restored from a backup. Then it turns down whatever is to be written before it looks
+  /// at it, so it is asked for a team without saying which, and never makes one. Nil when its answer settles nothing.
+  func isRestoring() async -> Bool? {
+    do throws(TeamServerError) {
+      let _: JSONValue = try await post("/api/v1/teams", .object([:]))
+      return nil
+    } catch {
+      guard case .refused(let refusal) = error else { return nil }
+      if refusal.code == "restore_replay_mode" { return true }
+      return refusal.status == 400 ? false : nil
+    }
+  }
+
   func members(_ team: String) async throws(TeamServerError) -> [TeamWire.Member] {
     let answer: TeamWire.Members = try await get("\(Self.path(team))/members")
     return answer.members

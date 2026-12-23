@@ -331,14 +331,78 @@ struct TeamSyncTests {
     let sync = phone.start()
     let team = try await phone.look(sync)
     let kept = phone.box.items
-    world.change { $0.standing = [:] }
+    world.change { ($0.standing, $0.isRestoring) = ([:], true) }
+    let early = try await phone.look(sync)
+    #expect(early.isRestoring && early.pause == nil && early.ending == nil && phone.box.items == kept)
+    world.change { $0.isRestoring = false }
     let gone = try await phone.look(sync)
     #expect(gone.ending == nil && gone.pause?.reason == "team_missing" && gone.pause?.isConflict == true)
+    #expect(!gone.isRestoring)
     #expect(gone.projects == team.projects && phone.box.items == kept)
     #expect(await sync.check(again: world.id) == .stillPaused)
     world.change { $0.standing[$0.chains[nil]!.states[0].owner.map(TeamIDs.text)!] = "active" }
     #expect(await sync.check(again: world.id) == .passed)
     #expect(await sync.load().first?.pause == nil)
+  }
+
+  @Test func aServerThatWentBackToABackupTakesNobodyOut() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    let before = try await phone.look(sync)
+    let kept = phone.box.items
+    // The backup is from before this account came. Nothing follows until the server says what is going on.
+    world.change {
+      ($0.standing[tang.id], $0.isRestoring, $0.once["new team"]) = (nil, true, .refusal(429, "rate_limited"))
+    }
+    let unsure = try await phone.look(sync)
+    #expect(unsure.ending == nil && unsure.reach == .unreached && phone.box.items == kept)
+    let waiting = try await phone.look(sync)
+    #expect(waiting.isRestoring && waiting.ending == nil && waiting.pause == nil && waiting.reach == .current)
+    #expect(waiting.projects == before.projects && phone.box.items == kept)
+    // It takes changes again before it has this team's record back, and does not say so then.
+    world.change { $0.isRestoring = false }
+    world.pass(6 * 86_400)
+    let still = try await phone.look(phone.start())
+    #expect(still.isRestoring && still.ending == nil && phone.box.items == kept)
+
+    world.change { $0.standing[tang.id] = "active" }
+    let after = try await phone.look(sync)
+    #expect(!after.isRestoring && after.ending == nil && after.projects == before.projects)
+    world.change { $0.standing[tang.id] = nil }
+    #expect(try await phone.look(sync).ending?.why == .removed)
+  }
+
+  @Test func aWeekAfterARestoreTheServersWordCountsAgain() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    world.change { ($0.standing[tang.id], $0.isRestoring) = (nil, true) }
+    #expect(try await phone.look(sync).isRestoring)
+    world.change { $0.isRestoring = false }
+    world.pass(8 * 86_400)
+    #expect(try await phone.look(sync).ending?.why == .removed)
+    #expect(try phone.keys == nil)
+  }
+
+  @Test func oneTeamThatIsStillBeingRestoredIsEnough() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    let kept = phone.box.items
+    let other: JSONValue = [
+      "id": "5a3c0000-0000-4000-8000-0000000000ff", "name": "会员组", "role": "member", "restoreReplayMode": true,
+    ]
+    world.change { ($0.standing[tang.id], $0.instead["teams"]) = (nil, .json(200, ["teams": [other]])) }
+    await sync.refresh(open: nil)
+    let team = await sync.load().first { $0.id == world.id }
+    #expect(team?.isRestoring == true && team?.ending == nil)
+    #expect(kept.allSatisfy { phone.box.items[$0.key] == $0.value })
   }
 
   @Test(arguments: [(UInt64(1), TeamEnding.Why.removed), (2, .suspended), (3, .suspended)])
