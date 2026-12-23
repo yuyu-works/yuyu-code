@@ -40,6 +40,13 @@ struct RDViewerBinding: Sendable, Equatable {
       && value["purpose"] == purpose.map { .string($0.rawValue) }
   }
 
+  /// Whether a viewer's connection that ended with `code` just went, as with the network or a node
+  /// that restarts. With its other codes a node turns the viewer away.
+  static func isLost(code: Int?) -> Bool {
+    guard let code, (4400..<4500).contains(code) else { return true }
+    return code == 4404
+  }
+
   static func failure(code: Int?, node: RDNode) -> DataLaneFailure.Relay {
     switch code {
     case 4430: .bandwidth(node.name)
@@ -97,33 +104,44 @@ final class RDStreamScope: Sendable {
   }
 }
 
-/// Registered against one authenticated connection, never resumed on a different one.
+/// Registered against one authenticated connection, never resumed on a different one before its
+/// picture is open.
 final class RDPreparation: Sendable {
+  private struct Link {
+    var ended = false
+    var socket: (any Transport)?
+    var onWithdrawn: (@Sendable () -> Void)?
+  }
+
   let binding: RDViewerBinding
   let connection: Int
   let reply = AsyncStream.makeStream(of: JSONValue.self, bufferingPolicy: .bufferingOldest(1))
-  private let transport = Mutex<(ended: Bool, socket: (any Transport)?)>((false, nil))
+  private let link = Mutex(Link())
 
   init(_ binding: RDViewerBinding, connection: Int) {
     self.binding = binding
     self.connection = connection
   }
 
-  func attach(_ socket: any Transport) -> Bool {
-    transport.withLock { state in
-      guard !state.ended else { return false }
-      state.socket = socket
+  func attach(_ socket: any Transport, onWithdrawn: @escaping @Sendable () -> Void = {}) -> Bool {
+    link.withLock { link in
+      guard !link.ended else { return false }
+      link.socket = socket
+      link.onWithdrawn = onWithdrawn
       return true
     }
   }
 
-  func invalidate() {
+  /// Ends the viewer. `withdrawn` says that this device may not have it any more, rather than that
+  /// something it needs went.
+  func invalidate(withdrawn: Bool = false) {
     reply.continuation.finish()
-    let socket = transport.withLock { state in
-      defer { state = (true, nil) }
-      return state.socket
+    let last = link.withLock { link in
+      defer { link = Link(ended: true) }
+      return link
     }
-    socket?.close()
+    if withdrawn { last.onWithdrawn?() }
+    last.socket?.close()
   }
 }
 
@@ -210,13 +228,17 @@ extension ClientDataLane {
 
   /// This is the final desktop-only candidate. Never insert it in the reusable endpoint
   /// list, where fallback, token substitution or a second viewer would be possible.
+  /// `last` is the node the picture before came through, and then the only one tried.
+  /// `onClose` hears of an end this side did not ask for, and whether the connection just went;
+  /// `onWithdrawn` that this device may not have the viewer any more.
   static func dialViewer(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
-    purpose: RDViewerPurpose? = nil,
+    purpose: RDViewerPurpose? = nil, last: RDNode? = nil,
     original: HostRequestError, approve: @escaping @Sendable (RDNode) async -> Bool,
-    approvalTimeout: Duration = RDViewerBinding.approvalTimeout,
-    onAttempt: @Sendable () -> Void, onClose: @escaping @Sendable (HostRequestError) -> Void
-  ) async throws -> (ClientDataLane, String) {
+    approvalTimeout: Duration = RDViewerBinding.approvalTimeout, keepalive: Keepalive = .standard,
+    onAttempt: @Sendable () -> Void, onWithdrawn: @escaping @Sendable () -> Void = {},
+    onClose: @escaping @Sendable (HostRequestError, _ isLost: Bool) -> Void
+  ) async throws -> (ClientDataLane, RDNode) {
     try Task.checkCancellation()
     guard original.isOfficialRelayRestricted, let failure = original.dataLaneFailure,
       let access = context.relay, let regions = access.regions, let hostRelay = context.host.relay,
@@ -231,7 +253,7 @@ extension ClientDataLane {
     guard access.allowed(), await remote.rdCurrent(context),
       await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay)
     else { throw unavailable("policy") }
-    guard let grant = await regions.rdGrant() else { throw unavailable("no_rd_node") }
+    guard let grant = await regions.rdGrant(for: last) else { throw unavailable("no_rd_node") }
     try Task.checkCancellation()
     let node = grant.node
     let p2p = original.p2pReason
@@ -239,17 +261,17 @@ extension ClientDataLane {
       throw failure.restricted(.updateHost, p2p: p2p)
     }
 
+    let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
+    let pending = RDPreparation(binding, connection: context.controlConnection)
     @Sendable func valid(_ candidate: RDGrant) async -> Bool {
       guard candidate.sameRoute(as: grant),
         access.allowed(), await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay),
         await regions.rdValid(candidate)
       else { return false }
-      return await remote.rdCurrent(context)
+      return await remote.rdCurrent(context, for: pending)
     }
 
     guard await valid(grant) else { throw original }
-    let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
-    let pending = RDPreparation(binding, connection: context.controlConnection)
     await remote.openRD(pending)
     do {
       switch try await awaitApproval(node, timeout: approvalTimeout, approve: approve) {
@@ -293,8 +315,11 @@ extension ClientDataLane {
           opened = try await RDRelayDial.open(
             hostId: hostRelay.id, grant: current, renew: { await regions.rdGrant(renewing: $0) },
             valid: valid, changes: regions.changes(),
+            now: access.node.now, get: access.node.get, socket: access.node.socket,
             onClose: { code in
-              onClose(failure.restricted(RDViewerBinding.failure(code: code, node: node), p2p: p2p))
+              onClose(
+                failure.restricted(RDViewerBinding.failure(code: code, node: node), p2p: p2p),
+                RDViewerBinding.isLost(code: code))
             })
           break
         } catch let close as RelaySocketClosed where attempt == 0 && (close.code == 4401 || close.code == 4403) {
@@ -305,19 +330,23 @@ extension ClientDataLane {
         }
       }
       guard let transport = opened else { throw original }
-      guard pending.attach(transport) else { transport.close(); throw original }
+      guard pending.attach(transport, onWithdrawn: onWithdrawn) else { transport.close(); throw original }
       try Task.checkCancellation()
       let lane = try await withTaskCancellationHandler {
         try await performHandshake(
           transport: transport, hostKey: context.host.publicKey, deviceKey: context.deviceKey(),
-          client: context.client, routeKind: .rdRelay, p2pFeature: false, rd: binding,
+          client: context.client, routeKind: .rdRelay, p2pFeature: false, rd: binding, keepalive: keepalive,
           onEnded: { Task { await remote.releaseRD(pending) } })
       } onCancel: {
         transport.close()
       }
       guard !Task.isCancelled, await valid(current) else { lane.close(); throw original }
       lane.restrictDesktop(to: viewerId, purpose: purpose)
-      return (lane, node.name)
+      // A window belongs to the connection the computer shows it on, a desktop to the session.
+      if purpose == nil {
+        guard await remote.keepRD(pending, context: context) else { lane.close(); throw original }
+      }
+      return (lane, node)
     } catch {
       await remote.releaseRD(pending)
       try Task.checkCancellation()

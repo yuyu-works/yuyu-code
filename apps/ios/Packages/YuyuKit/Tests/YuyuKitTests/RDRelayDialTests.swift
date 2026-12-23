@@ -231,33 +231,45 @@ private final class DesktopSocket: RelaySocket {
   @Test func stopsOnLostPolicyOrRejectedRenewal() async throws {
     let vector = try DeviceGrantFixture.load()
     let other = try vector.renewed(family: String(repeating: "0", count: 32))
-    for change in ["policy", "family", "missing", "expired"] {
+    // Only one that ran out may be followed by another without somebody asking for it.
+    let endings: [(change: String, code: Int?)] = [
+      ("policy", RDRelayDial.withdrawn), ("family", RDRelayDial.withdrawn), ("missing", RDRelayDial.withdrawn),
+      ("expired", nil), ("asleep", nil),
+    ]
+    // A renewal is due a minute before the grant runs out.
+    let ages: [String: TimeInterval] = ["policy": 0, "asleep": 3539.8]
+    for (change, code) in endings {
       let socket = DesktopSocket()
+      let closed = Mutex<[Int?]>([])
       let policy = Mutex(true)
       let updates = AsyncStream<Void>.makeStream()
       let clock = TestClock()
-      clock.set(vector.date.addingTimeInterval(change == "policy" ? 0 : 3570))
+      clock.set(vector.date.addingTimeInterval(ages[change] ?? 3570))
       let next = try vector.renewed()
       let transport = try await RDRelayDial.open(
         hostId: rdHost, grant: vector.grant(),
         renew: { _ in
           if change == "missing" { policy.withLock { $0 = false } }
-          if change == "expired" {
+          if code == nil {
             clock.set(vector.grant().expiresAt)
             return next
           }
           return change == "family" ? other : nil
         },
         valid: { _ in policy.withLock { $0 } }, changes: updates.stream,
-        now: { clock.now }, get: { _, _, _ in rdInfo }, socket: { _, _ in socket }, onClose: { _ in })
+        now: { clock.now }, get: { _, _, _ in rdInfo }, socket: { _, _ in socket },
+        onClose: { code in closed.withLock { $0.append(code) } })
       defer { transport.close() }
       if change == "policy" {
         policy.withLock { $0 = false }
         updates.continuation.yield()
       }
+      if change == "asleep" { clock.set(vector.grant().expiresAt) }
       try await waitFor { socket.closed.withLock { $0 } }
       #expect(socket.sent.withLock { $0.count } == 1)
       #expect(throws: TransportError.closed) { try transport.send(Data()) }
+      try await waitFor { closed.withLock { !$0.isEmpty } }
+      #expect(closed.withLock { $0 } == [code], "\(change)")
     }
   }
 }

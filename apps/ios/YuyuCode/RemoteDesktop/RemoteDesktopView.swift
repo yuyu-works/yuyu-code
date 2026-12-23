@@ -60,7 +60,7 @@ struct RemoteDesktopView: View {
       OrientationLock.allowLandscape(orientationToken)
       UIApplication.shared.isIdleTimerDisabled = true
       stream.start()
-      stream.setSceneActive(scenePhase == .active)
+      stream.setSceneActive(scenePhase != .background)
     }
     .onDisappear {
       stream.stop()
@@ -68,7 +68,9 @@ struct RemoteDesktopView: View {
       OrientationLock.disallowLandscape(orientationToken)
     }
     .onChange(of: scenePhase) { _, next in
-      stream.setSceneActive(next == .active)
+      // Control Center over the app, or a call, takes the hands off the computer, not its picture.
+      if next == .inactive { stream.releaseInput() }
+      stream.setSceneActive(next != .background)
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
@@ -203,7 +205,7 @@ struct RemoteDesktopView: View {
   /// Says why the dimmed buttons do nothing.
   private func explain() {
     let text =
-      if !stream.connectionState.isConnected || stream.viewerId == nil || stream.phase.isEnded {
+      if stream.isWaitingForHost || stream.viewerId == nil || stream.phase.isEnded {
         RemoteDesktopText.string("Not connected to the computer yet.")
       } else if stream.touchLocked {
         RemoteDesktopText.string("View only is on. Turn it off in Controls.")
@@ -313,7 +315,8 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    showsRouteCard || !stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected
+    showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
+      || stream.isWaitingForHost
   }
 
   private var showsRouteCard: Bool {
@@ -343,7 +346,7 @@ struct RemoteDesktopView: View {
   @ViewBuilder private var stateContent: some View {
     if let name = stream.pendingNodeName {
       nodeConsent(name: name)
-    } else if !stream.connectionState.isConnected && !showsRouteCard {
+    } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
     } else {
       switch stream.phase {
@@ -351,8 +354,8 @@ struct RemoteDesktopView: View {
         progress(Text("Connecting to \(host.displayName)…"))
       case .connectingP2p:
         progress(Text("Establishing direct P2P connection to \(host.displayName)…"))
-      case .reconnectingP2p:
-        progress(Text("Direct P2P connection dropped. Reconnecting P2P…"))
+      case .reconnecting:
+        progress(Text("Reconnecting…"))
       case .paused:
         Image(icon: .pause)
           .font(Typography.icon(24, .medium))

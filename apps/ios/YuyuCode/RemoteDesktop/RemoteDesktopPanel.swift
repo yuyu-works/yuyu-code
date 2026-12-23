@@ -171,10 +171,10 @@ struct RemoteDesktopPanel: View {
 
   private var statusColor: Color {
     if needsTakeOver { return Palette.paneYou }
-    guard stream.connectionState.isConnected else { return Palette.limitWarn }
+    guard !stream.isWaitingForHost else { return Palette.limitWarn }
     return switch stream.phase {
     case .live: Palette.online
-    case .connecting, .connectingP2p, .reconnectingP2p, .paused, .restricted: Palette.limitWarn
+    case .connecting, .connectingP2p, .reconnecting, .paused, .restricted: Palette.limitWarn
     case .closed, .failed: Palette.dangerStrong
     }
   }
