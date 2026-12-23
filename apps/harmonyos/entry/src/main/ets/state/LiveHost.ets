@@ -323,6 +323,12 @@ export class LiveHost {
       result.accountId === owner && (result.clientId === null || result.clientId === family);
   }
 
+  /** The ms until it dials the computer, see `HostLink.timeToDial`: 0 also while it reads the key to dial with. */
+  get timeToDial(): number | null {
+    if (this.link !== null) return this.link.timeToDial;
+    return this.busy ? 0 : null;
+  }
+
   get carriesBytes(): boolean {
     return this.link?.carriesBytes === true;
   }
@@ -421,8 +427,8 @@ export class LiveHost {
     this.link?.relayChanged();
   }
 
-  relayChanged(): void {
-    this.link?.relayChanged();
+  relayChanged(picked: boolean = false): void {
+    this.link?.relayChanged(picked);
   }
 
   relayRegionsChanged(): void {

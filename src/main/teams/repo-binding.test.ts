@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createExec } from '../../agent-host/git/exec'
-import { inspectLocalFolderForRepo } from './repo-binding'
+import { hasSubmodules, inspectLocalFolderForRepo } from './repo-binding'
 
 function makeGitRepo(dir: string, remoteUrl: string): string {
   mkdirSync(dir, { recursive: true })
@@ -65,6 +65,17 @@ describe('local repository binding inspection', () => {
       allowedGitHosts: ['git.other.example'],
     })
     expect(blockedHost.status).toBe('host-disallowed')
+  })
+
+  it('knows whether a commit has submodules, or says that it does not know', async () => {
+    const dir = join(rootDir, 'app')
+    const plain = makeGitRepo(dir, 'https://git.shanque.example/mobile/app.git')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+    git('update-index', '--add', '--cacheinfo', `160000,${plain},vendor/lib`)
+    git('commit', '-q', '-m', 'Add a library')
+    expect(await hasSubmodules(dir, git('rev-parse', 'HEAD').trim())).toBe(true)
+    expect(await hasSubmodules(dir, plain)).toBe(false)
+    await expect(hasSubmodules(dir, 'f'.repeat(40))).rejects.toThrow()
   })
 
   it('never runs a git that lies in the chosen folder on Windows', async () => {

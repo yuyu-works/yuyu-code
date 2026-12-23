@@ -170,6 +170,11 @@ export class FakeQuery implements Query {
     await this.sdk.onInterrupt(this)
   }
 
+  async cancelAsyncMessage(uuid: string): Promise<boolean> {
+    this.record('cancelAsyncMessage', uuid)
+    return this.sdk.onCancelMessage(this, uuid)
+  }
+
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     this.record('setPermissionMode', mode)
   }
@@ -349,6 +354,8 @@ export class FakeClaudeSdk implements ClaudeSdk {
     query.finish()
   }
   onInterrupt: (query: FakeQuery) => void | Promise<void> = () => {}
+  /** Whether a message the test's Claude Code still queues was taken back; by default none is. */
+  onCancelMessage: (query: FakeQuery, uuid: string) => boolean | Promise<boolean> = () => false
 
   query(params: { prompt: AsyncIterable<UserInput>; options: QueryOptions }): Query {
     const query = new FakeQuery(this, params.options, params.prompt)

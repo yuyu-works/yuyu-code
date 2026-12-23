@@ -900,10 +900,14 @@ private struct QueueStackCard: View {
             } label: {
               AskingIcon { Image(icon: .more).font(Typography.icon(15)) }
                 .foregroundStyle(Palette.ink2)
-                .frame(width: 28, height: 44)
-                .contentShape(Rectangle().inset(by: -8))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .menuOrder(.fixed)
+            // Takes 28 points in the row as the buttons beside it do. A menu ignores a content shape
+            // past its label, and those buttons' reach past theirs, so it goes over them.
+            .padding(.horizontal, -8)
+            .zIndex(1)
             .accessibilityLabel(Text("Reorder", tableName: "Yuyu"))
           }
           action(.close, label: "Remove", disabled: isPendingConfirmation) { Task { await remove() } }

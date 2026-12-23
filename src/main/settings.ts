@@ -52,6 +52,7 @@ import {
 import { PORTABLE_SETTINGS_KEYS, PORTABLE_SETTINGS_SECTIONS } from './sync/provider'
 import {
   discardInvalidChoices,
+  isAwaited,
   noteLostFiles,
   noteSetAside,
   rememberSettings,
@@ -237,6 +238,8 @@ export class SettingsStore {
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      // A lost file belongs to someone who may have had this off.
+      if (await isAwaited(userDataPath, 'settings.json')) settings.usage.fromComputer = false
       return new SettingsStore(
         path,
         settings,
@@ -273,6 +276,18 @@ export class SettingsStore {
         log.info('Turned direct connections on, which now come with remote access')
       }
       loaded.settings.remoteDirectVersion = 1
+    }
+    // Usage on this computer comes on for a new install only. Off was the old default, so with a
+    // file from before it is on only where the owner turned it on.
+    const needsUsageLogs = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.usageLogsVersion === 1
+    )
+    if (needsUsageLogs) {
+      const usage = read.kind === 'ok' && isRecord(read.value) ? read.value.usage : undefined
+      loaded.settings.usage.fromComputer = isRecord(usage) && usage.fromComputer === true
+      loaded.settings.usageLogsVersion = 1
     }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
@@ -346,6 +361,17 @@ export class SettingsStore {
     if (clearedRetiredDefault) settings.general.defaultAgent = null
     const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
+    // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
+    const rawAppearance =
+      read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
+        ? read.value.appearance
+        : null
+    const migratedSizes =
+      rawAppearance !== null &&
+      ((rawAppearance.textSize !== undefined &&
+        rawAppearance.textSize !== settings.appearance.textSize) ||
+        (rawAppearance.codeSize !== undefined &&
+          rawAppearance.codeSize !== settings.appearance.codeSize))
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       await noteSetAside(userDataPath, 'settings.json')
@@ -372,11 +398,13 @@ export class SettingsStore {
       stampOf(raw) === 0 ||
       needsRegistration ||
       needsDirect ||
+      needsUsageLogs ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
-      clearedRetiredDefault
+      clearedRetiredDefault ||
+      migratedSizes
     ) {
       store.save()
     }

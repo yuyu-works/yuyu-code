@@ -843,6 +843,21 @@ final class HostModel: Identifiable {
   /// The connection state, or the notice in its place.
   var statusLabel: String { notice ?? state.label }
 
+  /// How the computer stands for a link that needs it.
+  var linkStanding: ArtifactLinkSearch.Standing {
+    get async {
+      if state.isConnected { return .connected }
+      let timeToDial = await remote?.timeToDial
+      return .init(state, timeToDial: timeToDial, closing: closing, isRestarting: isRestartingForUpdate)
+    }
+  }
+
+  /// Whether it has an artifact, one in Recently deleted included.
+  func hasArtifact(_ id: String) async throws -> Bool {
+    if try await client.artifacts().contains(where: { $0.id == id }) { return true }
+    return try await client.artifacts(deleted: true).contains { $0.id == id }
+  }
+
   /// Tries to connect at once instead of at the end of the wait.
   func retry() {
     nextTry = nil

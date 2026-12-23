@@ -170,6 +170,13 @@
   font-size: var(--text-small);
   color: var(--text-tertiary);
 }
+.kr-older__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--danger);
+}
 
 /* A turn: its head, the column names and a row per request. */
 .kr-turn {
@@ -210,6 +217,9 @@
 }
 
 .kr-table-wrap {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
   --kr-table-min-width: 436px;
   width: 100%;
   min-width: 0;
@@ -246,9 +256,6 @@
   font-size: calc(12.5px * var(--type-scale-small));
   text-align: left;
   color: var(--text-secondary);
-}
-.kr-row:hover {
-  background: var(--bg-hover);
 }
 .kr-row[data-open] {
   background: var(--bg-selected);

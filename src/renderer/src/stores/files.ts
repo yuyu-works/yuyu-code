@@ -1,11 +1,13 @@
 import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { isActivelyRunning } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   copyFileName,
   isDirectoryReadError,
+  isOutsideProjectError,
   isRelativePathWithin,
   pruneClipboardPathsForRemoval,
   remapMovedRelativePath,
@@ -37,6 +39,10 @@ import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
   invalidateMediaForProject,
+  markProjectMediaStale,
+  markSessionMediaStale,
+  notifyProjectMediaListeners,
+  recheckStaleMedia,
 } from '@renderer/features/session/media/grants'
 import {
   activeBotPageId,
@@ -47,7 +53,9 @@ import {
 import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
+import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
+import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -109,7 +117,9 @@ export interface FolderRevealRequest {
 
 /** What was read of a folder git ignores, or one in it, whose insides the list leaves unread. */
 export type FolderRead =
-  { status: 'loading' } | ({ status: 'read' } & FolderList) | { status: 'failed'; error: string }
+  | { status: 'loading' }
+  | ({ status: 'read' } & FolderList)
+  | { status: 'failed'; error: string; outside: boolean }
 
 /** Files and folders cut or copied in a project's tree, for pasting in the same project and host. */
 export interface FileClipboard {
@@ -602,7 +612,11 @@ export function readProjectFolder(projectPath: string, folder: string): Promise<
   const request = host('files.listFolder', { projectPath, path: folder })
     .then(
       (list): FolderRead => ({ status: 'read', ...list }),
-      (error: unknown): FolderRead => ({ status: 'failed', error: errorMessage(error) }),
+      (error: unknown): FolderRead => ({
+        status: 'failed',
+        error: errorMessage(error),
+        outside: isOutsideProjectError(error),
+      }),
     )
     .then((read) => {
       if (folderReadSeqs.get(key) === seq) setFolderRead(projectPath, folder, read)
@@ -1192,6 +1206,7 @@ export function watchFiles(projectPath: string): () => void {
  */
 export function rewatchFiles(hostId: string | null = null): void {
   unsupportedStatHosts.delete(hostId)
+  forgetOutsideFiles(hostId)
   invalidateAllMedia()
   invalidateFilePreviewCache()
   const refreshed = new Set<string>()
@@ -1426,6 +1441,10 @@ export async function closeFileTabsBatch(
   const immediate: string[] = []
   const pendingSave: string[] = []
   const conflicted: string[] = []
+  // A buffer follows its file through moves, so while saves run a path may come to name another file.
+  const asked = new Map(uniquePaths.map((path) => [path, getBuffer(projectPath, path)]))
+  const stillAsked = (path: string): boolean =>
+    hasFileTabInPanel(panel, path) && getBuffer(projectPath, path) === asked.get(path)
 
   for (const path of uniquePaths) {
     if (!hasFileTabInPanel(panel, path)) continue
@@ -1452,12 +1471,8 @@ export async function closeFileTabsBatch(
   if (pendingSave.length > 0) {
     await Promise.all(
       pendingSave.map(async (path) => {
-        const saved = await autoSaveFile(projectPath, path)
-        if (!hasFileTabInPanel(panel, path)) return
-        if (saved) {
-          if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
-          return
-        }
+        await autoSaveFile(projectPath, path)
+        if (!stillAsked(path)) return
         const latest = findFile(projectPath, path)
         if (!latest?.dirty || heldElsewhere(projectPath, `file:${path}`, panel)) {
           if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
@@ -1473,7 +1488,7 @@ export async function closeFileTabsBatch(
   }
 
   for (const path of conflicted) {
-    if (!hasFileTabInPanel(panel, path)) continue
+    if (!stillAsked(path)) continue
     const latest = findFile(projectPath, path)
     if (!latest?.dirty) continue
     if (heldElsewhere(projectPath, `file:${path}`, panel)) {
@@ -1490,7 +1505,7 @@ export async function closeFileTabsBatch(
   const blocked: BatchCloseBlockedTab[] = []
   for (const path of uniquePaths) {
     const item = blockedByPath.get(path)
-    if (item) blocked.push(item)
+    if (item && stillAsked(path)) blocked.push(item)
   }
 
   if (blocked.length === 0) {
@@ -1592,7 +1607,7 @@ export function openFile(
       },
     ])
   }
-  void readOpenFile(projectPath, id)
+  void readOpenFile(projectPath, id, false, fromPanel === true)
 }
 
 let folderRevealSeq = 0
@@ -1613,7 +1628,8 @@ export function revealFolder(
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  if (!normalized) return
+  // An added folder itself has no path of its own.
+  if (!normalized && !options.root) return
   notePanel(panel, projectPath)
   openSingleTab(panel, 'files', { fromPanel: options.fromPanel === true })
   const root = options.root ?? projectPath
@@ -2187,7 +2203,13 @@ function copyPathFor(relativePath: string, n: number, platform?: Platform): stri
  * never replaced: a different file on disk only says so. An unchanged media file keeps its URL,
  * so a clip goes on playing, unless `renew` asks for the fresh grant.
  */
-async function readOpenFile(projectPath: string, path: string, renew = false): Promise<boolean> {
+async function readOpenFile(
+  projectPath: string,
+  path: string,
+  renew = false,
+  /** The user opened it in the pane, so a link to a folder outside the project says where it leads. */
+  opened = false,
+): Promise<boolean> {
   const file = findFile(projectPath, path)
   if (!file) return false
   const key = bufferKey(projectPath, path)
@@ -2310,6 +2332,14 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       error: errorMessage(error),
       missing: errorCode(error) === 'not_found',
     })
+    if (opened && !agent && isOutsideProjectError(error)) {
+      const explained = await explainFolderLink(projectPath, targetProject, targetPath)
+      const now = findFile(projectPath, path)
+      // A folder is no file to keep a tab for.
+      if (explained && now && !now.dirty && !now.content) {
+        for (const panel of panelsOf(projectPath)) closeFileTab(panel, projectPath, path)
+      }
+    }
     return false
   }
 }
@@ -2623,21 +2653,14 @@ export async function saveEditsAsCopy(projectPath: string, path: string): Promis
     if (created === null) {
       throw new Error(i18n.t('files:preview.saveCopyTooMany'))
     }
-    try {
-      await host('files.write', {
-        projectPath: targetProject,
-        path: created,
-        text,
-        version: EMPTY_FILE_VERSION,
-      })
-    } catch (error) {
-      void host('files.delete', {
-        projectPath: targetProject,
-        paths: [created],
-        permanently: true,
-      }).catch(() => {})
-      throw error
-    }
+    // A failed write leaves the new file: by then it may hold another writer's text, or this one's
+    // when only the answer was lost, and a delete cannot check for that.
+    await host('files.write', {
+      projectPath: targetProject,
+      path: created,
+      text,
+      version: EMPTY_FILE_VERSION,
+    })
     invalidateMediaForProject(targetProject)
     invalidateFilePreviewCache({ projectPath: targetProject })
     void loadFiles(targetProject, { queue: true })
@@ -2807,9 +2830,43 @@ function refreshSoon(projectPath: string, delay: number): void {
   )
 }
 
+/**
+ * Something in the project changed on disk, but not which file. While a session works there its
+ * own tools say more, so the media they show waits for the end of the turn.
+ */
+function projectMediaChanged(projectPath: string): void {
+  const working = Object.values(useSessionsStore.getState().byId).some(
+    (summary) =>
+      isActivelyRunning(summary) &&
+      (summary.projectPath === projectPath || sessionFolder(summary) === projectPath),
+  )
+  if (working) markProjectMediaStale(projectPath)
+  else invalidateMediaForProject(projectPath)
+}
+
+/**
+ * A session's turn ended: its folders' lists are read again, and the media its tools may have
+ * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
+ * otherwise the turn may have written anything.
+ */
+export function sessionTurnEnded(
+  sessionId: string,
+  folders: Iterable<string>,
+  followed: boolean,
+): void {
+  const paths = [...folders]
+  if (!followed) markSessionMediaStale(sessionId, paths)
+  for (const projectPath of paths) {
+    notifyProjectMediaListeners(projectPath)
+    invalidateFilePreviewCache({ projectPath })
+    refreshSoon(projectPath, CHANGED_DELAY_MS)
+  }
+  recheckStaleMedia()
+}
+
 /** The host saw the project's folder change on disk, in a repository or not. */
 export function filesChanged(projectPath: string): void {
-  invalidateMediaForProject(projectPath)
+  projectMediaChanged(projectPath)
   invalidateFilePreviewCache({ projectPath })
   refreshSoon(projectPath, CHANGED_DELAY_MS)
 }
@@ -2830,7 +2887,7 @@ function notifyGitPathChanged(repoPath: string): void {
     if (isPathWithinRepo(repoPath, loading)) targets.add(loading)
   }
   for (const target of targets) {
-    invalidateMediaForProject(target)
+    projectMediaChanged(target)
     invalidateFilePreviewCache({ projectPath: target })
     refreshSoon(target, REFRESH_DELAY_MS)
   }

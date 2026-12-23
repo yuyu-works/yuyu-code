@@ -1205,6 +1205,32 @@ private final class Screen: Sendable {
     #expect(await signingIn.value == .signedOut)
   }
 
+  /// The server answers again, and the user begins anew just before the screens have heard of it.
+  @Test func takingBackAFailureLeavesASignInAlone() async throws {
+    let phone = try Phone()
+    let app = try await phone.signedIn()
+    phone.company.state.withLock { $0.isAway = true }
+    await app.account.signOut()
+    let failed = AccountStatus.signedOut(reason: nil, failure: .network)
+    #expect(await app.account.signIn { phone.company.approve($0) } == failed)
+    phone.company.state.withLock { $0.isAway = false }
+    await app.account.forgetFailure()
+    #expect(await app.account.status == .signedOut)
+    // The server could not hear before that the last one ended.
+    #expect(phone.company.good.isEmpty)
+
+    phone.company.hold("GET /api/v1/instance")
+    let signingIn = Task { await app.account.signIn { phone.company.approve($0) } }
+    await until { phone.company.held == 1 }
+    await app.account.forgetFailure()
+    phone.company.release()
+    let status = await signingIn.value
+    #expect(status.account?.profile.id == "emp_42")
+    await app.account.forgetFailure()
+    #expect(await app.account.status == status)
+    _ = try await app.account.clients()
+  }
+
   /// None of these is just the server that the sign-in began at.
   private static let otherServers: [[String]] = [
     [], ["https://other.example"], [YuyuBrand.site], [Company.origin + "/"], ["https://Yuyu.shanque.example"],
@@ -1468,6 +1494,23 @@ private final class Screen: Sendable {
       calls.map(\.json) == [
         .object(["name": "iPhone", "os": "iOS 26.2", "arch": "arm64", "version": "1.2"])
       ])
+  }
+
+  @Test func whatHoldsASignInPrintsNothingOfIt() async throws {
+    let phone = try Phone()
+    _ = try await phone.signedIn()
+    let record = try #require(phone.record)
+    let session = try #require(record.session)
+    let parts: [(part: Any, name: String)] = [
+      (record, "AccountStore.Stored"), (session, "AccountStore.Session"),
+      (try #require(SessionKey(seed: session.key)), "SessionKey"),
+      (TokenSet(accessToken: "yca_secret", refreshToken: "ycr_secret", accessExpiresAt: .now), "TokenSet"),
+      (SessionTokens(accessToken: "yca_secret", refreshToken: "ycr_secret", lifetime: 900), "SessionTokens"),
+    ]
+    for (part, name) in parts {
+      // By itself, as a log of an error prints it, and in something else.
+      #expect(["\(part)", String(reflecting: part), "\([part])"] == [name, name, "[\(name)]"])
+    }
   }
 
   @Test func logsSayNothingAServerCouldSlipIn() {

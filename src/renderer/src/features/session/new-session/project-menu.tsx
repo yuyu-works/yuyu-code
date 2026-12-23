@@ -423,7 +423,13 @@ export function ProjectMenu({
                   {t(group.value === 'pinned' ? 'newSession.pinned' : 'newSession.recent')}
                 </ComboboxLabel>
                 {/* Only the projects scroll, leaving room for the search field and Open project… */}
-                <div className="relative -mx-1.5 flex min-h-row flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+                <div
+                  className={cn(
+                    'relative -mx-1.5 flex min-h-row flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]',
+                    // Recent gives way first, so Pinned keeps its rows for longer.
+                    group.value === 'recent' && 'shrink-999',
+                  )}
+                >
                   <div
                     className={cn(
                       'relative overflow-y-auto px-1.5 [scroll-timeline:--scroll-fade-y_y]',

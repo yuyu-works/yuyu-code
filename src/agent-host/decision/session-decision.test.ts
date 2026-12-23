@@ -1269,3 +1269,36 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
     expect(await sshB.answer).toEqual({ decision: 'decline' })
   })
 })
+
+describe('SessionManager level of a Bot SSH grant', () => {
+  // What the Bot asked for, what the user sent, what it gets.
+  it.each([
+    ['exec', 'read', 'read'],
+    ['read', 'exec', 'read'],
+    ['exec', undefined, 'exec'],
+    ['read', undefined, 'read'],
+  ] as const)('asked for %s and answered with %s, it gets %s', async (asked, sent, level) => {
+    const h = createHarness()
+    await h.sessions.load()
+    const session = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })
+    for (const decision of ['allow_once', 'allow_permanent'] as const) {
+      const ask = h.sessions.botSshAccessAsked(
+        session.id,
+        {
+          botId: 'bot-1',
+          botName: 'Helper',
+          serverId: 'srv-1',
+          alias: 'staging',
+          endpoint: 'root@staging:22',
+          production: false,
+          current: 'none',
+          level: asked,
+          reason: 'Inspect logs',
+        },
+        5_000,
+      )!
+      h.sessions.answerBotSshAccess(session.id, ask.entryId, decision, sent)
+      expect(await ask.answer).toEqual({ decision, level })
+    }
+  })
+})

@@ -18,6 +18,7 @@ import type {
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute, parseHostRelayRoutePreference } from './ProtocolTypes';
 import { failurePenalty, PathPings, PathTimes } from './PathTimes';
+import type { PathRef } from './PathTimes';
 import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
   relayOriginsForHost, trustedRelay,
@@ -99,6 +100,8 @@ export interface PrepareRelayOptions {
   onlyOrigins?: Set<string>;
   /** Only relays that the last comparison left in doubt. */
   onlyInDoubt?: boolean;
+  /** What the session's path scores: a relay that would beat it goes before those that only rank higher. */
+  beating?: number;
 }
 
 export interface PairedHost {
@@ -446,6 +449,11 @@ export class HostConnection {
   /** When the host last answered here: its welcome, then each pong. Before that, when the dial began. */
   answeredAt: number = Date.now();
   private pingAt: number = 0;
+  /**
+   * When something first came after the last ping, or 0 until then: a ping goes `quietMs` later
+   * whatever is read, as a host that keeps sending would hide that the path got slow.
+   */
+  private pingAnsweredAt: number = 0;
   private framePingAt: number = 0;
   private pingSending: boolean = false;
   private pingEarlyCompared: boolean = false;
@@ -599,7 +607,9 @@ export class HostConnection {
   get isStandby(): boolean { return this.standing && this.ended === null; }
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
-  get isPingPending(): boolean { return this.pingAt !== 0 && !this.pingSending; }
+  /** When the ping went that ends the connection unless something comes, or 0 when none is out. */
+  get pendingPingAt(): number { return this.pingSending ? 0 : this.pingAt; }
+  get isPingPending(): boolean { return this.pendingPingAt !== 0; }
   /** Whether the host has been quiet for so long that this side takes the connection for given up. */
   get isSilent(): boolean {
     return this.online && this.protocol >= 3 && Date.now() - this.lastRead >= HOST_SILENCE_MS;
@@ -651,6 +661,7 @@ export class HostConnection {
     if (this.lastRead === 0) {
       this.lastRead = Date.now();
     }
+    this.pingAnsweredAt = this.lastRead;
     this.scheduleHeartbeat();
   }
 
@@ -703,6 +714,7 @@ export class HostConnection {
       return;
     }
     this.pingAt = 0;
+    this.pingAnsweredAt = this.lastRead;
     this.pingEarlyCompared = false;
     clearTimeout(this.earlyCompareTimer);
     this.earlyCompareTimer = undefined;
@@ -717,7 +729,7 @@ export class HostConnection {
     if (!this.online || !this.foreground || this.protocol < 3) return;
     const quickLimit = this.keepaliveTimings.waitingAnswerMs;
     if (this.pingAt === 0 && !this.pingSending) {
-      void this.ping(quickLimit, null);
+      void this.ping(quickLimit, null, false);
     } else if (this.pingAt !== 0 && !this.pingSending) {
       clearTimeout(this.earlyCompareTimer);
       this.earlyCompareTimer = undefined;
@@ -1092,6 +1104,7 @@ export class HostConnection {
         if (ep.isSponsor === true) out.isSponsor = true;
         if (ep.proPool !== undefined) out.proPool = ep.proPool;
         if (ep.isPicked === true) out.isPicked = true;
+        if (ep.rttMs !== undefined) out.rttMs = ep.rttMs;
         return out;
       };
 
@@ -1119,6 +1132,7 @@ export class HostConnection {
                   penaltyMs: 0,
                   tier: item.tier,
                   coolingDown: item.coolingDown,
+                  rttMs: item.rttMs,
                 }));
               }
               continue;
@@ -1140,6 +1154,7 @@ export class HostConnection {
                 if (item.isSponsor === true) candidate.isSponsor = true;
                 if (item.proPool !== undefined) candidate.proPool = item.proPool;
                 if (item.isPicked === true) candidate.isPicked = true;
+                if (item.rttMs !== undefined) candidate.rttMs = item.rttMs;
                 out.push(annotateTier(candidate));
               }
             }
@@ -1230,7 +1245,28 @@ export class HostConnection {
         return list;
       };
 
-      let targets = filterPreferred(buildTargets(allowOfficial));
+      const worthMovingFirst = (list: RelayEndpoint[]): RelayEndpoint[] => {
+        const beating = options.beating;
+        const times = this.pathTimes;
+        if (beating === undefined || times === undefined) {
+          return list;
+        }
+        const worthMoving: RelayEndpoint[] = [];
+        const rest: RelayEndpoint[] = [];
+        for (let i = 0; i < list.length; i++) {
+          const ep = list[i];
+          const path: PathRef = { key: `relay ${ep.origin}`, relay: true, penaltyMs: ep.penaltyMs };
+          if (ep.rttMs !== undefined && times.isWorthMoving(path, ep.rttMs, beating)) {
+            ep.isWorthMoving = true;
+            worthMoving.push(ep);
+          } else {
+            rest.push(ep);
+          }
+        }
+        return worthMoving.concat(rest);
+      };
+
+      let targets = worthMovingFirst(filterPreferred(buildTargets(allowOfficial)));
       if (targets.length === 0) {
         return null;
       }
@@ -1278,7 +1314,7 @@ export class HostConnection {
         if (signal.aborted) throw new RelayDialCancelledError();
         if (fresh !== null && fresh !== token) {
           token = fresh;
-          targets = filterPreferred(buildTargets(true));
+          targets = worthMovingFirst(filterPreferred(buildTargets(true)));
           if (targets.length > 0) {
             result = await runDial(targets, fresh);
           }
@@ -1510,6 +1546,7 @@ export class HostConnection {
           return reader.transport.send(frame);
         },
         message: (message: ChannelMessage): void | Promise<void> => this.receive(message, reached),
+        part: (): void => this.pings?.hold(),
         end: (error: Error): void => this.disconnect(error),
       }, { compression: this.compression });
       this.channel = channel;
@@ -1704,6 +1741,9 @@ export class HostConnection {
         if (this.held) await new Promise<void>((resolve): void => { this.resumeRead = resolve; });
         if (this.ended !== null) break;
         this.lastRead = Date.now();
+        if (this.pingAnsweredAt === 0) {
+          this.pingAnsweredAt = this.lastRead;
+        }
         // A fragment proves liveness even if the pong is queued behind a long event.
         // Keep the send time only for a pong decoded from this frame.
         this.framePingAt = this.pingAt;
@@ -1720,6 +1760,7 @@ export class HostConnection {
   private receive(message: ChannelMessage, endpoint: PairedHost): void | Promise<void> {
     if (this.held) { this.heldMessage = message; return; }
     if (message.kind === 'bytes') {
+      this.pings?.hold();
       if (!this.online || this.aside || this.promoting) return;
       this.downloads.append(message.stream, message.data);
       this.countReceived();
@@ -1733,12 +1774,13 @@ export class HostConnection {
       return;
     }
     if (value.type === 'ping') {
+      this.pings?.hold();
       void this.control({ type: 'pong' });
       return;
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
-      if (this.pings !== null) this.pings.pong(this.lastRead, this.framePingAt);
+      if (this.pings !== null) this.pings.pong(this.lastRead);
       else if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
       return;
     }
@@ -1895,6 +1937,12 @@ export class HostConnection {
     return Math.min(idleAt, base + waitQuiet);
   }
 
+  /** When a ping goes whatever was read; only to time the path a session is on. */
+  private nextSteadyAt(): number {
+    return this.pings === null || this.pingAnsweredAt === 0
+      ? Infinity : this.pingAnsweredAt + this.keepaliveTimings.quietMs;
+  }
+
   private scheduleHeartbeat(): void {
     if (this.pingAt !== 0 || this.pingSending) return;
     clearTimeout(this.heartbeat);
@@ -1903,19 +1951,32 @@ export class HostConnection {
     this.earlyCompareTimer = undefined;
     if (!this.online || !this.foreground || this.held || this.protocol < 3) return;
     const awaitsAnswer = this.waiting && this.uploading === 0;
-    const dueAt = this.nextPingAt(awaitsAnswer);
+    const dueAt = Math.min(this.nextPingAt(awaitsAnswer), this.nextSteadyAt());
     this.heartbeat = setTimeout((): void => {
       const stillWaiting = this.waiting && this.uploading === 0;
+      const quietAt = this.nextPingAt(stillWaiting);
+      if (this.nextSteadyAt() < quietAt && Date.now() < quietAt) {
+        // This one only times the path: the connection is given up for one after a quiet spell alone.
+        this.pingAnsweredAt = 0;
+        this.pings?.sent();
+        this.sendPing();
+        this.scheduleHeartbeat();
+        return;
+      }
       const isRelay = this.routeKind === 'relay';
       const answerMs = stillWaiting
         ? (isRelay ? this.keepaliveTimings.relayWaitingAnswerMs : this.keepaliveTimings.waitingAnswerMs)
         : this.keepaliveTimings.answerMs;
       const earlyMs = stillWaiting && isRelay ? this.keepaliveTimings.relayWaitingEarlyCompareMs : null;
-      void this.ping(answerMs, earlyMs);
+      void this.ping(answerMs, earlyMs, this.pingAnsweredAt === 0);
     }, Math.max(0, dueAt - Date.now()));
   }
 
-  private async ping(timeout: number, earlyCompareMs: number | null = null): Promise<void> {
+  /**
+   * Ends the connection unless something comes within `timeout` of a ping that goes now. With
+   * `isAsked` the last one does for it too, which still waits for its answer.
+   */
+  private async ping(timeout: number, earlyCompareMs: number | null, isAsked: boolean): Promise<void> {
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -1923,8 +1984,12 @@ export class HostConnection {
     this.pingEarlyCompared = false;
     this.pingSending = true;
     this.pingAt = Date.now();
+    this.pingAnsweredAt = 0;
     try {
-      await this.control({ type: 'ping' });
+      if (!isAsked) {
+        this.pings?.sent();
+        await this.control({ type: 'ping' });
+      }
     } finally {
       this.pingSending = false;
     }

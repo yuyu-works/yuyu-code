@@ -7,10 +7,10 @@
       "name": "显示赞助的服务商",
       "description": "关掉后，这里和添加服务商时都不再列出赞助的服务商；已经添加的不受影响。",
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
-      "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
+      "linkHidden": "赞助的服务商已在「设置 › 模型服务商」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
     "keyGoesTo": "点「测试」或「添加」后才发给 {{hosts}}",
-    "signInOptional": "正在用模型 API，登录是可选的",
+    "signInOptional": "正在用模型服务商，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
   "turnRetry": {
@@ -29,11 +29,11 @@
     },
     "quota": {
       "title": "这个密钥的额度用完了",
-      "next": "到 {{provider}} 调高密钥额度，或在「设置 › 模型 API」里换一个密钥，再点「重试」。"
+      "next": "到 {{provider}} 调高密钥额度，或在「设置 › 模型服务商」里换一个密钥，再点「重试」。"
     },
     "key": {
       "title": "{{provider}} 不认这个密钥",
-      "next": "密钥可能填错了，或者已停用、过期。在「设置 › 模型 API › {{provider}}」里更换后点「重试」。"
+      "next": "密钥可能填错了，或者已停用、过期。在「设置 › 模型服务商 › {{provider}}」里更换后点「重试」。"
     },
     "denied": {
       "title": "这个密钥不能用 {{model}}",
@@ -54,7 +54,7 @@
     "offline": {
       "title": "连不上 {{provider}}",
       "next": "检查网络或代理后点「重试」。",
-      "route": "也可以在「设置 › 模型 API › {{provider}}」里换一条线路。"
+      "route": "也可以在「设置 › 模型服务商 › {{provider}}」里换一条线路。"
     },
     "server": {
       "title": "{{provider}} 出错了",
@@ -265,7 +265,10 @@
       "reset_leave_failed": "无法在本机停止等待。请腾出磁盘空间或检查数据文件夹的权限，然后重试。",
       "reset_record_failed": "这台电脑无法保存重置请求，云端副本未清空。请腾出磁盘空间或检查数据文件夹的权限，然后重新确认重置。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
-      "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试"
+      "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试",
+      "sync_rollback_partial": "备份只恢复了一部分。请检查磁盘空间和数据文件夹的权限，再恢复一次。归插件或另一台电脑管的内容不会恢复。",
+      "sync_rollback_failed": "备份没有恢复。请检查磁盘空间和数据文件夹的权限，再试一次。",
+      "sync_rollback_deferred": "备份没有恢复：里面的内容归插件或另一台电脑管，或和这台电脑上的重名。"
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
     "reset": "重置云端内容"
@@ -481,7 +484,7 @@
     },
     "outOfCredit": {
       "title": "{{model}} 余额不足",
-      "titleNoModel": "{{agent}} 的模型 API 余额不足"
+      "titleNoModel": "{{agent}} 的模型服务商余额不足"
     },
     "contextOverflow": {
       "title": "上下文窗口已满",
@@ -635,6 +638,7 @@
       "details": "详情",
       "next": "下一步",
       "signIn": "登录",
+      "signInAgain": "重新登录",
       "backToMyComputer": "回到我的电脑",
       "checkForUpdates": "检查更新",
       "reload": "刷新",
@@ -655,6 +659,8 @@
       "rowCertChanged": "证书变了，要重新核对",
       "rowUpgrade": "要先更新鱼鱼 Code",
       "rowDisabled": "账号停用了",
+      "rowNoAccess": "不能再用了",
+      "rowUnconfirmed": "没法确认登录",
       "rowPolicyPaused": "公司的安全设置要更新",
       "noteSignedOut": "没登录",
       "noteConnecting": "连接中",
@@ -664,6 +670,8 @@
       "noteCertChanged": "要核对",
       "noteUpgrade": "要更新",
       "noteDisabled": "停用",
+      "noteNoAccess": "不能用",
+      "noteUnconfirmed": "没法确认",
       "notePolicyPaused": "暂停",
       "managedComputerDesc": "公司管理的电脑，只能用{{server}}",
       "managedComputerFallback": "公司管理的电脑，只能用公司服务器",
@@ -805,6 +813,7 @@
       "unreachableBodyAgo": "上次连上是 {{ago}}。看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。",
       "unreachableBody": "看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。",
       "unreachableAutoRetry": "会自己隔一会儿再试。",
+      "unreachableTryLater": "看看是不是连着公司内网或 VPN，过一会儿再试。",
       "offlineTitle": "这台电脑没联网",
       "offlineBody": "连上网络后，会自动重连{{server}}。",
       "certChangedTitle": "{{server}}的证书变了",
@@ -824,6 +833,18 @@
       "upgradeManagedNote": "这台电脑的更新由公司管理，找 IT 装新版本。",
       "disabledTitle": "你在{{server}}的账号停用了",
       "disabledBody": "找公司 IT 问问。你自己的电脑和会话不受影响。",
+      "noAccessTitle": "你的公司账号不能再用{{server}}了",
+      "noAccessBody": "可能是部门或权限变了，找公司 IT 问问。你自己的电脑和会话不受影响。",
+      "signedOutForSafetyTitle": "为了安全，这台设备退出了{{server}}",
+      "signedOutForSafetyBody": "多半是续登录时网络断了。重新登录就能接着用；老是这样就告诉公司 IT。",
+      "signedOutElsewhereTitle": "这台设备已经退出{{server}}",
+      "signedOutElsewhereBody": "是从你的另一台设备上退的。要接着用，重新登录。不是你退的，就告诉公司 IT。",
+      "signedOutByAdminTitle": "管理员让你退出了{{server}}",
+      "signedOutByAdminBody": "要接着用，重新登录。不清楚原因就问公司 IT。",
+      "unconfirmedTitle": "暂时没法确认你的登录",
+      "unconfirmedBody": "{{server}}连不上公司的登录服务。会自己隔一会儿再试，不用重新登录。",
+      "endsSoon": "{{time}} 要重新登录{{server}}",
+      "signInNow": "现在登录",
       "policyUpdateTitle": "{{server}}的安全设置要更新",
       "policyUpdateBody": "为了安全，团队相关的操作先停下了。你自己的电脑和会话照常能用。找 IT 处理。",
       "policyCapabilityTitle": "这个版本缺一项公司要求的安全功能",
@@ -965,6 +986,8 @@
       "awaySavedAt": "连不上{{server}}，下面是 {{time}} 存下来的内容。",
       "awaySavedOn": "连不上{{server}}，下面是 {{time}} 存下来的内容。",
       "awayWaiting": "连不上{{server}}。申请还在，连上以后接着等。",
+      "savedAt": "下面是 {{time}} 存下来的内容。",
+      "savedOn": "下面是 {{time}} 存下来的内容。",
       "signedOutSavedAt": "下面是 {{time}} 存下来的内容，登录以后接着更新。",
       "signedOutSavedOn": "下面是 {{time}} 存下来的内容，登录以后接着更新。",
       "signedOutWaiting": "申请还在，登录以后接着等。",

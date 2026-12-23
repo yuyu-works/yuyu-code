@@ -614,6 +614,60 @@ extension RDRegionTests {
     await control.stop()
   }
 
+  /// The answer may take a while, and a session that moved meanwhile would end the desktop with it.
+  @Test func keepsItsPathWhileSomebodyIsAskedAboutTheNodeOfADesktop() async throws {
+    let cloud = RDCloud()
+    let (regions, account) = await cloud.connected()
+    let id = try #require(account.pairingAccount.id)
+    let host = TestHost()
+    await host.advertiseDesktopNode(cloud.main)
+    await host.speak(3)
+    let key = NoiseKeyPair()
+    await host.pair(key.publicKey)
+    await host.offer(features: [dataLaneFeature, rdRelayFeature])
+    let dials = Mutex(0)
+    let tries = Mutex(0)
+    let control = RemoteChannel(
+      host: KnownHost(
+        name: "Studio", publicKey: host.key.publicKey, addresses: [DirectAddress(host: "192.168.1.10", port: 47123)]),
+      client: ClientInfo(version: "1", platform: "iOS"), deviceKey: { key },
+      relay: RemoteChannel.RelayAccess(
+        main: cloud.main, token: { _ in "kr1.main" }, regions: regions,
+        open: { _, _ in
+          tries.withLock { $0 += 1 }
+          throw TransportError.closed
+        }),
+      account: { id }, timing: fastTiming,
+      connect: { _ in
+        let isFirst = dials.withLock { dials in
+          dials += 1
+          return dials == 1
+        }
+        guard isFirst else { throw TransportError.closed }
+        return await host.connect()
+      })
+    for await message in control.messages() {
+      if case .state(.connected) = message { break }
+    }
+    await control.comparePaths()
+    #expect(tries.withLock { $0 } > 0)
+
+    let asked = Mutex<[Int]>([])
+    let viewer = RemoteDesktopBinarySession.open(via: control) { _ in
+      asked.withLock { asked in asked.append(tries.withLock { $0 }) }
+      await control.comparePaths()
+      asked.withLock { asked in asked.append(tries.withLock { $0 }) }
+      return false
+    }
+    for await _ in viewer.events {}
+    let counts = asked.withLock { $0 }
+    try #require(counts.count == 2)
+    #expect(counts[0] == counts[1])
+    // The comparison was only put off.
+    try await waitFor { tries.withLock { $0 } > counts[1] }
+    await control.stop()
+  }
+
   @Test(arguments: ["desktop-consent-timeout", "window-consent-timeout", "host-approval-timeout", "old-host-failed"])
   func reportsApprovalTimeoutAndFallsBackForOlderHosts(_ mode: String) async throws {
     let cloud = RDCloud()

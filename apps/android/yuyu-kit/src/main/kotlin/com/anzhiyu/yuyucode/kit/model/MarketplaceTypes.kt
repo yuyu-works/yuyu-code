@@ -398,7 +398,35 @@ data class MarketLocalizedText(
     val name: String? = null,
     val title: String? = null,
     val description: String? = null,
+    val about: String? = null,
 )
+
+/** A listing's text as shown, and whether it is English standing in for a missing translation. */
+data class MarketShownText(val text: String, val englishFallback: Boolean = false)
+
+/** The interface language, read the way the desktop's `resolveCommunityAbout` reads it. */
+private class MarketTextLocale(locale: String) {
+    val normalized = locale.trim().replace('_', '-')
+    val short = normalized.substringBefore('-')
+    val isEnglish = short.equals("en", ignoreCase = true)
+
+    /** Whether an author's own text is already mostly in this language's script. */
+    fun matchesScript(text: String): Boolean {
+        val scripts = when (short.lowercase()) {
+            "zh" -> setOf(Character.UnicodeScript.HAN)
+            "ja" -> setOf(Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
+            "ko" -> setOf(Character.UnicodeScript.HANGUL)
+            else -> return false
+        }
+        val count = text.codePoints().filter { Character.UnicodeScript.of(it) in scripts }.count()
+        return count > 0 && count >= latinWords(text)
+    }
+
+    companion object {
+        private val LATIN_WORD = Regex("[A-Za-z]+")
+        fun latinWords(text: String): Int = LATIN_WORD.findAll(text).count()
+    }
+}
 
 /** 条目多语言元数据：同时兼容语言代码列表（`["en", "zh-CN"]`）和双语映射对象。 */
 @Serializable(with = MarketLocalesSerializer::class)
@@ -427,6 +455,15 @@ sealed class MarketLocales {
         val short = locale.substringBefore('-')
         val picked = map[locale] ?: map[short] ?: map["en"]
         return picked?.description?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** The first text that is not blank under one of [keys], whatever their case. */
+    internal fun textUnder(keys: List<String>, field: (MarketLocalizedText) -> String?): String? {
+        val map = (this as? Texts)?.map ?: return null
+        return keys.firstNotNullOfOrNull { key ->
+            val entry = map[key] ?: map.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+            entry?.let(field)?.trim()?.takeIf { it.isNotEmpty() }
+        }
     }
 }
 
@@ -1089,6 +1126,33 @@ data class MarketListing(
     val resolvedThemeImage: String? get() = themeImageDataUrl ?: theme?.image?.url
     fun shownName(locale: String): String = locales?.localizedName(locale) ?: name
     fun shownDescription(locale: String): String = locales?.localizedDescription(locale) ?: description
+
+    /** The long description: this locale's, its language's, English, then the author's own. */
+    fun shownAbout(locale: String): MarketShownText? {
+        val language = MarketTextLocale(locale)
+        locales?.textUnder(listOf(language.normalized, language.short)) { it.about }
+            ?.let { return MarketShownText(it) }
+        if (!language.isEnglish) {
+            locales?.textUnder(listOf("en")) { it.about }
+                ?.let { return MarketShownText(it, englishFallback = true) }
+        }
+        val text = about?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val foreign = !language.isEnglish && MarketTextLocale.latinWords(text) > 0 && !language.matchesScript(text)
+        return MarketShownText(text, englishFallback = foreign)
+    }
+
+    /**
+     * The one text of a page with room for only one: an English long description never replaces a short one
+     * the reader's language has.
+     */
+    fun shownLead(locale: String): MarketShownText {
+        val about = shownAbout(locale)
+        if (about != null && !about.englishFallback) return about
+        val language = MarketTextLocale(locale)
+        val short = locales?.textUnder(listOf(language.normalized, language.short)) { it.description }
+            ?: description.trim().takeIf { it.isNotEmpty() && language.matchesScript(it) }
+        return short?.let { MarketShownText(it) } ?: about ?: MarketShownText(shownDescription(locale))
+    }
 }
 
 /** MCP Bundle（`.mcpb`）文件来源。 */

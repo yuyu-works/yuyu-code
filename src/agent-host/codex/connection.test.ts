@@ -2174,6 +2174,41 @@ describe('a turn', () => {
     await expect(expired).rejects.toMatchObject({ kind: 'auth_required' })
   })
 
+  it('reports a lost stream Codex retries, with its count and a cleaned error', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompted = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'inProgress'),
+    })
+    const retry = (turnId: string, message: string, additionalDetails: string | null) =>
+      server.notify('error', {
+        threadId: 'thread-1',
+        turnId,
+        willRetry: true,
+        error: { message, codexErrorInfo: null, additionalDetails },
+      })
+    retry('turn-1', 'Reconnecting... 2/5', 'stream disconnected: api_key=hunter2')
+    retry('turn-1', 'Reconnecting... waiting for network', null)
+    retry('turn-0', 'Reconnecting... 3/5', 'late')
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await expect(prompted).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(t.effects.filter((effect) => effect.kind === 'modelRetry')).toEqual([
+      {
+        kind: 'modelRetry',
+        attempt: 2,
+        maxAttempts: 5,
+        error: 'stream disconnected',
+        observedAt: 5_000,
+      },
+      { kind: 'modelRetry', error: 'Reconnecting... waiting for network', observedAt: 5_000 },
+    ])
+  })
+
   it('interrupts the running turn, even one stopped before its id came', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -4767,6 +4802,54 @@ describe('limits and subagents', () => {
       },
     ])
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
+  })
+
+  it('counts each request once when Codex repeats a token usage report (#8586)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () => threadResponse('thread-1'))
+    let turnId = ''
+    server.on('turn/start', () => ({ turn: turn(turnId) }))
+    const opened = await connection.newSession('/project')
+    connection.register(opened.sessionId, threadTarget().target)
+    const report = (total: ReturnType<typeof usage>, last: ReturnType<typeof usage>): void =>
+      server.notify('thread/tokenUsage/updated', {
+        threadId: 'thread-1',
+        turnId,
+        tokenUsage: { total, last, modelContextWindow: 400_000 },
+      })
+    const run = async (id: string, status: 'completed' | 'interrupted', reports: () => void) => {
+      turnId = id
+      const prompt = connection.prompt(opened.sessionId, [{ type: 'text', text: 'Go' }])
+      await until(() => server.sent('turn/start').length > 0)
+      server.notify('turn/started', { threadId: 'thread-1', turn: turn(id) })
+      reports()
+      server.notify('turn/completed', { threadId: 'thread-1', turn: turn(id, status) })
+      return (await prompt).tokens
+    }
+
+    const first = usage(120, 100, 40, 20)
+    // Another request may use exactly as many tokens; only the running total tells it apart.
+    const second = usage(240, 200, 80, 40)
+    const compacted = { ...usage(30, 0, 0, 0), reasoningOutputTokens: 0 }
+    expect(
+      await run('turn-1', 'completed', () => {
+        report(first, first)
+        report(first, first)
+        report(second, first)
+        report(second, compacted)
+        report(second, first)
+      }),
+    ).toMatchObject({ total: 240, input: 120, output: 40, cacheRead: 80 })
+
+    // The next turn may open with a repeat of the last one's report.
+    const third = usage(290, 240, 80, 50)
+    expect(
+      await run('turn-2', 'interrupted', () => {
+        report(second, first)
+        report(third, usage(50, 40, 0, 10))
+        report(third, usage(50, 40, 0, 10))
+      }),
+    ).toMatchObject({ total: 50, input: 40, output: 10, cacheRead: 0 })
   })
 
   it('propagates Codex subagent model from thread/started and falls back to parent model on turn completion (#7580)', async () => {
@@ -10724,6 +10807,115 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
       ],
     }))
     await expect(connection.defaultMode('/project')).resolves.toBe('agent-full-access')
+
+    for (const approval_policy of [undefined, 'on-request', 'untrusted', 'on-failure'] as const) {
+      server.on('config/read', () => ({
+        config: {
+          sandbox_mode: 'danger-full-access',
+          ...(approval_policy ? { approval_policy } : {}),
+        },
+        layers: [
+          {
+            name: { type: 'user', file: '/home/.codex/config.toml' },
+            config: {
+              sandbox_mode: 'danger-full-access',
+              ...(approval_policy ? { approval_policy } : {}),
+            },
+          },
+        ],
+      }))
+      await expect(connection.defaultMode('/project')).resolves.toBe('danger-full-access-ask')
+    }
+  })
+
+  it('displays dangerFullAccess + on-request as danger-full-access-ask, omits first-turn overrides, and still asks the user for approval (#8544)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thread-follow-full-ask', {
+        cwd: params.cwd as string,
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    const startParams = server.sent('thread/start')[0]
+    expect(startParams).not.toHaveProperty('approvalPolicy')
+    expect(startParams).not.toHaveProperty('approvalsReviewer')
+    expect(startParams).not.toHaveProperty('sandbox')
+
+    const modeOption = opened.config.find((o) => o.id === 'mode')
+    expect(modeOption?.value).toBe('danger-full-access-ask')
+    expect(modeOption?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'danger-full-access-ask',
+      'agent-full-access',
+    ])
+    const askChoice = modeOption?.choices?.find((c) => c.value === 'danger-full-access-ask')
+    expect(askChoice?.name).toBe('Full access (on request)')
+    expect(askChoice?.description).toBe('Any file or network; ask when approval is needed')
+
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-follow-full-ask', t.target)
+    const turnDone = connection.prompt('thread-follow-full-ask', [{ type: 'text', text: 'check' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const turnParams = server.sent('turn/start')[0]
+    expect(turnParams).not.toHaveProperty('approvalPolicy')
+    expect(turnParams).not.toHaveProperty('approvalsReviewer')
+    expect(turnParams).not.toHaveProperty('sandboxPolicy')
+
+    server.notify('turn/started', { threadId: 'thread-follow-full-ask', turn: turn('turn-1') })
+    const cmdApproval = server.request('item/commandExecution/requestApproval', {
+      threadId: 'thread-follow-full-ask',
+      turnId: 'turn-1',
+      itemId: 'cmd-1',
+      command: 'rm -rf /tmp/demo',
+      cwd: '/project',
+    })
+    expect(await cmdApproval.answer).toEqual({ decision: 'accept' })
+    expect(t.requests).toHaveLength(1)
+
+    server.notify('turn/completed', {
+      threadId: 'thread-follow-full-ask',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+
+    const status = await connection.prompt('thread-follow-full-ask', [
+      { type: 'text', text: '/status' },
+    ])
+    expect(status.stopReason).toBe('end_turn')
+    const statusText = t
+      .entries()
+      .flatMap((entry) => (entry.kind === 'agent' ? [entry.markdown] : []))
+      .join('\n')
+    expect(statusText).toContain('**Approval:** on-request')
+    expect(statusText).toContain('**Sandbox:** danger-full-access')
+
+    // Switching explicitly to workspace-write disables Follow Codex, sends explicit overrides,
+    // and removes the follow-only danger-full-access-ask menu entry.
+    const switched = await connection.setConfigOption(
+      'thread-follow-full-ask',
+      'mode',
+      'workspace-write',
+    )
+    const switchedMode = switched.find((o) => o.id === 'mode')
+    expect(switchedMode?.value).toBe('workspace-write')
+    expect(switchedMode?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'agent-full-access',
+    ])
+    expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+      threadId: 'thread-follow-full-ask',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'workspaceWrite' },
+    })
   })
 
   it('syncs model changes via thread/settings/update, honors initialModel on thread/start, and preserves known model on warm resume (#7200)', async () => {

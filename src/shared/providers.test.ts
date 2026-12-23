@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  defaultProviderModelId,
   isLocalEndpoints,
   isLoopbackHost,
   isLoopbackUrl,
@@ -7,10 +8,15 @@ import {
   modelProtocols,
   normalizeProtocolEndpointUrl,
   normalizeProviderEndpoints,
+  offeredProviderModels,
   presetBaseAddress,
+  providerModelsCleared,
   providerProtocols,
   rewritePresetEndpointsBaseUrl,
   sharedEndpointsBaseAddress,
+  withProviderModels,
+  type ProviderModel,
+  type ProviderModelSelection,
 } from './providers'
 
 describe('provider shared helpers', () => {
@@ -227,5 +233,47 @@ describe('provider shared helpers', () => {
     expect(normalizeProtocolEndpointUrl('ftp://example.com/v1/responses', 'responses')).toBe(
       'ftp://example.com/v1/responses',
     )
+  })
+
+  it('offers no model once the user unticks them all, and every model before a pick (#6990)', () => {
+    const model = (id: string, extra: Partial<ProviderModel> = {}): ProviderModel => ({
+      id,
+      contextWindow: null,
+      price: null,
+      enabled: false,
+      source: 'preset',
+      ...extra,
+    })
+    const ids = (provider: ProviderModelSelection) =>
+      offeredProviderModels(provider).map((m) => m.id)
+
+    const untouched: ProviderModelSelection = {
+      models: [model('a'), model('b'), model('gone', { missingUpstream: true })],
+    }
+    expect(ids(untouched)).toEqual(['a', 'b'])
+    expect(providerModelsCleared(untouched)).toBe(false)
+    expect(defaultProviderModelId(untouched)).toBe('a')
+
+    const ticked: ProviderModelSelection = {
+      models: [model('a', { enabled: true }), model('b')],
+    }
+    const cleared = withProviderModels(ticked, [model('a'), model('b')])
+    expect(cleared.modelsPicked).toBe(true)
+    expect(ids(cleared)).toEqual([])
+    expect(providerModelsCleared(cleared)).toBe(true)
+    expect(defaultProviderModelId(cleared)).toBe('')
+
+    const some = withProviderModels(cleared, [model('a'), model('b', { enabled: true })])
+    expect(ids(some)).toEqual(['b'])
+    expect(providerModelsCleared(some)).toBe(false)
+    expect(defaultProviderModelId(some)).toBe('b')
+
+    // A renamed, added or removed model is no pick, so a new provider keeps showing its models.
+    const edited = withProviderModels(untouched, [model('a', { name: 'A' }), model('c')])
+    expect(edited.modelsPicked).toBeUndefined()
+    expect(ids(edited)).toEqual(['a', 'c'])
+
+    // A provider without a catalog has nothing to untick.
+    expect(providerModelsCleared({ models: [], modelsPicked: true })).toBe(false)
   })
 })

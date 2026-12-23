@@ -31,6 +31,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
   writeFile,
@@ -39,7 +40,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Writable } from 'node:stream'
 import type { Platform } from '@shared/platform'
-import type { TeamSandboxBackend } from '@shared/team-isolation'
+import type { TeamIsolationRemedy, TeamSandboxBackend } from '@shared/team-isolation'
 import { killSurvivors, processControl, terminateTrees, type ProcessControl } from '../process-tree'
 import {
   assertSanitizedTeamEnv,
@@ -67,6 +68,12 @@ const DEFAULT_MAX_FSIZE_BYTES = 64 * 1024 * 1024
 const SANDBOX_HOME_TMPFS_BYTES = 64 * 1024 * 1024
 const SANDBOX_TMP_TMPFS_BYTES = 256 * 1024 * 1024
 
+/**
+ * `setpriv` options that end a process with the one that started it, as `--die-with-parent` does for
+ * bwrap. The sandbox's first process needs them again after it changed its user, which clears them.
+ */
+const DIE_WITH_PARENT = ['--pdeathsig', 'KILL'] as const
+
 const SYSTEM_BIN_DIRS = [
   '/usr/local/sbin',
   '/usr/local/bin',
@@ -81,6 +88,7 @@ export interface LinuxSandboxProbeResult {
   available: boolean
   backend: TeamSandboxBackend
   reason: string | null
+  remedy?: TeamIsolationRemedy
   unsharePath: string | null
   bwrapPath: string | null
   setprivPath: string | null
@@ -591,23 +599,23 @@ cd "${SANDBOX_WORKSPACE_DIR}"
 
 if [ -n "$PYTHON_BIN" ] && [ -x "$PYTHON_BIN" ] && [ -f "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" ]; then
   if [ "$DROP_NOBODY" = "1" ]; then
-    exec "$SETPRIV_BIN" --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
+    exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
       --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
       "$PYTHON_BIN" "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" "$MAX_NPROC" "$MAX_FSIZE" \
       "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
   else
-    exec "$SETPRIV_BIN" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
+    exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
       "$PYTHON_BIN" "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" "$MAX_NPROC" "$MAX_FSIZE" \
       "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
   fi
 fi
 
 if [ "$DROP_NOBODY" = "1" ]; then
-  exec "$SETPRIV_BIN" --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
+  exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
     --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
     "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
 else
-  exec "$SETPRIV_BIN" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
+  exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
     "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
 fi
 `
@@ -866,6 +874,35 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): string[] {
 }
 
 /**
+ * Ubuntu keeps user namespaces from programs without an AppArmor profile. Its own one for bwrap, which
+ * leaves what bwrap starts without capabilities, is on from 26.04. Before, it lies in a package that
+ * also confines services such as Samba, so the commands take only this file out of it. Undefined if
+ * something else is in the way.
+ */
+async function bwrapRemedy(bwrapPath: string | null): Promise<TeamIsolationRemedy | undefined> {
+  const switchFile = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns'
+  const restricted = (await readFile(switchFile, 'utf8').catch(() => '')).trim() === '1'
+  const profile = 'bwrap-userns-restrict'
+  const isOn = await access(`/etc/apparmor.d/${profile}`).then(
+    () => true,
+    () => false,
+  )
+  if (!restricted || (bwrapPath && (isOn || bwrapPath !== '/usr/bin/bwrap'))) return undefined
+  const turnOn = [
+    'cd "$(mktemp -d)"',
+    'apt-get download apparmor-profiles',
+    'dpkg-deb -x apparmor-profiles_*.deb .',
+    `sudo install -m 644 usr/share/apparmor/extra-profiles/${profile} /etc/apparmor.d/`,
+    `sudo apparmor_parser -r /etc/apparmor.d/${profile}`,
+  ].join(' && ')
+  return {
+    kind: 'ubuntu_user_namespaces',
+    affects: 'whole_computer',
+    commands: ['sudo apt install bubblewrap', ...(isOn ? [] : [turnOn])],
+  }
+}
+
+/**
  * Probes the current host to verify whether kernel-enforced Linux namespace isolation is usable.
  * Actually executes namespace creation, `pivot_root`, `/proc` mount, `setpriv`, and loopback
  * setup rather than assuming availability. Cached for 60 seconds.
@@ -1012,9 +1049,11 @@ if [ -n "$IP" ] && [ -x "$IP" ]; then
     echo lo-up-ok
   fi
 fi
-exec "$SETPRIV" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all /bin/sh -c 'echo unshare-probe-ok'
+exec "$SETPRIV" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all /bin/sh -c 'echo unshare-probe-ok'
 `
-      const test = await execCheck(unsharePath, [
+      const test = await execCheck(setprivPath, [
+        ...DIE_WITH_PARENT,
+        unsharePath,
         ...nsFlags,
         '/bin/sh',
         '-c',
@@ -1049,12 +1088,16 @@ exec "$SETPRIV" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-se
     ? ((await tryUnshare()) ?? (await tryBwrap()))
     : ((await tryBwrap()) ?? (await tryUnshare()))
 
+  const remedy = found || runningAsRoot ? undefined : await bwrapRemedy(bwrapPath)
   const result: LinuxSandboxProbeResult = found ?? {
     available: false,
     backend: 'none',
     reason: runningAsRoot
       ? 'Neither unshare+pivot_root+setpriv nor bwrap succeeded on this Linux host.'
-      : 'Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is not installed.',
+      : remedy
+        ? 'Ubuntu lets only programs with an AppArmor profile create user namespaces. An administrator can set up bwrap for that, which then holds for the whole computer.'
+        : `Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is ${bwrapPath ? 'not allowed to use them either' : 'not installed'}.`,
+    ...(remedy ? { remedy } : {}),
     unsharePath,
     bwrapPath,
     setprivPath,
@@ -1213,7 +1256,7 @@ export async function spawnInLinuxSandbox(
     if (!params.probe.unsharePath || !params.probe.setprivPath) {
       throw new Error('Linux unshare backend requires unshare and setpriv binaries.')
     }
-    spawnFile = params.probe.unsharePath
+    spawnFile = params.probe.setprivPath
     const nsFlags = params.probe.runningAsRoot
       ? ['--mount', '--pid', '--fork', '--net', '--ipc', '--uts', '--kill-child=SIGKILL']
       : [
@@ -1228,6 +1271,8 @@ export async function spawnInLinuxSandbox(
           '--kill-child=SIGKILL',
         ]
     spawnArgs = [
+      ...DIE_WITH_PARENT,
+      params.probe.unsharePath,
       ...nsFlags,
       '/bin/sh',
       '-c',

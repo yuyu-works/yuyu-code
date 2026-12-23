@@ -11,6 +11,7 @@ import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
+import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   DEVICE_ID,
   isDesktopPairingDevice,
@@ -167,6 +168,9 @@ const log = createLogger('host-admin')
 const PATH_CHARS = 32_767
 const FILE_NAME_CHARS = 255
 const AVATAR_URL_CHARS = 8_192
+
+/** The largest PDF whose base64, with room for the answer around it, fits one channel message. */
+export const PRINT_PDF_MAX_BYTES = Math.floor((MAX_MESSAGE - 64 * 1024) / 4) * 3
 
 /** A call refused with the code its caller is answered, such as `invalid_params`. */
 export class AdminError extends Error {
@@ -721,6 +725,19 @@ export class HostAdmin {
     return this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
   }
 
+  /**
+   * Remote access as `deviceId` reads it: the device sessions, which say where each of the
+   * owner's devices connects from, go only to a device paired with this host.
+   */
+  private remoteStatusFor(deviceId: string): RemoteStatus {
+    const status = this.deps.remoteStatus()
+    if (status.sessions === undefined) return status
+    if (status.devices.some((entry) => entry.id === deviceId)) return status
+    const hidden: RemoteStatus = { ...status }
+    delete hidden.sessions
+    return hidden
+  }
+
   /** Whether headless web remote administration is both supported by this host and enabled. */
   private isWebRemoteAdminEnabled(file: SettingsFile = this.deps.settings.get()): boolean {
     return this.deps.allowWebRemoteAdmin === true && file.remote.webRemoteAdmin === true
@@ -899,7 +916,7 @@ export class HostAdmin {
         return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
-        return this.deps.remoteStatus()
+        return this.remoteStatusFor(deviceId)
       case 'remote.pair': {
         if (!this.canPairDevice(deviceId)) {
           throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
@@ -1568,7 +1585,15 @@ export class HostAdmin {
       case 'artifacts.printPdf': {
         if (!this.deps.printPdf) throw new AdminError('unavailable', t('hostAdmin.noPrint'))
         const { id, version } = fields(params)
-        return (await this.deps.printPdf(id, version)).toString('base64')
+        const pdf = await this.deps.printPdf(id, version)
+        if (pdf.byteLength > PRINT_PDF_MAX_BYTES) {
+          throw new PortRequestError({
+            code: 'unsupported',
+            message: t('hostAdmin.pdfTooLarge'),
+            log: `PDF of ${pdf.byteLength} bytes exceeds the ${PRINT_PDF_MAX_BYTES} byte limit`,
+          })
+        }
+        return pdf.toString('base64')
       }
       case 'host.report': {
         if (!this.deps.report) throw new AdminError('unavailable', t('hostAdmin.noReports'))

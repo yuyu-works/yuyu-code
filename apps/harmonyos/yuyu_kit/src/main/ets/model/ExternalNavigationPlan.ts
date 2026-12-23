@@ -1,7 +1,7 @@
 // Pure external navigation stack planner & waiting-elsewhere count helper,
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
-import { formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
+import { ARTIFACT_LINK_PREFIX, formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
@@ -586,6 +586,15 @@ function classifyHttpTeamInvite(uri: string): TeamUnsupportedTarget | null {
   return null;
 }
 
+/** The system hands over artifact links under the app's own schemes. Those in pages start with `kettu://`. */
+function artifactPageLink(uri: string): string {
+  for (const scheme of [CUSTOM_SCHEME_PREFIX, ALT_SCHEME_PREFIX]) {
+    const prefix = `${scheme}artifact/`;
+    if (uri.toLowerCase().startsWith(prefix)) return ARTIFACT_LINK_PREFIX + uri.substring(prefix.length);
+  }
+  return uri;
+}
+
 // A URI can restore a destination, including for old notification links. Only
 // the app's notification button registry can supply an action.
 export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepLink | null {
@@ -596,11 +605,12 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     // Do not retain rawUri or fragment secrets for unsupported team links.
     return { kind: 'team_unsupported', teamTarget: httpTeamTarget };
   }
-  const artifact = parseArtifactLink(uri);
+  const artifactUri = artifactPageLink(uri);
+  const artifact = parseArtifactLink(artifactUri);
   if (artifact !== null) {
     const link: ExternalDeepLink = {
       kind: 'artifact',
-      rawUri: uri,
+      rawUri: artifactUri,
       artifactId: artifact.artifactId,
     };
     const placePath = formatArtifactPlace(artifact.place);
@@ -701,6 +711,8 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     if (uri.length > 0) link.rawUri = uri;
     return link;
   }
+  // Malformed. The app says so instead of doing nothing, except for a notification of its own, which names the host.
+  if (routeHost === 'artifact' && hostId === undefined) return { kind: 'artifact', rawUri: artifactUri };
   if (routeHost === 'routine' && (routineId !== undefined || sessionId !== undefined)) {
     const link: ExternalDeepLink = { kind: 'routine' };
     if (hostId !== undefined) link.hostId = hostId;

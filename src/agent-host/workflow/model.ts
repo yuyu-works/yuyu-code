@@ -47,8 +47,14 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
+import type { RepositoryBase } from '../worktrees/api'
 
 export const TASK_ID = /^t-[0-9a-f]{12}$/
+
+export interface LaneRepositoryBase {
+  repo: string
+  start: Pick<RepositoryBase, 'base' | 'baseOid'> | null
+}
 
 /** Where steps work: the task's own folder, or a parallel branch's worktree. */
 export interface LaneRecord {
@@ -58,8 +64,32 @@ export interface LaneRecord {
   worktree: WorktreeRecord | null
   /** The commit a parallel branch's worktree is cut from when its first step starts. */
   base: string | null
+  /**
+   * The same for each repository of a multi-repository task. A null start could not be read at the
+   * split and is read when the step starts; a record stored before this field has none.
+   */
+  repositoryBases?: LaneRepositoryBase[]
   state: 'open' | 'merged' | 'abandoned' | 'removed'
   createdAt: number
+}
+
+/** The files of one repository before a step with `allowed_paths` began. */
+export interface PathBase {
+  cwd: string
+  /** Where `cwd` is in the step's folder, empty for the folder itself. */
+  prefix: string
+  /** The Git tree that holds them. */
+  tree: string
+}
+
+export function isPathBases(value: unknown): value is PathBase[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (base) =>
+        isRecord(base) && isString(base.cwd) && isString(base.prefix) && isString(base.tree),
+    )
+  )
 }
 
 /** A pick held for a step that has not started: made by an agent ahead of it. */
@@ -104,6 +134,10 @@ export interface RoundRecord extends ReviewReason {
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
   merge: (ErrorTemplate & { lanes: string[]; conflicts: string[]; error: string | null }) | null
+  /** What the files it changed are found against; only on a step with `allowed_paths`, in Git. */
+  pathBase?: PathBase[]
+  /** The paired computer recorded the files again for this round, which reuses its session. */
+  pathsRecorded?: boolean
   /** It was reminded once to report or pick after a turn ended without it. */
   reminded: boolean
   /** A turn started in its session since it began or was reminded. */
@@ -210,9 +244,16 @@ export interface TaskRecord {
   /** It needed the person when last looked at, so a notification went out. */
   needing: boolean
   from: { sessionId: string } | null
+  /**
+   * Whether the turn that started it was set off by someone else's text, which every step keeps;
+   * absent from records stored before 0.1.97.
+   */
+  outside?: boolean
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
+  /** The user marked it unread, which only opening it, or writing in it, takes back. */
+  manualUnread?: true
   createdAt: number
   updatedAt: number
   endedAt: number | null
@@ -345,6 +386,15 @@ function isBlocked(value: unknown): value is BlockedReason {
   }
 }
 
+function isLaneRepositoryBase(value: unknown): value is LaneRepositoryBase {
+  return (
+    isRecord(value) &&
+    isString(value.repo) &&
+    (value.start === null ||
+      (isRecord(value.start) && isString(value.start.base) && isString(value.start.baseOid)))
+  )
+}
+
 function isLane(value: unknown): value is LaneRecord {
   return (
     isRecord(value) &&
@@ -352,6 +402,9 @@ function isLane(value: unknown): value is LaneRecord {
     isNullableString(value.parent) &&
     (value.worktree === null || isWorktree(value.worktree)) &&
     isNullableString(value.base) &&
+    (value.repositoryBases === undefined ||
+      (Array.isArray(value.repositoryBases) &&
+        value.repositoryBases.every(isLaneRepositoryBase))) &&
     LANE_STATES.has(value.state) &&
     isTime(value.createdAt)
   )
@@ -421,6 +474,8 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.lanes) &&
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
+    (value.pathBase === undefined || isPathBases(value.pathBase)) &&
+    (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     typeof value.reminded === 'boolean' &&
     typeof value.turned === 'boolean' &&
     (picks === null ||
@@ -585,9 +640,11 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
         isNullableString(ending.error))) &&
     typeof value.needing === 'boolean' &&
     (value.from === null || (isRecord(value.from) && isString(value.from.sessionId))) &&
+    (value.outside === undefined || typeof value.outside === 'boolean') &&
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
     typeof value.unread === 'boolean' &&
+    (value.manualUnread === undefined || value.manualUnread === true) &&
     isTime(value.createdAt) &&
     isTime(value.updatedAt) &&
     isNullableTime(value.endedAt)

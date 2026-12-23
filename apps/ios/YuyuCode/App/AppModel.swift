@@ -51,6 +51,8 @@ final class AppModel {
   var paths: [AppSection: [AppRoute]] = [:] {
     didSet { if isSample { keepToSample(oldValue) } }
   }
+  /// The artifact link that still waits for its computer. What is opened from outside after it wins over it.
+  @ObservationIgnored private var artifactLink: Task<Void, Never>?
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -558,6 +560,7 @@ final class AppModel {
     followAccountTask?.cancel()
     followAccountTask = nil
     interruptPairing()
+    artifactLink?.cancel()
     allHosts.forEach { $0.stop() }
     allHosts = []
     selection = nil
@@ -1498,16 +1501,91 @@ final class AppModel {
     open(.taskDocument(task, roundId: roundId))
   }
 
+  /// Opens the artifact of a link on a page of `host`, which alone may have it, once that is connected.
   func openArtifact(_ link: ArtifactLink, on host: HostModel?) {
     guard let host else {
       toast = Toast(message: String(localized: "Could not open this artifact"), action: String(localized: "Close")) {}
       return
     }
-    guard host.state.isConnected else {
-      host.actionError = String(localized: "\(host.displayName) is offline.")
-      return
-    }
+    guard host.state.isConnected else { return follow(link, only: host.id) }
+    artifactLink?.cancel()
     open(.artifact(hostId: host.id, id: link.id, sheet: nil, place: link.place))
+  }
+
+  /// Opens the artifact of a link once a computer that has it is connected, and says when that takes time or fails.
+  /// A link that still waits gives way to the next. `only` is the computer whose page has the link; one from
+  /// elsewhere is looked for on each, the computer in front first.
+  private func follow(_ link: ArtifactLink, only: String? = nil) {
+    artifactLink?.cancel()
+    let first =
+      only ?? focusedSession?.hostId ?? selection?.hostId ?? hostFilter ?? (hosts.count == 1 ? hosts.first?.id : nil)
+    // It goes when the wait ends, which is well before its own time.
+    let opening = Toast(
+      message: String(localized: "Opening artifact…", table: "Yuyu"), action: String(localized: "Cancel"), seconds: 60
+    ) { [weak self] in self?.artifactLink?.cancel() }
+    let search = ArtifactLinkSearch(only: only, first: first) { [weak self] in
+      var computers: [ArtifactLinkSearch.Computer] = []
+      for host in self?.hosts ?? [] { computers.append(.init(id: host.id, standing: await host.linkStanding)) }
+      return computers
+    } has: { [weak self] id in
+      guard let host = self?.host(id) else { throw CancellationError() }
+      return try await host.hasArtifact(link.id)
+    } onWait: { [weak self] in
+      self?.toast = opening
+    }
+    artifactLink = Task {
+      let outcome = try? await search.run()
+      // Another note may have taken its place.
+      if toast?.id == opening.id { toast = nil }
+      if let outcome { show(outcome, of: link, only: only, first: first) }
+    }
+  }
+
+  private func show(_ outcome: ArtifactLinkSearch.Outcome, of link: ArtifactLink, only: String?, first: String?) {
+    let name = { (id: String) in self.host(id)?.displayName ?? "" }
+    let note: String
+    switch outcome {
+    case .found(let id):
+      if let first, id != first {
+        let message = String(localized: "Opened artifact from \(name(id))", table: "Yuyu")
+        toast = Toast(message: message, action: String(localized: "Close")) {}
+      }
+      return open(.artifact(hostId: id, id: link.id, sheet: nil, place: link.place))
+    case .offline(let id):
+      host(id)?.actionError = String(localized: "\(name(id)) is offline.")
+      return
+    case .unanswered(let ids):
+      let message =
+        ids.count == 1
+        ? String(localized: "Can't open this artifact yet. \(name(ids[0])) hasn't answered.", table: "Yuyu")
+        : String(localized: "Can't open this artifact yet. Some computers haven't answered.", table: "Yuyu")
+      toast = Toast(message: message, action: String(localized: "Try again"), seconds: 8) { [weak self] in
+        // After this note is gone, or it would take the next one with it.
+        Task { self?.retry(link, only: only) }
+      }
+      return
+    case .noComputers:
+      note = String(localized: "Could not open this artifact")
+    case .allOffline:
+      note = String(localized: "All computers are offline. Connect a computer to open this artifact.", table: "Yuyu")
+    case .missing(let id?):
+      note = String(
+        localized: "Artifact not found on \(name(id)). It may have been deleted or created on another computer.",
+        table: "Yuyu")
+    case .missing(nil):
+      note = String(
+        localized: "Artifact not found. It may have been deleted or created on another computer.", table: "Yuyu")
+    case .missingWithOffline:
+      note = String(
+        localized: "Artifact not found on connected computers. Some computers are offline.", table: "Yuyu")
+    }
+    toast = Toast(message: note, action: String(localized: "Close")) {}
+  }
+
+  private func retry(_ link: ArtifactLink, only: String?) {
+    // By itself the app waits longer each time before it dials a computer again.
+    for host in hosts where !host.state.isConnected { host.retry() }
+    follow(link, only: only)
   }
 
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
@@ -1517,9 +1595,11 @@ final class AppModel {
       leaveSample?(.link(url))
       return
     }
-    if let link = ArtifactLink(url) {
-      let id = focusedSession?.hostId ?? selection?.hostId ?? (hosts.count == 1 ? hosts.first?.id : nil)
-      openArtifact(link, on: id.flatMap(host))
+    artifactLink?.cancel()
+    if let address = ArtifactLink.address(from: url) {
+      if let link = ArtifactLink(address) { return follow(link) }
+      let message = String(localized: "Invalid artifact link.", table: "Yuyu")
+      toast = Toast(message: message, action: String(localized: "Close")) {}
       return
     }
     if openPairing(url) { return }
@@ -1602,6 +1682,7 @@ final class AppModel {
     hintRoutine: Bool = false,
     revealRequestId: String? = nil
   ) {
+    artifactLink?.cancel()
     guard let host = host(hostId) else { return offerOwnComputer(hostId) }
     let ref = SessionRef(hostId: hostId, sessionId: sessionId)
     prefetch(ref)
@@ -1649,6 +1730,7 @@ final class AppModel {
 
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
+    artifactLink?.cancel()
     guard let host = host(hostId) else { return offerOwnComputer(hostId) }
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
@@ -1672,6 +1754,7 @@ final class AppModel {
 
   /// 外部入口打开用量页：优先切到 Usage Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
   func openExternalUsage(hostId: String?) {
+    artifactLink?.cancel()
     pendingExternalBackfill = nil
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
@@ -1682,6 +1765,7 @@ final class AppModel {
 
   /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
   func openExternalRoutines(hostId: String?) {
+    artifactLink?.cancel()
     pendingExternalBackfill = nil
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)

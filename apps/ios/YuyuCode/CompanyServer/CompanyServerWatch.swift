@@ -84,7 +84,7 @@ final class CompanyServerWatch {
     // The sign-in may have ended there, or run out here.
     case .signedIn: await app.account.refresh()
     // One could not begin while the server did not answer. It can now, so nothing is left to say of that.
-    case .signedOut(_, .network?), .signedOut(_, .serverError?): await app.account.signOut()
+    case .signedOut(_, .network?), .signedOut(_, .serverError?): await app.account.forgetFailure()
     default: break
     }
     return 60

@@ -9,6 +9,14 @@ import type {
 import type { WorktreeRecord } from '../storage'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
+/** Where one repository of a task folder starts, read from what a worktree had checked out. */
+export interface RepositoryBase {
+  repo: string
+  /** The branch checked out, or the commit id on a detached HEAD. */
+  base: string
+  baseOid: string
+}
+
 export interface WorktreeRequest {
   projectPath: string
   /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
@@ -21,6 +29,8 @@ export interface WorktreeRequest {
   branch?: string
   /** Explicit source repository roots selected for a multi-repository worktree. */
   repositories?: string[]
+  /** Starts for single repositories of a task folder; the others follow `base`. */
+  repositoryBases?: RepositoryBase[]
   /** All Git repository roots belonging to the project (root, discovered, and added). */
   projectRepositories?: string[]
   /** Relative repository paths explicitly ignored by the project. */
@@ -50,6 +60,32 @@ export interface AddRepositoryRequest {
  * whatever it holds, for a branch Kettu made for work the user threw away.
  */
 export type WorktreeBranchRemoval = 'keep' | 'delete' | 'discard'
+
+export interface RemoveWorktreeOptions {
+  branch: WorktreeBranchRemoval
+  /** What was seen before: anything changed since stops the removal. */
+  expected: WorktreeInspection
+  /** Checks again, as the last thing before deleting, that nothing in it would be lost. */
+  onlySettled?: true
+  /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
+  finishLeftover?: true
+}
+
+/** Why a worktree still holds work that removing it could lose. */
+export type WorktreeUnsettled = 'uncommitted' | 'unpushed' | 'unknown'
+
+/** What in the worktree is not kept anywhere else; null when it can go. */
+export function worktreeUnsettled(
+  state: WorktreeInspection,
+  finishLeftover = false,
+): WorktreeUnsettled | null {
+  if (state.uncommitted > 0) return 'uncommitted'
+  if (state.unlisted && !finishLeftover) return 'unknown'
+  if (!state.branchExists) return 'unknown'
+  if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
+  if (!state.merged || state.unsavedHead) return 'unpushed'
+  return null
+}
 
 /** Outcome of removing a worktree or task folder. */
 export interface RemoveWorktreeResult {
@@ -159,7 +195,7 @@ export interface WorktreeGit {
   remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult>
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>

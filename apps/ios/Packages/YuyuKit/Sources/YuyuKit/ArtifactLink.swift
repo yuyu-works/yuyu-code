@@ -46,6 +46,16 @@ public struct ArtifactLink: Hashable, Sendable {
     }
   }
 
+  /// The address in a page's words of an artifact link from outside, which comes under the app's own scheme. Nil for
+  /// any other link; a malformed one makes no `ArtifactLink`.
+  public static func address(from url: URL) -> URL? {
+    guard [YuyuBrand.urlScheme, "kettu"].contains(url.scheme?.lowercased()), url.host()?.lowercased() == "artifact",
+      let host = url.absoluteString.range(of: "://artifact", options: .caseInsensitive)
+    else { return nil }
+    let path = url.absoluteString[host.upperBound...].drop { $0 == "/" }
+    return URL(string: prefix + path)
+  }
+
   private static func parsePlace(_ path: Substring) -> Place? {
     let parts = path.split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count >= 2, let value = parts[1].removingPercentEncoding else { return nil }

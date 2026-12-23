@@ -357,6 +357,10 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     await service.setPreference(.automatic)
     await service.drained(premium)
     #expect(await service.ranked(host)?.map(\.origin) == [ordinary, cloud.main, premium])
+    // Nobody is to move to a node that goes out of service, however near it is.
+    let left = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+    #expect(left.last?.origin == premium)
+    #expect(left.map { $0.rttMs != nil } == [true, true, false])
     await service.setOfficialOnly(true)
     #expect(
       await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true).map(\.origin) == [cloud.main])
@@ -400,11 +404,15 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       var relay = hostRelay(main)
       let auto = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
       #expect(auto.map(\.origin) == expected, "\(rtt) ms")
+      // What each takes to the host, with the host's own 10 ms and without the thirty.
+      let rtts = [ordinary: rtt + 10, premium: 60, main: 110]
+      #expect(auto.map(\.rttMs) == expected.map { rtts[$0] }, "\(rtt) ms")
       // The main relay goes last within a tier.
       let shared = expected.filter { $0 != main }
       relay.policy = RelayPolicy(mode: .priority, order: ["community"])
       let priority = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
       #expect(priority.map(\.origin) == shared + [main], "\(rtt) ms")
+      #expect(priority.map(\.rttMs) == (shared + [main]).map { rtts[$0] }, "\(rtt) ms")
       let preferred = await service.preferSponsorMessage()?["regions"]
       #expect(preferred == .array(shared.map { .string(ids[$0]!) }), "\(rtt) ms")
     }
@@ -491,6 +499,93 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
         return try relays.open(url, pin)
       })
     #expect(opened.withLock { $0 } == ["jp-1.example.com", "s-1.example.com"])
+  }
+
+  @Test(arguments: [false, true])
+  func aNodeWorthMovingToIsAskedBeforeTheRestOfItsTier(coolingDown: Bool) async throws {
+    let relays = FakeRelays()
+    let opened = Mutex<[String]>([])
+    let endpoints = ["https://jp-1.example.com", "https://s-1.example.com"].enumerated().map { index, origin in
+      relays.set(.refusing(4404), for: origin)
+      var endpoint = RelayEndpoint(origin: origin, tier: 0)
+      endpoint.isSponsor = index == 1
+      endpoint.isWorthMoving = index == 1
+      endpoint.coolingDown = index == 1 && coolingDown
+      return endpoint
+    }
+    _ = try await Relay.dial(
+      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2), mode: .priority,
+      open: { url, pin in
+        opened.withLock { $0.append(url.host() ?? "") }
+        return try relays.open(url, pin)
+      })
+    #expect(opened.withLock { $0 } == ["s-1.example.com", "jp-1.example.com"])
+  }
+
+  /// For Pro the premium node ranks first, though it would save too little to move for. The ordinary
+  /// one would save enough, so it is tried first, as the desktop does.
+  @Test(arguments: [RelayRoutingMode.auto, .priority])
+  func leavesARelayForTheNodeWorthMovingToThoughAnotherRanksFirst(mode: RelayRoutingMode) async throws {
+    let cloud = FakeCloud()
+    let ordinary = "https://192.0.2.1:24443"
+    let premium = "https://192.0.2.2:24443"
+    let sponsors = try cloud.sponsors(pro: true, otherPool: "sponsor")
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = sponsors
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [ordinary: 10, premium: 10, cloud.main: 300]
+    }
+    let service = try await cloud.running()
+    try await waitFor { await service.snapshot.roundTrips.keys.filter([ordinary, premium].contains).count == 2 }
+
+    let setup = await Setup(addresses: [])
+    var relay = hostRelay(cloud.main)
+    relay.id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    relay.policy = RelayPolicy(mode: mode, order: ["community"])
+    await setup.host.useRelay(relay)
+    await setup.host.speak(3)
+    let relays = FakeRelays()
+    relays.online(relay.id, host: setup.host)
+    relays.accept("kr1.1")
+    relays.paces.withLock {
+      $0 = [
+        cloud.main: (.milliseconds(300), []), premium: (.milliseconds(250), []), ordinary: (.milliseconds(50), []),
+      ]
+    }
+    var known = setup.known
+    known.relay = relay
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { setup.device },
+      store: setup.store,
+      relay: RemoteChannel.RelayAccess(
+        main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open),
+      timing: fastTiming, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.reaches.last == .relay(origin: cloud.main, region: nil, own: false) }
+    let here = "relay \(cloud.main)"
+    try await waitFor { await channel.times.rtt(here) != nil }
+
+    // The most another relay may take to be worth it, by the time this one was measured to take.
+    let most = 0.7 * (try #require(await channel.times.rtt(here))) + 29.25
+    let legs = [("s-1a2b3c4d", Int(most) - 20), ("s-5e6f7a8b", Int(most) + 5)]
+    await service.hostRegions(setup.known.id, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(
+      setup.known.id,
+      message: [
+        "type": "relay.sponsors", "list": sponsors,
+        "regions": .array(legs.map { ["id": .string($0.0), "rtt": .int($0.1)] }),
+      ])
+    let ranked = await service.rankedEndpoints(for: setup.known.id, hostRelay: relay, includeOfficial: true)
+    #expect(ranked.map(\.origin) == [premium, ordinary, cloud.main])
+
+    await channel.comparePaths()
+    try await recorder.until {
+      if case .relay(ordinary, _, _, _)? = $0.reaches.last { true } else { false }
+    }
+    #expect(relays.opened.compactMap { $0.host() }.filter { $0.hasPrefix("192.") } == ["192.0.2.1"])
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
   }
 
   @Test func aPickedNodeCarriesSessionsAndFilesThoughItJoinsLastAndHandsOverWhenItRefuses() async throws {

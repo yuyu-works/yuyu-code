@@ -150,6 +150,7 @@ import {
   cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
+  streamRetryEffect,
   subagentPathTitle,
   ThreadMapper,
 } from './mapper'
@@ -363,6 +364,17 @@ function addUsage(sum: TokenUsageBreakdown | null, next: TokenUsageBreakdown): T
     outputTokens: sum.outputTokens + next.outputTokens,
     reasoningOutputTokens: sum.reasoningOutputTokens + next.reasoningOutputTokens,
   }
+}
+
+function sameUsage(a: TokenUsageBreakdown, b: TokenUsageBreakdown): boolean {
+  return (
+    a.totalTokens === b.totalTokens &&
+    a.inputTokens === b.inputTokens &&
+    a.cachedInputTokens === b.cachedInputTokens &&
+    a.cacheWriteInputTokens === b.cacheWriteInputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.reasoningOutputTokens === b.reasoningOutputTokens
+  )
 }
 
 /** `[@name](uri)`, as codex-acp sent a file link, which a replay reads back as an attachment. */
@@ -1071,6 +1083,16 @@ type Delivery = { method: string; params: unknown }
 type PendingItem =
   { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
 
+export interface CodexConnectionTimings {
+  /** How long a control-plane RPC stays unanswered before triggering a liveness probe (0 disables). */
+  rpcStallProbeMs?: number
+  /** How long a liveness probe (`account/read`) waits before declaring app-server unresponsive. */
+  livenessTimeoutMs?: number
+}
+
+const DEFAULT_RPC_STALL_PROBE_MS = 15_000
+const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
+
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
@@ -1133,12 +1155,20 @@ export class CodexConnection implements AgentConnection {
   private accountReadSeq = 0
   private readonly startup = new McpStartup()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
+  private readonly rpcStallProbeMs: number
+  private readonly livenessTimeoutMs: number
+  private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
+  private livenessProbe: Promise<boolean> | null = null
+  private unresponsiveReported = false
 
   constructor(
     transport: AgentTransport,
     private readonly hooks: ConnectionHooks,
     private readonly launch: CodexLaunch | null = null,
+    timings: CodexConnectionTimings = {},
   ) {
+    this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
+    this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
     this.rpc = new RpcPeer(
@@ -1152,6 +1182,7 @@ export class CodexConnection implements AgentConnection {
       () => this.closeTransport(),
     )
     void this.rpc.closed.then(() => {
+      this.clearStallTimers()
       const closedError = new AgentRequestError('closed', 'The agent connection closed')
       for (const record of this.threads.values()) {
         if (record.prompting !== null || record.agentTurnId !== null || record.running !== null) {
@@ -1188,9 +1219,113 @@ export class CodexConnection implements AgentConnection {
   }
 
   close(): void {
+    this.clearStallTimers()
     for (const record of this.threads.values()) this.clearPlanProposeTimer(record)
     this.rpc.close()
     this.closeTransport()
+  }
+
+  private clearStallTimers(): void {
+    for (const timer of this.stallTimers) clearTimeout(timer)
+    this.stallTimers.clear()
+  }
+
+  /**
+   * Probes whether `codex app-server`'s JSON-RPC loop still responds to a local-only
+   * `account/read({ refreshToken: false })` request. Returns `true` when alive (or already closed)
+   * and `false` when the probe timed out with no answer.
+   */
+  async probeLiveness(timeoutMs = this.livenessTimeoutMs): Promise<boolean> {
+    if (this.isClosed || !this.initialized) return true
+    if (this.livenessProbe) return this.livenessProbe
+    const effectiveMs = Math.max(1, timeoutMs)
+    const probe = (async (): Promise<boolean> => {
+      const abort = new AbortController()
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        abort.abort(new Error(`Codex liveness probe timed out after ${effectiveMs}ms`))
+      }, effectiveMs)
+      timer.unref?.()
+      this.stallTimers.add(timer)
+      try {
+        await this.rpc.request<GetAccountResponse>(
+          'account/read',
+          { refreshToken: false },
+          undefined,
+          abort.signal,
+        )
+        return true
+      } catch (error) {
+        if (this.isClosed || error instanceof RpcClosed) return true
+        // Any JSON-RPC error answer from app-server still proves the server loop is responsive.
+        if (error instanceof RpcError) return true
+        if (timedOut || abort.signal.aborted) return false
+        return true
+      } finally {
+        clearTimeout(timer)
+        this.stallTimers.delete(timer)
+      }
+    })().finally(() => {
+      if (this.livenessProbe === probe) this.livenessProbe = null
+    })
+    this.livenessProbe = probe
+    return probe
+  }
+
+  private reportUnresponsive(reason: string): void {
+    if (this.isClosed || this.unresponsiveReported) return
+    this.hooks.log('warn', reason)
+    // A report nothing acted on must not end the probing, or the connection stays wedged for good.
+    this.unresponsiveReported = this.hooks.unresponsive?.(reason) ?? false
+  }
+
+  private async rpcRequest<T>(
+    method: string,
+    params?: unknown,
+    options?: { watchStall?: boolean },
+  ): Promise<T> {
+    const watchStall =
+      options?.watchStall === true &&
+      this.initialized &&
+      this.rpcStallProbeMs > 0 &&
+      !this.isClosed &&
+      !this.unresponsiveReported
+    if (!watchStall) return this.rpc.request<T>(method, params)
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const clearTimer = (): void => {
+      if (!timer) return
+      clearTimeout(timer)
+      this.stallTimers.delete(timer)
+      timer = null
+    }
+    const arm = (): void => {
+      if (settled || this.isClosed || this.unresponsiveReported) return
+      timer = setTimeout(() => {
+        if (timer) this.stallTimers.delete(timer)
+        timer = null
+        if (settled || this.isClosed || this.unresponsiveReported) return
+        void this.probeLiveness().then((alive) => {
+          if (settled || this.isClosed || this.unresponsiveReported) return
+          if (!alive) {
+            this.reportUnresponsive(
+              `Codex app-server did not answer liveness probe while waiting on ${method}`,
+            )
+          }
+          arm()
+        })
+      }, this.rpcStallProbeMs)
+      timer.unref?.()
+      this.stallTimers.add(timer)
+    }
+    arm()
+    try {
+      return await this.rpc.request<T>(method, params)
+    } finally {
+      settled = true
+      clearTimer()
+    }
   }
 
   private clearPlanProposeTimer(record: ThreadRecord): void {
@@ -1231,7 +1366,7 @@ export class CodexConnection implements AgentConnection {
       throw new AgentRequestError('closed', 'The agent connection is not initialized')
     }
     try {
-      return await this.rpc.request<T>(method, params)
+      return await this.rpcRequest<T>(method, params, { watchStall: method !== 'initialize' })
     } catch (error) {
       throw this.toError(error)
     }
@@ -2846,11 +2981,15 @@ export class CodexConnection implements AgentConnection {
         const turnId = currentRecord.running?.id ?? currentRecord.prompting?.turnId ?? activeTurnId
         if (!turnId) return 'promptRequired'
         try {
-          await this.rpc.request('turn/steer', {
-            threadId,
-            input: userInputs(sidePromptBlocks(text, images)),
-            expectedTurnId: turnId,
-          })
+          await this.rpcRequest(
+            'turn/steer',
+            {
+              threadId,
+              input: userInputs(sidePromptBlocks(text, images)),
+              expectedTurnId: turnId,
+            },
+            { watchStall: true },
+          )
           return 'injected'
         } catch (error) {
           if (
@@ -3928,6 +4067,13 @@ export class CodexConnection implements AgentConnection {
               approvalsReviewer: settings.approvalsReviewer ?? rec.nativePolicy.approvalsReviewer,
               sandbox: settings.sandboxPolicy ?? rec.nativePolicy.sandbox,
             }
+            if (rec.followConfigPolicy) {
+              const nextMode = modeFromPolicy(rec.nativePolicy)
+              if (nextMode !== rec.settings.mode) {
+                rec.settings = { ...rec.settings, mode: nextMode }
+                this.publishConfig(rec, this.knownModels)
+              }
+            }
           }
           this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
         }
@@ -4159,17 +4305,15 @@ export class CodexConnection implements AgentConnection {
   private countTokens(threadId: string, params: Record<string, unknown>): void {
     const record = this.threads.get(threadId)
     const usage = params.tokenUsage as ThreadTokenUsage | undefined
-    // yuyu: Codex reports its last request once more when the reply to the next one is cut.
-    const repeated =
-      usage?.total !== undefined &&
-      JSON.stringify(usage.total) === JSON.stringify(record?.usage?.total)
+    const counted = record?.usage?.total
     if (record && usage?.total) record.usage = usage
-    if (repeated) return
     const running = record?.running
     const last = usage?.last
     if (!running || !last || (params.turnId && params.turnId !== running.id)) return
     // Codex reports a compaction with a total but no input or output, and leaves it out of its own.
     if (last.inputTokens === 0 && last.outputTokens === 0) return
+    // Codex may report a request again; the thread's total only moves with a new one.
+    if (counted && usage.total && sameUsage(counted, usage.total)) return
     record.retries = 0 // yuyu: the next request has its own tries
     running.usage = addUsage(running.usage, last)
   }
@@ -4261,14 +4405,19 @@ export class CodexConnection implements AgentConnection {
 
   private turnError(params: Record<string, unknown>): void {
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
-    if (params.willRetry === true) {
-      if (threadId) this.retrying(threadId, params.error as TurnError)
+    if (params.willRetry === true && threadId && this.threads.get(threadId)?.customProvider) {
+      this.retrying(threadId, params.error as TurnError)
       return
     }
     const running = threadId ? this.threads.get(threadId)?.running : null
-    if (running && (!params.turnId || params.turnId === running.id)) {
-      running.error = params.error as TurnError
+    if (!threadId || !running || (params.turnId && params.turnId !== running.id)) return
+    const error = params.error as TurnError
+    if (params.willRetry !== true) {
+      running.error = error
+      return
     }
+    const target = this.targets.get(threadId)
+    target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
 
   /**
@@ -4987,10 +5136,14 @@ export class CodexConnection implements AgentConnection {
   async injectHistory(sessionId: string, messages: readonly HistoryMessage[]): Promise<boolean> {
     const record = this.thread(sessionId)
     try {
-      await this.rpc.request('thread/inject_items', {
-        threadId: record.id,
-        items: historyItems(messages),
-      })
+      await this.rpcRequest(
+        'thread/inject_items',
+        {
+          threadId: record.id,
+          items: historyItems(messages),
+        },
+        { watchStall: true },
+      )
       return true
     } catch (error) {
       if (error instanceof RpcError && error.code === METHOD_NOT_FOUND) return false
@@ -5012,11 +5165,11 @@ export class CodexConnection implements AgentConnection {
     const input = userInputs(prompt, options)
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
-      await this.rpc.request('turn/steer', {
-        threadId: sessionId,
-        input,
-        expectedTurnId: turnId,
-      })
+      await this.rpcRequest(
+        'turn/steer',
+        { threadId: sessionId, input, expectedTurnId: turnId },
+        { watchStall: true },
+      )
       this.flushCodexSuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       return 'injected'
     } catch (error) {
@@ -5067,7 +5220,7 @@ export class CodexConnection implements AgentConnection {
 
   private async interrupt(threadId: string, turnId: string): Promise<void> {
     try {
-      await this.rpc.request('turn/interrupt', { threadId, turnId })
+      await this.rpcRequest('turn/interrupt', { threadId, turnId }, { watchStall: true })
     } catch (error) {
       // The turn ended meanwhile.
       if (error instanceof RpcError && /no active turn/i.test(error.message)) return

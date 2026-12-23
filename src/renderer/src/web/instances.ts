@@ -31,6 +31,7 @@ import {
   type ManagedDevicePolicy,
   type SavedInstanceRecord,
   type ServerProbeResult,
+  type StartSignInResult,
   type SwitchInstanceResult,
   type TeamInvitePreview,
   type TrustServerInput,
@@ -758,8 +759,8 @@ export class WebInstanceManager {
   }
 
   /** Web company sign-in is status-only in Y1; users sign in via the desktop app. */
-  async signIn(): Promise<InstancesSnapshot> {
-    return this.snapshot()
+  async signIn(): Promise<StartSignInResult> {
+    return { snapshot: this.snapshot(), notStarted: null }
   }
 
   cancelSignIn(instanceId: string): InstancesSnapshot {

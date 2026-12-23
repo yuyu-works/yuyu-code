@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  COMPARE_AGAIN_MS, CompareTimer, jitterPenalty, PathPings, PathTimes, shouldMove, SLOW_COMPARE_GAP_MS,
+  COMPARE_AGAIN_MS, CompareTimer, HOLD_MS, jitterPenalty, PathPings, PathTimes, shouldMove, SLOW_COMPARE_GAP_MS,
 } from '../main/ets/index.ts';
 
 const current = { key: 'relay far', relay: true };
@@ -52,24 +52,38 @@ test('no path is doubted that could not win anyway', () => {
   assert.equal(timed().doubt(other, current), false);
 });
 
+test('a relay is worth moving to by what it was measured to take', () => {
+  const times = timed({ [current.key]: [120] });
+  const score = times.score(current);
+  // Scores of 42, 21 and 14: only the last is better by 25.
+  assert.equal(times.isWorthMoving(other, 60, score), false);
+  assert.equal(times.isWorthMoving(other, 40, score), true);
+  assert.equal(times.isWorthMoving({ ...other, penaltyMs: 5 }, 40, score), false);
+  // What the session knows of the relay itself counts as well.
+  times.failed(other.key);
+  assert.equal(times.isWorthMoving(other, 40, score), false);
+});
+
 const here = 'relay here';
 
 // The pings on a path that took `samples` before: how many went as a check, and since when any two
-// in a row were slow. `beat` is a heartbeat's ping that goes now and is answered after `ms`.
+// in a row were slow or the path had risen. `beat` is a heartbeat's ping that goes now and is
+// answered after `ms`, and gives when it went.
 function pinging(t, samples = [40, 40, 40]) {
   const times = new PathTimes();
   for (const ms of samples) times.sample(here, ms);
   const slow = [];
   const f = { times, slow, checks: 0 };
   f.pings = new PathPings(times, here, () => { f.checks++; }, since => slow.push(since));
-  f.beat = ms => {
-    const sentAt = Date.now();
-    t.mock.timers.tick(ms);
-    f.pings.pong(Date.now(), sentAt);
-  };
   f.answeredIn = ms => {
     t.mock.timers.tick(ms);
-    f.pings.pong(Date.now(), 0);
+    f.pings.pong(Date.now());
+  };
+  f.beat = ms => {
+    const since = Date.now();
+    f.pings.sent();
+    f.answeredIn(ms);
+    return since;
   };
   return f;
 }
@@ -88,11 +102,13 @@ test('a slow ping is checked by another at once, and the faster of the two count
   assert.equal(f.times.jitterPenalty(here), 0);
   assert.equal(f.times.rtt(here), 40);
 
-  // An answer that came behind something else tells nothing of the path.
-  t.mock.timers.tick(1000);
-  f.pings.pong(Date.now(), 0);
+  // An answer that none waits for tells nothing of the path.
+  f.answeredIn(1000);
   assert.equal(f.checks, 1);
   assert.deepEqual(f.slow, []);
+  // Nor is anything left of it when the next one goes, which is slow for as long as it takes.
+  f.beat(90);
+  assert.equal(f.checks, 2);
 });
 
 test('two slow pings in a row find the path slow, by the faster', t => {
@@ -103,11 +119,11 @@ test('two slow pings in a row find the path slow, by the faster', t => {
   assert.equal(f.checks, 1);
   // A heartbeat's goes meanwhile, whose answer comes after the one awaited.
   t.mock.timers.tick(300);
-  const sentAt = Date.now();
-  t.mock.timers.tick(100);
-  f.pings.pong(Date.now(), sentAt);
+  f.beat(100);
   assert.deepEqual(f.slow, [since]);
   assert.equal(f.times.jitterPenalty(here), jitterPenalty([40, 40, 40, 400]));
+  f.answeredIn(500);
+  assert.equal(f.checks, 1);
 
   // The next slow one is checked by another of its own.
   f.beat(500);
@@ -183,6 +199,120 @@ test('a comparison waits for a check, though not once the session left the path'
   assert.equal(f.times.rtt(here), samples);
 });
 
+test('a path is slow once it has risen from what it took when the session settled there', t => {
+  clock(t);
+  const f = pinging(t, [150]);
+  f.pings.begin();
+  f.answeredIn(150);
+  // Less than half as long again is no rise, and neither one ping nor two show one.
+  for (const ms of [220, 220, 220, 220, 220, 290, 290]) f.beat(ms);
+  assert.deepEqual(f.slow, []);
+  const since = f.beat(290);
+  assert.deepEqual(f.slow, [since]);
+
+  // It has until a comparison leaves the session there, and may rise again from then on.
+  f.beat(290);
+  assert.equal(f.slow.length, 2);
+  f.times.settled(here);
+  for (const ms of [290, 290, 290, 430, 430, 430]) f.beat(ms);
+  assert.equal(f.slow.length, 2);
+  for (const ms of [440, 440, 440]) f.beat(ms);
+  assert.equal(f.slow.length, 3);
+});
+
+test('a path rises from where a comparison left it, however low its median gets by chance', t => {
+  const { times } = pinging(t, []);
+  const samples = (ms, count) => { for (let i = 0; i < count; i++) times.sample(here, ms); };
+  samples(100, 5);
+  times.began(here);
+  samples(160, 3);
+  assert.equal(times.hasRisen(here), true);
+  times.settled(here);
+  assert.equal(times.hasRisen(here), false);
+
+  // Three quick ones are chance, so 160 ms is no rise after them either.
+  samples(100, 3);
+  times.settled(here);
+  samples(160, 3);
+  assert.equal(times.hasRisen(here), false);
+
+  // Five are not: the path is as fast as it was.
+  samples(100, 5);
+  times.settled(here);
+  samples(160, 3);
+  assert.equal(times.hasRisen(here), true);
+
+  // Nor is what it took on another session's time anything to go by.
+  times.began(here);
+  samples(100, 3);
+  times.began(here);
+  samples(160, 3);
+  assert.equal(times.hasRisen(here), true);
+});
+
+test('the jitter of a near path is no rise', t => {
+  clock(t);
+  const f = pinging(t, [20]);
+  f.pings.begin();
+  f.answeredIn(20);
+  for (const ms of [38, 38, 38, 55, 55, 55, 55]) f.beat(ms);
+  assert.equal(f.times.rtt(here), 55);
+  assert.deepEqual(f.slow, []);
+});
+
+test('an answer that waited behind something long tells nothing', t => {
+  clock(t);
+  const f = pinging(t);
+  // It came while the ping was out, or shortly before.
+  f.pings.sent();
+  f.pings.hold();
+  f.answeredIn(500);
+  f.pings.hold();
+  t.mock.timers.tick(HOLD_MS - 1);
+  f.beat(500);
+  assert.equal(f.checks, 0);
+
+  // Or while a slow one was checked, whose own answer may have waited just as well.
+  t.mock.timers.tick(HOLD_MS);
+  f.beat(500);
+  assert.equal(f.checks, 1);
+  f.pings.hold();
+  f.answeredIn(400);
+  assert.equal(f.times.rtt(here), 40);
+  assert.equal(f.times.jitterPenalty(here), 0);
+  assert.deepEqual(f.slow, []);
+
+  // Once that is over, two slow ones are the path's again.
+  t.mock.timers.tick(HOLD_MS);
+  f.beat(500);
+  f.answeredIn(400);
+  assert.equal(f.slow.length, 1);
+});
+
+test('the handshake of a new path counts when the check of it is held up', t => {
+  clock(t);
+  const fresh = pinging(t, [90]);
+  fresh.pings.begin();
+  fresh.pings.hold();
+  t.mock.timers.tick(90);
+  assert.equal(fresh.times.rtt(here), 90);
+
+  // One that was held up itself is found out all the same.
+  const stalled = pinging(t, [900]);
+  stalled.pings.begin();
+  stalled.pings.hold();
+  stalled.answeredIn(110);
+  assert.equal(stalled.times.rtt(here), 110);
+
+  // A path known to be faster is not taken for slow.
+  const known = pinging(t, [40, 40, 40, 900]);
+  known.pings.begin();
+  known.pings.hold();
+  known.answeredIn(400);
+  assert.equal(known.times.jitterPenalty(here), 0);
+  assert.deepEqual([fresh.slow, stalled.slow, known.slow], [[], [], []]);
+});
+
 // Its comparisons open their handshakes as soon as they run; `seconds` counts those of the doubted only.
 function timer() {
   const f = { runs: 0, seconds: 0 };
@@ -224,6 +354,31 @@ test('slow pings ask for one comparison per gap, and for one more when it began 
   t.mock.timers.tick(0);
   assert.equal(f.runs, 4);
   t.mock.timers.tick(SLOW_COMPARE_GAP_MS);
+  assert.equal(f.runs, 4);
+});
+
+test('slow pings wait only for the last comparison that they asked for', t => {
+  clock(t);
+  const f = timer();
+  // The one soon after connecting, and one off a draining relay, which goes without the timer.
+  f.compares.soon(0);
+  t.mock.timers.tick(1000);
+  f.compares.started();
+  t.mock.timers.tick(1000);
+  assert.equal(f.runs, 1);
+
+  f.compares.slow(Date.now());
+  t.mock.timers.tick(0);
+  assert.equal(f.runs, 2);
+  // That one does, whatever else is compared meanwhile.
+  t.mock.timers.tick(60000);
+  f.compares.soon(0);
+  t.mock.timers.tick(1000);
+  assert.equal(f.runs, 3);
+  f.compares.slow(Date.now());
+  t.mock.timers.tick(SLOW_COMPARE_GAP_MS - 61001);
+  assert.equal(f.runs, 3);
+  t.mock.timers.tick(1);
   assert.equal(f.runs, 4);
 });
 

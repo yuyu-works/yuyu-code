@@ -93,7 +93,7 @@ macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.a
 
 鱼鱼 Code 可以接入 40 多种编程 Agent，包括 **Claude Code、Codex、OpenCode、Gemini CLI、Pi 和 Cline**。在新会话里选择要用的 Agent，按它的要求完成安装或登录。
 
-想用豆包，可以直接选择 **Doubao CLI**（字节跳动官方豆包命令行 `@bytedance/doubao-cli`）或 **TRAE CLI**（字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型），也可以在「设置 › 模型 API」里添加 **火山方舟** 或 **方舟 Coding Plan**，供任意兼容的智能体使用。
+想用豆包，可以直接选择 **Doubao CLI**（字节跳动官方豆包命令行 `@bytedance/doubao-cli`）或 **TRAE CLI**（字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型），也可以在「设置 › 模型服务商」里添加 **火山方舟** 或 **方舟 Coding Plan**，供任意兼容的智能体使用。
 
 你还可以把当前会话交给另一个 Agent。等这一轮结束，发送下一条消息时切换 Agent，就能沿用之前的对话上下文。
 
@@ -143,9 +143,3 @@ pnpm preview
 </p>
 
 <!-- contributors:end -->
-
-### 品牌素材
-
-鱼鱼 Code 的名称、标识、应用图标、吉祥物和原创品牌插画（包括由品牌源文件生成的衍生素材）不在 AGPL-3.0 许可范围内，不得用于建立其他产品的品牌身份。第三方素材和上游项目的品牌归各自权利人所有。
-
-独立发行 fork 时，请将鱼鱼 Code 的品牌资源替换为自己的品牌资源。这些品牌限制不影响你按 AGPL-3.0 复制、修改和再分发代码的权利。

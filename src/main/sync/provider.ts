@@ -15,6 +15,7 @@ import {
 } from '@shared/bots'
 import {
   disambiguatedPortableProjectKey,
+  isPortableAgent,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
@@ -28,6 +29,7 @@ import {
 } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
+  decodeSyncItemId,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
@@ -36,7 +38,6 @@ import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import {
   IMAGE_AVATAR_STAND_IN,
   isLeftOutValue,
-  isPortableAgent,
   isSensitiveFieldName,
   isSensitiveProviderHeader,
   lacksSpecKey,
@@ -156,6 +157,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.effortGlow',
   'appearance.textSize',
   'appearance.codeSize',
+  'appearance.codeLigatures',
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',
@@ -169,8 +171,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',
   'appearance.closeSidePanelWithLastTab',
-  'appearance.sidebarPins',
-  'appearance.sidebarBots',
+  'appearance.sidebarArrangement',
   'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
@@ -180,6 +181,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.agentIconImages stays local-only: it holds the user's own pictures.
   'appearance.agentIcons',
   'thread.outlineSummaries',
+  'thread.autoTranslateThoughts',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
@@ -245,6 +247,20 @@ export const PORTABLE_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
 
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
 const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
+
+/** Portable settings without a default: clearing one removes its key from the settings. */
+export const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSettingKey>([
+  'terminal.fontFamily',
+])
+
+/**
+ * Whether a synced value marks its setting as cleared. The mark is `null` rather than a `deleted`
+ * record because 0.1.94 and earlier apply it, while they would answer a `deleted` one by uploading
+ * their own value again.
+ */
+export function isClearedSetting(key: string, value: unknown): boolean {
+  return value === null && CLEARABLE_SETTINGS_KEYS.has(key)
+}
 
 const BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -595,12 +611,18 @@ export interface PortableModelProviderItem {
   providerKind: ProviderKind
   presetId: string | null
   followPresetUpdates: boolean
+  /** Whether the addresses are the user's own and not the preset's; 0.1.94 and earlier omit it. */
+  endpointsModified?: boolean
+  /** The preset's route the user chose. */
+  routeId?: string
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
   currency: string | null
   budget: ProviderBudget | null
   models: PortableProviderModel[]
+  /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
+  modelsPicked?: boolean
   needsCredentials: boolean
 }
 
@@ -636,8 +658,16 @@ export const CLIENT_PREFS_KEYS = [
 
 export type PortableMemoryItem = HostSyncMemoryEntry
 
+export interface PortableProviderKeyItem {
+  kind: 'provider_key'
+  providerId: string
+  apiKey: string
+  /** The addresses the key was entered for; absent when unknown, as from 0.1.94 and earlier. */
+  addresses?: string[]
+}
+
 export type PortableSecretItem =
-  | { kind: 'provider_key'; providerId: string; apiKey: string }
+  | PortableProviderKeyItem
   | { kind: 'mcp_values'; serverId: string; values: Record<string, string> }
   | { kind: 'mcp_oauth'; serverId: string; state: string }
   | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
@@ -686,6 +716,8 @@ export interface PortableClientPrefsItem {
 /** 仅允许经显式 `secrets` 域端到端加密（HKDF 独立子密钥）的凭据库输入。 */
 export interface LocalSecretsVaultInput {
   providerKeys?: Record<string, string>
+  /** The addresses each provider key was entered for, where known. */
+  providerKeyAddresses?: Record<string, string[]>
   mcpValues?: Record<string, Record<string, string>>
   mcpOauth?: Record<string, string>
   agentEnv?: Record<string, Record<string, string>>
@@ -866,13 +898,44 @@ function defaultProjectNormalizer(absolutePath: string): PortableProjectRef | nu
   return { kind: 'name', value: name }
 }
 
+const AGENT_ENV_PREFIX = 'agent-env:'
+
+/** Whether a secret is the environment of an agent added on some device, which never syncs. */
+export function isAddedAgentEnv(itemId: string): boolean {
+  const logical = decodeSyncItemId(itemId) ?? itemId
+  return (
+    logical.startsWith(AGENT_ENV_PREFIX) && !isPortableAgent(logical.slice(AGENT_ENV_PREFIX.length))
+  )
+}
+
 function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
-  if (agents === 'all') return 'all'
-  const out: HarnessId[] = []
-  for (const id of agents) {
-    if (isPortableAgent(id) && !out.includes(harnessOf(id))) out.push(harnessOf(id))
-  }
-  return out
+  return agents === 'all' ? 'all' : [...new Set(agents.filter(isPortableAgent))]
+}
+
+function agentOfModelKey(key: string): string {
+  const colon = key.indexOf(':')
+  return colon < 0 ? key : key.slice(0, colon)
+}
+
+/** The settings kept as one item per agent, with how an item's key names its agent. */
+const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = new Map<
+  PortableSettingKey,
+  (itemKey: string) => string
+>([
+  ['startModes', (itemKey) => itemKey],
+  ['workflow.customModels', (itemKey) => itemKey],
+  ['workflow.customModelTiers', agentOfModelKey],
+])
+
+/** The items of an agent-keyed setting that sync (`portable`), or those that stay on this device. */
+function agentItems(
+  value: Record<string, unknown>,
+  agentOf: (itemKey: string) => string,
+  portable: boolean,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([itemKey]) => isPortableAgent(agentOf(itemKey)) === portable),
+  )
 }
 
 function sanitizePinnedAgentObject(value: unknown): unknown {
@@ -923,7 +986,16 @@ export function extractPortableSettings(
 
   for (const key of PORTABLE_SETTINGS_KEYS) {
     const raw = getNestedValue(settings, key)
-    if (raw === undefined) continue
+    if (raw === undefined) {
+      // Only a missing key is cleared: a value that cannot leave this device is left out instead.
+      if (
+        CLEARABLE_SETTINGS_KEYS.has(key) &&
+        isRecord(getNestedValue(settings, key.slice(0, key.lastIndexOf('.'))))
+      ) {
+        out[key] = null
+      }
+      continue
+    }
 
     if (key === 'general.defaultAgent') {
       if (raw === null) {
@@ -944,25 +1016,9 @@ export function extractPortableSettings(
       continue
     }
 
-    if (key === 'workflow.customModels' || key === 'startModes') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [agentKey, val] of Object.entries(raw)) {
-        if (isHarnessId(agentKey)) filtered[agentKey] = cloneJson(val)
-      }
-      out[key] = filtered
-      continue
-    }
-
-    if (key === 'workflow.customModelTiers') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [compoundKey, val] of Object.entries(raw)) {
-        const colon = compoundKey.indexOf(':')
-        const agentKey = colon >= 0 ? compoundKey.slice(0, colon) : compoundKey
-        if (isHarnessId(agentKey)) filtered[compoundKey] = cloneJson(val)
-      }
-      out[key] = filtered
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf) {
+      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
       continue
     }
 
@@ -987,15 +1043,6 @@ export function extractPortableSettings(
   return out
 }
 
-/** Settings kept by agent; what they hold for an account of this computer is never uploaded. */
-const SETTINGS_BY_AGENT = new Set([
-  'workflow.customModels',
-  'workflow.customModelTiers',
-  'startModes',
-])
-
-const agentOfKey = (key: string): string => key.split(':', 1)[0]!
-
 /**
  * 将经过校验的便携设置映射合并回目标机当前 `SettingsFile`，不触碰目标机任何本机绑定字段。
  */
@@ -1019,12 +1066,16 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
       setNestedValue(next, 'bots', merged)
       continue
     }
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf && isRecord(value)) {
+      const current = getNestedValue(next, key)
+      setNestedValue(next, key, {
+        ...agentItems(value, agentOf, true),
+        ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),
+      })
+      continue
+    }
     setNestedValue(next, key, value)
-    if (!SETTINGS_BY_AGENT.has(key) || !isRecord(value)) continue
-    const own = Object.entries(getNestedValue(currentSettings, key) ?? {}).filter(
-      ([name]) => !isHarnessId(agentOfKey(name)),
-    )
-    setNestedValue(next, key, { ...value, ...Object.fromEntries(own) })
   }
   return next
 }
@@ -1494,6 +1545,7 @@ export function sanitizePluginItem(
 
   const hasNativeBinary =
     ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
+    plugin.contents?.native === true ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
   const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
@@ -1770,12 +1822,15 @@ export function sanitizeModelProviderStructure(
     providerKind: provider.kind,
     presetId: provider.presetId,
     followPresetUpdates: Boolean(provider.followPresetUpdates),
+    ...(provider.presetId ? { endpointsModified: provider.endpointsModified === true } : {}),
+    ...(provider.presetId && provider.routeId ? { routeId: provider.routeId } : {}),
     endpoints,
     authKind: provider.authKind,
     headers,
     currency: provider.currency,
     budget: provider.budget ? cloneJson(provider.budget) : null,
     models,
+    ...(provider.modelsPicked ? { modelsPicked: true } : {}),
     needsCredentials: provider.authKind !== 'none',
   }
 }
@@ -2255,8 +2310,8 @@ export function exportPortableWorkspace(
       }
     }
     for (const [agentId, env] of Object.entries(vault.agentEnv ?? {})) {
-      if (agentId && Object.keys(env).length > 0) {
-        secrets[`agent-env:${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
+      if (isPortableAgent(agentId) && Object.keys(env).length > 0) {
+        secrets[`${AGENT_ENV_PREFIX}${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
       }
     }
     for (const [pluginId, values] of Object.entries(vault.pluginSecrets ?? {})) {
