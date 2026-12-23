@@ -16,6 +16,8 @@ import { tempFolder } from '../testing/temp'
 import type { BotSessionBridge } from './manager'
 import { BotStorage, type BotHandoffRecord } from './storage'
 
+vi.setConfig({ testTimeout: 30_000 })
+
 const APP = '/Users/dev/app'
 const SERVER = { targetHostId: 'server', targetHostName: 'Server', projectPath: '/srv/app' }
 const PATIENT = { timeout: 10_000 } // a second, the default, is short on a busy runner
@@ -71,10 +73,10 @@ const sessions = {
   createMainSession: async () => ({ sessionId: 's-main' }),
   createWorkSession: async ({ title }) => ({ sessionId: open(title), branch: null }),
   sendMessage: async (sessionId) => {
+    sent.push(sessionId)
     if (unread.has(sessionId) || refused.has(sessionId)) {
       throw new HostError('not_found', 'The record did not read.', DAMAGED)
     }
-    sent.push(sessionId)
   },
   readLatestReply: async (sessionId) => `Done in ${sessionId}.`,
   archiveSession: async () => {},
@@ -82,7 +84,7 @@ const sessions = {
   isSessionRunning: (sessionId) => listed.get(sessionId)?.status === 'running',
   workState: (sessionId) => {
     asked.push(sessionId)
-    return listed.get(sessionId) ?? null
+    return unread.has(sessionId) ? null : (listed.get(sessionId) ?? null)
   },
   mayBeDamaged: (sessionId) => unread.has(sessionId),
   // As the host answers for a session it does not list.
@@ -104,14 +106,14 @@ async function remote(call: { kind: string; sessionId?: string }): Promise<BotRe
   if (call.kind === 'read_session_reply') return { ok: true, data: `Done in ${sessionId}.` }
   const isSent = call.kind === 'send_session'
   if (!isSent && call.kind !== 'session_state') return { ok: true, data: null }
-  if (!isSent) asked.push(sessionId)
+  const calls = isSent ? sent : asked
+  calls.push(sessionId)
   if (unread.has(sessionId) || (isSent && refused.has(sessionId))) {
     const message = 'The record of this session could not be read.'
     return { ok: false, code: 'not_found', message, data: DAMAGED }
   }
   const found = listed.get(sessionId)
   if (!found) return { ok: false, code: 'not_found', message: 'Session not found.' }
-  if (isSent) sent.push(sessionId)
   return { ok: true, data: isSent ? null : found }
 }
 
@@ -260,15 +262,17 @@ describe('a session that did not read', () => {
     await leave([
       job('done', { ...running, sessionId: 's-done' }),
       job('cut', { ...running, sessionId: 's-cut' }),
+      job('new', { ...running, sessionId: 's-new' }),
       job('gone', { ...running, sessionId: 's-gone' }),
     ])
-    unread = new Set(['s-done', 's-cut'])
+    unread = new Set(['s-done', 's-cut', 's-new'])
     // It stays so over another start, which asks for the sessions again.
     for (let starts = 0; starts < 2; starts++) {
       await start()
       await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining([...unread])), PATIENT)
       await becomes('done', { ...UNREAD_SESSION, sessionId: 's-done' })
       await becomes('cut', { ...UNREAD_SESSION, sessionId: 's-cut' })
+      await becomes('new', { ...UNREAD_SESSION, sessionId: 's-new' })
       expect((await work('cut'))!.ignoredRemoteSessionIds).toBeUndefined()
       await becomes('gone', { status: 'failed', errorCode: 'bot_session_gone', sessionId: null })
     }
@@ -276,6 +280,8 @@ describe('a session that did not read', () => {
     clock += 1000
     listed.set('s-done', state('ready', { lastTurnEndedAt: clock }))
     listed.set('s-cut', cutOff())
+    // Cut off before its first turn, of which nothing but the time of the cut tells.
+    listed.set('s-new', state('closed'))
     unread.clear()
     if (where === SERVER) {
       await manager.onRemoteEvent({ kind: 'host_online', hostId: 'server', hostName: 'Server' })
@@ -285,6 +291,7 @@ describe('a session that did not read', () => {
     await becomes('done', { status: 'delivered', summary: 'Done in s-done.', error: null })
     // It was told as failed, so what is left to do waits for the user, in the same session.
     await becomes('cut', { status: 'waiting_user', sessionId: 's-cut', error: null })
+    await becomes('new', { status: 'waiting_user', sessionId: 's-new', error: null })
     expect(sent).toEqual([])
     await manager.retryPending('cut')
     expect(await work('cut')).toMatchObject({ status: 'running', sessionId: 's-cut' })
@@ -305,6 +312,7 @@ describe('a session that did not read', () => {
     lost.add('s-1')
     await manager.retryPending('job')
     expect(await work('job')).toMatchObject({ ...UNREAD_SESSION, sessionId: 's-1' })
+    expect(sent).toEqual(when === 'asked for' ? [] : ['s-1'])
     expect(opened).toEqual([])
     // Whoever reads that may still have it done over.
     await manager.retryPending('job')
@@ -312,19 +320,28 @@ describe('a session that did not read', () => {
     expect(opened).toEqual(['there'])
   })
 
-  it('does not count as done for the work it was to report to', async () => {
+  // A start leaves it alone while that other work is open.
+  it.each([
+    ['once that is done', 'running'],
+    ['once the user has it go on', 'waiting_user'],
+  ] as const)('is not given up for work that other work reports to, %s', async (_, status) => {
     const running = { status: 'running', startedAt: clock } as const
     await leave([
-      job('folder', { ...running, workspace: true, sessionId: 's-folder' }),
+      job('folder', { ...running, status, workspace: true, sessionId: 's-folder' }),
       job('child', { ...running, parentRequestId: 'folder', sessionId: 's-child' }),
     ])
     unread.add('s-folder')
     listed.set('s-child', state('running'))
     await start()
     await vi.waitFor(() => expect(asked).toContain('s-child'), PATIENT)
-    await endTurn('child')
-    await becomes('child', { status: 'delivered' })
+    if (status === 'running') {
+      await endTurn('child')
+      await becomes('child', { status: 'delivered' })
+    } else {
+      await manager.retryPending('folder')
+    }
     await becomes('folder', { ...UNREAD_SESSION, sessionId: 's-folder' })
+    expect(opened).toEqual([])
   })
 
   it('keeps the memory it proposed', async () => {
@@ -454,19 +471,48 @@ describe('work in line behind a request that did not read', () => {
     expect(sent).toEqual(['s-let-go'])
     expect(opened).toEqual([])
   })
+
+  it('takes no more behind it, and goes behind the attempt that takes over', async () => {
+    const ended = { status: 'failed', startedAt: clock, endedAt: clock } as const
+    await leave(
+      [
+        job('redone'),
+        job('failed', { ...ended, supersededBy: 'redone' }),
+        job('next', { waitsFor: 'failed' }),
+      ],
+      ['redone'],
+    )
+    await start()
+    await becomes('next', HELD)
+    const dispatch = {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: APP,
+      title: 'new',
+      prompt: 'new',
+    }
+    await expect(manager.dispatch({ ...dispatch, after: 'failed' })).rejects.toThrow(
+      'could not be read',
+    )
+    const { id } = await manager.dispatch({ ...dispatch, retryOf: 'failed' })
+    expect(await work('next')).toMatchObject({ status: 'queued', waitsFor: id, error: null })
+    await endTurn(id)
+    await becomes('next', { status: 'running' })
+  })
 })
 
 it('takes work whose parent did not read for what is still open and may come from outside', async () => {
   const ended = { status: 'delivered', startedAt: clock, endedAt: clock } as const
   const archived = { ...ended, archivedAt: clock }
+  const folder = { ...ended, workspace: true, level: 'full' } as const
   await leave(
     [
       job('parent', { ...archived, sessionId: 's-parent' }),
       job('lost-child', { parentRequestId: 'parent' }),
       job('alone', { ...archived, sessionId: 's-alone' }),
       job('lost-parent'),
-      job('child', { ...ended, parentRequestId: 'lost-parent', sessionId: 's-child' }),
-      job('orphan', { ...ended, parentRequestId: 'gone', sessionId: 's-orphan' }),
+      job('child', { ...folder, parentRequestId: 'lost-parent', sessionId: 's-child' }),
+      job('orphan', { ...folder, parentRequestId: 'gone', sessionId: 's-orphan' }),
     ],
     ['lost-child', 'lost-parent'],
   )
@@ -479,4 +525,6 @@ it('takes work whose parent did not read for what is still open and may come fro
   expect(manager.isWorkSessionProtectedForRetention('s-alone')).toBe(false)
   expect(manager.handoffTrailOf('s-child').origin).toBe('outside')
   expect(manager.handoffTrailOf('s-orphan').origin).toBe('owner')
+  expect(manager.folderDispatchLevel('s-child')).toBe('commands')
+  expect(manager.folderDispatchLevel('s-orphan')).toBe('full')
 })
