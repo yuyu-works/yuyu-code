@@ -418,7 +418,7 @@ private struct TeamFillPage: View {
     // From "2 minutes left" on.
     let isLate = until.timeIntervalSince(now) <= 120
     if right == 3 {
-      TeamStepNote(text: yuyuText("All 3 groups match"))
+      TeamStepNote(text: yuyuText("All 3 groups match"), isNews: true)
     } else if approval.entry.groups[right].count == TeamDigitEntry.length {
       TeamStepNote(text: words.wrongText(right + 1), ink: Palette.danger)
     } else if !isLate {

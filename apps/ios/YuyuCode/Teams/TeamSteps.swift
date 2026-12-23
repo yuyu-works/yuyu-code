@@ -91,6 +91,7 @@ struct TeamStep<Content: View, Actions: View>: View {
     } action: {
       height = $0
     }
+    .preference(key: TeamStepTitle.self, value: title)
     .modifier(HiddenInAppSwitcher(isAsking: isAsking))
   }
 
@@ -113,6 +114,12 @@ struct TeamStep<Content: View, Actions: View>: View {
 
 /// What a step's page scrolls to by itself.
 enum TeamStepPart: Hashable { case remarks, buttons }
+
+/// The title of the step at hand.
+struct TeamStepTitle: PreferenceKey {
+  static let defaultValue = ""
+  static func reduce(value: inout String, nextValue: () -> String) { if value.isEmpty { value = nextValue() } }
+}
 
 extension EnvironmentValues {
   /// Whether a step's page has little room, on a small screen or in the largest type.
@@ -145,6 +152,8 @@ struct TeamStepNote: View {
   var ink = Palette.ink3
   /// Read out when it changes. A countdown is not, since it reads itself out where that matters.
   var isAnnounced = true
+  /// Read out when it shows up as well, as what went wrong is.
+  var isNews = false
 
   var body: some View {
     Text(verbatim: text)
@@ -152,7 +161,7 @@ struct TeamStepNote: View {
       .foregroundStyle(ink)
       .multilineTextAlignment(.center)
       .fixedSize(horizontal: false, vertical: true)
-      .onChange(of: text, initial: ink == Palette.danger) {
+      .onChange(of: text, initial: isNews || ink == Palette.danger) {
         if isAnnounced { AccessibilityNotification.Announcement(text).post() }
       }
   }

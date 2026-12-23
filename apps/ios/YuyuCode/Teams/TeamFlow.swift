@@ -38,6 +38,7 @@ struct TeamFlowPages: View {
   var closed: () -> Void = {}
   @Environment(AppModel.self) private var app
   @State private var last: TeamFlow?
+  @State private var title = ""
 
   var body: some View {
     Group {
@@ -54,6 +55,11 @@ struct TeamFlowPages: View {
           TeamInvitePages(invite: invite, addServer: addServer, go: go).id(ObjectIdentifier(invite))
         }
       }
+    }
+    .onPreferenceChange(TeamStepTitle.self) { title = $0 }
+    // A step may change without a tap, when the other device goes on.
+    .onChange(of: title) { before, now in
+      if !before.isEmpty, !now.isEmpty { AccessibilityNotification.Announcement(now).post() }
     }
     .yuyuProtectedSurface()
     .interactiveDismissDisabled()
