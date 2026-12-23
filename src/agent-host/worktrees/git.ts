@@ -1894,6 +1894,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
+  /**
+   * The commit `<base>@{upstream}` names, or null when `base` is no local branch or has no upstream
+   * here. It asks git for the upstream's name first: before 2.41, `rev-parse --quiet` ends for a
+   * missing upstream just as it does for a repository it cannot read, with 128.
+   */
+  async function upstreamCommit(repoPath: string, base: string): Promise<string | null> {
+    let ref = `refs/heads/${base}`
+    if (base === 'HEAD') {
+      const head = await git(repoPath, ['symbolic-ref', '--quiet', 'HEAD'])
+      if (head.failure === null && head.code === 1) return null
+      if (!ok(head)) throw gitError('git symbolic-ref', head)
+      ref = head.stdout.trim()
+    }
+    const listed = await git(repoPath, ['for-each-ref', '--format=%(refname) %(upstream)', ref])
+    if (!ok(listed)) throw gitError('git for-each-ref', listed)
+    // For a tag `fix`, say, the pattern lists the branches `fix/...` too.
+    const line = listed.stdout.split('\n').find((item) => item.startsWith(`${ref} `))
+    const upstream = line?.slice(ref.length).trim()
+    return upstream ? resolveCommit(repoPath, upstream) : null
+  }
+
   async function mergeTargets(repoPath: string, baseRefName: string): Promise<string[]> {
     const remoteOriginRef =
       !baseRefName.startsWith('refs/') &&
@@ -1903,7 +1924,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         : null
     const targets = await Promise.all([
       resolveCommit(repoPath, baseRefName),
-      resolveCommit(repoPath, `${baseRefName}@{upstream}`),
+      upstreamCommit(repoPath, baseRefName),
       remoteOriginRef !== null ? resolveCommit(repoPath, remoteOriginRef) : Promise.resolve(null),
       resolveCommit(repoPath, 'refs/remotes/origin/HEAD'),
     ])
