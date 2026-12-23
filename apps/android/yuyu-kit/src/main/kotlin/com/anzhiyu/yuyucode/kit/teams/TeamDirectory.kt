@@ -405,10 +405,23 @@ class TeamDirectory internal constructor(
         null
     }
 
-    /** Takes out a device of this account. It can be this phone, which has nothing of the team left after the next look. */
+    /**
+     * Takes out a device of this account. It can be this phone, which has nothing of the team left after the next
+     * look. It first gives the devices that it let in what they still lack, and stays in when it cannot.
+     */
     suspend fun revoke(team: String, device: String): TeamTrouble? = act(team) { session ->
+        if (session.deviceId?.let(TeamIds::text) == device) handAllOver(session)
         changes(session).revoke(device)
         null
+    }
+
+    /** Hands over what only this phone does. For that the whole team is read, as a key may have come since. */
+    private suspend fun handAllOver(session: TeamSession) {
+        val upkeep = upkeep(session, syncOf(session, isRestoring = false))
+        readOn(session, project = null)
+        if (upkeep.letIn.isEmpty()) return
+        readOn(session, project = null, depth = TeamSync.Depth.ALL)
+        upkeep.finish()
     }
 
     /**
@@ -430,12 +443,22 @@ class TeamDirectory internal constructor(
         askAnew(session)
     }
 
-    /** Takes this phone out of every team it is in, as far as the server answers, before that is forgotten here. */
+    /**
+     * Takes this phone out of every team it is in, as far as the server answers, before that is forgotten here. Its
+     * keys go in any case, so it does not stay for those that it cannot hand over.
+     */
     suspend fun leaveAll() = urgently {
         for (session in sessions.values.filter { it.saved.view.standing == TeamStanding.APPROVED && it.saved.view.ending == null }) {
             val trouble = settled {
                 about(session) {
-                    it.deviceId?.let { phone -> changes(it).revoke(TeamIds.text(phone)) }
+                    val phone = it.deviceId?.let(TeamIds::text) ?: return@about null
+                    try {
+                        handAllOver(it)
+                    } catch (e: Exception) {
+                        if (e !is TeamCallException.Refused && e !is TeamTroubleException) throw e
+                        log("Keys were not handed over before leaving: ${e.message}")
+                    }
+                    changes(it).revoke(phone)
                     null
                 }
             }
@@ -790,14 +813,16 @@ class TeamDirectory internal constructor(
 
     private suspend fun tend(session: TeamSession, sync: TeamSync) {
         if (session.device == null || session.saved.view.isRestoring || session.saved.stops.any { it.project == null }) return
-        TeamUpkeep(account, session, api, store, sync).run()
+        upkeep(session, sync).run()
     }
+
+    private fun upkeep(session: TeamSession, sync: TeamSync) = TeamUpkeep(account, session, api, store, sync)
 
     /**
      * Reads the records of a team on, or those of [project] in it, so that what is signed follows the last
      * of them. Whatever keeps this phone from signing anything there is thrown.
      */
-    private suspend fun readOn(session: TeamSession, project: String?) {
+    private suspend fun readOn(session: TeamSession, project: String?, depth: TeamSync.Depth = TeamSync.Depth.RECORDS) {
         fun stuck(trouble: TeamTrouble): Nothing = throw TeamTroubleException(trouble)
         if (project != null) {
             if (session.saved.stops.any { it.project == project }) stuck(TeamTrouble.STOPPED)
@@ -812,7 +837,7 @@ class TeamDirectory internal constructor(
         }
         val row = api.teams().firstOrNull { it.id == session.id } ?: stuck(TeamTrouble.NOT_ALLOWED)
         if (row.isRestoring) stuck(TeamTrouble.RESTORING)
-        readTeam(session, row.isRestoring, TeamSync.Depth.RECORDS)
+        readTeam(session, row.isRestoring, depth)
         when {
             session.trouble != null -> stuck(TeamTrouble.STORAGE)
             session.saved.stops.any { it.project == null } -> stuck(TeamTrouble.STOPPED)

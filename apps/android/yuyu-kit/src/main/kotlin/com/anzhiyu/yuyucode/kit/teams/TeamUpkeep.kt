@@ -24,21 +24,27 @@ internal class TeamUpkeep(
 ) {
     private val team = session.id
 
+    /** The devices that this phone let in and that are still in. No other one gives them the keys that no record brought. */
+    val letIn: Map<String, ChainDevice>
+        get() = session.ledger!!.state!!.devices.filterValues {
+            !it.revoked && it.kind <= TeamLedger.MAX_PERSONAL_KIND && isByThisPhone(it.added)
+        }
+
     suspend fun run() {
-        handOver()
+        handOver { project, id, device -> if (!isStopped(project)) orLater { handOver(project, id, device) } }
         wrapAgain()
     }
 
-    /** Gives the devices that this phone let in the keys which no record brought them. */
-    private suspend fun handOver() {
-        val state = session.ledger!!.state!!
-        val letIn = state.devices.filterValues { !it.revoked && it.kind <= TeamLedger.MAX_PERSONAL_KIND && isByThisPhone(it.added) }
+    /** Hands over all there is before this phone leaves the team. What keeps it from that is thrown. */
+    suspend fun finish() = handOver { project, id, device -> handOver(project, id, device) }
+
+    private suspend fun handOver(toEach: suspend (project: String?, id: String, device: ChainDevice) -> Unit) {
         for ((id, device) in letIn) {
-            for (project in listOf(null) + session.projects.keys) {
-                if (session.saved.stops.none { it.project == project }) orLater { handOver(project, TeamIds.textOfHex(id), device) }
-            }
+            for (project in listOf(null) + session.projects.keys) toEach(project, TeamIds.textOfHex(id), device)
         }
     }
+
+    private fun isStopped(project: String?): Boolean = session.saved.stops.any { it.project == project }
 
     private fun isByThisPhone(seq: Long): Boolean =
         session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
@@ -46,6 +52,7 @@ internal class TeamUpkeep(
     private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
         val name = handedName(project, id)
         val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
+        if (sealed.isNotEmpty() && isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
         for (part in sealed.chunked(MAX_KEYS)) {
             api.handOver(TeamPlace(team, project), TeamIds.text(session.deviceId!!), part)
             val handed = session.saved.handed[name].orEmpty() + part.map { it.epoch!! }
@@ -59,7 +66,7 @@ internal class TeamUpkeep(
         val teamState = session.ledger!!.state!!
         for (place in session.saved.unwrapped) {
             val project = place.takeIf { it != WHOLE_TEAM }
-            if (session.saved.stops.any { it.project == project }) continue
+            if (isStopped(project)) continue
             val state = session.ledgerOf(project)?.state ?: continue
             // Only who may write there can do this.
             val isAllowed = if (project == null) TeamChain.manager(state, me) else TeamChain.lead(state, teamState, me)

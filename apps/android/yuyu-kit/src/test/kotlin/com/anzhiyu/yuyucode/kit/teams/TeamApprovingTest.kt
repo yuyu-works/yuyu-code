@@ -530,6 +530,85 @@ class TeamApprovingTest {
         assertEquals(listOf(2L, 1L), team.handedOver.map { it.second })
     }
 
+    /** Takes this phone out of the team. */
+    private suspend fun leave(): TeamTrouble? = phone.app.revoke(team.id, TeamIds.text(phone.gear.id))
+
+    /** Has another phone ask and lets it in by its code. Gives what tells whether it has keys of a project by now. */
+    private suspend fun letInAnother(): Pair<WorldPhone, (WorldProject) -> Boolean> {
+        val new = asking()
+        val device = TeamSuite.hexEncode(new.store.request(lin.account, team.id)!!.deviceId)
+        assertNull(phone.app.approve(new.code))
+        return new to { project -> project.records.envelopes.keys.any { it.second == device } }
+    }
+
+    @Test
+    fun `a phone that takes itself out hands over before that what only it does`() = runTest {
+        settle()
+        team.admit(Gear(he))
+        val project = team.project("Settlement")
+        val other = team.project("Migration")
+        phone.app.refresh()
+        // One key came since this phone read the project.
+        other.place(he)
+        val (new, hasKeysOf) = letInAnother()
+        assertFalse(hasKeysOf(project) || hasKeysOf(other))
+        val rows = records.rows.size
+
+        // It stays in while some of that does not get there.
+        world.instead = { path -> TeamWorld.foreign(503).takeIf { path.endsWith("${other.id}/envelopes") } }
+        assertEquals(TeamTrouble.UNREACHABLE, leave())
+        assertTrue(hasKeysOf(project))
+        world.instead = { null }
+        team.demand("restore", other)
+        assertEquals(TeamTrouble.REKEYING, leave())
+        assertFalse(hasKeysOf(other))
+        assertEquals(rows, records.rows.size)
+
+        team.tasks.clear()
+        assertNull(leave())
+        assertTrue(hasKeysOf(other))
+        assertTrue(team.isRevoked(phone.gear))
+        new.app.refresh()
+        assertTrue(new.isIn)
+        assertFalse(new.view(team).isFilling)
+        assertTrue(new.view(team).projects.all { it.access == TeamAccess.READY })
+    }
+
+    @Test
+    fun `a project that stopped keeps a phone in only while it has keys of it to hand over`() = runTest {
+        for (isHandedOver in listOf(false, true)) {
+            settle()
+            val project = team.project("Settlement")
+            phone.app.refresh()
+            val (_, hasKeysOf) = letInAnother()
+            if (isHandedOver) follow()
+            val lost = UUID.randomUUID().toString()
+            project.repository("https://git.example.com/pay/settle", id = lost)
+            project.records.items.remove("repositories/$lost/versions/1")
+            assertEquals(TeamTrouble.STOPPED.takeUnless { isHandedOver }, leave())
+            assertTrue(view.projects.single().stop != null)
+            assertEquals(isHandedOver, team.isRevoked(phone.gear))
+            assertEquals(isHandedOver, hasKeysOf(project))
+            if (isHandedOver) continue
+
+            // When the server is to be forgotten the keys go in any case.
+            phone.app.leaveAll()
+            assertTrue(team.isRevoked(phone.gear))
+            assertFalse(hasKeysOf(project))
+        }
+    }
+
+    @Test
+    fun `a phone that is to forget the server hands over what it can`() = runTest {
+        settle()
+        val project = team.project("Settlement")
+        phone.app.refresh()
+        val (_, hasKeysOf) = letInAnother()
+        phone.app.leaveAll()
+        assertTrue(team.isRevoked(phone.gear))
+        assertTrue(hasKeysOf(project))
+    }
+
     // By digits.
 
     @Test
