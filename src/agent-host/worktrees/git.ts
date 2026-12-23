@@ -213,6 +213,7 @@ export interface ListedWorktree {
   bare: boolean
   detached: boolean
   prunable: boolean
+  locked: boolean
 }
 
 /** Reads what `git worktree list --porcelain -z` prints, the main worktree first. */
@@ -228,6 +229,7 @@ export function parseWorktreeList(stdout: string): ListedWorktree[] {
         bare: false,
         detached: false,
         prunable: false,
+        locked: false,
       }
       listed.push(current)
     } else if (current && field.startsWith('HEAD ')) {
@@ -241,6 +243,8 @@ export function parseWorktreeList(stdout: string): ListedWorktree[] {
       current.detached = true
     } else if (current && (field === 'prunable' || field.startsWith('prunable '))) {
       current.prunable = true
+    } else if (current && (field === 'locked' || field.startsWith('locked '))) {
+      current.locked = true
     }
   }
   return listed
@@ -405,7 +409,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         .slice(1)
         .some((entry) => samePath(entry.path, worktreePath, platform))
       if (!stillListed) {
-        await prune(repoPath)
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
           await removeContainerSafely(worktreePath, platform, {
             retryDelaysMs: removeRetryDelaysMs,
@@ -512,6 +515,31 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return (await stat(target)).isDirectory()
     } catch {
       return false
+    }
+  }
+
+  /**
+   * Whether a folder is gone for sure: the one it was in can be read and does not have it. Failing
+   * to see it says nothing, as on a drive that is not connected or without the permission. What
+   * was in `container`, a task folder, may be gone along with it.
+   */
+  async function isGoneForSure(target: string, container?: string): Promise<boolean> {
+    const parent = p.dirname(target)
+    try {
+      await lstat(target)
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+    try {
+      if ((await readdir(parent)).includes(p.basename(target))) return false
+      // Nobody deleted it from a folder closed to the user, as a mount point without its drive is.
+      await access(parent, constants.W_OK)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || container === undefined)
+        return false
+      return isInside(target, container, platform) && isGoneForSure(parent, container)
     }
   }
 
@@ -1989,6 +2017,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     managedChildPaths?: ReadonlySet<string>,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
+    const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, containerRoot))
     if (!(await isDirectory(repoPath))) {
       if (!folderThere) {
         return {
@@ -1998,6 +2027,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           uncommitted: 0,
           unpushed: 0,
           merged: false,
+          ...(outOfReach ? { outOfReach: true as const } : {}),
         }
       }
       throw new HostError('git_error', `Repository directory does not exist: ${repoPath}`)
@@ -2024,6 +2054,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         unpushed: 0,
         merged: false,
         ...(folderThere && !there ? { unlisted: true as const } : {}),
+        ...(outOfReach ? { outOfReach: true as const } : {}),
       }
     }
     const targets = await mergeTargets(repoPath, baseRefName)
@@ -2062,6 +2093,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ...(unsavedHead ? { unsavedHead: true as const } : {}),
       ...(loose ? { loose } : {}),
       ...(folderThere && !there ? { unlisted: true as const } : {}),
+      ...(outOfReach ? { outOfReach: true as const } : {}),
     }
   }
 
@@ -2119,6 +2151,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           ...(state.unsavedHead ? { unsavedHead: true as const } : {}),
           ...(state.loose ? { loose: state.loose } : {}),
           ...(state.unlisted ? { unlisted: true as const } : {}),
+          ...(state.outOfReach ? { outOfReach: true as const } : {}),
         }
       },
     )
@@ -2175,6 +2208,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       merged,
       ...(unsavedHead ? { unsavedHead: true as const } : {}),
       ...(repoStates.some((r) => r.unlisted) ? { unlisted: true as const } : {}),
+      ...(repoStates.some((r) => r.outOfReach) ? { outOfReach: true as const } : {}),
       repositories: repoStates,
     }
   }
@@ -2202,6 +2236,36 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
     }
     return true
+  }
+
+  /** What git lists for a linked worktree, if it still does. */
+  async function entryOf(
+    repoPath: string,
+    worktreePath: string,
+  ): Promise<ListedWorktree | undefined> {
+    const listed = await listWorktrees(repoPath)
+    return listed.slice(1).find((entry) => samePath(entry.path, worktreePath, platform))
+  }
+
+  /**
+   * Drops git's entry for a worktree whose folder is gone, and no other: `git worktree prune` takes
+   * those of every worktree it cannot see now, also of one on a drive that comes back. A locked one
+   * stays, and a cleanup that nobody asked for stops there.
+   */
+  async function dropEntry(
+    repoPath: string,
+    worktreePath: string,
+    { onlySettled }: RemoveWorktreeOptions,
+  ): Promise<void> {
+    const own = await entryOf(repoPath, worktreePath)
+    if (!own || (own.locked && !onlySettled)) return
+    // Without its folder, git knows it only by the path it lists.
+    const result = await git(
+      repoPath,
+      [...longPaths, 'worktree', 'remove', '--', own.path],
+      WORKTREE_REMOVE_TIMEOUT_MS,
+    )
+    if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
   async function remove(
@@ -2243,7 +2307,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
-        await prune(projectPath)
         await removeContainerSafely(record.path, platform, {
           retryDelaysMs: removeRetryDelaysMs,
         })
@@ -2251,7 +2314,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
     } else if (await isDirectory(projectPath)) {
-      await prune(projectPath)
+      await dropEntry(projectPath, record.path, options)
     }
 
     if (options.branch === 'keep') return { branchDeleted: false }
@@ -2289,6 +2352,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
+    if (options.onlySettled) {
+      // Git refuses to remove a locked one, by when the others would be gone.
+      for (const { repo, path: folder } of ordered) {
+        if (!(await entryOf(repo, folder))?.locked) continue
+        throw new HostError('git_error', `The worktree ${folder} is locked.`)
+      }
+    }
     const kept: WorktreeKeptRepository[] = []
     const branchesToDelete: Array<{
       repo: string
@@ -2327,7 +2397,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if (own && !samePath(entry.path, entry.repo, platform)) {
           await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, [], record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
-          await prune(entry.repo)
           await removeContainerSafely(entry.path, platform, {
             retryDelaysMs: removeRetryDelaysMs,
           })
@@ -2347,7 +2416,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           await mkdir(entry.path, { recursive: true })
         }
       } else if (await isDirectory(entry.repo)) {
-        await prune(entry.repo)
+        await dropEntry(entry.repo, entry.path, options)
       }
 
       if (options.branch !== 'keep') {

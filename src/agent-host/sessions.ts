@@ -12423,9 +12423,17 @@ export class SessionManager {
       }
       throw error
     }
-    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
-      // A project out of reach, as on a drive that is not connected, may still have it.
-      if (why === 'merged' && !(await isFolder(record.projectPath))) return keep('unknown')
+    if (why === 'merged') {
+      // A project out of reach, as on a drive that is not connected, may still have the change.
+      const repos = (worktree.repositories ?? []).map((entry) => entry.repo)
+      const there = await Promise.all([record.projectPath, ...repos].map((item) => isFolder(item)))
+      if (there.includes(false)) return keep('unknown')
+    }
+    const isGone = (seen: WorktreeInspection): boolean =>
+      !seen.exists &&
+      !seen.branchExists &&
+      !(why === 'merged' && (seen.unlisted || seen.outOfReach))
+    if (isGone(state)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
@@ -12471,7 +12479,7 @@ export class SessionManager {
         // Something in it changed after it was looked at.
         const now = await this.inspectWorktree(sessionId, into).catch(() => null)
         if (!now) return keep('unknown')
-        if (!now.exists && !now.branchExists && !now.unlisted) return 'gone'
+        if (isGone(now)) return 'gone'
         const reason = worktreeUnsettled(now)
         return reason === null ? 'kept' : keep(reason)
       }

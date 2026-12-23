@@ -82,7 +82,7 @@ export function worktreeUnsettled(
   finishLeftover = false,
 ): WorktreeUnsettled | null {
   if (state.uncommitted > 0) return 'uncommitted'
-  if (state.unlisted && !finishLeftover) return 'unknown'
+  if (state.outOfReach || (state.unlisted && !finishLeftover)) return 'unknown'
   if (!state.branchExists) return 'unknown'
   if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
   if (!state.merged || state.unsavedHead) return 'unpushed'

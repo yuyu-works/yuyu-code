@@ -7,8 +7,10 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -900,6 +902,288 @@ describe('createWorktreeGit', () => {
       } finally {
         git(project, 'update-ref', 'refs/remotes/origin/main', before)
       }
+    })
+  })
+
+  describe('a worktree whose folder is gone, or only out of reach', () => {
+    const settled = { branch: 'delete', onlySettled: true } as const
+    // Windows has no such rights, and they do not stop root.
+    const withRights = it.skipIf(PLATFORM === 'win32' || process.getuid?.() === 0)
+    let n = 0
+    let repo: string
+    /** Where worktrees go, as on a drive of its own. */
+    let drive: string
+
+    beforeEach(async () => {
+      repo = await makeRepo('repo')
+      drive = path.join(dir, `apart-${n}-drive`)
+    })
+
+    const makeRepo = async (name: string) => {
+      const made = path.join(dir, `apart-${++n}-${name}`)
+      await mkdir(made)
+      git(made, 'init', '-q', '-b', 'main')
+      await commit(made, 'a.txt', 'a\n')
+      return made
+    }
+    const cut = (text: string, extra: Partial<Parameters<WorktreeGit['create']>[0]> = {}) =>
+      worktrees.create({ projectPath: repo, text, ...base, root: drive, ...extra })
+    const cutBoth = async (text: string, other: string, on = drive) =>
+      cut(text, { projectPath: dir, repositories: [repo, other], root: on })
+    /** The branches of the worktrees git has an entry for, whether it sees them or not. */
+    const entries = (of = repo) => {
+      const [, ...linked] = git(of, 'worktree', 'list', '--porcelain').trim().split('\n\n')
+      return linked.map((entry) => /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1]).sort()
+    }
+    const hasBranch = ({ branch }: WorktreeRecord, of = repo) =>
+      git(of, 'branch', '--list', branch) !== ''
+    /** Two worktrees on a drive that is not connected: one with a file, one with a commit. */
+    const leaveOthers = async () => {
+      const elsewhere = path.join(dir, `apart-${n}-elsewhere`)
+      const dirty = await cut('with a file', { root: elsewhere })
+      await writeFile(path.join(dirty.path, 'new.txt'), 'x\n')
+      const ahead = await cut('with a commit', { root: elsewhere })
+      await commit(ahead.path, 'work.txt', 'x\n')
+      await rename(elsewhere, `${elsewhere}-away`)
+      const branches = [dirty.branch, ahead.branch].sort()
+      const back = async () => {
+        await rename(`${elsewhere}-away`, elsewhere)
+        expect(git(dirty.path, 'status', '--porcelain')).toBe('?? new.txt\n')
+        expect(git(ahead.path, 'log', '-1', '--format=%s')).toBe('edit work.txt\n')
+      }
+      return { branches, back }
+    }
+
+    const outOfReach: [string, (record: WorktreeRecord) => Promise<() => Promise<void>>][] = [
+      [
+        'the folder it was in is away',
+        async () => {
+          await rename(drive, `${drive}-away`)
+          return () => rename(`${drive}-away`, drive)
+        },
+      ],
+      [
+        'a file took the place of the folder it was in',
+        async () => {
+          await rename(drive, `${drive}-away`)
+          await writeFile(drive, '')
+          return async () => {
+            await rm(drive)
+            await rename(`${drive}-away`, drive)
+          }
+        },
+      ],
+      [
+        'it is a link to a folder that is away',
+        async (record) => {
+          await rename(record.path, `${drive}-moved`)
+          await symlink(`${drive}-away`, record.path)
+          return async () => {
+            await rm(record.path)
+            await rename(`${drive}-moved`, record.path)
+          }
+        },
+      ],
+    ]
+    // The folder a drive is mounted at stays, empty and closed to the user, while it is away.
+    const closed: typeof outOfReach = [
+      [
+        'the folder it was in cannot be read',
+        async () => {
+          await chmod(drive, 0)
+          return () => chmod(drive, 0o755)
+        },
+      ],
+      [
+        'the folder it was in is closed to the user',
+        async (record) => {
+          await rename(record.path, `${drive}-moved`)
+          await chmod(drive, 0o555)
+          return async () => {
+            await chmod(drive, 0o755)
+            await rename(`${drive}-moved`, record.path)
+          }
+        },
+      ],
+    ]
+
+    const keeps = async (record: WorktreeRecord, hide: (typeof outOfReach)[0][1]) => {
+      const project = record.repositories ? dir : repo
+      const seen = await worktrees.inspect(project, record)
+      expect(worktreeUnsettled(seen)).toBeNull()
+      const unhide = await hide(record)
+      try {
+        const state = await worktrees.inspect(project, record)
+        expect(state).toMatchObject({ exists: false, merged: true, outOfReach: true })
+        expect(worktreeUnsettled(state)).toBe('unknown')
+        expect(worktreeUnsettled(state, true)).toBe('unknown')
+        for (const expected of [seen, state]) {
+          await expect(
+            worktrees.remove(project, record, { ...settled, expected }),
+          ).rejects.toMatchObject({ code: 'conflict' })
+        }
+      } finally {
+        await unhide()
+      }
+      expect(await worktrees.inspect(project, record)).toEqual(seen)
+      expect(entries()).toEqual([record.branch])
+    }
+
+    it.each(outOfReach)('keeps it while %s', async (_name, hide) => {
+      await keeps(await cut('out of reach'), hide)
+    })
+    withRights.each(closed)('keeps it while %s', async (_name, hide) => {
+      await keeps(await cut('out of reach'), hide)
+    })
+    it.each(outOfReach)('keeps a task folder while %s', async (_name, hide) => {
+      await keeps(await cutBoth('out of reach', await makeRepo('other')), hide)
+    })
+    withRights.each(closed)('keeps a task folder while %s', async (_name, hide) => {
+      await keeps(await cutBoth('out of reach', await makeRepo('other')), hide)
+    })
+
+    it('is out of reach together with its repository', async () => {
+      const record = await cut('both away')
+      await rename(drive, `${drive}-away`)
+      await rename(repo, `${repo}-away`)
+      const state = await worktrees.inspect(repo, record)
+      expect(state).toMatchObject({ exists: false, branchExists: false, outOfReach: true })
+      expect(worktreeUnsettled(state)).toBe('unknown')
+    })
+
+    it.each([
+      ['a cleanup', settled],
+      ['the user', { branch: 'delete' }],
+    ] as const)('drops only its own entry when %s removes one that is gone', async (_by, how) => {
+      const others = await leaveOthers()
+      const record = await cut('gone')
+      await rm(record.path, { recursive: true })
+      const expected = await worktrees.inspect(repo, record)
+      expect(expected).toMatchObject({ exists: false, branchExists: true, merged: true })
+      expect(worktreeUnsettled(expected)).toBeNull()
+      expect(await worktrees.remove(repo, record, { ...how, expected })).toEqual({
+        branchDeleted: true,
+      })
+      expect(entries()).toEqual(others.branches)
+      await others.back()
+    })
+
+    it.each<[string, (record: WorktreeRecord) => string]>([
+      ['as a whole', (record) => record.path],
+      ['in part', (record) => record.repositories![0]!.path],
+    ])('drops only its own entries for a task folder that is gone %s', async (_name, gone) => {
+      const others = await leaveOthers()
+      const other = await makeRepo('other')
+      const record = await cutBoth('gone', other)
+      await rm(gone(record), { recursive: true })
+      const expected = await worktrees.inspect(dir, record)
+      expect(worktreeUnsettled(expected)).toBeNull()
+      expect(await worktrees.remove(dir, record, { ...settled, expected })).toEqual({
+        branchDeleted: true,
+      })
+      expect(await isThere(record.path)).toBe(false)
+      expect(entries()).toEqual(others.branches)
+      expect(entries(other)).toEqual([])
+      await others.back()
+    })
+
+    it.each<[string, true | undefined]>([
+      ['git dropped its entry and left some of the folder', undefined],
+      ['an earlier removal left some of the folder', true],
+    ])('drops no entry of others when %s', async (_name, finishLeftover) => {
+      const others = await leaveOthers()
+      const record = await cut('left in part')
+      const expected = await worktrees.inspect(repo, record)
+      const leaveSome = async () => {
+        git(repo, 'worktree', 'remove', record.path)
+        await mkdir(record.path)
+        await writeFile(path.join(record.path, '.git'), 'gitdir: gone\n')
+      }
+      if (finishLeftover) await leaveSome()
+      const busy = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (args.at(-1) !== record.path) return exec(file, args, options)
+          await leaveSome()
+          const stderr = `error: failed to delete '${record.path}': Directory not empty\n`
+          return { stdout: '', stderr, failure: null, message: '', code: 255 }
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        removeRetryDelaysMs: [],
+      })
+      expect(
+        await busy.remove(repo, record, {
+          ...settled,
+          ...(finishLeftover ? { finishLeftover } : {}),
+          expected,
+        }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(record.path)).toBe(false)
+      expect(entries()).toEqual(others.branches)
+      await others.back()
+    })
+
+    it('keeps a locked one that is gone, which the user may still remove', async () => {
+      const record = await cut('locked')
+      git(repo, 'worktree', 'lock', record.path)
+      await rm(record.path, { recursive: true })
+      const expected = await worktrees.inspect(repo, record)
+      await expect(worktrees.remove(repo, record, { ...settled, expected })).rejects.toMatchObject({
+        code: 'git_error',
+        message: expect.stringContaining('locked'),
+      })
+      expect(entries()).toEqual([record.branch])
+      expect(hasBranch(record)).toBe(true)
+      expect(await worktrees.remove(repo, record, { branch: 'delete', expected })).toEqual({
+        branchDeleted: false,
+      })
+      expect(entries()).toEqual([record.branch])
+    })
+
+    it.each([true, false])('keeps a task folder with a locked one (gone: %s)', async (gone) => {
+      const other = await makeRepo('other')
+      const record = await cutBoth('locked', other)
+      const [first, last] = record.repositories!
+      // Whichever of them is removed first, the other one is still there.
+      for (const [locked, free] of [
+        [first!, last!],
+        [last!, first!],
+      ]) {
+        git(locked.repo, 'worktree', 'lock', locked.path)
+        if (gone) await rename(locked.path, `${drive}-moved`)
+        const expected = await worktrees.inspect(dir, record)
+        expect(worktreeUnsettled(expected)).toBeNull()
+        await expect(worktrees.remove(dir, record, { ...settled, expected })).rejects.toMatchObject(
+          { code: 'git_error', message: expect.stringContaining('locked') },
+        )
+        expect(await isThere(path.join(free.path, 'a.txt'))).toBe(true)
+        if (gone) await rename(`${drive}-moved`, locked.path)
+        git(locked.repo, 'worktree', 'unlock', locked.path)
+      }
+      for (const of of [repo, other]) {
+        expect(entries(of)).toEqual([record.branch])
+        expect(hasBranch(record, of)).toBe(true)
+      }
+    })
+
+    it('counts on git to find one that is gone by the path it lists, unless it is locked', async () => {
+      const record = await cut('by its path')
+      const alias = `${drive}-alias`
+      await symlink(drive, alias)
+      await rename(drive, `${drive}-away`)
+      const drop = (folder: string) =>
+        exec('git', ['worktree', 'remove', '--', folder], { cwd: repo, timeoutMs: 10_000 })
+      const named = await drop(path.join(alias, path.basename(record.path)))
+      expect(named).toMatchObject({ code: 128 })
+      expect(named.stderr).toContain('is not a working tree')
+      git(repo, 'worktree', 'lock', record.path)
+      const locked = await drop(record.path)
+      expect(locked).toMatchObject({ code: 128 })
+      expect(locked.stderr).toContain('locked')
+      expect(entries()).toEqual([record.branch])
+      git(repo, 'worktree', 'unlock', record.path)
+      expect(await drop(record.path)).toMatchObject({ code: 0 })
+      expect(entries()).toEqual([])
     })
   })
 

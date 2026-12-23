@@ -1057,6 +1057,7 @@ export interface WorktreeRepositoryInspection {
   unsavedHead?: true
   loose?: LooseCommits
   unlisted?: true
+  outOfReach?: true
 }
 
 /** A worktree's state when the user is asked what to remove. */
@@ -1085,6 +1086,8 @@ export interface WorktreeInspection {
   loose?: LooseCommits
   /** Set when the folder is there but git no longer lists it, so its files cannot be checked. */
   unlisted?: true
+  /** Set when the folder cannot be seen but may be there, as on a drive that is not connected. */
+  outOfReach?: true
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]
 }

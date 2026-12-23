@@ -4,7 +4,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -80,6 +80,8 @@ async function makeProject() {
   return {
     dir,
     repo,
+    /** Its repositories, by where they are in the project. */
+    repos: [''],
     /** Merges a pushed branch on the remote, as a pull request is. */
     mergeInto(into: 'dev' | 'main', branch: string, how: 'merge' | 'squash' = 'merge'): void {
       git(elsewhere, 'fetch', '-q')
@@ -96,6 +98,21 @@ async function makeProject() {
 }
 
 type Project = Awaited<ReturnType<typeof makeProject>>
+type ProjectFolder = Pick<Project, 'dir' | 'repo' | 'repos'>
+
+/** A project folder with two repositories in it, whose work gets a worktree of each. */
+async function makeProjectOfTwo(): Promise<ProjectFolder> {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-work-sweep-')))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const repo = path.join(dir, 'app')
+  const repos = ['api', 'web']
+  for (const name of repos) {
+    await mkdir(path.join(repo, name), { recursive: true })
+    git(path.join(repo, name), 'init', '-q', '-b', 'main')
+    git(path.join(repo, name), 'commit', '-q', '--allow-empty', '-m', 'first')
+  }
+  return { dir, repo, repos }
+}
 
 /** Another computer, by what it answers here and what it was asked. */
 function anotherComputer() {
@@ -138,12 +155,16 @@ function anotherComputer() {
 
 /** One run of the host on the project's folder at `clock`; a second one there is a restart. */
 async function startHost(
-  { dir, repo }: Project,
+  { dir, repo, repos }: ProjectFolder,
   options: { archives?: boolean; clock?: number; firstLookMs?: number } = {},
 ) {
   let clock = options.clock ?? Date.UTC(2026, 0, 5, 9)
   const now = () => clock
-  const settings = { archives: options.archives ?? true }
+  const settings = {
+    archives: options.archives ?? true,
+    /** Where new worktrees go. */
+    root: path.join(dir, 'worktrees'),
+  }
   const far = anotherComputer()
   const projects = new Projects({
     file: projectsFile(dir, () => {}),
@@ -159,8 +180,12 @@ async function startHost(
       homeDir: dir,
     }),
     platform: PLATFORM,
-    root: () => path.join(dir, 'worktrees'),
+    root: () => settings.root,
     settings: (folder) => projects.worktreeSettings(folder),
+    projectRepositories: async () => ({
+      projectRoot: repo,
+      repositories: repos.map((name) => path.join(repo, name)),
+    }),
     env: async () => GIT_ENV,
     log: () => {},
   })
@@ -431,7 +456,7 @@ const GONE = { worktree: false, session: false }
 
 let bots = 0
 
-async function makeBot(h: Host, { repo }: Project): Promise<string> {
+async function makeBot(h: Host, { repo }: ProjectFolder): Promise<string> {
   const { id } = await h.bots.create({
     name: 'Worker',
     handle: `worker-${++bots}`,
@@ -446,7 +471,7 @@ async function makeBot(h: Host, { repo }: Project): Promise<string> {
 }
 
 /** Hands a new Bot work, whose first turn runs on. */
-async function startWork(h: Host, project: Project): Promise<Work> {
+async function startWork(h: Host, project: ProjectFolder): Promise<Work> {
   const botId = await makeBot(h, project)
   const { id, sessionId } = await h.bots.dispatch({
     botId,
@@ -466,11 +491,14 @@ async function startWork(h: Host, project: Project): Promise<Work> {
   }
 }
 
-async function commitWork(work: Work, { file = 'work.txt', push = true } = {}): Promise<void> {
-  await writeFile(path.join(work.folder, file), 'work\n')
-  git(work.folder, 'add', '.')
-  git(work.folder, 'commit', '-q', '-m', 'work')
-  if (push) git(work.folder, 'push', '-q', 'origin', work.branch)
+async function commitWork(
+  { folder, branch }: Pick<Work, 'folder' | 'branch'>,
+  { file = 'work.txt', push = true } = {},
+): Promise<void> {
+  await writeFile(path.join(folder, file), 'work\n')
+  git(folder, 'add', '.')
+  git(folder, 'commit', '-q', '-m', 'work')
+  if (push) git(folder, 'push', '-q', 'origin', branch)
 }
 
 const reportOf = (steps: BotDeliveryStep[]) => ({
@@ -497,7 +525,7 @@ async function deliveredWork(h: Host, project: Project, steps = MERGED_INTO_DEV)
 }
 
 /** Work with nothing to deliver that ended while something still held its session. */
-async function heldWork(h: Host, project: Project): Promise<Work> {
+async function heldWork(h: Host, project: ProjectFolder): Promise<Work> {
   const work = await startWork(h, project)
   h.seen.hold = 'context'
   await h.end()
@@ -553,16 +581,38 @@ async function workSentHere(h: Host, project: Project) {
   return { work, clean, fetched }
 }
 
-/** What keeps a session where it is, for as long as it lasts. */
-const IN_USE: [string, (h: Host, work: Work, on: boolean) => void][] = [
-  ['is pinned', (h, work, on) => h.sessions.pin(work.sessionId, on)],
-  ['waits for an answer', (h, _work, on) => void (h.seen.state = on ? { permissionCount: 1 } : {})],
-  ['has a background task', (h, _work, on) => void (h.seen.hold = on ? 'background' : null)],
+type Hold = [string, (h: Host, work: Work, on: boolean) => void]
+
+/** What shows that someone may still go on with a session, for as long as it lasts. */
+const HELD_OPEN: Hold[] = [
   ['is in front of the user', (h, work, on) => h.sessions.show(on ? [work.sessionId] : [], 'port')],
   ['holds a draft', (h, work, on) => h.sessions.noteDrafts(on ? [work.sessionId] : [], null)],
   ['has a terminal open', (h, _work, on) => void (h.seen.terminal = on)],
   ['is waited on by something else', (h, _work, on) => void (h.seen.waited = on)],
 ]
+
+/** What keeps a session where it is, for as long as it lasts. */
+const IN_USE: Hold[] = [
+  ['is pinned', (h, work, on) => h.sessions.pin(work.sessionId, on)],
+  ['waits for an answer', (h, _work, on) => void (h.seen.state = on ? { permissionCount: 1 } : {})],
+  ['has a background task', (h, _work, on) => void (h.seen.hold = on ? 'background' : null)],
+  ...HELD_OPEN,
+]
+
+/** Takes a folder away, as the drive it is on is when that is not connected, and back again. */
+async function unplug(folder: string): Promise<() => Promise<void>> {
+  await rename(folder, `${folder}-away`)
+  return () => rename(`${folder}-away`, folder)
+}
+
+/** The branches of the worktrees git has an entry for, in each repository of the project. */
+const listed = ({ repo, repos }: ProjectFolder) =>
+  repos.map((name) => {
+    const [, ...linked] = git(path.join(repo, name), 'worktree', 'list', '--porcelain').split(
+      '\n\n',
+    )
+    return linked.map((entry) => /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1]).sort()
+  })
 
 /** Changes a saved file while no host runs. */
 async function changeSaved(
@@ -638,6 +688,23 @@ describe('work merged into another branch than the project sits on', () => {
     await h.round(DAY)
     expect(h.left(work)).toEqual(KEPT)
     expect(await readFile(path.join(work.folder, 'more.txt'), 'utf8')).not.toBe('')
+  })
+
+  it('stays while the drive of its worktree is away, says so once, and goes after that', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project)
+    project.mergeInto('dev', work.branch)
+    const plugIn = await unplug(h.settings.root)
+    await h.round()
+    await h.round(HOUR)
+    expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
+    expect((await h.request(work)).delivery?.cleanedAt).toBeUndefined()
+    const { entries } = await h.sessions.snapshot(work.sessionId)
+    expect(entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    await plugIn()
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
   })
 
   it('stays while the user has not said what to do with the change', async () => {
@@ -810,6 +877,128 @@ describe('work with nothing to deliver', () => {
     await h.round(DAY)
     expect(h.left(work)).toEqual(GONE)
   })
+})
+
+describe.each([
+  ['one repository', makeProject],
+  ['several repositories', makeProjectOfTwo],
+])('work whose worktree cannot be seen, in a project of %s', (_name, make) => {
+  /** Where the work has the project's first repository. */
+  const checkout = (project: ProjectFolder, work: Work) => path.join(work.folder, project.repos[0]!)
+
+  it('stays while only the drive that has it is away, and can be gone on with later', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const work = await heldWork(h, project)
+    const notes = path.join(checkout(project, work), 'more.txt')
+    await writeFile(notes, 'more\n')
+    const plugIn = await unplug(h.settings.root)
+    await h.round(DAY)
+    await h.round(DAY)
+    expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
+    expect(listed(project)).toEqual(project.repos.map(() => [work.branch]))
+    await plugIn()
+    expect(h.left(work)).toEqual(KEPT)
+    expect(git(checkout(project, work), 'status', '--short')).toBe('?? more.txt')
+    await h.say(work)
+    await h.end()
+    expect(await readFile(notes, 'utf8')).toBe('more\n')
+    await rm(notes)
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(GONE)
+  })
+
+  it('stays when git forgot it and its branch while that drive was away', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const work = await heldWork(h, project)
+    const notes = path.join(checkout(project, work), 'more.txt')
+    await writeFile(notes, 'more\n')
+    const plugIn = await unplug(h.settings.root)
+    for (const name of project.repos) {
+      git(path.join(project.repo, name), 'worktree', 'prune')
+      git(path.join(project.repo, name), 'branch', '-q', '-D', work.branch)
+    }
+    await h.round(DAY)
+    await plugIn()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    expect(await readFile(notes, 'utf8')).toBe('more\n')
+  })
+
+  it('leaves the others on that drive as they are, also a pinned and an unmerged one', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const plain = await heldWork(h, project)
+    const pinned = await heldWork(h, project)
+    const unmerged = await heldWork(h, project)
+    h.sessions.pin(pinned.sessionId, true)
+    await commitWork({ ...unmerged, folder: checkout(project, unmerged) }, { push: false })
+    const works = [plain, pinned, unmerged]
+    const branches = (some: Work[]) =>
+      project.repos.map(() => some.map((work) => work.branch).sort())
+    const plugIn = await unplug(h.settings.root)
+    await h.round(DAY)
+    await h.round(DAY)
+    expect(listed(project)).toEqual(branches(works))
+    await plugIn()
+    expect(works.map(h.left)).toEqual([KEPT, KEPT, KEPT])
+    await h.round(DAY)
+    expect(works.map(h.left)).toEqual([GONE, KEPT, KEPT])
+    expect(listed(project)).toEqual(branches([pinned, unmerged]))
+  })
+
+  it('goes when someone deleted its folder, and git keeps its entries for the others', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const beside = await heldWork(h, project)
+    const deleted = await heldWork(h, project)
+    h.settings.root = path.join(project.dir, 'drive')
+    const away = await heldWork(h, project)
+    for (const { sessionId } of [beside, away]) h.sessions.pin(sessionId, true)
+    const plugIn = await unplug(h.settings.root)
+    await rm(deleted.folder, { recursive: true })
+    await h.round(DAY)
+    expect(h.left(deleted)).toEqual(GONE)
+    expect(listed(project)).toEqual(project.repos.map(() => [beside.branch, away.branch].sort()))
+    await plugIn()
+    expect([beside, away].map(h.left)).toEqual([KEPT, KEPT])
+    expect(git(checkout(project, away), 'branch', '--show-current')).toBe(away.branch)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'stays while the folder it is in cannot be read',
+    async () => {
+      const project = await make()
+      const h = await startHost(project)
+      const work = await heldWork(h, project)
+      const { root } = h.settings
+      cleanups.push(() => chmod(root, 0o700))
+      await chmod(root, 0)
+      await h.round(DAY)
+      await h.round(DAY)
+      expect(listed(project)).toEqual(project.repos.map(() => [work.branch]))
+      await chmod(root, 0o700)
+      expect(h.left(work)).toEqual(KEPT)
+      await h.round(DAY)
+      expect(h.left(work)).toEqual(GONE)
+    },
+  )
+})
+
+it('stays while one of its several repositories is away, though its worktrees are gone', async () => {
+  const project = await makeProjectOfTwo()
+  const h = await startHost(project)
+  const work = await heldWork(h, project)
+  await commitWork({ ...work, folder: path.join(work.folder, 'api') }, { push: false })
+  await rm(work.folder, { recursive: true })
+  const plugIn = await unplug(path.join(project.repo, 'api'))
+  await h.round(DAY)
+  await h.round(DAY)
+  await plugIn()
+  expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
+  expect(h.sessions.worktreeState(work.sessionId)).toBe('active')
+  expect(listed(project)).toEqual([[work.branch], [work.branch]])
 })
 
 describe('finished work whose worktree is gone', () => {
