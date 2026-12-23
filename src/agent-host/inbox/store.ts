@@ -767,6 +767,8 @@ export function isAutoFailureSupersededByLastTurn(
 
 export interface ReconcileOpenInboxContext {
   hasSession(sessionId: string): boolean
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   sessionSummary(sessionId: string): {
     archivedAt: number | null
     task?: { taskId: string } | null
@@ -802,7 +804,7 @@ export function reconcileOpenAgentInbox(
 
   for (const item of openItems) {
     if (!context.hasSession(item.sessionId)) {
-      missingSessionIds.add(item.sessionId)
+      if (!context.mayBeDamaged?.(item.sessionId)) missingSessionIds.add(item.sessionId)
       continue
     }
     const summary = context.sessionSummary(item.sessionId)

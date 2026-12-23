@@ -24,6 +24,7 @@ import {
   groupBotAttempts,
   holdsBotSlot,
   isBotRequestAwaitingApproval,
+  isHeldInLine,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
@@ -59,7 +60,7 @@ export function isInterruptedWaitingRequest(request: BotRequest): boolean {
 /** Work that waits for the user with nothing left to answer, since a restart took its card. */
 export function isCutOffRequest(request: BotRequest): boolean {
   return (
-    isInterruptedWaitingRequest(request) ||
+    (isInterruptedWaitingRequest(request) && !isHeldInLine(request)) ||
     (request.status === 'approval_timeout' && !request.escalatedEntryId)
   )
 }
@@ -95,6 +96,8 @@ export function isMissingSessionFailure(request: BotRequest): boolean {
 
 /** 判断该任务是否具有可直接跳转的底层工作会话。 */
 export function hasUsableBotSession(request: BotRequest): boolean {
+  // One whose record did not read is kept with the job, but does not open.
+  if (request.errorCode === 'bot_session_damaged') return false
   return Boolean(request.sessionId) && !isMissingSessionFailure(request)
 }
 

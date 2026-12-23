@@ -257,7 +257,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     document: round.document ? { ...round.document } : null,
     deliverables: (round.deliverables ?? []).map((item) => ({ ...item })),
     sentBack: round.sentBack ? structuredClone(round.sentBack) : null,
-    stuck: round.stuck ? { ...round.stuck } : null,
+    stuck: round.stuck ? { reason: round.stuck.reason, detail: round.stuck.detail } : null,
     asking: round.asking,
     ...(round.awaitingUser ? { awaitingUser: true } : {}),
     ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),

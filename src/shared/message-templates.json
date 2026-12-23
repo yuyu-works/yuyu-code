@@ -47,9 +47,17 @@
     "en": "The work it waited for (\"{{title}}\") was not done.",
     "zh-CN": "等待的任务「{{title}}」没有完成。"
   },
+  "bot_dependency_unread": {
+    "en": "The record of the work it waits for could not be read, so it is not known whether that work is done.",
+    "zh-CN": "等待的那件任务的记录没读出来，不知道它做完没有。"
+  },
   "bot_interrupted": {
     "en": "Task was interrupted before its work session started.",
     "zh-CN": "工作会话启动前任务已中断。"
+  },
+  "bot_session_damaged": {
+    "en": "The record of its work session could not be read.",
+    "zh-CN": "工作会话的记录没读出来。"
   },
   "bot_session_gone": {
     "en": "Work session no longer exists.",

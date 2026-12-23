@@ -2402,6 +2402,60 @@ describe('BotManager chats', () => {
     expect(afterDetach.mainSessionId).toBeNull()
   })
 
+  it('starts a chat over when its session did not read and keeps the link to that session', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'First' })
+    const { chatId } = await manager.newChat(bot.id)
+    const side = await manager.sendChat({ botId: bot.id, chatId, text: 'Second' })
+    await manager.renameChat(bot.id, chatId, 'Side')
+    await manager.setChatLevel(bot.id, chatId, 'read')
+    const saved = botChats(await manager.get(bot.id))
+    await manager.dispose()
+
+    h.sessions.clear()
+    h.bridge.mayBeDamaged = (id) => id === main.sessionId || id === side.sessionId
+    const chatsOf = async (from: BotManager) => botChats(await from.get(bot.id))
+    const restarted = h.makeManager()
+    const chats = await chatsOf(restarted)
+    expect(chats.filter((chat) => !chat.archived)).toEqual(
+      saved.map((chat) => ({ ...chat, sessionId: null })),
+    )
+    const aside = chats.filter((chat) => chat.archived)
+    expect(aside.map((chat) => [chat.sessionId, chat.title])).toEqual(
+      saved.map((chat) => [chat.sessionId, chat.title]),
+    )
+    await expect(restarted.restoreChat(bot.id, aside[0]!.id)).rejects.toThrow(
+      "The session's record could not be read",
+    )
+
+    // Work handed out before still asks the user, in the chat that goes on.
+    const work = await restarted.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Ship',
+      prompt: 'Ship it',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    await restarted.onWorkPermissionRequested(snapshot(work.sessionId!, bot.id, 'perm-1'))
+    const { mainSessionId } = await restarted.get(bot.id)
+    expect(h.sessions.has(mainSessionId!)).toBe(true)
+    expect(h.cards.map((card) => card.sessionId)).toEqual([mainSessionId])
+    await restarted.sendChat({ botId: bot.id, chatId, text: 'Third' })
+    expect(h.created.at(-1)?.level).toBe('read')
+
+    const kept = await chatsOf(restarted)
+    expect(kept.filter((chat) => chat.archived)).toEqual(aside)
+    await restarted.dispose()
+    expect(await chatsOf(h.makeManager())).toEqual(kept)
+  })
+
   it('lists agent commands and skills in the Bot workspace before the first message and honors draft agent overrides (#7486)', async () => {
     const h = makeHarness(tmpDir)
     const listCommands = vi.fn(async () => [

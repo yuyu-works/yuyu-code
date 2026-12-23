@@ -1,7 +1,7 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
 import { randomBytes } from 'node:crypto'
-import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { copyFile, link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -293,10 +293,18 @@ export interface JsonFileOptions<T> {
   file: string
   version: number
   migrations: Readonly<Record<number, Migration>>
-  /** Returns the parsed data, or an error message when the data is not valid. */
-  parse(data: Record<string, unknown>): T | string
+  /**
+   * Returns the parsed data, or an error message when the data is not valid. A list may hand the
+   * records that do not read to `damaged` and go on with the others.
+   */
+  parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
   empty(): T
   log: LogFn
+  /**
+   * Told what did not read. The file is not moved aside or written again before this resolves to
+   * true, once that is on the disk; until then every write tells it again.
+   */
+  onDamaged?: (damaged: DamagedFile) => Promise<boolean>
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -324,6 +332,92 @@ export function corruptName(file: string, at: number): string {
   return `${file}.corrupt-${stamp}.json`
 }
 
+/** A file that did not all read. */
+export interface DamagedFile {
+  /** Where the file is kept as it was. */
+  backup: string
+  /** The records that did not read, or null when the file gave nothing at all. */
+  records: readonly unknown[] | null
+}
+
+/** Gives `file` a second name, or copies it where the file system takes no hard link. */
+async function keepAs(file: string, copy: string): Promise<void> {
+  try {
+    await link(file, copy)
+    return
+  } catch (error) {
+    // Once the file is gone, a write can no longer lose anything.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+  }
+  const tmp = `${copy}.tmp`
+  try {
+    await copyFile(file, tmp)
+    const handle = await open(tmp, 'r+')
+    try {
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await renameWithRetry(tmp, copy)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+/** Keeps a file that did not all read as it was, before what did read is written over it. */
+export class DamagedOriginal {
+  /** What did not read, until the file is kept under the name it gives. */
+  private owed: DamagedFile | null = null
+  /** Whether what did not read was told, and is on the disk. */
+  private told = false
+
+  constructor(
+    private readonly options: Pick<JsonFileOptions<unknown>, 'file' | 'log' | 'onDamaged' | 'now'>,
+  ) {}
+
+  /** Tells what did not read, and returns the name `keep` gives the copy. */
+  async found(records: readonly unknown[] | null): Promise<string> {
+    const { file, log, now } = this.options
+    const backup = corruptName(file, (now ?? Date.now)())
+    const name = path.basename(file)
+    log(
+      'error',
+      `${records ? `${records.length} of the records in ${name}` : name} could not be read; the file as it was goes to ${path.basename(backup)}`,
+    )
+    await this.owe({ backup, records })
+    return backup
+  }
+
+  /** Makes the copy when one is owed. While this rejects, the file must not be written. */
+  async keep(): Promise<void> {
+    if (this.owed === null) return
+    if (!(await this.tell())) throw new Error('what did not read in it could not be written down')
+    await keepAs(this.options.file, this.owed.backup)
+    this.owed = null
+  }
+
+  /** Moves a file that gave nothing to `backup`; false leaves it there, for `keep` to copy. */
+  async move(backup: string): Promise<boolean> {
+    if (!(await this.owe({ backup, records: null }))) return false
+    await rename(this.options.file, backup)
+    this.owed = null
+    return true
+  }
+
+  private owe(damaged: DamagedFile): Promise<boolean> {
+    this.owed = damaged
+    this.told = false
+    return this.tell()
+  }
+
+  private async tell(): Promise<boolean> {
+    const { onDamaged } = this.options
+    if (!this.told && this.owed) this.told = onDamaged ? await onDamaged(this.owed) : true
+    return this.told
+  }
+}
+
 export interface JsonFileSaveOptions {
   /** 本次保存的自定义防抖延时（毫秒）；省略时沿用构造参数 `debounceMs`。 */
   delayMs?: number
@@ -348,13 +442,16 @@ export class JsonFile<T> {
   private readonly writeListeners = new Set<(outcome: StorageWriteOutcome) => void>()
   /** 动态注入的原始 JSON 序列化器，优先级高于构造参数 `options.serializeRaw`。 */
   private serializeRawFn?: (data: T) => string
+  private readonly original: DamagedOriginal
   /** A file from a newer version of the app is never overwritten. */
   readOnly = false
+  /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
   backupPath: string | null = null
 
   constructor(private readonly options: JsonFileOptions<T>) {
     if (options.onWrite) this.writeListeners.add(options.onWrite)
+    this.original = new DamagedOriginal(options)
   }
 
   get file(): string {
@@ -413,12 +510,20 @@ export class JsonFile<T> {
       return this.options.empty()
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
-    const parsed = this.options.parse(migrated.data)
+    const damaged: unknown[] = []
+    const parsed = this.options.parse(migrated.data, (record) => damaged.push(record))
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
       log('info', `Migrated ${path.basename(file)} from version ${migrated.from}`)
       this.save(parsed)
+    }
+    if (damaged.length > 0) {
+      this.status = 'corrupt'
+      this.backupPath = await this.original.found(damaged)
+      // Written without them now, so that the next start finds a file that reads.
+      this.save(parsed)
+      await this.flushWritten()
     }
     return parsed
   }
@@ -426,12 +531,12 @@ export class JsonFile<T> {
   private async recover(reason: string): Promise<T> {
     const { file, log } = this.options
     const backup = corruptName(file, (this.options.now ?? Date.now)())
-    await rename(file, backup)
+    const moved = await this.original.move(backup)
     this.status = 'corrupt'
     this.backupPath = backup
     log(
       'error',
-      `${path.basename(file)} could not be read (${reason}); it was moved to ${path.basename(backup)} and Kettu started from an empty state`,
+      `${path.basename(file)} could not be read (${reason}); it ${moved ? 'was moved' : 'is still to go'} to ${path.basename(backup)} and Kettu started from an empty state`,
     )
     return this.options.empty()
   }
@@ -486,6 +591,7 @@ export class JsonFile<T> {
     const writer = this.options.writeFile ?? writeFileAtomic
     const customWriter = this.options.writeFile !== undefined
     this.writing = this.writing
+      .then(() => this.original.keep())
       .then(() => writer(this.options.file, contents))
       .then(
         () => {
@@ -2175,7 +2281,11 @@ function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
   )
 }
 
-export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
+/** Without `damaged`, one session that does not read makes the whole list invalid. */
+export function parseSessionsFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
@@ -2195,7 +2305,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       !nullableString(item.description) ||
       !nullableString(item.branch)
     ) {
-      return `session ${index} is malformed`
+      if (!damaged) return `session ${index} is malformed`
+      damaged(item)
+      continue
     }
     const taskField = taskRefOf(item.task)
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
@@ -2863,7 +2975,7 @@ export function runningSessionsFile(
 export function sessionsFile(
   userDataPath: string,
   log: LogFn,
-  options?: Pick<JsonFileOptions<SessionsFile>, 'serializeRaw'>,
+  options?: Pick<JsonFileOptions<SessionsFile>, 'serializeRaw' | 'onDamaged'>,
 ): JsonFile<SessionsFile> {
   return new JsonFile<SessionsFile>({
     file: path.join(userDataPath, 'state', 'sessions.json'),
@@ -2875,7 +2987,7 @@ export function sessionsFile(
     // Every change of any session rewrites the whole index: the changes of 2 s share one write.
     debounceMs: 2_000,
     compact: true,
-    ...(options?.serializeRaw ? { serializeRaw: options.serializeRaw } : {}),
+    ...options,
   })
 }
 
