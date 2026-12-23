@@ -3,7 +3,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBase64, generateTeamDevice, PinnedAnswerReader, TeamApi, TeamRequestError } from '../main/ets/index.ts';
+import {
+  ACCOUNT_ORIGIN, defaultAccountInstanceConfig, encodeBase64, generateTeamDevice, PinnedAnswerReader, TeamApi,
+  TeamRequestError,
+} from '../main/ets/index.ts';
 import { HOUR, reply, withPhone } from './company-server.mjs';
 
 const TEAMS = '/api/v1/teams';
@@ -125,21 +128,32 @@ test('leaving a server drops what it still answers', () => withPhone(async ({ se
   assert.deepEqual(await asked, ['offline', 'cancelled']);
 }));
 
-test('the receipt keys come from the server the sign-in is for', () => withPhone(async ({ server, phone }) => {
+test('the server of the sign-in says who signs what it recorded', () => withPhone(async ({ server, phone }) => {
   await phone.signIn();
   const receiptPk = encodeBase64((await generateTeamDevice()).sign);
   const discovery = { ...JSON.parse((await server.request('/api/v1/instance', 'GET', {}, '')).body), receiptPk };
   const say = (body, status = 200) => {
     server.answer = ({ path }) => path === '/api/v1/instance' ? reply(status, body) : null;
   };
-  const read = () => phone.session.receiptKeys().catch((error) => error.code);
+  const read = () => phone.session.serverSigner().then(
+    ({ instanceId, receiptKeys }) => [instanceId, receiptKeys.map(encodeBase64)], (error) => error.code);
   say(discovery);
-  assert.deepEqual((await read()).map(encodeBase64), [receiptPk]);
-  say({ ...discovery, instanceId: '550e8400-e29b-41d4-a716-446655440099' });
+  assert.deepEqual(await read(), [server.instanceId, [receiptPk]]);
+  const other = '550e8400-e29b-41d4-a716-446655440099';
+  say({ ...discovery, instanceId: other });
   assert.equal(await read(), 'instance_mismatch');
   say('<html></html>');
   assert.equal(await read(), 'service');
   phone.assertQuiet();
+
+  // This app has a name of its own for the official service, which says its ID itself.
+  phone.use({ ...server, request: (...args) => server.request(...args), config: defaultAccountInstanceConfig });
+  const official = {
+    ...discovery, instanceId: other, mode: 'hosted', egress: 'hosted', recovery: 'members-only', session: undefined,
+    identityProviders: [{ type: 'email' }], endpoints: { ...discovery.endpoints, account: ACCOUNT_ORIGIN },
+  };
+  say(official);
+  assert.deepEqual(await read(), [other, [receiptPk]]);
 }));
 
 function read(pieces, limit = 1024) {

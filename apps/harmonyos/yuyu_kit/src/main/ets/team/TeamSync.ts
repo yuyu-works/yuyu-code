@@ -2,11 +2,11 @@
 // can be asked. Whatever changes a team waits its turn, so two passes never write the same files.
 
 import { AccountError } from '../protocol/AccountClient';
-import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
+import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
 import type { TeamContent, TeamContentNotice, TeamSavedContent } from './TeamContent';
 import { asTeamRequestError, TeamApi } from './TeamHttp';
 import type { TeamListing, TeamSender } from './TeamHttp';
-import { TeamPass, TeamReceiptKeys } from './TeamPass';
+import { TeamPass, TeamSigner } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPlace, TeamWork } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import { TeamStoreError } from './TeamStore';
@@ -44,7 +44,7 @@ export interface TeamSyncOptions {
   store: TeamStore;
   /** Sends a request as the account, or null when nobody is signed in to it here. */
   sender: TeamSender | null;
-  receiptKeys: () => Promise<Uint8Array[]>;
+  signer: () => Promise<ServerSigner>;
   /** In milliseconds. */
   now: () => number;
   /** Something that `teams` tells may be different now. */
@@ -121,7 +121,7 @@ export class TeamSync {
   private readonly place: TeamPlace;
   private readonly store: TeamStore;
   private readonly sender: TeamSender | null;
-  private readonly receiptKeys: TeamReceiptKeys;
+  private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly changed: () => void;
   private readonly entries = new Map<string, Entry>();
@@ -139,7 +139,7 @@ export class TeamSync {
     const { sender } = options;
     this.sender = sender === null ? null : inTurn((request: AccountRequest): Promise<AccountResponse> =>
       this.isClosed ? Promise.reject(new AccountError('cancelled')) : sender(request), MOST_REQUESTS);
-    this.receiptKeys = new TeamReceiptKeys(options.receiptKeys);
+    this.signer = new TeamSigner(options.signer);
     this.now = options.now;
     this.changed = options.changed;
   }
@@ -320,7 +320,7 @@ export class TeamSync {
     this.show();
     let awaited = new Map<string, number>();
     for (let round = 0; round < 2; round++) {
-      const pass = new TeamPass(this.place, api, this.receiptKeys, entry.work,
+      const pass = new TeamPass(this.place, api, this.signer, entry.work,
         { listing, isChecking, awaited, now: this.now() });
       const end = await pass.run();
       await this.take(entry, end);

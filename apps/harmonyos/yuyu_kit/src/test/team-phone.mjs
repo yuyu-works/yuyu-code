@@ -13,7 +13,7 @@ export class Phone {
   constructor(world, who) {
     this.world = world;
     this.who = who;
-    this.receiptKeys = async () => [world.receiptKey];
+    this.signer = async () => ({ instanceId: world.instanceId, receiptKeys: [world.receiptKey] });
     this.start();
   }
 
@@ -21,11 +21,8 @@ export class Phone {
   start() {
     this.store = new TeamStore(this.files, this.safe, 'self-hosted:shanque', this.who.id);
     this.sync = new TeamSync({
-      place: {
-        server: 'self-hosted:shanque', instanceId: this.world.instanceId, isHosted: this.world.mode === 'hosted',
-        accountId: this.who.id,
-      },
-      store: this.store, sender: this.world.sender(this.who), receiptKeys: () => this.receiptKeys(),
+      place: { isHosted: this.world.mode === 'hosted', accountId: this.who.id },
+      store: this.store, sender: this.world.sender(this.who), signer: () => this.signer(),
       now: () => this.now, changed: () => { this.changes++; },
     });
   }

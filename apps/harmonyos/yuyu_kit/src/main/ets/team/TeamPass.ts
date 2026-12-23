@@ -12,6 +12,7 @@ import { openTeamEnvelope } from '../crypto/TeamHpke';
 import type { TeamEnvelopeContext, TeamScope } from '../crypto/TeamHpke';
 import { checkTeamVersion, evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
 import type { TeamEffectiveState, TeamVersionRef } from '../crypto/TeamLocal';
+import type { ServerSigner } from '../protocol/AccountClient';
 import {
   emptyTeamLists, teamDevicesOf, teamHex, teamNoticesOf, teamPeople, teamProjectPeople, teamWaitingDevices,
 } from './TeamContent';
@@ -35,9 +36,7 @@ import type { TeamOwnDevice, TeamSaved } from './TeamStore';
 
 /** An account on a server. */
 export interface TeamPlace {
-  /** The name this app keeps the server's things under. */
-  server: string;
-  instanceId: string;
+  /** Whether that is the official service, which has rules of its own. */
   isHosted: boolean;
   accountId: string;
 }
@@ -80,27 +79,27 @@ export interface TeamPassOptions {
   now: number;
 }
 
-/** The keys a server signs its receipts with. */
-export class TeamReceiptKeys {
-  private readonly read: () => Promise<Uint8Array[]>;
-  private keys: Uint8Array[] = [];
+/** Who signs the receipts of a server, asked as seldom as that goes. */
+export class TeamSigner {
+  private readonly read: () => Promise<ServerSigner>;
+  private signer: ServerSigner | null = null;
   private reading: Promise<boolean> | null = null;
 
-  constructor(read: () => Promise<Uint8Array[]>) {
+  constructor(read: () => Promise<ServerSigner>) {
     this.read = read;
   }
 
-  /** None when the server could not be asked, so that nothing it says can be checked now. */
-  async current(): Promise<Uint8Array[]> {
-    if (this.keys.length === 0) {
+  /** Null when the server could not be asked, so that nothing it says can be checked now. */
+  async current(): Promise<ServerSigner | null> {
+    if (this.signer === null) {
       await this.renew();
     }
-    return this.keys;
+    return this.signer;
   }
 
   /** The keys after `used`, which were not enough: `used` again when the server has no others, null if it is silent. */
-  async after(used: Uint8Array[]): Promise<Uint8Array[] | null> {
-    return this.keys !== used || await this.renew() ? this.keys : null;
+  async after(used: ServerSigner): Promise<ServerSigner | null> {
+    return this.signer !== used || await this.renew() ? this.signer : null;
   }
 
   /** Whether the server answered. Everybody who asks meanwhile shares the answer. */
@@ -111,12 +110,12 @@ export class TeamReceiptKeys {
 
   private async readAgain(): Promise<boolean> {
     try {
-      const keys = await this.read();
-      const known = new Set(this.keys.map(encodeHex));
-      if (keys.some((key: Uint8Array): boolean => !known.has(encodeHex(key)))) {
-        this.keys = keys;
+      const signer = await this.read();
+      const known = new Set((this.signer?.receiptKeys ?? []).map(encodeHex));
+      if (signer.receiptKeys.some((key: Uint8Array): boolean => !known.has(encodeHex(key)))) {
+        this.signer = signer;
       }
-      return keys.length > 0;
+      return signer.receiptKeys.length > 0;
     } catch {
       return false;
     } finally {
@@ -165,7 +164,7 @@ function newest(objects: TeamOpenedObject[]): TeamOpenedObject | undefined {
 export class TeamPass {
   private readonly place: TeamPlace;
   private readonly api: TeamApi;
-  private readonly receiptKeys: TeamReceiptKeys;
+  private readonly signer: TeamSigner;
   private readonly work: TeamWork;
   private readonly options: TeamPassOptions;
   private readonly before: TeamContent | null;
@@ -185,15 +184,16 @@ export class TeamPass {
   private readonly ahead = new Map<string, number>();
   /** The records that were read anew in this pass. */
   private readonly renewed = new Set<string>();
+  private instance: Uint8Array = new Uint8Array(0);
   private wasRefused = false;
   private isFilling = false;
   private haveRowsChanged = false;
   private haveKeysChanged = false;
 
-  constructor(place: TeamPlace, api: TeamApi, receiptKeys: TeamReceiptKeys, work: TeamWork, options: TeamPassOptions) {
+  constructor(place: TeamPlace, api: TeamApi, signer: TeamSigner, work: TeamWork, options: TeamPassOptions) {
     this.place = place;
     this.api = api;
-    this.receiptKeys = receiptKeys;
+    this.signer = signer;
     this.work = work;
     this.options = options;
     this.before = work.content?.view ?? null;
@@ -206,6 +206,12 @@ export class TeamPass {
 
   async run(): Promise<TeamPassEnd> {
     const { saved, teamId } = this.work;
+    const signer = await this.signer.current();
+    if (signer === null) {
+      this.miss('', new TeamRequestError('offline', 'network'));
+      return this.end(null, null);
+    }
+    this.instance = teamIdBytes(signer.instanceId);
     const team = await this.readRecord('', null);
     if (team === null) {
       return this.end(null, await this.isOut() ? 'removed' : null);
@@ -354,9 +360,8 @@ export class TeamPass {
     let record = head === null ? null : await reopenTeamRecord(this.idsOf(scope), this.mode, rows, head, team);
     if (record === null) {
       // Nothing proves that these were checked, so they are now.
-      const check = await extendTeamRecord(emptyTeamRecord(this.idsOf(scope), this.mode), rows,
-        await this.receiptKeys.current(), team);
-      record = check.fault.length === 0 ? check.record : null;
+      const check = await this.extend(emptyTeamRecord(this.idsOf(scope), this.mode), rows, team);
+      record = check !== null && check.fault.length === 0 ? check.record : null;
     }
     if (record !== null) {
       records.set(scope, record);
@@ -367,10 +372,6 @@ export class TeamPass {
   /** Brings the record of a scope up to date. Null when it did not come whole, or cannot be right. */
   private async readRecord(scope: string, team: TeamRecord | null): Promise<TeamRecord | null> {
     const { records, saved, teamId } = this.work;
-    if ((await this.receiptKeys.current()).length === 0) {
-      this.miss(scope, new TeamRequestError('offline', 'network'));
-      return null;
-    }
     const known = this.options.isChecking ? null : await this.knownRecord(scope, team);
     const before = known ?? emptyTeamRecord(this.idsOf(scope), this.mode);
     const pull = await this.attempt(() => pullTeamChain(this.api, teamId, scope, before.rows));
@@ -431,16 +432,17 @@ export class TeamPass {
   private async extend(
     before: TeamRecord, rows: TeamChainRow[], team: TeamRecord | null
   ): Promise<TeamRecordCheck | null> {
-    const keys = await this.receiptKeys.current();
-    const check = await extendTeamRecord(before, rows, keys, team);
+    const signer = await this.signer.current() as ServerSigner;
+    const check = await extendTeamRecord(before, rows, signer.receiptKeys, team);
     if (check.fault !== 'invalid_receipt') {
       return check;
     }
-    const others = await this.receiptKeys.after(keys);
-    if (others === null || others === keys) {
-      return others === null ? null : check;
+    const next = await this.signer.after(signer);
+    if (next === null || next === signer) {
+      return next === null ? null : check;
     }
-    return extendTeamRecord(check.record, rows.slice(check.record.rows.length - before.rows.length), others, team);
+    const rest = rows.slice(check.record.rows.length - before.rows.length);
+    return extendTeamRecord(check.record, rest, next.receiptKeys, team);
   }
 
   /** The server has fewer commits than it should, or another one in the place of one that was checked. */
@@ -530,7 +532,7 @@ export class TeamPass {
 
   private idsOf(scope: string): TeamScope {
     return {
-      instance: teamIdBytes(this.place.instanceId), team: teamIdBytes(this.work.teamId),
+      instance: this.instance, team: teamIdBytes(this.work.teamId),
       project: scope.length > 0 ? teamIdBytes(scope) : undefined,
     };
   }

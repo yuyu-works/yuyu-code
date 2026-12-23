@@ -61,6 +61,14 @@ export function defaultAccountInstanceConfig(): AccountInstanceConfig {
   };
 }
 
+/** Who signs what a server recorded. */
+export interface ServerSigner {
+  /** The server's own ID. */
+  instanceId: string;
+  /** The key in use first. None on a server without teams. */
+  receiptKeys: Uint8Array[];
+}
+
 /** What the sign-in page learns of this app on this device: `client_info`. */
 export interface ClientInfo {
   kind: string;
@@ -632,9 +640,11 @@ export class AccountService {
     return (await this.discover()).renewsSignIns;
   }
 
-  /** The keys the server signs what it recorded with, the one in use first. None on a server without teams. */
-  async receiptKeys(): Promise<Uint8Array[]> {
-    return (await this.discover()).receiptKeys.map((key: string): Uint8Array => decodeBase64(key) as Uint8Array);
+  async signer(): Promise<ServerSigner> {
+    const { instanceId, receiptKeys } = await this.discover();
+    return {
+      instanceId, receiptKeys: receiptKeys.map((key: string): Uint8Array => decodeBase64(key) as Uint8Array),
+    };
   }
 
   private async discover(): Promise<InstanceDiscoveryDocument> {
@@ -643,7 +653,8 @@ export class AccountService {
     if (!discovery.ok) {
       throw new AccountError('service');
     }
-    if (discovery.document.instanceId !== this.instance.instanceId) {
+    // The official service is known by its address. The ID this app has for it is not its own.
+    if (this.instance.mode === 'self-hosted' && discovery.document.instanceId !== this.instance.instanceId) {
       throw new AccountError('instance_mismatch');
     }
     return discovery.document;
@@ -1991,13 +2002,13 @@ export class AccountSession {
     }
   }
 
-  /** The keys the server of this sign-in signs what it recorded with. */
-  async receiptKeys(): Promise<Uint8Array[]> {
+  /** Who signs what the server of this sign-in recorded. */
+  async serverSigner(): Promise<ServerSigner> {
     const generation = this.generation;
     const service = this.service;
-    const keys = await service.receiptKeys();
+    const signer = await service.signer();
     this.checkStillCurrent(generation, service);
-    return keys;
+    return signer;
   }
 
   /** Runs an access-token request, refreshing and retrying once when the token is refused. */

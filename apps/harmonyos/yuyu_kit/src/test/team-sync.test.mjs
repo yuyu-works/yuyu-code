@@ -3,9 +3,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { generateTeamDevice, signTeamEnrollment, teamNonceCommit } from '../main/ets/index.ts';
 import {
-  fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP,
+  fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
 import { cut, Phone } from './team-phone.mjs';
 
@@ -346,16 +347,42 @@ test('a server that signs with another key is asked for it once more', async () 
   world.receiptSeed = other.seed;
   await world.join(person('何佳'));
   // As long as the server cannot be asked for its keys, nobody can say that a receipt is wrong.
-  phone.receiptKeys = async () => { throw new Error('no network'); };
+  phone.signer = async () => { throw new Error('no network'); };
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, phone.team.connection, phone.content.people.length], [{}, 'offline', 2]);
-  phone.receiptKeys = async () => [other.sign, old];
+  phone.signer = async () => ({ instanceId: world.instanceId, receiptKeys: [other.sign, old] });
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, phone.team.connection, phone.content.people.length], [{}, 'online', 3]);
   world.receiptSeed = (await generateTeamDevice()).seed;
   await world.join(person('王敏'));
   await phone.sync.refresh();
   assert.deepEqual(phone.pauses, { team: 'invalid_receipt' });
+});
+
+test('a record waits until the server has said who signs it', async () => {
+  const { phone, world } = await chensPhone();
+  const { signer } = phone;
+  const silent = async () => { throw new Error('no network'); };
+  for (const answer of [silent, async () => ({ instanceId: world.instanceId, receiptKeys: [] })]) {
+    phone.signer = answer;
+    await phone.sync.refresh();
+    assert.deepEqual([phone.pauses, phone.team.connection, phone.content], [{}, 'offline', null]);
+  }
+  phone.signer = signer;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.team.connection, phone.content.people.length], [{}, 'online', 2]);
+});
+
+test('a record is for the one server that it names', async () => {
+  const lin = person('林晓');
+  const world = await TeamWorld.start(lin, { mode: 'hosted' });
+  const phone = new Phone(world, lin);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.content.people.map(({ name }) => name)], [{}, ['林晓']]);
+  const other = new Phone(world, lin);
+  other.signer = async () => ({ instanceId: randomUUID(), receiptKeys: [world.receiptKey] });
+  await other.sync.refresh();
+  assert.deepEqual([Object.keys(other.pauses), other.content], [['team'], null]);
 });
 
 test('what is written while a pass goes on is read in a second round', async () => {
