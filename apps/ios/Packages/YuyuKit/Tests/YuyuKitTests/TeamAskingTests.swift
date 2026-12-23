@@ -175,14 +175,35 @@ struct TeamAskingTests {
     #expect(setting.alarms.isEmpty)
   }
 
+  @Test(arguments: [TeamWorld.Answer.nothing, .page(403), .page(404), .page(503), .refusal(429, "rate_limited")])
+  func aRequestWaitsWhileNothingAnswers(answer: TeamWorld.Answer) async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let (sync, request) = try await setting.asked()
+    world.change { $0.instead["requests/\(request)"] = answer }
+    #expect(try await phone.look(sync).joining?.step == .waiting)
+    await #expect(throws: TeamObstacle.self) { try await sync.withdraw(world.id) }
+    #expect(try phone.request?.id == request)
+    world.change { $0.instead = [:] }
+    #expect(try await phone.look(sync).joining?.request?.id == request)
+    #expect(world.now.requests.count == 1 && world.request(request).status == "pending")
+  }
+
+  @Test func anApprovalWhileItLooksIsNotMissed() async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let (sync, request) = try await setting.asked()
+    try world.scan(try #require(await sync.scanCode(in: world.id)), by: tang)
+    // Right after the record was read, and before the request is.
+    let end = "chain/from/\(world.chain().commits.count)"
+    world.change { $0.next[end] = { $0.approve(request, by: tang.device, method: 1) } }
+    #expect(try await phone.look(sync).phone == .approved)
+  }
+
   @Test func aRequestCanBeTakenBack() async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
     let (sync, request) = try await setting.asked()
-    world.change { $0.isAway = true }
-    await #expect(throws: TeamObstacle.unreached) { try await sync.withdraw(world.id) }
-    #expect(try phone.request?.id == request)
-    world.change { $0.isAway = false }
     try await sync.withdraw(world.id)
     #expect(world.request(request).status == "withdrawn")
     #expect(await sync.team?.joining == nil)
@@ -264,6 +285,18 @@ struct TeamAskingTests {
     let last = try #require(world.now.requests.last)
     world.approve(last.id, by: tang.device, method: 1)
     #expect(try await phone.look(next).joining?.step == .over(.unproven))
+  }
+
+  /// Digits that nobody compared let nobody in.
+  @Test(arguments: [2, 4]) func anApprovalOfDigitsNobodySawIsTurnedDown(method: UInt64) async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    if method == 4 { world.revoke(tang.device) }
+    let (sync, request) = try await setting.asked()
+    world.approve(request, by: method == 4 ? world.owner.device : tang.device, method: method)
+    #expect(try await phone.look(sync).joining?.step == .over(.unproven))
+    #expect(try phone.request == nil)
+    #expect(setting.alarms == ["invalid_signature"] && !setting.askedForKeys)
   }
 
   @Test(arguments: [true, false]) func aDeviceThatIsGoneSinceIsLookedAtAsWell(hasAnswered: Bool) async throws {
@@ -479,11 +512,11 @@ struct TeamAskingTests {
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
     let (sync, request) = try await setting.comparing()
     let digits = await sync.comparison
-    // The clock here may be wrong.
-    world.change { ($0.elapsed, $0.requests[0].checks[0].expiresAt) = (900, 1000) }
+    // The clock here is an hour fast.
+    world.change { $0.drift = 3600 }
     await sync.checkRequest(in: world.id)
     #expect(await sync.comparison == digits)
-    world.pass(100)
+    world.pass(600)
     await sync.checkRequest(in: world.id)
     #expect(await sync.step == .over(.timedOut))
     // It was approved in time after all, so only the user's word is missing.
@@ -637,7 +670,10 @@ struct TeamAskingTests {
       try phone.files.read("state", of: phone.place, key: phone.vault.cacheKey(of: phone.place)))
     let shown = try #require(await sync.team?.joining)
     let digits = try #require(await sync.comparison?.groups)
-    let printed = ["\(kept)", String(reflecting: kept), "\(shown)", String(reflecting: shown)]
+    let own = try #require(await sync.digits)
+    let printed = [
+      "\(kept)", String(reflecting: kept), "\(shown)", String(reflecting: shown), "\(own)", String(reflecting: own),
+    ]
     for secret in secrets {
       let text = secret.base64EncodedString()
       for place in [sent, state.texts, printed] {
@@ -717,6 +753,7 @@ extension TeamSync {
     guard case .comparing(let checker, let digits, let isConfirmed)? = step else { return nil }
     return Comparison(checker: checker, groups: digits.groups, isConfirmed: isConfirmed)
   }
+  fileprivate var digits: TeamDigits? { if case .comparing(_, let digits, _)? = step { digits } else { nil } }
 }
 
 extension JSONValue {

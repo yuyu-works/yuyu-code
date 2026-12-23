@@ -105,6 +105,8 @@ final class TeamWorld: Sendable {
     var identified = 0
     var isNameless = false
     var elapsed: TimeInterval = 0
+    /// How far the clock of the phones is ahead.
+    var drift: TimeInterval = 0
     fileprivate var count = 0
 
     var isAway: Bool {
@@ -366,20 +368,7 @@ final class TeamWorld: Sendable {
 
   /// A device of the team lets in the one that asks, and hands all keys over.
   func approve(_ request: String, by signer: TeamGeneratedDevice, method: UInt64) {
-    change { state in
-      let index = state.index(request)
-      let asked = state.requests[index].enrollment
-      let (account, keys) = (asked.applicant.account, asked.applicant.keys)
-      let isNew = state.chains[nil]!.states.last!.members[account] == nil
-      state.commit(
-        (isNew ? [.memberJoin(account: account)] : []) + [
-          .addDevice(account: account, keys: keys, kind: asked.applicant.kind, method: method, request: asked.request)
-        ], by: signer)
-      state.requests[index].status = "approved"
-      state.claimants.remove(TeamIDs.text(account))
-      state.standing[TeamIDs.text(account)] = "active"
-      for project in state.chains.keys { state.handOver(project, to: keys) }
-    }
+    change { $0.approve(request, by: signer, method: method) }
   }
 
   // MARK: - The server
@@ -418,7 +407,7 @@ final class TeamWorld: Sendable {
   var time: SessionTime {
     SessionTime(
       now: { [self] in origin + .seconds(now.elapsed) },
-      date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed) })
+      date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed + now.drift) })
   }
 
   func pass(_ seconds: TimeInterval) { change { $0.elapsed += seconds } }
@@ -555,6 +544,21 @@ extension TeamWorld.State {
     items += [.uint(state.head!.seq), .bytes(state.head!.hash)]
     let message = TeamSuite.domainMessage("receipt", try! TeamCBOR.encode(TeamCBOR.fields(items)))
     return try! (key ?? receiptKey).signature(for: message)
+  }
+
+  mutating func approve(_ request: String, by signer: TeamGeneratedDevice, method: UInt64) {
+    let index = self.index(request)
+    let asked = requests[index].enrollment
+    let (account, keys) = (asked.applicant.account, asked.applicant.keys)
+    let isNew = chains[nil]!.states.last!.members[account] == nil
+    commit(
+      (isNew ? [.memberJoin(account: account)] : []) + [
+        .addDevice(account: account, keys: keys, kind: asked.applicant.kind, method: method, request: asked.request)
+      ], by: signer)
+    requests[index].status = "approved"
+    claimants.remove(TeamIDs.text(account))
+    standing[TeamIDs.text(account)] = "active"
+    for project in chains.keys { handOver(project, to: keys) }
   }
 
   mutating func handOver(_ project: String?, to keys: TeamKeys, epochs: Set<UInt64>? = nil) {

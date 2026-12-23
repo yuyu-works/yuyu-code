@@ -42,8 +42,6 @@ extension TeamRecord {
       let signer = states[id].devices[entry.commit.signer]
     else { return .refused(.invalidSignature) }
     if method == 1 {
-      // Without a code to scan nobody can have scanned it.
-      guard request.scan != nil else { return .refused(.invalidSignature) }
       return .scanned(by: TeamVerdict.Signer(device: TeamIDs.text(entry.commit.signer), keys: signer.keys))
     }
     // Whoever sent the invite approved it, and the invite named an entry of this very record.
