@@ -5,7 +5,7 @@ import Testing
 
 /// How a team and its projects come to a new key once somebody or a device is out, and what this phone does for that.
 struct TeamRekeyingTests {
-  /// 陈默 has a phone in 林晓's team. 何佳 is an admin of it who set up a second project, and is to go.
+  /// Chen Mo has a phone in Lin Xiao's team. He Jia is an admin of it who set up a second project, and is to go.
   private struct Setting {
     let world: TeamWorld
     let lin: TeamWorld.Person

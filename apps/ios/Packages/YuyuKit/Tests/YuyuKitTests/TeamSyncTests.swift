@@ -7,7 +7,7 @@ import Testing
 @testable import YuyuKit
 
 struct TeamSyncTests {
-  /// 林晓's team, with 唐棠 in one of its two projects.
+  /// Lin Xiao's team, with Tang Tang in one of its two projects.
   private struct Setting {
     let world = TeamWorld()
     let tang: TeamWorld.Person

@@ -6,7 +6,7 @@ import Testing
 
 /// How an account comes to a team by an invite, and this phone with it.
 struct TeamInvitingTests {
-  /// 林晓 has a team, and 唐棠 a phone and nothing to do with the team yet.
+  /// Lin Xiao has a team, and Tang Tang a phone and nothing to do with the team yet.
   private struct Setting {
     let world: TeamWorld
     let lin: TeamWorld.Person
@@ -36,7 +36,7 @@ struct TeamInvitingTests {
 
     var request: TeamWorld.Asked { get throws { try #require(world.now.requests.last) } }
 
-    /// Shows digits to 林晓's computer, and says whether they are the same.
+    /// Shows digits to Lin Xiao's computer, and says whether they are the same.
     func compare(_ sync: TeamSync, isSame: Bool = true) async throws {
       let request = try request.id
       world.check(request, by: lin)
@@ -46,7 +46,7 @@ struct TeamInvitingTests {
       try await sync.answer(isSame, to: request, in: world.id)
     }
 
-    /// Lets the phone in with 林晓's computer.
+    /// Lets the phone in with Lin Xiao's computer.
     func approve(method: UInt64) throws { world.approve(try request.id, by: lin.device, method: method) }
 
     var alarms: [String?] { world.now.alarms.map { $0["reasonCode"]?.stringValue } }

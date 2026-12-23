@@ -7,7 +7,7 @@ import Testing
 
 /// How this phone gets into a team.
 struct TeamAskingTests {
-  /// 唐棠 is in 林晓's team with a computer, and has a new phone.
+  /// Tang Tang is in Lin Xiao's team with a computer, and has a new phone.
   private struct Setting {
     let world: TeamWorld
     let tang: TeamWorld.Person
@@ -596,7 +596,7 @@ struct TeamAskingTests {
     let (world, tang) = (setting.world, setting.tang)
     let he = world.join("何佳")
     let (sync, request) = try await setting.asked()
-    // 唐棠 has a device that can do it, so nobody else does, and least of all one that is not in the team.
+    // Tang Tang has a device that can do it, so nobody else does, and least of all one that is not in the team.
     world.check(request, by: he)
     world.check(request, by: world.owner)
     world.check(request, by: tang, on: TeamSuite.generateDevice())
@@ -657,7 +657,7 @@ struct TeamAskingTests {
 
   // MARK: - Looking at the team first
 
-  /// 唐棠 lost all devices, so 林晓 lets the phone in, and nothing but the digits says what team this is.
+  /// Tang Tang lost all devices, so Lin Xiao lets the phone in, and nothing but the digits says what team this is.
   @Test(arguments: [true, false]) func somebodyElsesApprovalIsLookedAtFirst(isRight: Bool) async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)

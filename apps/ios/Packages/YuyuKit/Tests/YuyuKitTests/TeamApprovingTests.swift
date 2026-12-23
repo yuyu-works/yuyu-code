@@ -7,7 +7,7 @@ import Testing
 
 /// How this phone lets other devices into a team.
 struct TeamApprovingTests {
-  /// 林晓 owns the team and has a computer and this phone in it.
+  /// Lin Xiao owns the team and has a computer and this phone in it.
   private struct Setting {
     let world: TeamWorld
     let lin: TeamWorld.Person
@@ -876,7 +876,7 @@ struct TeamApprovingTests {
     let world = setting.world
     let he = world.join("何佳")
     world.commit([.memberRole(account: he.account, role: 1)])
-    // One that 林晓 is in, and one that 林晓 is told nothing of.
+    // One that Lin Xiao is in, and one that Lin Xiao is told nothing of.
     let shared = world.project("收银台", with: [setting.lin], by: he)
     let hidden = world.project("对账", by: he)
     let tang = world.claim("唐棠", project: shared, by: he)

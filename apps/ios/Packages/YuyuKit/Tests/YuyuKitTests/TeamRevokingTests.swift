@@ -6,7 +6,7 @@ import Testing
 
 /// How somebody takes devices of their own out of a team.
 struct TeamRevokingTests {
-  /// 陈默 is an admin of 林晓's team with a computer, a phone and a tablet. The computer set up a project.
+  /// Chen Mo is an admin of Lin Xiao's team with a computer, a phone and a tablet. The computer set up a project.
   private struct Setting {
     let world: TeamWorld
     let chen: TeamWorld.Person
