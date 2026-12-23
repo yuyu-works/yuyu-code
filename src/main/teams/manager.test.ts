@@ -5290,6 +5290,41 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
     })
 
+    it('1 tells a stopped version from the next one with its number, even once replaced', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'bad', projectId)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+      await useNewVersion(owner, content, 'good', projectId)
+
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const stops = `team:5:${teamId}`
+      const goesBack = async (...records: string[]) => {
+        const giveBack = lose(teamId, ...records)
+        await owner.syncAllTeams()
+        expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+        return giveBack
+      }
+      const [, stoppedOne, , itsTable] = await goesBack(skill, skill, table, table, stops)
+      await useNewVersion(owner, content, 'good')
+      const shown = { version: 2, withdrawn: null }
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
+
+      await goesBack(skill)
+      stoppedOne!()
+      itsTable!()
+      await goesBack()
+      expect((await owner.runContent(teamId, projectId))!.resources).toMatchObject([
+        { entry: { version: 2 }, withdrawn: { mode: 'security-stop' } },
+      ])
+    })
+
     it('1 keeps to the project what was only stopped there, and a stop over a block', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
