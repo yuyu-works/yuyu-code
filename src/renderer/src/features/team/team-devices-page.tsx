@@ -184,9 +184,9 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
-  const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   // Nothing of the team is left here to check again, and asking once more ends this pause.
   const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
+  const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
   const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)

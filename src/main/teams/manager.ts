@@ -2030,7 +2030,7 @@ export class TeamManager {
       if (mismatch) fault = 'preview_mismatch'
     }
     if (fault) {
-      // The server drops the answer of a device that is revoked, so a missing one says nothing.
+      // The server hides the answer of a revoked device, so a missing one says nothing.
       if (fault !== 'approver_mismatch' || !approval?.revoked) {
         const message = 'The approval of this computer does not match what was checked before.'
         const { head } = replay.state

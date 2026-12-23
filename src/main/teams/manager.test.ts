@@ -4120,16 +4120,18 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const shows = (text: string) => forms.some((form) => text.includes(form))
     const kept = async () => JSON.stringify(await secretsOf(secondDevDir, ownerId, teamId))
     expect(shows(await kept())).toBe(true)
-    drop = { path: /\/approve$/, how: 'network' }
-    await readCode(owner, teamId, second)
-    drop = { path: /\/devices\/requests\/[^/]+$/, how: 503 }
-    await readCode(owner, teamId, second)
+    const told: unknown[] = []
+    for (const path of [/\/devices\/requests\/[^/]+$/, /\/sas$/, /\/approve$/]) {
+      drop = { path, how: 503 }
+      told.push(await readCode(owner, teamId, second))
+    }
     drop = null
     expect((await readCode(owner, teamId, second)).ok).toBe(true)
     await second.syncTeam(server.instanceId, teamId)
     expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
     expect(shows(await kept())).toBe(false)
-    expect(shows(JSON.stringify([said, second.snapshot(), owner.snapshot()]))).toBe(false)
+    const left = JSON.stringify([told, sent, said, second.snapshot(), owner.snapshot()])
+    expect(shows(left)).toBe(false)
   })
 
   it.each(['it was taken out of the team', 'its keys did not open'] as const)(
