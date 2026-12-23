@@ -22,6 +22,7 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
+  type SteerOutcome,
   type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
@@ -627,7 +628,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     sessionId: string,
     prompt: readonly PromptBlock[],
     options?: PromptOptions,
-  ): Promise<'injected' | 'promptRequired'> {
+  ): Promise<SteerOutcome> {
     return this.of(sessionId).steer(sessionId, prompt, options)
   }
 
