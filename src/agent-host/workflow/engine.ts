@@ -7,7 +7,7 @@ import type { ErrorTemplate } from '@shared/message-templates'
 import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ContinuePausedInfo } from '@shared/agent-host'
+import { isRecordDamaged, type ContinuePausedInfo } from '@shared/agent-host'
 import type { WorktreeRepositoryRecord } from '@shared/git'
 import {
   MAX_CHECKED_STEP_PATHS,
@@ -959,7 +959,10 @@ export class TaskEngine implements TaskSessionHooks {
   private remoteDeferred = false
   private pendingBootRemoteRefresh = false
   private pendingBootReconcile: { taskId: string; roundId: string }[] = []
-  /** Remote rounds marked stuck because their host was unreachable on boot; auto-recovered on reconnect. */
+  /**
+   * Remote rounds marked stuck because their host was unreachable on boot or could not read their
+   * session's record; auto-recovered on reconnect.
+   */
   private readonly interruptedRemoteOnBoot = new Set<string>()
   /** Cancel callbacks for in-flight bounded remote bridge calls, drained on close(). */
   private readonly pendingRemoteCalls = new Set<() => void>()
@@ -1057,6 +1060,10 @@ export class TaskEngine implements TaskSessionHooks {
           }
           // Tasks paused by a tripped circuit breaker stay safely paused across restarts.
           if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) continue
+          if (round.state === 'stuck' && round.stuck?.unread && this.deps.remote) {
+            this.interruptedRemoteOnBoot.add(round.id)
+            toReconcile.push({ taskId: task.id, roundId: round.id })
+          }
           if (round.state === 'starting') {
             // Its session may not have been made before the restart; make it again.
             round.state = 'queued'
@@ -5245,7 +5252,12 @@ export class TaskEngine implements TaskSessionHooks {
           round.state === 'working' ||
           (round.state === 'stuck' && this.interruptedRemoteOnBoot.has(round.id))
         if (!canSettle) return
-        if (answer.code === 'not_found') {
+        if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
+          this.stickUnreadRemote(round)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        } else if (answer.code === 'not_found') {
           this.interruptedRemoteOnBoot.delete(round.id)
           this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
           this.remoteRuntime.delete(roundId)
@@ -5551,7 +5563,11 @@ export class TaskEngine implements TaskSessionHooks {
       if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
       if (round.state !== 'working' && round.state !== 'picking') return
       if (round.hostId !== hostId || round.sessionId !== sessionId) return
-      if (answer.code === 'not_found') {
+      if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
+        // Its agent never got the message, so a reminder is still owed once the session reads.
+        round.reminded = false
+        this.stickUnreadRemote(round)
+      } else if (answer.code === 'not_found') {
         this.interruptedRemoteOnBoot.delete(round.id)
         this.byRemoteSession.delete(remoteSessionKey(hostId, sessionId))
         round.sessionId = null
@@ -6691,6 +6707,16 @@ export class TaskEngine implements TaskSessionHooks {
     this.bySession.delete(sessionId)
     round.sessionId = null
     this.stick(round, 'session_gone', null)
+  }
+
+  /**
+   * Sticks a round whose computer could not read its session's record. The session stays the
+   * round's, and is looked at again once that computer is back.
+   */
+  private stickUnreadRemote(round: RoundRecord): void {
+    this.stick(round, 'start_failed', t('session.recordDamaged'))
+    round.stuck!.unread = true
+    this.interruptedRemoteOnBoot.add(round.id)
   }
 
   private stick(round: RoundRecord, reason: StuckReason, detail: string | null): void {

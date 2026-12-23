@@ -102,6 +102,7 @@ import {
   NOT_QUEUED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
   MAX_ARCHIVED_LIST_LIMIT,
+  RECORD_DAMAGED,
   REMOVED_WHILE_STARTING,
   type AgentStatus,
   type ArchivedSessionItem,
@@ -4604,8 +4605,8 @@ export class SessionManager {
 
   /** The error for a session that is not listed, which says so when it only did not read. */
   private notListed(sessionId: string): HostError {
-    const damaged = this.deps.damaged?.mayBe('sessions', sessionId)
-    return notFound(t(damaged ? 'session.recordDamaged' : 'session.notFound'))
+    if (!this.deps.damaged?.mayBe('sessions', sessionId)) return notFound(t('session.notFound'))
+    return new HostError('not_found', t('session.recordDamaged'), { reason: RECORD_DAMAGED })
   }
 
   has(sessionId: string): boolean {

@@ -24,6 +24,7 @@ import {
   groupBotAttempts,
   holdsBotSlot,
   isBotRequestAwaitingApproval,
+  isHeldInLine,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
@@ -59,7 +60,7 @@ export function isInterruptedWaitingRequest(request: BotRequest): boolean {
 /** Work that waits for the user with nothing left to answer, since a restart took its card. */
 export function isCutOffRequest(request: BotRequest): boolean {
   return (
-    isInterruptedWaitingRequest(request) ||
+    (isInterruptedWaitingRequest(request) && !isHeldInLine(request)) ||
     (request.status === 'approval_timeout' && !request.escalatedEntryId)
   )
 }

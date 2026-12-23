@@ -1752,6 +1752,17 @@ export const ALREADY_ANSWERED = 'already_answered'
  */
 export const NOT_QUEUED = 'not_queued'
 
+/**
+ * The `reason` in the `data` of the `not_found` for a session that is not listed because its record
+ * did not read, so it is not gone; hosts before it answer with a bare `not_found`.
+ */
+export const RECORD_DAMAGED = 'record_damaged'
+
+/** Whether the `data` of an error says that the session's record only did not read. */
+export function isRecordDamaged(data: unknown): boolean {
+  return (data as { reason?: unknown } | null | undefined)?.reason === RECORD_DAMAGED
+}
+
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
   sessionId: string | null

@@ -4,13 +4,14 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  YuyuRole,
-  Project,
-  RemoteDelegationRecordParams,
-  SessionSummary,
+import {
+  isRecordDamaged,
+  type AgentOptions,
+  type AgentStatus,
+  type YuyuRole,
+  type Project,
+  type RemoteDelegationRecordParams,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
@@ -1697,6 +1698,8 @@ export class SessionDispatcher {
       for (const item of pending) {
         const live = byId.get(item.targetSessionId)
         if (!live) {
+          // Whether it ended is not known: it stays open, as while its host is offline.
+          if (await this.isUnreadThere(event.hostId, item.targetSessionId)) continue
           await this.settleDispatch(
             item,
             'failed',
@@ -1708,6 +1711,18 @@ export class SessionDispatcher {
           await this.handleRemoteSessionSummary(event.hostId, live, ++this.summarySeq)
         }
       }
+    }
+  }
+
+  /** Whether the target host has the session but could not read its record. */
+  private async isUnreadThere(hostId: string, sessionId: string): Promise<boolean> {
+    try {
+      await this.inspectRemoteSession(hostId, sessionId)
+      return false
+    } catch (error) {
+      if (!(error instanceof HostError) || !isRecordDamaged(error.data)) return false
+      this.deps.log('warn', `The record of session ${sessionId} on ${hostId} could not be read`)
+      return true
     }
   }
 

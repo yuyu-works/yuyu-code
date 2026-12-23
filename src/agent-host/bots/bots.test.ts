@@ -11554,6 +11554,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         mayBe: (kind, id) =>
           kind === 'bot-requests' && (id === 'req-damaged' || id === 'work-archived'),
         mayUse: () => false,
+        names: () => false,
       },
     })
     await manager.load()

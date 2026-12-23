@@ -95,6 +95,7 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["bot_closed", { en: "Work session closed before finishing.", zh: "工作会话在完成前已关闭。" }],
   ["bot_cycle", { en: "A circular dependency with {{title}} ({{id}}) prevents this work from starting.", zh: "与「{{title}}」（{{id}}）存在循环依赖，无法开始任务。" }],
   ["bot_dependency", { en: "The work it waited for (\"{{title}}\") was not done.", zh: "等待的任务「{{title}}」没有完成。" }],
+  ["bot_dependency_unread", { en: "The record of the work it waits for could not be read, so it is not known whether that work is done.", zh: "等待的那件任务的记录没读出来，不知道它做完没有。" }],
   ["bot_interrupted", { en: "Task was interrupted before its work session started.", zh: "工作会话启动前任务已中断。" }],
   ["bot_no_answer", { en: "No one answered within {{hours}} hours.", zh: "{{hours}} 小时内无人回应。" }],
   ["bot_offline", { en: "{{host}} did not come back online within {{hours}} hours.", zh: "{{host}} 在 {{hours}} 小时内未恢复在线。" }],
