@@ -8483,6 +8483,17 @@
         }
       }
     },
+    "Couldn’t sign in. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没登录成功，再试一次。"
+          }
+        }
+      }
+    },
     "company.signIn.tryAgain": {
       "extractionState": "manual",
       "localizations": {
