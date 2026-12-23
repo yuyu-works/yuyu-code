@@ -2358,6 +2358,7 @@
     "noArtifactFile": "This version of the artifact has no file {{path}}",
     "showHere": "Show app works only on this computer.",
     "fileAccessHere": "macOS file access can only be granted on this Mac.",
+    "confirmKeyHere": "A saved key can only be confirmed for a new address on that computer. From here, enter the key again.",
     "sessionReadTimeout": "Reading the session took too long. Try again.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",

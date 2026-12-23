@@ -14356,8 +14356,11 @@ export class AgentHost {
       'providers.create': (input) => this.providers.create(input),
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
-      'providers.confirmKey': ({ providerId, endpoints }) =>
-        this.providers.confirmKey(providerId, endpoints),
+      'providers.confirmKey': ({ providerId, endpoints }, { device }) => {
+        // Whether a kept key belongs to another address is for someone at this computer to say.
+        if (device) throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        return this.providers.confirmKey(providerId, endpoints)
+      },
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)

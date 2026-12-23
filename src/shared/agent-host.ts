@@ -5326,7 +5326,10 @@ export interface HostContract {
     params: { providerId: string; apiKey: string }
     result: ProviderEntry
   }
-  /** Uses the saved key with `endpoints`, which have to be the provider's current ones. */
+  /**
+   * Uses the saved key with `endpoints`, which have to be the provider's current ones. The host
+   * takes it from its own window alone; other clients enter the key again.
+   */
   'providers.confirmKey': {
     params: { providerId: string; endpoints: ProviderEndpoints }
     result: ProviderEntry
