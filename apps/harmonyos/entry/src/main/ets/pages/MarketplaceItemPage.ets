@@ -1228,7 +1228,7 @@ export struct MarketplaceItemPage {
                       .fontColor(this.palette.ink2)
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                       .borderRadius(9)
-                      .backgroundColor(this.palette.subtle);
+                      .backgroundColor(this.palette.selected);
                   }
                 }
                 .padding({ left: 4 });
