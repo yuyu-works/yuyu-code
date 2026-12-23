@@ -166,6 +166,8 @@ final class HostModel: Identifiable {
   }
   /// The pull requests and issues its replies name.
   @ObservationIgnored private(set) lazy var references = GitHubReferences(host: self)
+  /// The titles of the artifacts its replies link to by address alone.
+  @ObservationIgnored private(set) lazy var artifactTitles = ArtifactTitles(client: client)
   /// Its load, while something on screen follows it.
   @ObservationIgnored private(set) lazy var load = HostLoadModel(host: self)
 
@@ -2129,6 +2131,7 @@ final class HostModel: Identifiable {
             }
           }
         }
+        artifactTitles.changed()
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
         } else {
@@ -2244,7 +2247,9 @@ final class HostModel: Identifiable {
         }
         if let artifactEvent = ArtifactEvent(json: json) {
           switch artifactEvent {
-          case .changed, .version: client.invalidateArtifactLists()
+          case .changed, .version:
+            client.invalidateArtifactLists()
+            artifactTitles.changed()
           case .activity, .comments: break
           }
         }

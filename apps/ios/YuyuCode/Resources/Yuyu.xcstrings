@@ -9753,6 +9753,17 @@
         }
       }
     },
+    "Artifact": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制品"
+          }
+        }
+      }
+    },
     "Invalid artifact link.": {
       "extractionState": "manual",
       "localizations": {
