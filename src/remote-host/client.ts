@@ -1705,7 +1705,8 @@ class HostLink {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
-      if (this.times.away) this.compareSoon(AWAY_COMPARE_MS)
+      const on = this.session && pathKey(this.session.via)
+      if (on && this.times.awayFrom(on)) this.compareSoon(AWAY_COMPARE_MS)
     })
     this.comparing = comparing
     return comparing
@@ -7580,8 +7581,9 @@ export class HostClient {
    * paths to those that are compared again.
    */
   resume(): void {
+    const last = this.network
     this.network = this.readNetworkPrint()
-    for (const link of this.links.values()) link.wake()
+    for (const link of this.links.values()) link.wake(this.network !== last)
   }
 
   /** Retries hosts that are not currently connected, e.g. after a fresh relay token arrives. */

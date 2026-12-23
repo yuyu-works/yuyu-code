@@ -5,7 +5,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
-import os from 'node:os'
+import os, { type NetworkInterfaceInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { logLevel, setLogLevel } from '@shared/log/process-log'
@@ -36,7 +36,7 @@ import { RelayHost } from '@shared/remote/relay-host'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
-import { HostClient, type ClientRegions } from './client'
+import { HostClient, type ClientRegions, type HostClientOptions } from './client'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
@@ -307,6 +307,7 @@ async function setup({
   more = {},
   lines = {},
   keepalive,
+  networkInterfaces,
 }: {
   regions?: boolean
   sendsLate?: number
@@ -315,6 +316,7 @@ async function setup({
   more?: Record<string, number>
   lines?: Record<string, (transport: Transport) => Transport>
   keepalive?: KeepaliveTimings
+  networkInterfaces?: HostClientOptions['networkInterfaces']
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
   const relays = new FakeRelays()
@@ -448,7 +450,7 @@ async function setup({
     },
     ...(keepalive ? { keepalive } : {}),
     timeoutMs: 5000,
-    networkCheckMs: null,
+    ...(networkInterfaces ? { networkInterfaces } : { networkCheckMs: null }),
     compareAfterMs: 50,
     compareAgainMs: SECOND_LOOK,
   })
@@ -1236,9 +1238,13 @@ describe('a session whose host has more to say than its path carries', () => {
   }
 
   /** A session on the direct path to a host on `relays`, the main one of which is its standby. */
-  async function onDirect(relays: Record<string, (transport: Transport) => Transport>) {
+  async function onDirect(
+    relays: Record<string, (transport: Transport) => Transport>,
+    networkInterfaces?: HostClientOptions['networkInterfaces'],
+  ) {
     begin()
-    const t = await setup({ regions: HK in relays, lines: { lan: farLine(direct), ...relays } })
+    const lines = { lan: farLine(direct), ...relays }
+    const t = await setup({ regions: HK in relays, lines, networkInterfaces })
     t.client.start()
     await until(() => expect(t.via()).toBe('direct'))
     const trail = trailOf(() => {
@@ -1279,6 +1285,23 @@ describe('a session whose host has more to say than its path carries', () => {
     expect(t.trail).toEqual(['direct', HK, 'direct'])
   })
 
+  it('goes back at once on another network', { timeout: 60_000 }, async () => {
+    let address = '192.0.2.5'
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) }, () => ({
+      en0: [{ address, internal: false } as NetworkInterfaceInfo],
+    }))
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    talk.stop()
+    t.client.resume()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    // The computer was asleep meanwhile.
+    address = '198.51.100.5'
+    t.client.resume()
+    await until(() => expect(t.trail).toEqual(['direct', HK, 'direct']))
+  })
+
   it('has the web client move there too', { timeout: 60_000 }, async () => {
     begin()
     const t = await setup()
@@ -1311,6 +1334,15 @@ describe('a session whose host has more to say than its path carries', () => {
     talk.stop()
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
     expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
+
+    // On another network, what was learnt on the last one does not keep it from going back.
+    const more = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    more.stop()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(trail.at(-1)).toBe('relay far')
+    link.wake(true)
+    await until(() => expect(trail.at(-1)).toBe('relay near'))
   })
 
   it('stays on the path that answers soonest without that', { timeout: 60_000 }, async () => {

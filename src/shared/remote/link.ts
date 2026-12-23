@@ -613,7 +613,8 @@ export class HostLink {
    * Tries at once, as when the page comes to the front or the network changed; connected, it
    * pings the host, so a connection that went is noticed soon, and compares the routes again.
    */
-  wake(): void {
+  wake(networkChanged = false): void {
+    if (networkChanged) this.times.networkChanged()
     this.p2pBackoff.reset()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
@@ -1067,7 +1068,8 @@ export class HostLink {
       this.comparing = null
       // A relay picked meanwhile; without a session the next welcome looks at it.
       if (this.asked && this.session) this.compareSoon(0)
-      if (this.times.away) this.compareSoon(AWAY_COMPARE_MS)
+      const on = this.session?.route.key
+      if (on && this.times.awayFrom(on)) this.compareSoon(AWAY_COMPARE_MS)
     })
     this.comparing = comparing
     return comparing

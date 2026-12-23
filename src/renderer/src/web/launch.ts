@@ -155,7 +155,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     pace()
     if (document.visibilityState === 'visible') link.wake()
   }
-  const onOnline = (): void => link.wake()
+  const onOnline = (): void => link.wake(true)
   const onConnectionChange = (): void => link.wake()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)

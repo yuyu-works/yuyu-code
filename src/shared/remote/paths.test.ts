@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BEAT_MS, DEVICE_RELAY_KEEPALIVE, Keepalive } from './keepalive'
 import {
+  AWAY_COMPARE_MS,
   BEHIND_MS,
   CARRIED_MS,
   CARRIES_ENOUGH,
@@ -316,7 +317,6 @@ describe('what a path holds up and carries', () => {
     times.sample(steady.key, 160)
     expect(shouldMove(lossy, steady, times, false)).toBe(true)
     times.moved(steady.key, lossy.key, false)
-    expect(times.away).toBe(true)
     expect(shouldMove(lossy, steady, times, false)).toBe(false)
     // Off a path that fails it is as good as any.
     expect(shouldMove(lossy, steady, times, true)).toBe(true)
@@ -326,28 +326,40 @@ describe('what a path holds up and carries', () => {
     times.moved(steady.key, lossy.key, false)
     for (let i = 0; i < 3; i++) times.sample(steady.key, 40)
     expect(shouldMove(lossy, steady, times, false)).toBe(true)
-    times.moved(lossy.key, steady.key, false)
-    times.networkChanged()
-    expect(times.away).toBe(false)
   })
 
-  it('is off the path it left no more once that is no better after a while', () => {
+  it('knows of a path on another network only what was usual on the last one', () => {
     const times = new PathTimes()
-    times.sample(lossy.key, 100)
-    times.sample(steady.key, 400)
+    time(times, lossy.key, 100, true)
+    times.sample(lossy.key, 800)
+    time(times, steady.key, 300)
     times.carries(lossy.key, 18 * KB)
-    times.moved(lossy.key, steady.key, true)
-    vi.advanceTimersByTime(RETURN_MS - 1)
     times.needs(20 * KB)
-    times.settled(steady.key)
-    expect(times.away).toBe(true)
-    // It would be, but for what came of late, which may end.
-    vi.advanceTimersByTime(1)
-    times.settled(steady.key)
-    expect(times.away).toBe(true)
-    vi.advanceTimersByTime(RETURN_MS)
-    times.settled(steady.key)
-    expect(times.away).toBe(false)
+    times.moved(lossy.key, steady.key, true)
+    expect(shouldMove(steady, lossy, times, false)).toBe(false)
+    times.networkChanged()
+    expect(times.rtt(lossy.key)).toBe(100)
+    expect(times.heldUp(lossy)).toBe(0)
+    expect(times.pace(lossy.key)).toBeNull()
+    expect(shouldMove(steady, lossy, times, false)).toBe(true)
+    // It may still turn out so by one round trip there that was held up.
+    expect(times.awayFrom(steady.key)).toBe(true)
+  })
+
+  it('looks for a way back for a while, or as long as the path it left answers sooner', () => {
+    const times = new PathTimes()
+    expect(times.awayFrom(steady.key)).toBe(false)
+    times.sample(lossy.key, 230)
+    times.sample(steady.key, 160)
+    times.moved(lossy.key, steady.key, false)
+    expect(times.awayFrom(steady.key)).toBe(true)
+    vi.advanceTimersByTime(RETURN_MS + AWAY_COMPARE_MS)
+    expect(times.awayFrom(steady.key)).toBe(false)
+    for (let i = 0; i < 3; i++) times.sample(steady.key, 400)
+    expect(times.awayFrom(steady.key)).toBe(true)
+    times.moved(steady.key, lossy.key, false)
+    vi.advanceTimersByTime(RETURN_MS + AWAY_COMPARE_MS)
+    expect(times.awayFrom(lossy.key)).toBe(false)
   })
 
   it('takes no path for its quick answers that carries too little for what came of late', () => {

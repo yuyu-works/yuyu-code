@@ -131,7 +131,7 @@ export const UNTRIED_MS = 60_000
  */
 export const RETURN_MS = 30 * 60_000
 
-/** How often a session away from a path it left is compared again, to go back in time. */
+/** How often a session off a path it left is compared again, to go back in time. */
 export const AWAY_COMPARE_MS = 10 * 60_000
 
 /** The share of the current path's score that one has to have then, instead of MOVE_RATIO. */
@@ -306,16 +306,30 @@ export class PathTimes {
     if (backlog) this.needs((this.pace(to) ?? 0) / CARRY_RATIO)
   }
 
-  /** Whether the session is off a path that may be the better one again. */
-  get away(): boolean {
-    return this.leftAt.size > 0
+  /**
+   * Whether a path the session left may be the better one again, now that it is on `current`: it
+   * did so of late, or that path usually answers sooner.
+   */
+  awayFrom(current: string): boolean {
+    const rtt = this.rtt(current) ?? 0
+    return [...this.leftAt].some(
+      ([key, at]) =>
+        this.now() - at < RETURN_MS + AWAY_COMPARE_MS || (this.rtt(key) ?? Infinity) < rtt,
+    )
   }
 
-  /** The network changed: what was learnt about each path on the last one is no guide now. */
+  /**
+   * The network changed. What was usual on the last one is a first guess at each path's round trip,
+   * while what a path held up or carried there is no guide now.
+   */
   networkChanged(): void {
+    for (const [key, kept] of this.samples) {
+      if (kept.length > 0) this.samples.set(key, [median(kept)])
+    }
+    for (const key of this.leftAt.keys()) this.leftAt.set(key, -Infinity)
+    this.doubted.clear()
     this.waits.clear()
     this.carried.clear()
-    this.leftAt.clear()
     this.demand.clear()
   }
 
@@ -346,13 +360,9 @@ export class PathTimes {
   /**
    * A comparison left the session on the path, whose median may rise from what it is now. A lower
    * one replaces what it could rise from only once every sample is far below that: where round trips
-   * jitter, the median dips by chance now and then, and would soon seem to have risen again. One
-   * the session left a while ago is no better, unless only what came of late kept it from that.
+   * jitter, the median dips by chance now and then, and would soon seem to have risen again.
    */
   settled(key: string): void {
-    for (const [left, at] of this.leftAt) {
-      if (this.now() - at >= RETURN_MS && !this.overrun(left, key)) this.leftAt.delete(left)
-    }
     const rtt = this.rtt(key)
     if (rtt === null) return
     const extra = this.extraWait(key) ?? 0
