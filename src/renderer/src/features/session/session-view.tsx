@@ -11,6 +11,7 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { isLeftBotChat } from '@shared/bots'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import { turnEndAnnouncement } from '@shared/turn-phase' // yuyu: include same-frame retries
@@ -95,6 +96,7 @@ import {
   ComposerPlaceholder,
   FailedState,
   HostAway,
+  LeftBotChatComposer,
   StartingAgent,
   ThreadSkeleton,
 } from './session-states'
@@ -694,6 +696,8 @@ function SessionBody({
                     ) : sessionIsArchived ? (
                       archivedBar !== undefined ? (
                         archivedBar
+                      ) : isLeftBotChat(summary) ? (
+                        <LeftBotChatComposer bot={summary.bot} />
                       ) : (
                         <ArchivedComposer sessionId={sessionId} />
                       )

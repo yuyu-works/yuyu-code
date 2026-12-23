@@ -609,8 +609,16 @@ function brandTable(source) {
     ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
     ['%@ is ready', '%@ 可以用了'],
     [
-      'All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.',
-      '所有对话、记忆、文件和配置都会移到 %@。请先确认没有正在运行的任务。',
+      'Its memory, files, and configuration will move to %@. Make sure no active tasks are running.',
+      '记忆、文件和配置会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    [
+      'Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.',
+      '对话不会搬过去，会留在 %@ 的「已归档」里，只能在那台电脑上看，不能接着发。',
+    ],
+    [
+      'Its chats don’t move: they will be permanently deleted from %@.',
+      '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Allow loopback port forwarding', '允许转发本机端口'],
     [

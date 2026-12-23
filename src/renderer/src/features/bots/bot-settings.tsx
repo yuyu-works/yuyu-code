@@ -91,9 +91,11 @@ import {
   resolveBotSettingsPage,
   type BotSettingsPageId,
 } from '@shared/bot-settings-sections'
+import { BOT_MOVE_KEEPS_CHATS_FEATURE } from '@shared/remote/protocol'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import type { BotSshAccessDecision } from '@shared/thread'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Trans } from '@renderer/components/trans'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -134,7 +136,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
+import { useHostWelcomes, useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
@@ -154,6 +156,7 @@ import {
   mergeGrants,
   summaryOf,
   useBotChannels,
+  useBotChatCount,
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
@@ -2031,6 +2034,8 @@ function ComputerSection({
   const [moving, setMoving] = useState(false)
   const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
+  const chats = useBotChatCount(bot.id, moveTo !== null)
+  const keepsChats = useHostWelcomes(home, BOT_MOVE_KEEPS_CHATS_FEATURE)
   const currentSyncMode = botSyncMode(bot)
 
   const changeSyncMode = async (nextMode: BotSyncMode) => {
@@ -2149,7 +2154,9 @@ function ComputerSection({
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('manage.moveConfirmBody', { host: moveToName })}
+              {t(chats > 0 ? 'manage.moveConfirmBodyChats' : 'manage.moveConfirmBody', {
+                host: moveToName,
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <DialogLedger
@@ -2159,13 +2166,38 @@ function ComputerSection({
                 items: [t('manage.moveLedgerMoveItem')],
               },
               {
-                label: t('manage.moveLedgerClean'),
+                label: t('delete.goes'),
                 tone: 'gone',
-                items: [t('manage.moveLedgerCleanItem')],
+                items:
+                  chats > 0 && !keepsChats
+                    ? [
+                        <Trans
+                          key="chats"
+                          t={t}
+                          i18nKey="delete.chats"
+                          count={chats}
+                          components={{ b: <b /> }}
+                        />,
+                      ]
+                    : [],
               },
               {
                 label: t('delete.stays'),
-                items: [t('manage.moveLedgerStaysItem', { name: bot.name })],
+                items: [
+                  ...(chats > 0 && keepsChats
+                    ? [
+                        <Trans
+                          key="chats"
+                          t={t}
+                          i18nKey="manage.moveLedgerStaysChats"
+                          count={chats}
+                          values={{ home: homeName }}
+                          components={{ b: <b /> }}
+                        />,
+                      ]
+                    : []),
+                  t('manage.moveLedgerStaysItem', { name: bot.name }),
+                ],
               },
             ]}
           />

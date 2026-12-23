@@ -348,6 +348,10 @@ public let browserControlFeature = "browser-control"
 /// they are confirmed on the computer.
 public let syncApprovalsFeature = "sync-approvals"
 
+/// Welcome feature of a host that keeps the chats of a Bot it moves to another computer, in its
+/// archive. Without it they are deleted, which the phone says before the move.
+public let botMoveKeepsChatsFeature = "bot-move-keeps-chats"
+
 /// Feature declared in `hello.features` when the client opts into explicit `devices.watchList` /
 /// `devices.unwatchList` polling while the device list is on screen.
 public let deviceListWatchFeature = "device-list-watch"

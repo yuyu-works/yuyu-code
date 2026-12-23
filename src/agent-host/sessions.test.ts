@@ -12587,7 +12587,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     }
   }
 
-  it('distinguishes empty vs non-empty bot_main, removes all main sessions on home move while keeping bot_work owned by the Bot', async () => {
+  it('distinguishes empty vs non-empty bot_main, archives the non-empty ones on home move and keeps bot_work owned by the Bot', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-alpha', 'workspace')
@@ -12645,13 +12645,19 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.countBotMainSessions('bot-alpha')).toBe(2)
     expect(sessions.countBotSessions('bot-alpha')).toBe(3)
 
-    // Rebinding after moveHome removes every local bot_main (never turning them into scratch user
-    // sessions) and keeps bot_work owned by the Bot with homeHostId updated to the new host.
-    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox')
-    expect(deletedMain.sort()).toEqual(['main-active', 'main-archived', 'main-empty'])
+    // Rebinding after moveHome archives every local bot_main with a message (never turning them
+    // into scratch user sessions), removes the empty ones, and keeps bot_work owned by the Bot
+    // with homeHostId updated to the new host.
+    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')
+    expect(deletedMain).toEqual(['main-empty'])
     expect(sessions.has('main-empty')).toBe(false)
-    expect(sessions.has('main-active')).toBe(false)
-    expect(sessions.has('main-archived')).toBe(false)
+    const left = sessions.listArchived().items.map((item) => item.summary)
+    expect(left.map((summary) => summary.id).sort()).toEqual(['main-active', 'main-archived'])
+    for (const summary of left) {
+      expect(summary.origin).toBe('bot_main')
+      expect(summary.bot).toMatchObject({ homeHostId: 'devbox', homeHostName: 'DevBox' })
+    }
+    expect(sessions.summary('main-archived').archivedAt).toBe(2_000)
     expect(added).toEqual([])
 
     const workSummary = sessions.summary('work-1')
@@ -12660,6 +12666,84 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(workSummary.bot?.homeHostId).toBe('devbox')
     expect(workSummary.scratch).toBe(false)
     expect(workSummary.projectPath).toBe(workRepo)
+  })
+
+  describe('a chat whose record names no message, when its Bot moves to another computer', () => {
+    const thread = (entries: ThreadEntry[]): StoredThread => ({
+      head: { agentId: 'claude-code', acpSessionId: 'acp-chat' },
+      session: {
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        subagent: null,
+        context: null,
+        sideChat: null,
+        speed: null,
+        lastRequest: null,
+      },
+      entries: entries.map((entry, pos) => ({ pos, entry })),
+      setAside: [],
+    })
+
+    async function moveAway(load: ThreadStore['load']) {
+      const file = sessionsFile(dir, log)
+      file.save({ version: 1, sessions: [seedRecord({ id: 'chat' })] })
+      await file.flush()
+      const removed: (readonly string[])[] = []
+      const { sessions } = manager(
+        {},
+        { threads: { load, remove: async (ids) => void removed.push(ids) } },
+      )
+      await sessions.load()
+      const deleted = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')
+      const archived = sessions.listArchived().items.map((item) => item.summary.id)
+      return { deleted, removed: removed.flat(), archived }
+    }
+
+    it('is deleted when its thread is empty too', async () => {
+      expect(await moveAway(async () => thread([]))).toEqual({
+        deleted: ['chat'],
+        removed: ['chat'],
+        archived: [],
+      })
+    })
+
+    it.each<{ when: string; load: ThreadStore['load'] }>([
+      {
+        when: 'its thread holds one',
+        load: async () =>
+          thread([{ kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Plan the week' }] }]),
+      },
+      { when: 'its thread does not parse', load: async () => null },
+      {
+        when: 'its thread cannot be read',
+        load: async () => {
+          throw new Error('disk I/O error')
+        },
+      },
+    ])('is kept in the archive when $when', async ({ load }) => {
+      expect(await moveAway(load)).toEqual({ deleted: [], removed: [], archived: ['chat'] })
+    })
+  })
+
+  it('archives the chats of a Bot that moved away even when their agent refuses to', async () => {
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [seedRecord({ id: 'chat', hasMessages: true })] })
+    await file.flush()
+    const archiveSession = vi.fn(async () => {
+      throw new Error('thread is locked')
+    })
+    const runtime = {
+      init: { capabilities: { archiveSession: true } },
+      connection: { archiveSession },
+    }
+    const { sessions } = manager({}, { agents: { runtime: () => runtime } })
+    await sessions.load()
+
+    expect(await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', 'DevBox')).toEqual([])
+    expect(archiveSession).toHaveBeenCalledOnce()
+    expect(sessions.listArchived().items.map((item) => item.summary.id)).toEqual(['chat'])
   })
 
   it('syncBotIdentity updates and persists botName/botHandle across local Bot sessions without touching remote-home sessions', async () => {

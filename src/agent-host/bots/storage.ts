@@ -99,7 +99,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
-import type { MediaFile, MediaGrant } from '@shared/media'
+import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -1640,6 +1640,20 @@ export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]
   }
 }
 
+/** Removes every file under `dir` but media, and each folder that leaves empty. */
+async function removeAllButMedia(dir: string): Promise<{ left: boolean }> {
+  let left = false
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    const keep = entry.isDirectory()
+      ? (await removeAllButMedia(full)).left
+      : entry.isFile() && mediaKindOfName(entry.name) !== null
+    if (keep) left = true
+    else await rm(full, { recursive: true, force: true })
+  }
+  return { left }
+}
+
 function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
@@ -2650,6 +2664,29 @@ export class BotStorage {
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
+  }
+
+  /**
+   * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
+   * the chats it left on this computer show by their path.
+   */
+  async keepOnlyMedia(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    const workspace = this.workspaceDir(botId)
+    await mkdir(workspace, { recursive: true })
+    for (const name of await readdir(dir)) {
+      const target = path.join(dir, name)
+      if (target !== workspace) await rm(target, { recursive: true, force: true })
+    }
+    await removeAllButMedia(workspace)
+  }
+
+  /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */
+  async deleteLeftDir(botId: string): Promise<void> {
+    const hasConfig = (await readText(path.join(this.botDir(botId), 'bot.json'))) !== null
+    if (hasConfig || (await this.statRole(botId)).exists) return
+    await this.deleteBotDir(botId)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */

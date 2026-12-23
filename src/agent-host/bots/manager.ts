@@ -957,10 +957,13 @@ export interface BotSessionBridge {
   /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
   syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
-   * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
-   * Bot moves to another home computer, without turning any Bot session into a regular session.
+   * After a Bot moves to another home computer, archives its local chats with a message, deletes
+   * the empty ones and updates local `bot_work` sessions' `homeHostId`, without turning any Bot
+   * session into a regular session. Returns the ids of the deleted chats.
    */
-  rebindBotSessionsHome?(botId: string, hostId: string): Promise<string[] | void>
+  rebindBotSessionsHome?(botId: string, hostId: string, hostName: string): Promise<string[] | void>
+  /** Takes the mark of a move off the chats a Bot left here, once it lives here again. */
+  botCameHome?(botId: string): void
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Stops a local Bot work session if active and creates a separate user-owned copy in the same project. */
@@ -4573,11 +4576,14 @@ export class BotManager {
     return this.expandLocalRootPaths(roots)
   }
 
-  /** Whether `canonical` is the workspace directory of any Bot on this host. */
+  /** Whether `canonical` is the workspace of a Bot on this host, or of one that left chats here. */
   async isWorkspaceDir(canonical: string): Promise<boolean> {
     await this.load()
-    for (const bot of this.bots.values()) {
-      const dir = this.storage.workspaceDir(bot.id)
+    const botIds = [...this.bots.keys()]
+    const named = path.basename(path.dirname(canonical))
+    if (BOT_ID_RE.test(named) && this.hasLeftChats(named)) botIds.push(named)
+    for (const botId of botIds) {
+      const dir = this.storage.workspaceDir(botId)
       const resolved = await canonicalizePath(dir, this.deps.platform, realpath).catch(() => null)
       if (resolved !== null && samePath(canonical, resolved, this.deps.platform)) {
         return true
@@ -8004,6 +8010,7 @@ export class BotManager {
       return { status: 'skipped', warning: 'Preserved locally modified ROLE.md during Bot sync.' }
     }
     this.bots.set(created.id, created)
+    this.deps.sessions.botCameHome?.(created.id)
     this.roles.set(created.id, syncedRole.snapshot)
     this.markPersonalBotContextsDirty()
     await this.emitBotChanged(created)
@@ -8061,7 +8068,9 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; hostName: string },
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -8093,11 +8102,9 @@ export class BotManager {
       await this.returnAssistantCards(bot)
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
-          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
+          await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId, mode.hostName)
         } else {
-          for (const sid of retiringSessionIds) {
-            await this.deps.sessions.deleteSession(sid).catch(() => {})
-          }
+          for (const sid of retiringSessionIds) await this.retireMainSession(sid)
         }
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
@@ -8218,8 +8225,9 @@ export class BotManager {
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
+    const leftChats = mode.kind === 'moved' && this.hasLeftChats(botId)
     await Promise.all([
-      this.storage.deleteBotDir(botId),
+      leftChats ? this.storage.keepOnlyMedia(botId) : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
@@ -8244,6 +8252,20 @@ export class BotManager {
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
+  }
+
+  /** Whether chats of a Bot that moved to another computer are still in the archive here. */
+  private hasLeftChats(botId: string): boolean {
+    return (this.deps.sessions.countBotMainSessions?.(botId) ?? 0) > 0
+  }
+
+  /** Once the last chat a Bot left here is deleted, removes the pictures kept for those chats. */
+  async onLeftChatRemoved(botId: string): Promise<void> {
+    await this.load()
+    await this.writeBot(botId, async () => {
+      if (this.bots.has(botId) || this.hasLeftChats(botId)) return
+      await this.storage.deleteLeftDir(botId)
+    })
   }
 
   /**
@@ -8364,8 +8386,8 @@ export class BotManager {
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
-   * by the Bot with their home host updated.
+   * once no work of its own still runs; its chats stay in the archive here and work sessions stay
+   * owned by the Bot with their home host updated.
    */
   async moveHome(botId: string, hostId: string): Promise<void> {
     await this.load()
@@ -8419,7 +8441,7 @@ export class BotManager {
     }
     const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
-    await this.removeBotRecord(botId, { kind: 'moved', hostId })
+    await this.removeBotRecord(botId, { kind: 'moved', hostId, hostName: target.name })
     if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
     this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
   }
@@ -8452,7 +8474,8 @@ export class BotManager {
       ...parsed,
       grants,
       mainSessionId: null,
-      chats: mainChatOnly(parsed),
+      // It names a session of the computer it came from, or an archived one of an earlier stay here.
+      chats: mainChatOnly(parsed).map((chat) => ({ ...chat, sessionId: null })),
       unread: false,
       homeClaimedAt: this.now(),
       updatedAt: this.now(),
@@ -8482,6 +8505,7 @@ export class BotManager {
       )
     }
     this.bots.set(bot.id, bot)
+    this.deps.sessions.botCameHome?.(bot.id)
     this.markPersonalBotContextsDirty()
     if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.requests.set(request.id, request)

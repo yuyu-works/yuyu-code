@@ -1025,6 +1025,8 @@ function qualifyRoutines(hostId: string, value: unknown): void {
 /**
  * Qualifies a `SessionSummary`'s `bot` ref (for both live/cached remote sessions and local
  * cross-host `bot_work` sessions) according to `resolveBotHomeHost(sessionHostId, bot.homeHostId)`.
+ * A chat its Bot left behind when it moved stays with the computer it is on, and says nothing of
+ * where the Bot lives.
  */
 export function qualifySessionBot(
   sessionHostId: string | null,
@@ -1046,13 +1048,18 @@ export function qualifySessionBot(
   if (sid && (record?.origin === 'bot_work' || bot.role === 'work')) {
     sessionBotHomeHosts.set(sid, homeHostId ?? null)
   }
+  const isMain = record?.origin === 'bot_main' || bot.role === 'main'
+  if (isMain && homeHostId) {
+    bot.botId = botKey(sessionHostId, bot.botId)
+    return
+  }
   if (sessionHostId === null && typeof homeHostId === 'string') {
     learnDeviceHomeHost(homeHostId, bot.botId, bot.requestId)
   }
   const ownerHost = resolveBotHomeHost(sessionHostId, homeHostId)
   const scopedBotId = botKey(ownerHost, bot.botId)
   bot.botId = scopedBotId
-  if (record?.origin === 'bot_main' || bot.role === 'main') {
+  if (isMain) {
     if (rawProjectPath) learnBotWorkspaceHost(scopedBotId, rawProjectPath, ownerHost)
     else learnBotHost(scopedBotId, ownerHost)
   }

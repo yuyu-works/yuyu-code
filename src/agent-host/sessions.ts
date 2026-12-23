@@ -273,6 +273,7 @@ import {
   checkBotExtraFolderSafety,
   extractBotMentionHandles,
   isBotPathEqualOrInside,
+  isLeftBotChat,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   resolveArchivedBotWorkRetentionDays,
@@ -1701,6 +1702,8 @@ export interface SessionManagerDeps {
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
   onBotChatArchived?(sessionId: string): Promise<boolean | void>
+  /** A chat a Bot left here when it moved to another computer is gone from the archive. */
+  onLeftBotChatRemoved?(botId: string): void
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
   botMainContext?(
     botId: string,
@@ -12726,11 +12729,12 @@ export class SessionManager {
   }
 
   /**
-   * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
-   * are permanently removed (never converted into regular sessions), while `bot_work` sessions
-   * remain owned by the Bot with their `homeHostId` pointed at the new home computer.
+   * Settles local sessions after a Bot moves to another home computer. Its chats (`bot_main`) stay
+   * on this one: a chat with a message is kept in the archive, to read and not to go on with, and
+   * only one known to be empty is deleted. `bot_work` sessions remain owned by the Bot with their
+   * `homeHostId` pointed at the new home computer. Returns the ids of the deleted chats.
    */
-  async rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
+  async rebindBotSessionsHome(botId: string, hostId: string, hostName: string): Promise<string[]> {
     await this.dropPreparedForBot(botId)
     const deleted: string[] = []
     let workUpdated = false
@@ -12747,6 +12751,10 @@ export class SessionManager {
           this.touch(record.id)
         }
       } else if (record.origin === 'bot_main') {
+        if (!(await this.isKnownEmptyBotMain(record))) {
+          await this.keepMovedBotChat(record, hostId, hostName)
+          continue
+        }
         try {
           await this.delete(record.id)
           deleted.push(record.id)
@@ -12757,6 +12765,67 @@ export class SessionManager {
     }
     if (workUpdated) this.saveIndex()
     return deleted
+  }
+
+  /**
+   * Whether a Bot's chat is known to hold no message. A record can miss one that its thread has,
+   * so the stored thread is asked too, and a thread that cannot be read is not an empty one.
+   */
+  private async isKnownEmptyBotMain(record: SessionRecord): Promise<boolean> {
+    if (this.isNonEmptyBotMain(record)) return false
+    const live = this.live.get(record.id)
+    if ((live && !live.partial && !live.emptyReplay) || !this.deps.threads) return true
+    try {
+      const thread = await this.deps.threads.load(record.id)
+      if (!thread || thread.entries.some(({ entry }) => isConversationEntry(entry))) return false
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the thread of Bot chat ${record.id}: ${logText(error)}`,
+      )
+      return false
+    }
+    return !this.isNonEmptyBotMain(record)
+  }
+
+  /** Puts a chat of a Bot that moved away in the archive, marked with the Bot's new computer. */
+  private async keepMovedBotChat(
+    record: SessionRecord,
+    hostId: string,
+    hostName: string,
+  ): Promise<void> {
+    if (!record.bot) return
+    const bot: BotSessionRef = { ...record.bot, homeHostId: hostId, homeHostName: hostName }
+    record.bot = bot
+    // The archive lists only chats with a message, and one that cannot be read may hold some.
+    record.hasMessages = true
+    const live = this.live.get(record.id)
+    if (live) this.update(live, { bot })
+    this.saveRecord(record.id)
+    try {
+      await this.archive(record.id, false, { withoutAgent: true })
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not close Bot chat ${record.id} for the archive: ${logText(error)}`,
+      )
+      // With its Bot gone, only the archive still shows it.
+      record.archivedAt ??= this.now()
+      this.saveRecord(record.id)
+    }
+  }
+
+  /** Makes the chats a Bot left here when it moved away its own again, once it is back. */
+  botCameHome(botId: string): void {
+    const left: SessionRecord[] = this.botRecords(botId).filter((record) => isLeftBotChat(record))
+    for (const record of left) {
+      const bot: BotSessionRef = { ...record.bot!, homeHostId: null }
+      delete bot.homeHostName
+      record.bot = bot
+      const live = this.live.get(record.id)
+      if (live) this.update(live, { bot })
+      this.saveRecord(record.id)
+    }
   }
 
   /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
@@ -12941,6 +13010,21 @@ export class SessionManager {
     if (this.isBotWorkReadOnly(sessionId)) {
       throw restrictedSession('session.botWork.readOnly')
     }
+    this.assertBotChatHome(sessionId)
+  }
+
+  /** Refuses to go on with a chat a Bot left here when it moved to another computer. */
+  private assertBotChatHome(sessionId: string): void {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!isLeftBotChat(record)) return
+    const { botName, botHandle, botId, homeHostName, homeHostId } = record.bot
+    throw new HostError(
+      'restricted',
+      t('session.botMovedAway', {
+        bot: botName || botHandle || botId,
+        host: homeHostName || homeHostId,
+      }),
+    )
   }
 
   /**
@@ -48257,9 +48341,14 @@ export class SessionManager {
   /**
    * Takes a session off the list, closed, with its sub-sessions; the index keeps them.
    * Without them, its subagents still go with it, and the sub-sessions in the list move up to its
-   * parent (or top level) to stay there until it is restored.
+   * parent (or top level) to stay there until it is restored. With `withoutAgent`, an agent that
+   * does not archive its own copy of the session does not stop it.
    */
-  async archive(sessionId: string, subSessions = true): Promise<void> {
+  async archive(
+    sessionId: string,
+    subSessions = true,
+    { withoutAgent = false }: { withoutAgent?: boolean } = {},
+  ): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.archivedWithParent'))
@@ -48287,7 +48376,11 @@ export class SessionManager {
         await this.withdrawSessionDecisions(item.id)
       }
       await this.closeAll(all, true)
-      await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      try {
+        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      } catch (error) {
+        if (!withoutAgent) throw error
+      }
       let clearedAnyInterrupted = false
       const clearedPrefixIds: string[] = []
       for (const item of all) {
@@ -53620,6 +53713,7 @@ export class SessionManager {
     if (this.isTeardownPending(record.id)) {
       throw new HostError('conflict', 'Session is currently being removed')
     }
+    this.assertBotChatHome(record.id)
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
@@ -54593,6 +54687,9 @@ export class SessionManager {
     }
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
+    if (isLeftBotChat(record)) {
+      this.deps.onLeftBotChatRemoved?.(record.bot.botId)
+    }
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
     if (known && !portIds && this.isListedOrigin(record?.origin)) {

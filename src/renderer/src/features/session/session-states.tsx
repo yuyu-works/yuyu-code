@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, Project } from '@shared/agent-host'
+import type { BotSessionRef } from '@shared/bots'
 import type { ReportOrigin } from '@shared/report'
 import type { AgentId, UserContent } from '@shared/thread'
 import { unarchiveProject, unarchiveSession } from '@renderer/app/actions'
@@ -30,7 +31,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import type { OtherHost } from '@renderer/stores/hosts'
+import { useResolvedHostLabel, type OtherHost } from '@renderer/stores/hosts'
 import { openReport } from '@renderer/stores/report'
 import { contentAttachments } from './composer/attachments'
 import { SentAttachments, UserContentView } from './entries/user-content'
@@ -541,6 +542,23 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+/** In place of the composer of a chat its Bot left behind when it moved: there only to read. */
+export function LeftBotChatComposer({ bot }: { bot: BotSessionRef }) {
+  const { t } = useTranslation('session')
+  const host = useResolvedHostLabel(bot.homeHostId, bot.homeHostName)
+  return (
+    <div className="ks-bar">
+      <HugeiconsIcon
+        icon={Archive01Icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="ks-bar__icon size-4 shrink-0"
+      />
+      <p>{t('view.leftBotChatComposer', { bot: bot.botName ?? bot.botHandle ?? 'Bot', host })}</p>
     </div>
   )
 }
