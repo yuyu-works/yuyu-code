@@ -443,7 +443,7 @@ export function stateText(routine: RoutineView, now = Date.now()): string {
     case 'done':
       return i18n.t('routines:state.done')
     case 'paused':
-      return pausedText(state.pause, pausePercent(routine), now, routineHost(routine.id))
+      return pausedText(state.pause, now, routineHost(routine.id))
     case 'next':
       return nextText(state.at, now)
     case 'on':
@@ -475,14 +475,9 @@ export function pausePercentsText(routines: readonly RoutineView[]): string {
 }
 
 /** "Paused until 2:30 PM: Claude Code's 5-hour limit is 92% used", under a routine's name. */
-function pausedText(
-  pause: RoutinePause | null,
-  at: number,
-  now: number,
-  hostId: string | null,
-): string {
+function pausedText(pause: RoutinePause | null, now: number, hostId: string | null): string {
   if (!pause) return i18n.t('routines:state.paused')
-  const reason = pauseReason(pause, at, hostId)
+  const reason = pauseReason(pause, hostId)
   if (pause.resetsAt === null) return i18n.t('routines:state.pausedFor', { reason })
   const { day, time } = pauseEnd(pause.resetsAt, now)
   return day === null
@@ -490,12 +485,12 @@ function pausedText(
     : i18n.t('routines:state.pausedUntilDay', { day, time, reason })
 }
 
-function pauseReason(pause: RoutinePause, at: number, hostId: string | null): string {
+function pauseReason(pause: RoutinePause, hostId: string | null): string {
   const agent = agentName(pause.agentId, hostId)
   const limit = pauseWindow(pause, hostId)
   return pause.usedPercent === null
     ? i18n.t('routines:pause.reached', { agent, limit })
-    : i18n.t('routines:pause.used', { agent, limit, percent: Math.round(pause.usedPercent), at })
+    : i18n.t('routines:pause.used', { agent, limit, percent: Math.round(pause.usedPercent) })
 }
 
 /**

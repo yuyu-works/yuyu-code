@@ -135,7 +135,7 @@
   },
   "pause": {
     "title": "{{agent}} 的定时任务已暂停",
-    "used": "{{agent}} 的限额已用 {{percent}}%（{{limit}}），到 {{at}}% 就先停",
+    "used": "{{agent}} 的限额已用 {{percent}}%（{{limit}}）",
     "reached": "{{agent}} 的限额已用完（{{limit}}）",
     "limitUsed": "限额已用 {{percent}}%（{{limit}}），到 {{at}}% 就先停。",
     "limitReached": "限额已用完（{{limit}}）。",

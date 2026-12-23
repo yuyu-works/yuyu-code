@@ -139,7 +139,7 @@
   },
   "pause": {
     "title": "{{agent}}'s routines are paused",
-    "used": "{{agent}}'s {{limit}} limit is {{percent}}% used, and routines pause at {{at}}%",
+    "used": "{{agent}}'s {{limit}} limit is {{percent}}% used",
     "reached": "{{agent}}'s {{limit}} limit is reached",
     "limitUsed": "The {{limit}} limit is {{percent}}% used, and routines pause at {{at}}%.",
     "limitReached": "The {{limit}} limit is reached.",
