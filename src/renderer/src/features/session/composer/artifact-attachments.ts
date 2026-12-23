@@ -3,7 +3,13 @@
 // so the agent can inspect them on demand with `read_artifact`.
 
 import { create } from 'zustand'
-import { artifactLink, parseArtifactLink } from '@shared/artifact-links'
+import {
+  artifactLink,
+  copiedArtifactLink,
+  escapeLinkLabel,
+  parseArtifactLink,
+  unescapeLinkLabel,
+} from '@shared/artifact-links'
 import { ARTIFACT_ID, type ArtifactSummary } from '@shared/artifacts'
 import { artifactKind, foldForMatch } from '@renderer/features/artifacts/model'
 import { artifactHost } from '@renderer/lib/host'
@@ -29,7 +35,7 @@ const NONE: readonly AttachedArtifact[] = []
 const ATTACHED_SINGLE_HEADER = 'Attached artifact (use `read_artifact` to inspect):'
 const ATTACHED_PLURAL_HEADER = 'Attached artifacts (use `read_artifact` to inspect):'
 const ATTACHED_LINE =
-  /^- \[(.+)\]\((kettu:\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|sheet|web|canvas)\)$/
+  /^- \[(.+)\]\(((?:kettu|yuyu):\/\/artifact\/art_[0-9A-HJKMNP-TV-Z]{26})\) \(`(art_[0-9A-HJKMNP-TV-Z]{26})`, (document|slides|sheet|web|canvas)\)$/
 
 /** The drag data of an artifact dragged from a list into a composer: its id. */
 export const ARTIFACT_DRAG_TYPE = 'application/x-kettu-artifact'
@@ -236,20 +242,10 @@ export function selectableArtifacts(
   }
 }
 
-/** Sanitizes an artifact title for safe inclusion inside a Markdown link label. */
-function escapeLinkLabel(title: string): string {
-  const singleLine = title.replace(/\s+/g, ' ').trim() || 'Untitled artifact'
-  return singleLine.replace(/([[\]\\])/g, '\\$1')
-}
-
 /** An artifact named in text pasted elsewhere: its title as a link, its id and `place`, its project. */
 export function artifactReference(artifact: { id: string; title: string }, place: string): string {
   const where = place.replace(/\s+/g, ' ').trim()
-  return `[${escapeLinkLabel(artifact.title)}](${artifactLink(artifact.id)}) (\`${artifact.id}\`, ${where})`
-}
-
-function unescapeLinkLabel(label: string): string {
-  return label.replace(/\\([[\]\\])/g, '$1')
+  return `[${escapeLinkLabel(artifact.title)}](${copiedArtifactLink(artifact.id)}) (\`${artifact.id}\`, ${where})`
 }
 
 /**

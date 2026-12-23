@@ -17,7 +17,8 @@ import {
   STATUS_BAR_HIDDEN_KEY, TOP_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import {
-  APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, loadStoredBooleanPref, writeAppearancePref,
+  APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, APPEARANCE_KEY_DESKTOP_POINTER_SPEED,
+  loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
@@ -142,6 +143,7 @@ struct DesktopStage {
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private info: DesktopViewState = new DesktopViewState();
   @State private trackpad: boolean = true;
+  @State private pointerSpeed: number = 1;
   @State private buttons: boolean = true;
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
@@ -182,6 +184,7 @@ struct DesktopStage {
   aboutToAppear(): void {
     this.visible = true;
     this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
+    this.pointerSpeed = loadStoredNumberPref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, 1);
     this.buttons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, true);
     this.areaWidth = this.windowWidth;
     this.areaHeight = this.windowHeight;
@@ -297,19 +300,7 @@ struct DesktopStage {
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
     if (!this.canSendInput()) return;
-    if (canvas && (event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up') {
-      const modifiers = this.sticky.activeModifiers();
-      if (modifiers.length > 0) {
-        for (const key of event.modifiers ?? []) {
-          if (!modifiers.includes(key)) modifiers.push(key);
-        }
-        event.modifiers = modifiers;
-        if (event.kind !== 'key' || !/^(Shift|Meta|Control|Alt)(Left|Right)$/.test(event.code)) {
-          this.sticky.consumeOneShot();
-          this.stickyRevision++;
-        }
-      }
-    }
+    if (canvas && this.sticky.attach(event)) this.stickyRevision++;
     this.viewer?.input(event);
   }
 
@@ -330,6 +321,12 @@ struct DesktopStage {
     this.trackpad = pointer;
     writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER, pointer);
     desktopHaptic();
+  }
+
+  private chooseSpeed(speed: number): void {
+    if (this.pointerSpeed === speed) return;
+    this.pointerSpeed = speed;
+    writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, speed);
   }
 
   private showButtons(shown: boolean): void {
@@ -592,7 +589,8 @@ struct DesktopStage {
       room: this.plan.panel.width, bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
-      control: this.info.control, pointer: this.trackpad, buttons: this.buttons, quality: this.info.quality,
+      control: this.info.control, pointer: this.trackpad, pointerSpeed: this.pointerSpeed, buttons: this.buttons,
+      quality: this.info.quality,
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onLeave: (): void => this.leave(),
@@ -607,6 +605,7 @@ struct DesktopStage {
       onSwitch: (): void => this.nextDisplay(),
       onFit: (): void => { this.resetId++; },
       onPointer: (pointer: boolean): void => this.choosePointer(pointer),
+      onPointerSpeed: (speed: number): void => this.chooseSpeed(speed),
       onButtons: (shown: boolean): void => this.showButtons(shown),
       onQuality: (quality: RemoteDesktopQuality): void => this.viewer?.setQuality(quality),
       onRelease: (): void => this.release(),
@@ -664,9 +663,9 @@ struct DesktopStage {
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, free: this.plan.free,
-          trackpad: this.trackpad,
+          trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons, mac: toolbarIsMac(this.platform()),
-          cursorX: this.cursorX, cursorY: this.cursorY, controlling: this.info.control,
+          cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),

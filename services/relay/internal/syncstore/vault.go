@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/disk"
 )
 
 const (
@@ -151,7 +153,7 @@ func NewVault(opts VaultOptions) (*Vault, error) {
 		now:       opts.Now,
 		logf:      opts.Logf,
 		limiter:   newMinuteLimiter(),
-		freeBytes: freeBytes,
+		freeBytes: disk.Free,
 		fsync:     (*os.File).Sync,
 		states:    map[string]*vaultState{},
 	}

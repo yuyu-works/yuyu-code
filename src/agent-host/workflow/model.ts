@@ -126,7 +126,8 @@ export interface RoundRecord extends ReviewReason {
   sentBack: SentBack | null
   /** The person's note when they retried it. */
   retryNote: string | null
-  stuck: { reason: StuckReason; detail: string | null } | null
+  /** `unread` while the paired computer, which is asked again, could not read its session's record. */
+  stuck: { reason: StuckReason; detail: string | null; unread?: boolean } | null
   asking: boolean
   /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
@@ -470,7 +471,10 @@ function isRound(value: unknown): value is RoundRecord {
     (value.sentBack === null || isSentBack(value.sentBack)) &&
     isNullableString(value.retryNote) &&
     (stuck === null ||
-      (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
+      (isRecord(stuck) &&
+        isString(stuck.reason) &&
+        isNullableString(stuck.detail) &&
+        (stuck.unread === undefined || typeof stuck.unread === 'boolean'))) &&
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (value.pausedByCircuitBreaker === undefined ||

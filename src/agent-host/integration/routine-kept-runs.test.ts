@@ -1,0 +1,323 @@
+// A routine deletes the sessions of its older runs on its own, for good. One that the user may still
+// need stays, however many runs it keeps, and takes none of their places.
+import { execFile } from 'node:child_process'
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { promisify } from 'node:util'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { HostEvent, SessionSummary } from '@shared/agent-host'
+import type { RoutineDraft } from '@shared/routines'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { AgentTerminal } from '@shared/terminal-agent'
+import { hostSettings } from '../../main/settings-schema'
+import {
+  startTestHost,
+  type TestHost,
+  type TestHostOptions,
+  type TestPort,
+} from '../testing/harness'
+import { tempFolder } from '../testing/temp'
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 30_000 })
+const PATIENT = { timeout: 30_000 } // the defaults are short on a busy runner
+const KEPT = 10 // the fewest a routine can keep
+const SETTINGS: HostSettings = {
+  ...hostSettings(DEFAULT_SETTINGS, 'en'),
+  agents: { 'fake-agent': { enabled: true } },
+  // A computer short of memory would let an agent go in the middle of a step.
+  idleSessions: { ...DEFAULT_SETTINGS.idleSessions, release: 'never' },
+  initialSetupDone: true,
+  downloadService: false,
+  marketplaceCatalog: false,
+}
+
+interface Started {
+  host: TestHost
+  window: TestPort
+}
+
+const hosts: TestHost[] = []
+/** The sessions the user has a terminal open in. */
+const terminals = new Set<string>()
+
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.stop()
+  terminals.clear()
+})
+
+async function start(options: TestHostOptions): Promise<Started> {
+  const terminal = { exitCode: null, opener: 'user' } as AgentTerminal
+  const host = await startTestHost({
+    settings: SETTINGS,
+    sessionTimings: { checkpointMs: 10 },
+    onTerminalCall: ({ sessionId }) => ({
+      result: { kind: 'list', terminals: terminals.has(sessionId) ? [terminal] : [] },
+    }),
+    ...options,
+  })
+  hosts.push(host)
+  return { host, window: host.connect() }
+}
+
+const until = (window: TestPort, check: () => boolean) => window.until(check, PATIENT.timeout)
+
+const untilStatus = (window: TestPort, sessionId: string, status: SessionSummary['status']) =>
+  until(window, () => window.summary(sessionId)?.status === status)
+
+async function createRoutine(window: TestPort, draft: Partial<RoutineDraft> = {}): Promise<string> {
+  const { id } = await window.request('routines.create', {
+    name: 'Triage',
+    prompt: 'Look at the new issues',
+    agentId: 'fake-agent',
+    projectPath: null,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 15,
+    keptRunSessions: KEPT,
+    ...draft,
+  })
+  return id
+}
+
+/** Runs the routine one by one, each with a session that `sessions` knows by the run's name here. */
+function runsOf(
+  { host, window }: Started,
+  routineId: string,
+  sessions = new Map<string, string>(),
+) {
+  /** With `during`, the run goes on until it is stopped, which it is after that. */
+  const run = async (name: string, during?: (session: SessionSummary) => Promise<void>) => {
+    const { id: runId } = await window.request('routines.runNow', { routineId })
+    const now = () =>
+      window.events.findLast(
+        (event): event is Extract<HostEvent, { type: 'routine.run' }> =>
+          event.type === 'routine.run' && event.run.id === runId,
+      )?.run
+    if (during) {
+      await until(window, () => window.summary(now()?.sessionId ?? '')?.status === 'running')
+      await during(window.summary(now()!.sessionId!)!)
+      await window.request('routines.cancelRun', { runId })
+    }
+    await until(window, () => now()?.endedAt != null)
+    expect(now()?.status).toBe(during ? 'cancelled' : 'succeeded')
+    const sessionId = now()!.sessionId!
+    sessions.set(name, sessionId)
+    await untilStatus(window, sessionId, 'ready')
+    return sessionId
+  }
+  /** The runs whose session is still here, oldest first. */
+  const kept = () =>
+    [...sessions].flatMap(([name, id]) => (host.host.sessions.has(id) ? [name] : []))
+  return { run, kept }
+}
+
+const LATEST = Array.from({ length: KEPT }, (_, index) => `latest ${index + 1}`)
+
+/** Writes in a session as the user, and waits for the agent's answer. */
+async function write(window: TestPort, sessionId: string, text: string): Promise<void> {
+  await answered(window, sessionId, () =>
+    window.request('sessions.prompt', { sessionId, content: [{ type: 'text', text }] }),
+  )
+}
+
+async function answered(window: TestPort, sessionId: string, send: () => Promise<unknown>) {
+  await window.open(sessionId)
+  const turns = () => window.entries(sessionId).filter((entry) => entry.kind === 'turn_end').length
+  const before = turns()
+  await send()
+  await until(window, () => turns() > before)
+  await untilStatus(window, sessionId, 'ready')
+}
+
+const HAND_OFF = ['post_inbox', { kind: 'hand_off', title: 'Tag the release' }] as const
+const QUESTION = [
+  'request_decision',
+  {
+    title: 'Which header?',
+    context: 'For the start page',
+    options: ['Wide', 'Narrow'].map((label) => ({
+      id: label.toLowerCase(),
+      label,
+      summary: label,
+      then: 'Build it',
+      preview: { html: `<p>${label}</p>` },
+    })),
+  },
+] as const
+
+/** Has the session's agent leave the user a card, and returns its id. */
+async function leave(
+  { host }: Started,
+  sessionId: string,
+  [name, args]: typeof HAND_OFF | typeof QUESTION,
+): Promise<string> {
+  const [server] = host.host.artifactService.servers(sessionId, host.project)
+  if (!server || server.type !== 'http') throw new Error('Expected Kettu HTTP MCP server')
+  const response = await fetch(server.url, {
+    method: 'POST',
+    headers: {
+      ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const payload = (await response.json()) as { result?: { structuredContent?: { id?: string } } }
+  const id = payload.result?.structuredContent?.id
+  if (!id) throw new Error(`${name} left no card: ${JSON.stringify(payload)}`)
+  return id
+}
+
+it('keeps the sessions the user pinned, wrote in or is waited for in, besides the latest', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const sessions = new Map<string, string>()
+  const first = await start({ userDataPath })
+  const routineId = await createRoutine(first.window)
+  const before = runsOf(first, routineId, sessions)
+
+  const pinned = await before.run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const drafted = await before.run('begun to write in')
+  await first.window.request('sessions.reportDrafts', { sessionIds: [drafted] })
+  await write(first.window, await before.run('written in'), 'And the old ones?')
+  const damaged = await before.run('written in, but damaged since')
+  await write(first.window, damaged, 'And the closed ones?')
+  // The answer to a card goes to the agent as a message of Kettu's, but the user gave it.
+  const card = await before.run('answered on a card')
+  const id = await leave(first, card, HAND_OFF)
+  await answered(first.window, card, () =>
+    first.window.request('agentInbox.answer', { id, answer: { text: 'Tagged v1.0' } }),
+  )
+  await leave(first, await before.run('card not answered'), HAND_OFF)
+  await leave(first, await before.run('question not answered'), QUESTION)
+  await first.host.stop()
+
+  const db = new DatabaseSync(path.join(userDataPath, 'state', 'threads.db'))
+  const { changes } = db
+    .prepare(
+      `UPDATE entries SET json = '{' WHERE session_id = :id AND kind = 'user' AND pos =
+         (SELECT max(pos) FROM entries WHERE session_id = :id AND kind = 'user')`,
+    )
+    .run({ id: damaged })
+  expect(changes).toBe(1)
+  db.close()
+
+  const second = await start({ userDataPath })
+  const { window } = second
+  const { run, kept } = runsOf(second, routineId, sessions)
+  // Kettu's own messages start these turns, so that only the turn tells them from an untouched one.
+  const waiting = await run('waiting for the user')
+  await second.host.host.sessions.sendFromKettu(waiting, '/permission')
+  await untilStatus(window, waiting, 'awaiting_permission')
+  const working = await run('working')
+  await second.host.host.sessions.sendFromKettu(working, '/cancel')
+  await untilStatus(window, working, 'running')
+  await window.request('sessions.show', { sessionIds: [await run('on screen')] })
+  terminals.add(await run('with a terminal'))
+  const stay = [...sessions.keys()]
+
+  // The oldest go first, so that once this one is gone, no older one would still go.
+  await run('untouched')
+  for (const name of LATEST) await run(name)
+  await vi.waitFor(() => expect(kept()).toEqual([...stay, ...LATEST]), PATIENT)
+
+  // They stay for what holds them, not for good: without it they are old runs like any other.
+  await window.request('sessions.pin', { sessionId: pinned, pinned: false })
+  await window.request('sessions.reportDrafts', { sessionIds: [] })
+  await window.request('sessions.show', { sessionIds: [] })
+  terminals.clear()
+  await window.request('sessions.cancel', { sessionId: working })
+  await untilStatus(window, working, 'ready')
+  await run('one more')
+  const free = ['pinned', 'begun to write in', 'working', 'on screen', 'with a terminal']
+  const still = stay.filter((name) => !free.includes(name))
+  await vi.waitFor(
+    () => expect(kept()).toEqual([...still, ...LATEST.slice(1), 'one more']),
+    PATIENT,
+  )
+})
+
+it('keeps a session while it cannot read what waits for the user', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const first = await start({ userDataPath })
+  const sessionId = await runsOf(first, await createRoutine(first.window)).run('untouched')
+  const stays = ({ host }: Started) => host.host.sessions.mustStay(sessionId)
+  await vi.waitFor(async () => expect(await stays(first)).toBe(false), PATIENT)
+  await first.host.stop()
+
+  await writeFile(path.join(userDataPath, 'state', 'agent-inbox.json'), '{')
+  expect(await stays(await start({ userDataPath }))).toBe(true)
+})
+
+it('keeps a session above one whose record did not read', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const first = await start({ userDataPath })
+  const { run } = runsOf(first, await createRoutine(first.window))
+  const above = await run('above')
+  const alone = await run('alone')
+  const stay = ({ host }: Started) =>
+    Promise.all([above, alone].map((id) => host.host.sessions.mustStay(id)))
+  await vi.waitFor(async () => expect(await stay(first)).toEqual([false, false]), PATIENT)
+  await first.host.stop()
+
+  const file = path.join(userDataPath, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as { sessions: object[] }
+  saved.sessions.push({ id: 'below', parentId: above })
+  await writeFile(file, JSON.stringify(saved))
+  expect(await stay(await start({ userDataPath }))).toEqual([true, false])
+})
+
+it('keeps the sessions whose worktree holds changes, or may hold some', async () => {
+  // Kettu removes a Bot's worktree without changes soon after its run, so the test makes them during
+  // it, in a turn that goes on until it is stopped.
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  const git = async (cwd: string, ...args: string[]) => {
+    const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
+    await promisify(execFile)('git', [...identity, ...args], { cwd })
+  }
+  await git(host.project, 'init', '--initial-branch=main')
+  await git(host.project, 'commit', '--allow-empty', '-m', 'First')
+  const bot = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'write' }],
+  })
+  const routineId = await createRoutine(window, {
+    botId: bot.id,
+    projectPath: host.project,
+    scope: { level: 'edit', web: false },
+  })
+  const { run, kept } = runsOf(started, routineId)
+  const runIn = (name: string, change: (folder: string) => Promise<void>) =>
+    run(name, ({ worktree }) => change(worktree!.path))
+
+  await runIn('not committed', (folder) => writeFile(path.join(folder, 'notes.md'), 'Notes'))
+  await runIn('not merged', async (folder) => {
+    await writeFile(path.join(folder, 'fix.ts'), 'export {}')
+    await git(folder, 'add', '.')
+    await git(folder, 'commit', '-m', 'Fix')
+  })
+  await runIn('not readable', (folder) =>
+    writeFile(path.join(folder, '.git'), `gitdir: ${path.join(folder, 'gone')}`),
+  )
+  await runIn('nothing changed', async () => {})
+
+  await window.request('routines.update', {
+    routineId,
+    changes: { botId: null, projectPath: null },
+  })
+  for (const name of LATEST) await run(name, async () => {})
+  await vi.waitFor(
+    () => expect(kept()).toEqual(['not committed', 'not merged', 'not readable', ...LATEST]),
+    PATIENT,
+  )
+})

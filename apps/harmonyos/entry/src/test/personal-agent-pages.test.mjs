@@ -258,7 +258,7 @@ function phone(mac) {
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
     ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
-    resolveLanguage: () => 'en', deviceCache: () => undefined,
+    resolveLanguage: () => 'en', deviceCache: () => undefined, artifactTitles: undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },
     themeStore: { attachUIContext() {}, initialize() {}, refresh: async () => {} },
     $rawfile: () => '', stringsFor: () => ({ language: 'en' }), $r: () => '',
@@ -267,8 +267,8 @@ function phone(mac) {
   });
   const index = Object.assign(new Index.struct(), { store: mac.store });
   // Only what the page asks of the finished turns is wanted from its start.
-  for (const name of ['attachBotAvatarImages', 'loadAppearance', 'setDesktopLocked', 'loadOfflineBotShares', 'restoreHosts',
-    'syncNotificationsNow', 'saveStarRecord']) mac.store[name] = () => {};
+  for (const name of ['attachArtifactTitles', 'attachBotAvatarImages', 'loadAppearance', 'setDesktopLocked',
+    'loadOfflineBotShares', 'restoreHosts', 'syncNotificationsNow', 'saveStarRecord']) mac.store[name] = () => {};
   for (const name of ['onInstanceStateChanged', 'syncStatusBar', 'syncHostForeground', 'syncActiveMainTab', 'syncHostNetwork',
     'syncHostAccount', 'applyDemoLaunch', 'consumePairingLink', 'consumeDeepLink', 'consumeNotificationAction',
     'consumeSystemShare']) index[name] = () => {};

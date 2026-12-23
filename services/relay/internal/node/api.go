@@ -75,6 +75,8 @@ type heartbeatRequest struct {
 	UDPPort             int     `json:"udpPort,omitempty"`
 	MeasuredMbps        float64 `json:"measuredMbps,omitempty"`
 	Uptime              int64   `json:"uptimeSeconds"`
+	// Updater is left out by a node that does not update itself.
+	Updater *updaterReport `json:"updater,omitempty"`
 }
 
 type heartbeatAnswer struct {
@@ -91,6 +93,10 @@ type heartbeatAnswer struct {
 	TokenKeys   map[string]string       `json:"tokenKeys"`
 	Latest      string                  `json:"latestVersion"`
 	ServerTime  int64                   `json:"serverTime"`
+	// Update and Tuning are for a node that sent its Updater. They are read on their own, so that
+	// one that makes no sense spoils nothing else.
+	Update json.RawMessage `json:"update"`
+	Tuning json.RawMessage `json:"tuning"`
 }
 
 // refusal is an answer of the account service other than 200.

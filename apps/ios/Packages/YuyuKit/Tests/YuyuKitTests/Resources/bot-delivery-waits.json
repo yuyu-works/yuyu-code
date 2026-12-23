@@ -1,0 +1,122 @@
+[
+  {
+    "name": "pushed with a pull request open, no rule",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null, "rule": null,
+      "steps": [{"kind": "push", "state": "done"}, {"kind": "pr", "state": "done", "pr": 42}],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "no rule and no step",
+    "waits": true,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null, "rule": null, "steps": [],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "a rule but no step",
+    "waits": true,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push and open a pull request", "steps": [],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "the pull request step failed, no rule",
+    "waits": true,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null, "rule": null,
+      "steps": [{"kind": "push", "state": "done"}, {"kind": "pr", "state": "failed"}],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "passed over in chat before a choice",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null, "rule": null, "steps": [],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "passedAt": 1000, "reportedAt": 900
+    }
+  },
+  {
+    "name": "passed over in chat after a step failed",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push, open a pull request and merge",
+      "steps": [
+        {"kind": "push", "state": "done"}, {"kind": "ci", "state": "failed"}, {"kind": "merge", "state": "todo"}
+      ],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "passedAt": 1000, "reportedAt": 900
+    }
+  },
+  {
+    "name": "merged with its worktree kept",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null, "rule": null,
+      "steps": [{"kind": "merge", "state": "done", "into": "dev"}, {"kind": "cleanup", "state": "todo"}],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "stoppedAt": 1000, "reportedAt": 900
+    }
+  },
+  {
+    "name": "a check failed under a rule",
+    "waits": true,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push, open a pull request and merge",
+      "steps": [
+        {"kind": "push", "state": "done"}, {"kind": "ci", "state": "failed"}, {"kind": "merge", "state": "todo"}
+      ],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "a step left when the turn ended",
+    "waits": true,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push and open a pull request",
+      "steps": [{"kind": "push", "state": "done"}, {"kind": "pr", "state": "todo"}],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "stoppedAt": 1000, "reportedAt": 900
+    }
+  },
+  {
+    "name": "checks still running",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push, open a pull request and merge",
+      "steps": [
+        {"kind": "push", "state": "done"}, {"kind": "ci", "state": "running"}, {"kind": "merge", "state": "todo"}
+      ],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "reportedAt": 900
+    }
+  },
+  {
+    "name": "only the merge the user held is left",
+    "waits": false,
+    "pendingDecision": true,
+    "delivery": {
+      "summary": "Fixed the export", "checks": [], "checksMs": null,
+      "rule": "Push, open a pull request and merge",
+      "steps": [{"kind": "push", "state": "done"}, {"kind": "merge", "state": "todo"}],
+      "base": "dev", "added": 18, "removed": 4, "files": 2, "held": true, "stoppedAt": 1000,
+      "reportedAt": 900
+    }
+  }
+]

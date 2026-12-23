@@ -68,12 +68,15 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func show(_ image: UIImage, label: String) {
+  /// Draws `image`, fitted to the space. With `keepsZoom` it is the picture already on screen, only
+  /// sharper, so what the user has zoomed in on stays where it is.
+  func show(_ image: UIImage, label: String, keepsZoom: Bool = false) {
     imageView.accessibilityLabel = label
     guard imageView.image !== image else { return }
     imageView.image = image
-    zoomScale = minimumZoomScale
     fittedFor = .zero
+    if keepsZoom, isZoomed || isInteracting { return }
+    zoomScale = minimumZoomScale
     contentOffset = .zero
     if bounds.width > 0, bounds.height > 0 {
       layoutImageIfNeeded()

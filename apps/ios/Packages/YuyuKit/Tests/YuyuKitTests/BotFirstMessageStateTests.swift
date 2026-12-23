@@ -802,7 +802,7 @@ struct BotFirstMessageStateTests {
     cache.load(bots: BotList(bots: [preCreateBot], requests: [], channels: []))
 
     // Start an in-flight `bots.list` reload and `bots.get` BEFORE `newBotChat` returns.
-    let preReloadEpoch = cache.botMutationEpoch
+    let preReloadAskedAt = cache.botChatsTaken
 
     // `bots.newChat` returns and records the newly created empty chat.
     cache.applyNewBotChat(BotNewChatResult(chatId: "chat-new", bot: postCreateBot))
@@ -822,19 +822,19 @@ struct BotFirstMessageStateTests {
     cache.apply(.botChanged(postCreateBot))
     #expect(cache.bots["bot-1"]?.chat(id: "chat-new") != nil)
 
-    // Earlier in-flight `bots.list` reload (started at preReloadEpoch) finishes late without "chat-new":
+    // Earlier in-flight `bots.list` reload (asked for at preReloadAskedAt) finishes late without "chat-new":
     // cache must STILL preserve "chat-new".
-    cache.load(bots: BotList(bots: [preCreateBot], requests: [], channels: []), startedAtEpoch: preReloadEpoch)
+    cache.load(bots: BotList(bots: [preCreateBot], requests: [], channels: []), askedAt: preReloadAskedAt)
     #expect(cache.bots["bot-1"]?.chat(id: "chat-new") != nil)
 
-    // Earlier in-flight `bots.get` (started at preReloadEpoch) finishes late without "chat-new":
+    // Earlier in-flight `bots.get` (asked for at preReloadAskedAt) finishes late without "chat-new":
     // cache must STILL preserve "chat-new".
-    cache.applyBotSnapshot(preCreateBot, startedAtEpoch: preReloadEpoch)
+    cache.applyBotSnapshot(preCreateBot, askedAt: preReloadAskedAt)
     #expect(cache.bots["bot-1"]?.chat(id: "chat-new") != nil)
 
     // A fresh `bots.list` started AFTER `applyNewBotChat` that omits "chat-new" legitimately clears it.
-    let postCreateEpoch = cache.botMutationEpoch
-    cache.load(bots: BotList(bots: [preCreateBot], requests: [], channels: []), startedAtEpoch: postCreateEpoch)
+    let postCreateAskedAt = cache.botChatsTaken
+    cache.load(bots: BotList(bots: [preCreateBot], requests: [], channels: []), askedAt: postCreateAskedAt)
     #expect(cache.bots["bot-1"]?.chat(id: "chat-new") == nil)
   }
 
@@ -865,7 +865,7 @@ struct BotFirstMessageStateTests {
     // Authoritative local mutation (e.g., archiving/closing empty chat) clears the pending guard immediately.
     cache.applyNewBotChat(BotNewChatResult(chatId: "chat-close", bot: newerBot))
     #expect(cache.bots["bot-1"]?.chat(id: "chat-close") != nil)
-    cache.applyBotMutation(newerBot)
+    cache.applyBotAnswer(newerBot)
     #expect(cache.bots["bot-1"]?.chat(id: "chat-close") == nil)
   }
 }

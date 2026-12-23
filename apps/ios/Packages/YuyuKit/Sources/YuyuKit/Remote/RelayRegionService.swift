@@ -616,8 +616,9 @@ public actor RelayRegionService {
     changed()
   }
 
-  /// Rank new viewers only. Revalidation and rejection retries stay on the prepared route.
-  func rdGrant(renewing previous: RDGrant? = nil, refresh: Bool = false) async -> RDGrant? {
+  /// Rank new viewers only. Revalidation and rejection retries stay on the prepared route, and a
+  /// viewer coming back to `node` gets that one or none.
+  func rdGrant(for node: RDNode? = nil, renewing previous: RDGrant? = nil, refresh: Bool = false) async -> RDGrant? {
     guard active, sponsorsOn, !Task.isCancelled, let account = rdAccount else { return nil }
     let owner = account.pairingAccount
     guard owner.id != nil, owner.isCurrent else { return nil }
@@ -626,7 +627,8 @@ public actor RelayRegionService {
     if !refresh {
       guard await fetchRDGrants(account, owner: owner) else { return nil }
       if let previous { return renewedGrant(previous, rejected: false) }
-      if let best = rankedRD.first { return currentRD?.grants?[best.node.id] }
+      if let best = bestGrant(for: node) { return best }
+      guard node == nil else { return nil }
     }
     // One exchange supplies every missing token. Rate-limit refused credentials per node.
     guard let view = currentRD else { return nil }
@@ -646,8 +648,12 @@ public actor RelayRegionService {
     }
     guard !Task.isCancelled, owner.isCurrent else { return nil }
     if let previous { return renewedGrant(previous, rejected: true) }
-    guard let best = rankedRD.first else { return nil }
-    return currentRD?.grants?[best.node.id]
+    return bestGrant(for: node)
+  }
+
+  private func bestGrant(for node: RDNode?) -> RDGrant? {
+    let best = rankedRD.first { node?.sameRoute(as: $0.node) ?? true }
+    return best.flatMap { currentRD?.grants?[$0.node.id] }
   }
 
   private func renewedGrant(_ previous: RDGrant, rejected: Bool) -> RDGrant? {

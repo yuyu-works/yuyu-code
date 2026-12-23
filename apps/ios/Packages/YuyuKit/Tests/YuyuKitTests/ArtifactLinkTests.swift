@@ -36,11 +36,54 @@ import Testing
     }
   }
 
+  @Test(arguments: ["kettu", "yuyu"]) func opensLinksInRepliesUnderEitherScheme(scheme: String) throws {
+    let url = try #require(URL(string: "\(scheme)://artifact/\(id)/frame/points-2"))
+    let link = try #require(ArtifactLink(url))
+    #expect(link.id == id)
+    #expect(link.place == .frame("points-2"))
+    #expect(ReplyLink.canOpen(url))
+  }
+
+  @Test(arguments: ["kettu", "yuyu"]) func findsAddressesWithoutTheTextAroundThem(scheme: String) {
+    let whole = "\(scheme)://artifact/\(id)"
+    func found(_ text: String) -> [String] { ArtifactLink.addresses(in: text).map { String(text[$0.range]) } }
+    #expect(found("Done: \(whole)") == [whole])
+    #expect(found("改好了：\(whole)/frame/p_ab12。") == ["\(whole)/frame/p_ab12"])
+    #expect(found("见\(whole)里的第一页") == [whole])
+    #expect(found("(\(whole)/slide/3-the-road), then \(whole).") == ["\(whole)/slide/3-the-road", whole])
+    #expect(found("\(whole)/file/docs/a(1).html!") == ["\(whole)/file/docs/a(1).html"])
+    for text in ["\(whole)/frame/a%2Fb", "\(scheme)://artifact/", "\(scheme)://session/\(id)", "my\(whole)"] {
+      #expect(found(text) == [])
+    }
+  }
+
+  @Test(arguments: ["kettu", "yuyu"]) func namesLinksThatHaveOnlyAnAddress(scheme: String) throws {
+    let whole = "\(scheme)://artifact/\(id)"
+    /// Each run's words, with the link it has.
+    func shown(_ markdown: String) throws -> [String] {
+      let text = try AttributedString(markdown: MathMarkup.prepare(markdown))
+      let named = ArtifactLink.naming(text) { $0 == id ? "Q3 [draft]" : "Artifact" } ?? text
+      return named.runs.map { run in
+        String(named[run.range].characters) + (run.link.map { " -> \($0.absoluteString)" } ?? "")
+      }
+    }
+    #expect(try shown("Done: \(whole)") == ["Done: ", "Q3 [draft] -> \(whole)"])
+    #expect(try shown("见 \(whole)/frame/p_ab12。") == ["见 ", "Q3 [draft] -> \(whole)/frame/p_ab12", "。"])
+    #expect(try shown("<\(whole)>") == ["Q3 [draft] -> \(whole)"])
+    #expect(try shown("[\(whole)](\(whole)/page/a)") == ["Q3 [draft] -> \(whole)/page/a"])
+    #expect(try shown("\(scheme)://artifact/gone") == ["Artifact -> \(scheme)://artifact/gone"])
+    #expect(try shown("[The \\[v2\\] plan](\(whole))") == ["The [v2] plan -> \(whole)"])
+    #expect(try shown("`\(whole)`") == [whole])
+    #expect(try shown("[\(whole)](https://example.org)") == ["\(whole) -> https://example.org"])
+  }
+
   @Test func restrictsInternalReplyActionsToArtifacts() {
     #expect(ReplyLink.canOpen(URL(string: "kettu://artifact/\(id)")!))
     #expect(!ReplyLink.canOpen(URL(string: "kettu://artifact/\(id)/file/../page.html")!))
     #expect(!ReplyLink.canOpen(URL(string: "kettu://session/123")!))
     #expect(!ReplyLink.canOpen(URL(string: "kettu://callback?code=123")!))
+    #expect(!ReplyLink.canOpen(URL(string: "yuyu://pairing?code=123")!))
+    #expect(!ReplyLink.canOpen(URL(string: "yuyu://session?host=a&id=b")!))
     #expect(ReplyLink.canOpen(URL(string: "https://example.org")!))
     #expect(ReplyLink.canOpen(URL(string: "docs/plan.md")!))
   }

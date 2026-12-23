@@ -144,6 +144,11 @@ public final class URLSessionRelaySocket: RelaySocket {
 ///
 /// 通过 `sec_protocol_options_set_verify_block` 直接校验证书 SPKI 指纹，避免 iOS ATS 对公网 IP 自签证书的拦截。
 public final class NWRelaySocket: RelaySocket {
+  /// How many messages are asked for ahead of the reader, or wait for it. As the node closes, the
+  /// system drops the ones no read waits for, and its reason with them. A line that stalled brings
+  /// what a picture sent meanwhile all at once.
+  private static let readAhead = 64
+
   private struct State {
     var started = false
     var opened = false
@@ -151,6 +156,9 @@ public final class NWRelaySocket: RelaySocket {
     /// 已收到的服务端关闭码（如 4403/4404/4409）。
     var closeCode: Int?
     var openWaiter: CheckedContinuation<Void, any Error>?
+    /// What came and was not taken yet.
+    var inbox: [RelaySocketMessage] = []
+    var reader: CheckedContinuation<RelaySocketMessage, any Error>?
     var unsent = 0
     var drainWaiters: [(limit: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
@@ -167,7 +175,12 @@ public final class NWRelaySocket: RelaySocket {
   private let queue = DispatchQueue(label: "sh.kettu.nw-relay-socket")
   private let state = OSAllocatedUnfairLock(initialState: State())
 
-  public init(url: URL, pin: String) {
+  public convenience init(url: URL, pin: String) {
+    self.init(url: url) { RelayPin.tlsOptions(pin: pin, queue: $0) }
+  }
+
+  /// Only a test goes without `tls`, to a node of its own on loopback.
+  init(url: URL, tls: (DispatchQueue) -> NWProtocolTLS.Options?) {
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
     tcp.enableKeepalive = true
@@ -175,7 +188,7 @@ public final class NWRelaySocket: RelaySocket {
     let ws = NWProtocolWebSocket.Options()
     ws.autoReplyPing = true
     ws.maximumMessageSize = Relay.maxMessage + 1024
-    let parameters = NWParameters(tls: RelayPin.tlsOptions(pin: pin, queue: queue), tcp: tcp)
+    let parameters = NWParameters(tls: tls(queue), tcp: tcp)
     parameters.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
     connection = NWConnection(to: .url(url), using: parameters)
   }
@@ -238,15 +251,21 @@ public final class NWRelaySocket: RelaySocket {
   }
 
   public func receive() async throws -> RelaySocketMessage {
-    while true {
-      let status: (closed: Bool, code: Int?) = state.withLock { ($0.closed, $0.closeCode) }
-      if status.closed {
-        throw RelaySocketClosed(code: status.code)
+    let message = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RelaySocketMessage, any Error>) in
+        let next: Result<RelaySocketMessage, any Error>? = state.withLock { state in
+          if !state.inbox.isEmpty { return .success(state.inbox.removeFirst()) }
+          if state.closed { return .failure(RelaySocketClosed(code: state.closeCode)) }
+          state.reader = continuation
+          return nil
+        }
+        if let next { continuation.resume(with: next) }
       }
-      if let message = try await receiveOnce() {
-        return message
-      }
+    } onCancel: {
+      self.close()
     }
+    read()
+    return message
   }
 
   public func drained(below limit: Int) async {
@@ -271,87 +290,44 @@ public final class NWRelaySocket: RelaySocket {
       connection.send(content: nil, contentContext: context, isComplete: true, completion: .idempotent)
     }
     finish(code: nil)
+    state.withLock { $0.inbox = [] }
   }
 
-  /// 读取单条 WebSocket 帧；遇到控制帧（如 ping/pong）返回 nil 交由外层循环继续读取。
-  private func receiveOnce() async throws -> RelaySocketMessage? {
-    let connection = connection
-    let waiting = OSAllocatedUnfairLock<CheckedContinuation<RelaySocketMessage?, any Error>?>(initialState: nil)
-    let settle: @Sendable (Result<RelaySocketMessage?, any Error>) -> Void = { result in
-      waiting.withLock { pending in
-        let continuation = pending
-        pending = nil
-        return continuation
-      }?.resume(with: result)
-    }
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RelaySocketMessage?, any Error>) in
-        let alreadyClosed: (Bool, Int?) = state.withLock { ($0.closed, $0.closeCode) }
-        if alreadyClosed.0 {
-          continuation.resume(throwing: RelaySocketClosed(code: alreadyClosed.1))
-          return
-        }
-        waiting.withLock { $0 = continuation }
-        connection.receiveMessage { [weak self] data, context, isComplete, error in
-          guard let self else {
-            settle(.failure(RelaySocketClosed(code: nil)))
-            return
-          }
-          let wsMeta =
-            context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-          if let wsMeta, wsMeta.opcode == .close {
-            let code = Self.rawCloseCode(wsMeta.closeCode)
-            self.finish(code: code)
-            settle(.failure(RelaySocketClosed(code: self.recordedCloseCode(fallback: code))))
-            return
-          }
-          if let error {
-            _ = error
-            self.finish(code: nil)
-            settle(.failure(RelaySocketClosed(code: self.recordedCloseCode(fallback: nil))))
-            return
-          }
-          if let wsMeta {
-            switch wsMeta.opcode {
-            case .text:
-              let raw = data ?? Data()
-              guard let text = String(data: raw, encoding: .utf8) else {
-                self.finish(code: nil)
-                settle(.failure(RelaySocketClosed(code: nil)))
-                return
-              }
-              settle(.success(.text(text)))
-              return
-            case .binary:
-              settle(.success(.data(data ?? Data())))
-              return
-            case .ping, .pong, .cont:
-              settle(.success(nil))
-              return
-            case .close:
-              let code = Self.rawCloseCode(wsMeta.closeCode)
-              self.finish(code: code)
-              settle(.failure(RelaySocketClosed(code: self.recordedCloseCode(fallback: code))))
-              return
-            @unknown default:
-              self.finish(code: nil)
-              settle(.failure(RelaySocketClosed(code: nil)))
-              return
-            }
-          }
-          // 无 WebSocket 元数据且流已结束（对端直接断开 TCP）。
-          if isComplete || data == nil {
-            self.finish(code: nil)
-            settle(.failure(RelaySocketClosed(code: self.recordedCloseCode(fallback: nil))))
-            return
-          }
-          settle(.success(nil))
-        }
+  /// Asks for one more message. Each that was asked for comes in turn, or the end does.
+  private func read() {
+    connection.receiveMessage { [weak self] data, context, isComplete, error in
+      guard let self else { return }
+      let metadata =
+        context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+      if let metadata, metadata.opcode == .close {
+        return finish(code: Self.rawCloseCode(metadata.closeCode))
       }
-    } onCancel: {
-      self.close()
-      settle(.failure(RelaySocketClosed(code: self.recordedCloseCode(fallback: nil))))
+      guard error == nil else { return finish(code: nil) }
+      switch metadata?.opcode {
+      case .text:
+        guard let text = String(data: data ?? Data(), encoding: .utf8) else { return finish(code: nil) }
+        deliver(.text(text))
+      case .binary:
+        deliver(.data(data ?? Data()))
+      case .ping, .pong, .cont:
+        read()
+      case nil where !isComplete && data != nil:
+        read()
+      // Without metadata the stream is at its end: the node dropped the connection.
+      default:
+        finish(code: nil)
+      }
     }
+  }
+
+  private func deliver(_ message: RelaySocketMessage) {
+    let reader = state.withLock { state -> CheckedContinuation<RelaySocketMessage, any Error>? in
+      if state.closed { return nil }
+      if state.reader == nil { state.inbox.append(message) }
+      defer { state.reader = nil }
+      return state.reader
+    }
+    reader?.resume(returning: message)
   }
 
   private func handleState(_ nwState: NWConnection.State) {
@@ -363,6 +339,7 @@ public final class NWRelaySocket: RelaySocket {
         defer { state.openWaiter = nil }
         return state.openWaiter
       }
+      for _ in 0..<Self.readAhead { read() }
       waiter?.resume()
     case .waiting, .failed, .cancelled:
       finish(code: nil)
@@ -372,19 +349,16 @@ public final class NWRelaySocket: RelaySocket {
   }
 
   private func finish(code: Int?) {
-    let (openWaiter, drains, finalCode) = state.withLock { state in
+    let (openWaiter, reader, drains, finalCode) = state.withLock { state in
       if state.closeCode == nil, let code { state.closeCode = code }
       state.closed = true
-      defer { state.openWaiter = nil }
-      return (state.openWaiter, state.drainsReleased(), state.closeCode)
+      defer { (state.openWaiter, state.reader) = (nil, nil) }
+      return (state.openWaiter, state.reader, state.drainsReleased(), state.closeCode)
     }
     connection.cancel()
     openWaiter?.resume(throwing: RelaySocketClosed(code: finalCode))
+    reader?.resume(throwing: RelaySocketClosed(code: finalCode))
     drains.forEach { $0.resume() }
-  }
-
-  private func recordedCloseCode(fallback: Int?) -> Int? {
-    state.withLock { $0.closeCode ?? fallback }
   }
 
   /// 将 `NWProtocolWebSocket.CloseCode` 转换为标准 RFC 6455 整数关闭码。

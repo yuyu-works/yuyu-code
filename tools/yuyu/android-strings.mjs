@@ -551,6 +551,12 @@ function brandTable(source) {
       "Can't import this provider yet. %@ hasn't answered.",
       '暂时不能导入这个服务商，%@ 还没有回应。',
     ],
+    // Asked before a Bot's change is thrown away, worded as Yuyu.xcstrings is.
+    ['Discard this change?', '丢弃这次改动？'],
+    [
+      'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
+      '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
+    ],
     // Missing catalog keys referenced by Android UI.
     ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
@@ -912,6 +918,7 @@ function brandTable(source) {
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
     ['Fit screen', '适合屏幕'],
+    ['Pointer speed', '指针速度'],
     ['Show mouse buttons', '显示鼠标按键'],
     ['Crisp', '清晰'],
     ['Left mouse button', '鼠标左键'],

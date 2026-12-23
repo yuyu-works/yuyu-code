@@ -134,7 +134,7 @@ struct BotDeliveryCard: View {
       HStack(spacing: 8) {
         Image(icon: .pr)
           .font(Typography.icon(15, .medium))
-          .foregroundStyle(delivery.awaitsChoice || delivery.isUnfinished ? Palette.att : Palette.primaryInk)
+          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.primaryInk)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: entry.title.isEmpty ? entry.projectName : entry.title)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
@@ -181,7 +181,7 @@ struct BotDeliveryCard: View {
     .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(delivery.awaitsChoice || delivery.isUnfinished ? Palette.attRing : Palette.line, lineWidth: 0.7)
+        .strokeBorder(delivery.waitsForUser ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
     .failureAlert($failure)
   }
