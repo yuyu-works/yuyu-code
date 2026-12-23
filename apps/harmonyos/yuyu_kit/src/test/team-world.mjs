@@ -224,6 +224,7 @@ export class TeamWorld {
   async join(who, { kind = COMPUTER, role = MEMBER, method = 4, request = randomUUID() } = {}) {
     const device = await newDevice(who, kind);
     this.people.set(who.id, who);
+    this.suspended.delete(who.id);
     await this.admit(device, { method, request });
     if (role === ADMIN) await this.commit(this.team, this.computer, [fields(4, idBytes(who.id), ADMIN)]);
     return device;
@@ -316,13 +317,13 @@ export class TeamWorld {
     }
   }
 
-  /** Takes a person out of the team, or only stops them for a while. */
-  async remove(who, { isSuspended = false } = {}) {
+  /** Takes a person out of the team, for good or, with 2 or 3 as the reason, for a while. */
+  async remove(who, { reason = 1 } = {}) {
     const hex = hexOf(who.id);
     const devices = [...this.team.state.devices.values()].filter((device) =>
       !device.revoked && device.kind <= 2 && device.account === hex);
     await this.commit(this.team, this.computer, [
-      fields(3, idBytes(who.id), isSuspended ? 2 : 1), ...devices.map(({ id }) => fields(7, id, 2)),
+      fields(3, idBytes(who.id), reason), ...devices.map(({ id }) => fields(7, id, 2)),
     ], {
       rotate: (draft) => {
         draft.members.delete(hex);
@@ -331,7 +332,7 @@ export class TeamWorld {
       anchors: this.anchors(),
     });
     for (const { id } of devices) this.dropEnvelopes(idText(id));
-    if (isSuspended) this.suspended.add(who.id);
+    if (reason === 2 || reason === 3) this.suspended.add(who.id);
   }
 
   async addProject(name, { about, lead = this.computer, code = `P-${this.projects.size + 1}` } = {}) {
@@ -501,6 +502,7 @@ export class TeamWorld {
       'commit_forbidden', 'invalid_commit', 'invalid_object', 'invalid_receipt', 'invalid_envelope'].includes(reasonCode);
     const isWhole = (seq === undefined) === (hash === undefined) && Object.keys(rest).length === 0;
     if (!isKnown || !isWhole || (projectId !== undefined && !this.projects.has(projectId))) {
+      this.alarms.push(['refused', reasonCode]);
       return reply(400, { error: 'invalid_request' });
     }
     this.alarms.push([reasonCode, projectId ?? '', seq]);
@@ -590,16 +592,19 @@ export class TeamWorld {
   }
 }
 
-/** Leaves the request of a new device of `who` with the server. */
-export async function askToJoin(world, who, { kind = PHONE, inviteId, ...names } = {}) {
+/** Leaves the request of a new device of `who` with the server. `invite` is the link that brought them, if one did. */
+export async function askToJoin(world, who, {
+  kind = PHONE, invite = '', id = '11111111-1111-4111-8111-11111111111' + world.requests.length, ...names
+} = {}) {
   const device = await newDevice(who, kind);
-  const id = '11111111-1111-4111-8111-11111111111' + world.requests.length;
   const signed = await signTeamEnrollment({
     instance: idBytes(world.instanceId), team: idBytes(world.teamId), account: idBytes(who.id), sign: device.sign,
     kem: device.kem, kind, commitment: await teamNonceCommit(new Uint8Array(16)), request: idBytes(id),
+    invite: invite === '' ? undefined : idBytes('22222222-2222-4222-8222-222222222222'),
+    mac: invite === 'app' ? new Uint8Array(32) : undefined,
   }, device.seed);
   const row = {
-    requestId: id, accountId: who.id, deviceId: device.id, kind, displayName: who.name, inviteId,
+    requestId: id, accountId: who.id, deviceId: device.id, kind, displayName: who.name,
     body: Buffer.from(signed.body).toString('base64'), signature: Buffer.from(signed.signature).toString('base64'),
     expiresAt: new Date(Date.UTC(2026, 11, 25, 1, 10)).toISOString(), ...names,
   };

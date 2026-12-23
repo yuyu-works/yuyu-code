@@ -20,13 +20,13 @@ import { scaledFont } from '../theme/Typography';
 import { formatInstanceTemplate, YuyuInstanceCopy, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   isTeamStopped, TeamCard, teamCards, teamCount, TeamLine, teamLines, teamNamesLater, TeamProjectRow, teamProjectRows,
-  teamResourcesText, teamSentence, TeamServerLook, teamServerLook, TeamWaitingRow, teamWaitingRows, YuyuTeamCopy,
-  yuyuTeamCopy,
+  teamResourcesText, teamSentence, TeamServerLook, teamServerLook, teamTitle, TeamWaitingRow, teamWaitingRows,
+  YuyuTeamCopy, yuyuTeamCopy,
 } from '../yuyu/YuyuTeamViewText';
 import type { TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { homeGreeting } from './HomeSessionsTab';
 
-type TeamFace = 'none' | 'removed' | 'revoked' | 'stopped' | 'home';
+type TeamFace = 'none' | 'removed' | 'suspended' | 'revoked' | 'stopped' | 'home';
 
 const SEEN_STOP_KEY: string = 'yuyu_team_seen_stop';
 const SLOW_AFTER_MS: number = 10 * 1000;
@@ -102,10 +102,16 @@ export struct TeamHomePage {
   private server(): TeamServerLook {
     const current = this.current();
     if (current === null) {
-      const nowhere: TeamServerLook = { name: '', isInUse: true, isHosted: false };
+      const nowhere: TeamServerLook = { name: '', inText: '', isInUse: true, isHosted: false };
       return nowhere;
     }
     return teamServerLook(current.server, this.instanceState.instances, this.lang());
+  }
+
+  /** `text` about the open team by its name. */
+  private aboutTeam(text: string): string {
+    const team = this.team();
+    return team === null ? '' : formatInstanceTemplate(text, 'team', teamTitle(team, this.lang()));
   }
 
   private stopOf(team: TeamSnapshot): string {
@@ -137,8 +143,11 @@ export struct TeamHomePage {
     return team !== null && team.content !== null;
   }
 
-  private isOffline(): boolean {
-    return this.team()?.connection === 'offline';
+  /** Whether nothing is here yet, and what there is may come any moment. */
+  private isLoading(): boolean {
+    const team = this.team();
+    return team !== null && team.content === null && team.approval !== 'unknown' && !team.pauses.has('') &&
+      (team.connection === 'waiting' || team.connection === 'online');
   }
 
   private greeting(): string {
@@ -180,10 +189,8 @@ export struct TeamHomePage {
   }
 
   private skeletons(): number[] {
-    if (!this.hasContent()) {
-      return SKELETONS.slice(0, 3);
-    }
-    return this.isApproved() ? [] : SKELETONS.slice(0, this.projectCount());
+    return this.isLoading() ? SKELETONS.slice(0, 3) :
+      this.isApproved() ? [] : SKELETONS.slice(0, this.projectCount());
   }
 
   private peopleText(): string {
@@ -196,9 +203,8 @@ export struct TeamHomePage {
   }
 
   private stillConnecting(): string {
-    const isWaiting = this.isSlow && !this.hasContent() && this.team()?.connection === 'waiting';
-    return isWaiting && !this.isUnreadable() ?
-      formatInstanceTemplate(this.words().stillConnecting, 'server', this.server().name) : '';
+    return this.isSlow && this.isLoading() && this.team()?.connection === 'waiting' ?
+      formatInstanceTemplate(this.words().stillConnecting, 'server', this.server().inText) : '';
   }
 
   private isZh(): boolean {
@@ -208,10 +214,6 @@ export struct TeamHomePage {
   /** Whether the official service has to be signed in to again. A company server has a card of its own. */
   private asksToSignIn(): boolean {
     return this.server().isHosted && this.team()?.connection === 'signed-out';
-  }
-
-  private isOfficialOutOfReach(): boolean {
-    return this.server().isHosted && this.isOffline() && !this.hasContent();
   }
 
   private isSigningIn(): boolean {
@@ -279,8 +281,6 @@ export struct TeamHomePage {
           palette: this.palette,
           strings: this.strings,
           asCard: true,
-          hasSaved: this.hasContent(),
-          isUnanswered: this.isOffline(),
           onOpenVerifyCert: (origin: string): void => this.onOpenVerifyCert(origin),
           onOpenUpdates: (): void => this.onOpenUpdates(),
         });
@@ -298,21 +298,6 @@ export struct TeamHomePage {
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => this.signIn(),
-        });
-      }
-      .padding({ left: 16, right: 16, top: 12 });
-    }
-    if (this.isOfficialOutOfReach()) {
-      ListItem() {
-        TeamNote({
-          tone: 'danger',
-          icon: 'wifi-off',
-          title: formatInstanceTemplate(this.serverWords().problemOfflineServerTitle, 'server', this.server().name),
-          action: this.serverWords().actionTryAgain,
-          isBusy: this.isRefreshing,
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => { void this.refresh(); },
         });
       }
       .padding({ left: 16, right: 16, top: 12 });
@@ -424,16 +409,20 @@ export struct TeamHomePage {
     }
     ForEach(this.projects().slice(0, this.shownProjects), (row: TeamProjectRow) => {
       ListItem() {
-        TeamRow({
-          icon: row.isLocked ? 'key' : 'folder',
-          tint: row.isLocked ? '' : this.palette.projectIconBlue,
-          title: row.title,
-          detail: row.detail,
-          opens: true,
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onOpen: (): void => this.onOpenPage('project', row.id),
-        });
+        if (row.isLoading) {
+          TeamSkeletonRow({ icon: 'folder', palette: this.palette });
+        } else {
+          TeamRow({
+            icon: row.isLocked ? 'key' : 'folder',
+            tint: row.isLocked ? '' : this.palette.projectIconBlue,
+            title: row.title,
+            detail: row.detail,
+            opens: true,
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            onOpen: (): void => this.onOpenPage('project', row.id),
+          });
+        }
       }
       .padding({ left: 16, right: 16 });
     }, (row: TeamProjectRow): string => JSON.stringify(row));
@@ -534,7 +523,7 @@ export struct TeamHomePage {
         }
         this.Notes();
         this.Waiting();
-        if (!this.isUnreadable()) {
+        if (this.hasContent() || this.isLoading()) {
           this.Projects();
         }
         if (this.isApproved() && this.hasContent()) {
@@ -572,7 +561,7 @@ export struct TeamHomePage {
       } else if (this.face() === 'removed') {
         TeamFullNote({
           icon: 'lock',
-          title: formatInstanceTemplate(this.words().removedTitle, 'team', this.team()?.name ?? ''),
+          title: this.aboutTeam(this.words().removedTitle),
           message: this.words().removedBody,
           action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           second: this.words().removeFromList,
@@ -582,6 +571,18 @@ export struct TeamHomePage {
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => backToMyComputers(),
           onSecond: (): void => this.removeFromList(),
+        });
+      } else if (this.face() === 'suspended') {
+        TeamFullNote({
+          icon: 'lock',
+          title: this.aboutTeam(this.words().suspendedTitle),
+          message: this.words().suspendedBody,
+          action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
+          topSpace: this.topSpace,
+          bottomInset: this.bottomSpace,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onAction: (): void => backToMyComputers(),
         });
       } else if (this.face() === 'revoked') {
         TeamFullNote({

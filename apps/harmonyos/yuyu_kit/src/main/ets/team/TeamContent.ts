@@ -4,9 +4,10 @@ import { encodeHex } from '../crypto/BaseEncoding';
 import type { TeamDevice, TeamMember } from '../crypto/TeamChain';
 import { isActiveTeamMember, isProjectLead } from '../crypto/TeamChain';
 import { teamFingerprint } from '../crypto/TeamHpke';
-import type { TeamDeviceRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow, TeamRequestRow } from './TeamHttp';
+import type { TeamDeviceRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow } from './TeamHttp';
 import type { TeamListEntry, TeamOpenedObject, TeamRepository } from './TeamObjects';
 import type { TeamNotice, TeamRecord } from './TeamRecord';
+import type { TeamCheckedRequest } from './TeamRequests';
 import { teamIdText } from './TeamStore';
 
 export type TeamRole = 'owner' | 'admin' | 'member';
@@ -28,8 +29,11 @@ export interface TeamProjectPerson {
   isLead: boolean;
 }
 
-/** `waiting` for somebody to hand over the newest key, or `broken`: one came and does not open anything. */
-export type TeamKeyState = 'open' | 'waiting' | 'broken';
+/**
+ * `waiting` for somebody to hand over the newest key, or `broken`: one came and does not open anything. `unknown` until
+ * the record was read that says which key it is.
+ */
+export type TeamKeyState = 'open' | 'waiting' | 'broken' | 'unknown';
 
 export interface TeamProject {
   id: string;
@@ -41,6 +45,8 @@ export interface TeamProject {
   repository: TeamRepository | null;
   /** The skills and prompts in use, by the `key` of a resource. */
   active: string[];
+  /** How many of them the project uses, also those that are not here. */
+  inUse: number;
   keyState: TeamKeyState;
   /** Something in the project has not come yet or cannot be read, so what is missing here may be there. */
   isPartial: boolean;
@@ -88,10 +94,22 @@ export interface TeamWaitingDevice {
   name: string;
   deviceName: string;
   model: string;
-  /** Whether somebody came with a web link and is not a member yet. */
-  isByLink: boolean;
+  /** Whether a link brought them, on the web or one for the app. */
+  invite: '' | 'web' | 'app';
   askedAt: number;
   expiresAt: number;
+}
+
+/** A device that waited here and was let in since. */
+export interface TeamHandledDevice {
+  requestId: string;
+  accountId: string;
+  kind: 'computer' | 'phone';
+  name: string;
+  /** Whose device let it in, or '' for one that is nobody's. */
+  by: string;
+  /** In milliseconds, by the clock of that device. */
+  at: number;
 }
 
 export interface TeamContentNotice {
@@ -118,6 +136,8 @@ export interface TeamContent {
   /** The approved devices of this account. */
   devices: TeamDeviceEntry[];
   waiting: TeamWaitingDevice[];
+  /** The latest first. */
+  handled: TeamHandledDevice[];
   notices: TeamContentNotice[];
   keyState: TeamKeyState;
   /** The same for what was published for the whole team. */
@@ -134,7 +154,7 @@ export interface TeamLists {
   people: TeamPersonRow[];
   projects: TeamProjectRow[];
   devices: TeamDeviceRow[];
-  requests: TeamRequestRow[];
+  requests: TeamCheckedRequest[];
   rekeys: TeamRekeyRow[];
   active: Record<string, TeamListEntry[]>;
   withdrawn: Record<string, TeamListEntry[]>;
@@ -144,6 +164,8 @@ export interface TeamLists {
 export interface TeamSavedContent {
   view: TeamContent;
   lists: TeamLists;
+  /** The devices that no longer wait here, as long as nothing says what became of them. */
+  gone: TeamWaitingDevice[];
   /** What was published and opened, by scope and digest. */
   opened: Record<string, TeamOpenedObject>;
   /** The notices somebody has read here. */
@@ -151,6 +173,7 @@ export interface TeamSavedContent {
 }
 
 const REQUEST_SECONDS = 48 * 3600;
+const MOST_HANDLED = 20;
 
 export function emptyTeamLists(): TeamLists {
   return { people: [], projects: [], devices: [], requests: [], rekeys: [], active: {}, withdrawn: {} };
@@ -247,21 +270,41 @@ export async function teamDevicesOf(
  * people who have none in the team. Only the recovery code brings back an owner without devices.
  */
 export function teamWaitingDevices(
-  record: TeamRecord, accountId: string, rows: TeamRequestRow[], names: Record<string, string>,
+  record: TeamRecord, accountId: string, rows: TeamCheckedRequest[], names: Record<string, string>,
 ): TeamWaitingDevice[] {
   const { owner, members } = record.state;
   const devices = countDevices(record);
   const me = teamHex(accountId);
   const isManager = owner === me || members.get(me)?.role === 1;
-  return rows.filter((row: TeamRequestRow): boolean => {
+  return rows.filter((row: TeamCheckedRequest): boolean => {
     const whose = teamHex(row.accountId);
-    return whose === me || (isManager && whose !== owner && !devices.has(whose));
-  }).map((row: TeamRequestRow): TeamWaitingDevice => ({
+    const isTheirs = whose === me || (isManager && whose !== owner && !devices.has(whose));
+    return isTheirs && !record.approvals.has(teamHex(row.requestId));
+  }).map((row: TeamCheckedRequest): TeamWaitingDevice => ({
     requestId: row.requestId, accountId: row.accountId, kind: kindOf(row.kind),
     name: row.personName.length > 0 ? row.personName : names[row.accountId] ?? '',
-    deviceName: row.deviceName, model: row.deviceModel, isByLink: row.inviteId.length > 0,
+    deviceName: row.deviceName, model: row.deviceModel, invite: row.invite,
     askedAt: row.expiresAt - REQUEST_SECONDS * 1000, expiresAt: row.expiresAt,
   })).sort((a: TeamWaitingDevice, b: TeamWaitingDevice): number => a.askedAt - b.askedAt);
+}
+
+/** What the record says of the devices in `gone`, before those that were known already. */
+export function teamHandledDevices(
+  record: TeamRecord, gone: TeamWaitingDevice[], known: TeamHandledDevice[],
+): TeamHandledDevice[] {
+  const added: TeamHandledDevice[] = [];
+  for (const { requestId, accountId, kind, name } of gone) {
+    const seq = record.approvals.get(teamHex(requestId));
+    if (seq !== undefined) {
+      const { commit } = record.commits[seq];
+      const by = record.states[seq].devices.get(encodeHex(commit.signer))?.account ?? '';
+      added.push({
+        requestId, accountId, kind, name, by: by.length > 0 ? idOf(by) : '', at: commit.time * 1000,
+      });
+    }
+  }
+  return added.concat(known).sort((a: TeamHandledDevice, b: TeamHandledDevice): number => b.at - a.at)
+    .slice(0, MOST_HANDLED);
 }
 
 /** What happened in the team since this account came in that it should know of. */

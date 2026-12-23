@@ -74,8 +74,8 @@ export class App {
   }
 
   /** Whoever `who` is uses this server from now on, or nobody with null. */
-  async use(server, who, hasSignedOut = false) {
-    this.seat = { scope: server.scope, accountId: who?.id ?? '', hasSignedOut };
+  async use(server, who) {
+    this.seat = { scope: server.scope, accountId: who?.id ?? '' };
     await this.desk.follow();
   }
 

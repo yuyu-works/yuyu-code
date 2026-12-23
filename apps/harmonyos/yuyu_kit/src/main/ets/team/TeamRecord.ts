@@ -39,14 +39,17 @@ export interface TeamRecord {
   notices: TeamNotice[];
   /** The accounts that had devices and have none now. */
   withoutDevices: Set<string>;
+  /** The commits that let a device in, by the request it had made. */
+  approvals: Map<string, number>;
 }
 
-/** A record with the commits that passed, and why the next one did not. `fault` is empty when all of them did. */
+/**
+ * A record with the commits that passed, and why the next one did not. `fault` is empty when all of them did, and
+ * `sync_required` when the next one refers to a team commit that is not here.
+ */
 export interface TeamRecordCheck {
   record: TeamRecord;
   fault: string;
-  /** The team commit that `sync_required` is about: one that this device has yet to read. */
-  awaited: number;
 }
 
 export interface TeamPull {
@@ -69,6 +72,7 @@ export function emptyTeamRecord(scope: TeamScope, mode: 1 | 2): TeamRecord {
     published: new Map<string, Map<number, TeamPublication>>(),
     notices: [],
     withoutDevices: new Set<string>(),
+    approvals: new Map<string, number>(),
   };
 }
 
@@ -83,6 +87,7 @@ function copyOf(record: TeamRecord): TeamRecord {
     published: new Map<string, Map<number, TeamPublication>>(record.published),
     notices: record.notices.slice(),
     withoutDevices: new Set<string>(record.withoutDevices),
+    approvals: new Map<string, number>(record.approvals),
   };
 }
 
@@ -155,6 +160,9 @@ async function append(
       record.published.set(key, versions);
     } else if (teamState === undefined) {
       notice(record, commit, op, next);
+      if (op.request !== undefined) {
+        record.approvals.set(encodeHex(op.request), commit.seq);
+      }
     }
   }
   if (next.epoch > record.state.epoch) {
@@ -181,11 +189,10 @@ export async function extendTeamRecord(
       if (!(error instanceof TeamCryptoError)) {
         throw error;
       }
-      const awaited = error.code === 'sync_required' ? parseTeamCommit(bytesOf(row.body)).teamHead?.seq ?? 0 : 0;
-      return { record, fault: error.code, awaited };
+      return { record, fault: error.code };
     }
   }
-  return { record, fault: '', awaited: 0 };
+  return { record, fault: '' };
 }
 
 /**

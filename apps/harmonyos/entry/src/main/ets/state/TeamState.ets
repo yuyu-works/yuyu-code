@@ -34,11 +34,7 @@ function currentSeat(): TeamSeat | null {
   if (state.status === 'loading') {
     return null;
   }
-  return {
-    scope: accountScopeKey(),
-    accountId: state.reading?.account.id ?? '',
-    hasSignedOut: state.status === 'signedOut' && (state.error === '' || state.error === 'revocation'),
-  };
+  return { scope: accountScopeKey(), accountId: state.reading?.account.id ?? '' };
 }
 
 /** Needs the servers and the sign-in to be there. */
@@ -79,8 +75,21 @@ export function teamDesk(): TeamDesk | null {
   return desk;
 }
 
+/** Has the official service show the user's own computers, now or once it is in use. */
+export function showComputers(): void {
+  void desk?.choose(OFFICIAL_INSTANCE_ID, '');
+}
+
 /** Leaves every team and company server for the user's own computers. */
 export function backToMyComputers(): void {
-  void desk?.choose(OFFICIAL_INSTANCE_ID, '');
+  showComputers();
   instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+}
+
+/** Opens a team on any server that the app knows. */
+export function openTeam(serverId: string, teamId: string): void {
+  void desk?.choose(serverId, teamId);
+  if (instanceStore.activeInstance().id !== serverId) {
+    instanceStore.switchInstance(serverId);
+  }
 }

@@ -6,7 +6,7 @@ import { AccountError } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER, newDevice, person, PROMPT } from '../../../yuyu_kit/src/test/team-world.mjs';
-import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
+import { has, hasNot, labels, loadingRows, look, openTeam, press } from './team-pages.mjs';
 
 const MINUTE = 60_000;
 
@@ -35,7 +35,7 @@ test('devices that wait come first, for whoever may approve them', async () => {
     ['lin', '有 2 台设备等你核准', '等你核准 2', true], ['chen', '有 1 台设备等你核准', '等你核准 1', false],
   ]) {
     const { app, world, who, tang, pages, page } = await chensHome(SHANQUE, name);
-    await askToJoin(world, tang, { inviteId: '22222222-2222-4222-8222-222222222222' });
+    await askToJoin(world, tang, { invite: 'web' });
     await askToJoin(world, who, { kind: COMPUTER });
     await app.desk.refresh();
     const text = look(pages, page);
@@ -87,18 +87,28 @@ test('a team that nothing is known of yet shows neither projects nor that there 
   await until(() => held.length > 0);
   const page = pages.open('TeamHomePage');
   hasNot(textOn(page), '还没有项目', '还在连', '项目 0', '成员与核准');
+  assert.equal(loadingRows(page), 3);
   pages.pass(9_000);
   hasNot(textOn(page), '还在连');
   pages.pass(1_000);
   has(textOn(page), '还在连山雀内网…');
-  // Once it is out of reach there is something to do about it.
   app.broken = () => new AccountError('network');
   for (const lose of held) lose(new AccountError('network'));
   await until(() => app.team().connection === 'offline');
   assert.equal(app.team().content, null);
-  has(look(pages, page), '连不上山雀内网');
-  hasNot(textOn(page), '还在连', '还没有项目');
-  assert.deepEqual(labels(page), ['再试一次']);
+  has(look(pages, page), '连不上山雀内网，会自己隔一会儿再试。');
+  hasNot(textOn(page), '还在连', '项目');
+  assert.deepEqual([labels(page), loadingRows(page)], [[], 0]);
+  // Somebody who is back in a team has nothing of it yet either, though the server answers.
+  const rowsWith = (changes) => {
+    const state = structuredClone(app.desk.state());
+    Object.assign(state.servers[0].teams[0], changes);
+    page.teamState = state;
+    return loadingRows(page);
+  };
+  const pause = { reason: 'invalid_commit', at: app.now, isStillWrong: false };
+  assert.deepEqual([rowsWith({ connection: 'online' }), rowsWith({ connection: 'online', pauses: new Map([['', pause]]) })],
+    [3, 0]);
 });
 
 test('a member of no project is told how to get into one', async () => {
@@ -176,6 +186,19 @@ test('somebody who was removed reads that everything is gone, and can take the t
   assert.equal(look(pages, page), '');
 });
 
+test('somebody whose access was suspended reads whom to ask, and the team stays in the list', async () => {
+  const { app, world, lin, chen, pages, page } = await chensHome();
+  await world.remove(chen, { reason: 2 });
+  // This server lets whoever was in the team read its record to the end, which says so.
+  world.answer = (request) => (request.path.includes('/chain/') ? world.route(request, lin) : null);
+  await app.desk.refresh();
+  has(look(pages, page), '你在支付组的权限停用了', '这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。');
+  hasNot(textOn(page), '结算服务', '早上好', '移出');
+  assert.deepEqual(labels(page), ['回到我的电脑']);
+  pages.language = 'en';
+  has(look(pages, page), 'Your access to 支付组 is suspended');
+});
+
 test('a phone that was revoked reads so, and stays in the list', async () => {
   const { app, world, device, pages, page } = await chensHome();
   await world.revoke(device);
@@ -214,7 +237,7 @@ test('a sign-in that ended is asked for again above what was saved, on a company
   }
 });
 
-test('the official service that cannot be reached and gave nothing yet can be asked again', async () => {
+test('the official service that cannot be reached and gave nothing yet says so, and is asked again', async () => {
   const { app, chen, pages } = await chensHome(OFFICIAL);
   app.files.all.clear();
   app.safe.keys.clear();
@@ -226,10 +249,10 @@ test('the official service that cannot be reached and gave nothing yet can be as
   await app.use(OFFICIAL, chen);
   await app.desk.choose(OFFICIAL.id, app.team(OFFICIAL).teamId);
   const page = pages.open('TeamHomePage');
-  has(textOn(page), '连不上官方服务');
+  has(textOn(page), '连不上官方服务，会自己隔一会儿再试。');
+  assert.deepEqual([labels(page), loadingRows(page)], [[], 0]);
   app.broken = null;
-  await press(page, '再试一次');
-  await until(() => app.team(OFFICIAL).content !== null);
+  await page.refresh();
   hasNot(look(pages, page), '连不上');
 });
 
@@ -242,6 +265,7 @@ test('a phone whose key store does not work says so and can be tried again', asy
   const page = pages.open('TeamHomePage');
   has(textOn(page), '这台手机暂时存不了团队密钥', '重启手机再试一次。还不行就先在电脑上用。');
   hasNot(textOn(page), '还没核准', '核准这台手机', '还没有项目');
+  assert.equal(loadingRows(page), 0);
   app.safe.isLocked = false;
   press(page, '再试一次');
   await until(() => app.team().approval === 'approved');
@@ -261,7 +285,7 @@ test('what happened to a colleague stays on top until it was read, and can be lo
   press(page, '知道了');
   await until(() => !app.team().content.notices[0].isNew);
   hasNot(look(pages, page), '何佳');
-  has(look(pages, devices), card);
+  has(look(pages, devices), `看过的提醒 shield ${card}`);
 });
 
 test('a project that waits for its key opens the explanation, and older content says that it still comes', async () => {
@@ -286,6 +310,32 @@ test('a project that waits for its key opens the explanation, and older content 
   state.servers[0].teams[0].content.isFilling = true;
   page.teamState = state;
   has(textOn(page), 'clock 较早的内容还在补 你的电脑或同事的设备在线时，会接着补。');
+});
+
+test('a project of which nothing came yet has a row that stands for it', async () => {
+  const { app, page } = await chensHome();
+  const state = structuredClone(app.desk.state());
+  const [team] = state.servers[0].teams;
+  Object.assign(team.content.projects[0], { name: '', people: [], keyState: 'unknown', isPartial: true });
+  page.teamState = state;
+  has(textOn(page), '项目 2', '收银台');
+  hasNot(textOn(page), '结算服务', '正在等密钥');
+  assert.equal(loadingRows(page), 1);
+  team.connection = 'offline';
+  page.teamState = structuredClone(state);
+  has(textOn(page), 'folder 项目 连不上');
+  assert.equal(loadingRows(page), 0);
+});
+
+test('a project that is paused says so in its row, and the team goes on', async () => {
+  const { app, world, pages, page, settlement } = await chensHome();
+  await world.addRepository(settlement, 1, 'https://git.example.test/shanque/settlement.git');
+  await app.desk.refresh();
+  settlement.rows.pop();
+  settlement.state = settlement.states[settlement.rows.length - 1];
+  await app.desk.refresh();
+  has(look(pages, page), '这里没有需要你处理的', '结算服务 已暂停以保安全', '收银台 林晓负责');
+  hasNot(textOn(page), '暂停以保护安全', '重新同步');
 });
 
 test('an owner whose server no longer has the team may keep it or take it off the list', async () => {

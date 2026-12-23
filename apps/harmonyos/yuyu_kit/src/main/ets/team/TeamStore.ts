@@ -95,9 +95,12 @@ export interface TeamRows {
   scopes: Map<string, TeamChainRow[]>;
 }
 
+/** The account was taken out of the team, for good or for a while, or only this device was. */
+export type TeamFarewellReason = 'removed' | 'suspended' | 'revoked';
+
 /** Why there is nothing left of a team on this device. */
 export interface TeamFarewell {
-  reason: 'removed' | 'revoked';
+  reason: TeamFarewellReason;
   name: string;
   at: number;
 }
@@ -442,8 +445,9 @@ export class TeamStore {
     } catch {
       // It was written because this device is out, and that still holds.
     }
+    const { reason } = file;
     return {
-      reason: file['reason'] === 'revoked' ? 'revoked' : 'removed',
+      reason: reason === 'revoked' || reason === 'suspended' ? reason : 'removed',
       name: typeof file['name'] === 'string' ? file['name'] : '',
       at: typeof file['at'] === 'number' ? file['at'] : 0,
     };

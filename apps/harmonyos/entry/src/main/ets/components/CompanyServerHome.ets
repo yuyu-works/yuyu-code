@@ -153,12 +153,8 @@ export struct CompanyServerHome {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
-  /** Only says what is in the way of the team that is open, as a card. */
+  /** Only says what has to be done for the team that is open, as a card. */
   @Prop asCard: boolean = false;
-  /** With a card, whether there is something saved to read while the server is out of reach. */
-  @Prop hasSaved: boolean = false;
-  /** Whether the server did not answer about the team that is open. */
-  @Prop isUnanswered: boolean = false;
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
   @State private isRechecking: boolean = false;
@@ -170,13 +166,12 @@ export struct CompanyServerHome {
   private home(): CompanyHomeState {
     return companyHomeState({
       instance: this.instanceState, account: this.account, network: this.hostNetwork,
-      teams: this.isUnanswered ? 'failed' : this.teamState?.answer ?? 'told', language: this.strings.language,
+      teams: this.teamState?.answer ?? 'told', language: this.strings.language,
     });
   }
 
   private hasCard(): boolean {
-    const standing = this.home().standing;
-    return standing === 'blocked' || (standing === 'unreachable' && !this.hasSaved);
+    return this.home().standing === 'blocked';
   }
 
   private async recheck(): Promise<void> {

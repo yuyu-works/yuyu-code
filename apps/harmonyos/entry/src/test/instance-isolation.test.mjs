@@ -1589,7 +1589,7 @@ test('the teams of a server stay with it and with the sign-in to it', async (t) 
   await signIn();
   await until(() => teams.list[1] === `${company.id}* 支付组 online`);
   await session.signOut();
-  await until(() => teams.list.length === 1);
+  await until(() => teams.list[1] === `${company.id}* 支付组 signed-out`);
   await signIn();
   await until(() => teams.list[1] === `${company.id}* 支付组 online`);
 

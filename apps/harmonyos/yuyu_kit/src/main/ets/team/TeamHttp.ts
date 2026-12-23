@@ -118,7 +118,6 @@ export interface TeamRequestRow {
   /** What the device signed, in base64 as it came. */
   body: string;
   signature: string;
-  inviteId: string;
   /** Of whoever asks. Someone an open invitation let in is not among the members yet. */
   personName: string;
   deviceName: string;
@@ -302,7 +301,7 @@ function readRequestRow(row: TeamJson): TeamRequestRow {
   return {
     requestId: id(row, 'requestId'), accountId: id(row, 'accountId'), deviceId: id(row, 'deviceId'),
     kind: count(row, 'kind'), body: text(row, 'body'), signature: text(row, 'signature'),
-    inviteId: optionalText(row, 'inviteId'), personName: cleanTeamName(optionalText(row, 'displayName')),
+    personName: cleanTeamName(optionalText(row, 'displayName')),
     deviceName: cleanTeamName(optionalText(row, 'deviceName')),
     deviceModel: cleanTeamName(optionalText(row, 'deviceModel')), expiresAt: time(row, 'expiresAt'),
   };

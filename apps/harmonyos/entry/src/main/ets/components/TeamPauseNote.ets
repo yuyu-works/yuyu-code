@@ -35,7 +35,7 @@ export struct TeamPauseNote {
 
   private card(): TeamPauseCard {
     const none: TeamPause = { reason: '', at: 0, isStillWrong: false };
-    return teamPauseCard(this.pause() ?? none, this.language);
+    return teamPauseCard(this.pause() ?? none, this.scope.length > 0, this.language);
   }
 
   private isStillWrong(): boolean {

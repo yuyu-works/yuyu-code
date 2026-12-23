@@ -6,7 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
 import * as pageText from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
 
 /** Every color goes by its name. */
@@ -128,6 +128,9 @@ export function look(pages, page) {
   pages.update(page);
   return textOn(page);
 }
+
+/** How many rows stand for something that is still to come. */
+export const loadingRows = (page) => all(page, 'TeamSkeletonRow').length;
 
 export function has(text, ...parts) {
   for (const part of parts) assert.ok(text.includes(part), `${part} is not in: ${text}`);

@@ -48,25 +48,20 @@ test('on the page of a team only what is in the way is said', () => {
   const card = (changes = {}) => pages.open('CompanyServerHome', { asCard: true, teamState: teams('told'), ...changes });
   assert.equal(textOn(card()), '');
   assert.equal(textOn(card({ teamState: teams('waiting') })), '');
-  // What was saved can still be read without the server.
-  const offline = { hostNetwork: '' };
-  assert.equal(textOn(card({ ...offline, hasSaved: true })), '');
-  assert.deepEqual(labels(card(offline)), ['再试一次']);
-  const ended = { status: 'signedOut', busy: false, reading: null, error: 'expired' };
-  for (const hasSaved of [true, false]) {
-    const page = card({ account: ended, hasSaved });
-    assert.ok(textOn(page).includes('重新登录'), textOn(page));
-    press(page, '登录');
-    assert.equal(pages.did.pop(), 'sign in');
-  }
+  // The page itself says in a line that the server is out of reach.
+  for (const away of [{ hostNetwork: '' }, { teamState: teams('failed') }]) assert.equal(textOn(card(away)), '');
+  const ended = card({ account: { status: 'signedOut', busy: false, reading: null, error: 'expired' } });
+  assert.ok(textOn(ended).includes('重新登录'), textOn(ended));
+  press(ended, '登录');
+  assert.equal(pages.did.pop(), 'sign in');
   const opened = [];
   const page = card({
-    instanceState: { ...pages.company, certAlert: { recordId: 'shanque' } }, hasSaved: true,
+    instanceState: { ...pages.company, certAlert: { recordId: 'shanque' } },
     onOpenVerifyCert: (origin) => opened.push(origin),
   });
   controls(page)[0].press();
   assert.deepEqual(opened, ['https://yuyu.shanque.example']);
-  const endsSoon = card({ account: { ...pages.account, sessionEndsAt: Date.now() + 40 * 60_000 }, hasSaved: true });
+  const endsSoon = card({ account: { ...pages.account, sessionEndsAt: Date.now() + 40 * 60_000 } });
   press(endsSoon, '现在登录');
   assert.equal(pages.did.pop(), 'sign in');
 });

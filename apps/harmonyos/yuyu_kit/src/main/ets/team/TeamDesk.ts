@@ -25,8 +25,6 @@ export interface TeamSeat {
   scope: string;
   /** '' while nobody is signed in. */
   accountId: string;
-  /** With nobody signed in, whether the user wanted that. A sign-in can also end by itself. */
-  hasSignedOut: boolean;
 }
 
 export interface TeamDeskOptions {
@@ -100,10 +98,10 @@ export class TeamDesk {
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
   private readonly uses = new Map<string, TeamLastUse>();
+  /** Where the last use is not saved yet. */
+  private readonly unsaved = new Set<string>();
   /** The team whose pages are open, or go on once the server is in use. */
   private readonly chosen = new Map<string, string>();
-  /** Where the user signed out and that is not saved yet. */
-  private readonly signedOut = new Set<string>();
   /** What still ends after it was let go. The files are not to be opened again before that. */
   private readonly ending = new Map<string, Promise<void>>();
   private tail: Promise<void> = Promise.resolve();
@@ -145,11 +143,6 @@ export class TeamDesk {
     this.servers = this.options.servers();
     if (seat === null) {
       return Promise.resolve();
-    }
-    if (seat.accountId.length > 0) {
-      this.signedOut.delete(seat.scope);
-    } else if (seat.hasSignedOut && before?.scope === seat.scope && before.accountId.length > 0) {
-      this.signedOut.add(seat.scope);
     }
     const isSame = before?.scope === seat.scope && before.accountId === seat.accountId;
     this.isSettled = this.isSettled && isSame;
@@ -203,6 +196,7 @@ export class TeamDesk {
     return this.inOrder('forgetting a server', async (): Promise<void> => {
       this.letGo(scope);
       this.uses.delete(scope);
+      this.unsaved.delete(scope);
       this.chosen.delete(scope);
       await this.ending.get(scope);
       await TeamStore.forgetServer(this.options.files, this.options.safe, scope);
@@ -249,9 +243,10 @@ export class TeamDesk {
     }
     if (accountId !== last.accountId) {
       this.chosen.set(scope, '');
-      await this.saveUse(scope, accountId);
     }
-    this.signedOut.delete(scope);
+    if (accountId !== last.accountId || this.unsaved.has(scope)) {
+      await this.attempt('saving who is signed in', this.saveUse(scope, accountId));
+    }
     if (this.held.has(scope) || !isTeamUuid(accountId)) {
       return;
     }
@@ -288,13 +283,10 @@ export class TeamDesk {
     return Promise.reject(new AccountError(isNobody ? 'expired' : 'cancelled'));
   }
 
-  /** Whose teams are to be seen on a server, '' for nobody's. */
+  /** Whose teams are to be seen on a server, '' for nobody's. Without a sign-in it is whoever had the last one. */
   private accountOn(scope: string, last: TeamLastUse): string {
     const seat = this.seat as TeamSeat;
-    if (seat.scope === scope && seat.accountId.length > 0) {
-      return seat.accountId;
-    }
-    return this.signedOut.has(scope) ? '' : last.accountId;
+    return seat.scope === scope && seat.accountId.length > 0 ? seat.accountId : last.accountId;
   }
 
   private async lastUse(scope: string): Promise<TeamLastUse> {
@@ -312,8 +304,10 @@ export class TeamDesk {
 
   private async saveUse(scope: string, accountId: string): Promise<void> {
     const last: TeamLastUse = { accountId, teamId: this.chosen.get(scope) ?? '' };
-    await TeamStore.writeLastUse(this.options.files, scope, last);
     this.uses.set(scope, last);
+    this.unsaved.add(scope);
+    await TeamStore.writeLastUse(this.options.files, scope, last);
+    this.unsaved.delete(scope);
   }
 
   private letGo(scope: string): void {

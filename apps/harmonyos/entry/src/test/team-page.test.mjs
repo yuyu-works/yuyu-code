@@ -8,10 +8,10 @@ import { all, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { ADMIN, askToJoin, PROMPT, SKILL } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { teamForPage } from '../main/ets/yuyu/YuyuTeamPageText.ts';
-import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
+import { teamTime } from '../main/ets/yuyu/YuyuTeamViewText.ts';
+import { has, hasNot, labels, loadingRows, look, openTeam, press } from './team-pages.mjs';
 
 const MINUTE = 60_000;
-const INVITE = '22222222-2222-4222-8222-222222222222';
 
 /** Something the server says is still to be done: new keys for a project, or for the team with null. */
 const changeOfKeys = (projectId, at) => ({
@@ -63,6 +63,21 @@ async function startAnew({ app, who, world }) {
   await app.desk.choose(SHANQUE.id, world.teamId);
 }
 
+/** Starts the app with what is saved, and holds back what the server says of the team until it is let go. */
+async function startSlowly({ app, who }) {
+  const held = [];
+  app.start();
+  app.delay = ({ path }) => path === '/api/v1/teams' ? null : new Promise((resolve) => held.push(resolve));
+  await app.desk.setInFront(true);
+  const asked = app.use(SHANQUE, who);
+  await until(() => held.length > 0);
+  return async () => {
+    app.delay = null;
+    for (const go of held) go();
+    await asked;
+  };
+}
+
 test('a project shows its people, its repository and what is in use, and leads to the texts', async () => {
   const team = await teamPage('project', settlementOf);
   const { rules, greeting } = await fill(team);
@@ -71,7 +86,8 @@ test('a project shows its people, its repository and what is in use, and leads t
   has(text, '结算服务 支付组 · 你是负责人', '项目成员 2 林晓 负责人 陈默 你 负责人',
     '项目仓库 branch shanque / settlement 主分支 main', '项目生效中的资源 2 sparkles 结算口径说明 技能 · v1',
     'quote 开场白 提示词 · v1', '改成员、仓库和资源，到电脑上操作。');
-  hasNot(text, '还没有', '暂停', '密钥', '连不上');
+  hasNot(text, '还没有', '暂停', '密钥', '连不上', '还在补');
+  assert.equal(loadingRows(page), 0);
   press(page, '结算口径说明');
   press(page, '开场白');
   const { active } = app.team().content.projects.find(({ id }) => id === settlement.project);
@@ -93,10 +109,102 @@ test('a project that was not read whole yet does not say that nothing is there',
   await until(() => team.app.team().content !== null && team.app.team().connection === 'offline');
   has(team.says(), '结算服务', '项目成员 2', '连不上山雀内网，下面是');
   hasNot(textOn(team.page), '项目仓库', '项目生效中的资源', '还没有');
+  assert.equal(loadingRows(team.page), 0);
+  // After a start it is asked for again.
+  const answer = await startSlowly(team);
+  has(team.says(), '结算服务', '项目成员 2', '项目仓库', '项目生效中的资源');
+  hasNot(textOn(team.page), '还没有', '连不上');
+  assert.equal(loadingRows(team.page), 2);
+  // Only what is not here yet has a row that stands for it.
+  lose(team.world, (path) => path.includes('/activations'));
+  await answer();
+  await team.app.desk.refresh();
+  has(team.says(), 'shanque / settlement');
+  hasNot(textOn(team.page), '项目生效中的资源');
+  const next = await startSlowly(team);
+  has(team.says(), 'shanque / settlement', '项目生效中的资源');
+  assert.equal(loadingRows(team.page), 1);
   team.world.answer = null;
+  await next();
   await team.app.desk.refresh();
   has(team.says(), 'shanque / settlement', '项目生效中的资源 2');
   hasNot(textOn(team.page), '连不上');
+  assert.equal(loadingRows(team.page), 0);
+});
+
+test('a project of which nothing came yet is said to be missing nothing', async () => {
+  const team = await teamPage('project', settlementOf);
+  lose(team.world, (path) => path.includes(`${team.settlement.project}/chain`));
+  await startAnew(team);
+  await until(() => team.app.team().content !== null && team.app.team().connection === 'offline');
+  has(team.says(), '项目 支付组', '连不上山雀内网，下面是');
+  hasNot(textOn(team.page), '项目成员', '项目仓库', '没有负责人', '密钥', '还没有');
+  const answer = await startSlowly(team);
+  has(team.says(), '项目成员', '项目仓库', '项目生效中的资源');
+  assert.equal(loadingRows(team.page), 3);
+  team.world.answer = null;
+  await answer();
+});
+
+/** Changes what a page has of the team, which is as it is on the desk otherwise. */
+function showWith(app, page, change) {
+  const state = structuredClone(app.desk.state());
+  const [team] = state.servers[0].teams;
+  change(team, team.content);
+  page.teamState = state;
+  return textOn(page);
+}
+
+test('a project says which of its texts are not here, and that older ones still come', async () => {
+  const team = await teamPage('project', settlementOf);
+  const { app, page, pages, world } = team;
+  const { rules } = await fill(team);
+  hasNot(team.says(), '还没有这段正文');
+  lose(world, (path) => path.includes(`/resources/${rules.id}/`));
+  await startAnew(team);
+  await until(() => app.team().content !== null && app.team().connection === 'offline');
+  has(team.says(), '项目生效中的资源 2 quote 开场白 提示词 · v1 chevron-right 这台手机上还没有这段正文。');
+  hasNot(textOn(page), '结算口径说明');
+  pages.language = 'en';
+  has(team.says(), 'This text isn’t on this phone yet.');
+  pages.language = 'zh-CN';
+  const answer = await startSlowly(team);
+  has(team.says(), '项目生效中的资源 2 quote 开场白');
+  hasNot(textOn(page), '还没有这段正文');
+  assert.equal(loadingRows(page), 1);
+  world.answer = null;
+  await answer();
+});
+
+test('a project whose older keys are still to come says so, and which texts wait for them', async () => {
+  let isInUse = false;
+  const before = async ({ world, settlement, device }) => {
+    const rules = await world.write(settlement, { name: '结算口径说明', body: '按自然日结算。' });
+    await world.refresh(settlement);
+    const [, ...later] = settlement.envelopes.filter(({ deviceId }) => deviceId === device.id);
+    settlement.envelopes = later;
+    if (isInUse) await world.activate(settlement, [rules]);
+  };
+  const filling = '较早的内容还在补 你的电脑或同事的设备在线时，会接着补。';
+  const nameless = await teamPage('project', settlementOf, { before });
+  has(nameless.says(), '项目 支付组 · 你是负责人', '项目成员 2', filling);
+  hasNot(textOn(nameless.page), '项目仓库', '项目生效中的资源', '还没有');
+
+  // The list came with the newest key, and the text needs an older one.
+  isInUse = true;
+  const { app, page, says, settlement } = await teamPage('project', settlementOf, { before });
+  has(says(), '项目生效中的资源 1 这台手机上还没有这段正文。', filling);
+  hasNot(textOn(page), '结算口径说明', '还没有启用');
+  const isListed = (change) => showWith(app, page, change).includes('项目生效中的资源');
+  const own = ({ projects }) => projects.find(({ id }) => id === settlement.project);
+  assert.deepEqual([
+    isListed(() => {}), isListed((team) => { team.connection = 'offline'; }),
+    isListed((_, content) => { own(content).keyState = 'waiting'; }),
+  ], [true, false, false]);
+  const pause = { reason: 'invalid_object', at: app.now, isStillWrong: false };
+  hasNot(showWith(app, page, ({ pauses }) => { pauses.set(settlement.project, pause); }), '较早的内容');
+  // Nothing is missing here when all that still comes belongs to another project.
+  hasNot(showWith(app, page, (_, content) => { own(content).isPartial = false; }), '较早的内容');
 });
 
 test('a project whose key has not come says who brings it, and can be asked for again', async () => {
@@ -105,7 +213,7 @@ test('a project whose key has not come says who brings it, and can be asked for 
     before: ({ settlement, device }) => { handOver = keepKeys(settlement, device); },
   });
   const { app, world, chenComputer, page } = team;
-  has(team.says(), 'P-1 支付组 · 你是负责人', '这个项目的密钥还没到 打开你已经核准的电脑，它会自动交过来。', '项目成员 2');
+  has(team.says(), '项目 支付组 · 你是负责人', '这个项目的密钥还没到 打开你已经核准的电脑，它会自动交过来。', '项目成员 2');
   hasNot(textOn(page), '项目仓库', '项目生效中的资源', '还没有');
   // Without a computer of one's own it is up to the others.
   await world.revoke(chenComputer);
@@ -137,7 +245,8 @@ test('a paused project says so on its page and nowhere else, and can be checked 
   const [last, before] = [settlement.rows.pop(), settlement.state];
   settlement.state = settlement.states[settlement.rows.length - 1];
   await app.desk.refresh();
-  has(team.says(), '团队操作已暂停以保护安全', '存下的内容还能看。', '重新同步', '结算服务', 'shanque / settlement', '结算口径说明');
+  has(team.says(), '这个项目已暂停以保护安全 项目记录没有通过这台手机的安全校验。存下的内容还能看。', '重新同步', '结算服务',
+    'shanque / settlement', '结算口径说明');
   for (const [kind, id] of [['project', checkout.project], ['members'], ['resources']]) {
     hasNot(textOn(at(kind, id)), '已暂停');
   }
@@ -154,6 +263,10 @@ test('a paused project says so on its page and nowhere else, and can be checked 
   for (const [kind, id] of [['project', settlement.project], ['members'], ['resources'], ['devices']]) {
     has(textOn(at(kind, id)), '团队操作已暂停以保护安全');
   }
+  // It comes before that of a project.
+  const both = showWith(app, page, ({ pauses }) => { pauses.set(settlement.project, pauses.get('')); });
+  has(both, '团队操作已暂停以保护安全');
+  hasNot(both, '这个项目已暂停');
 });
 
 test('somebody who is no longer in a project reads that, and gets back to the team', async () => {
@@ -186,7 +299,7 @@ test('the members page has the devices that wait for the user first, and none th
   for (const [name, isManager] of [['lin', true], ['chen', false]]) {
     const { app, world, tang, page, says } = await teamPage('members', undefined, { name });
     hasNot(says(), '等待核准的设备');
-    await askToJoin(world, tang, { inviteId: INVITE });
+    await askToJoin(world, tang, { invite: 'web' });
     await app.desk.refresh();
     const text = says();
     has(text, '成员与核准 支付组', '团队成员 2', '林晓', '所有者', '陈默', '邀请、改角色、停用和移出，到电脑或网页上操作。');
@@ -200,8 +313,8 @@ test('members are told apart by their role, their devices and whether they are s
   const { app, world, chen, tang, says } = await teamPage('members', undefined, { name: 'lin' });
   await world.join(tang, { role: ADMIN });
   await app.desk.refresh();
-  has(says(), '唐棠 1 台设备 管理员', '陈默 1 台设备', '林晓 2 台设备 所有者');
-  await world.remove(chen, { isSuspended: true });
+  has(says(), '唐棠 1 台设备 管理员', '陈默 1 台设备', '林晓 你 · 2 台设备 所有者');
+  await world.remove(chen, { reason: 2 });
   await app.desk.refresh();
   has(says(), '陈默 已停用');
 });
@@ -211,7 +324,7 @@ test('the resources page lists what was published and not taken back', async () 
   const { app, world, page, pages, says } = team;
   has(says(), '团队资源 支付组', '这里还没有发布过资源。');
   const { greeting } = await fill(team);
-  has(says(), 'sparkles 结算口径说明 技能 · v1 · 项目专用', 'quote 开场白 提示词 · v1');
+  has(says(), 'sparkles 结算口径说明 技能 · v1 · 项目专用', 'quote 开场白 提示词 · v1 · 团队通用');
   hasNot(textOn(page), '还没有发布');
   press(page, '开场白');
   assert.match(pages.did[0], new RegExp(`^open resource .*${greeting.id}`));
@@ -237,6 +350,21 @@ test('resources that cannot be read yet are not said to be none', async () => {
   const lost = await teamPage('resources', undefined, { before: ({ world }) => lose(world, (path) => path.endsWith('/resources')) });
   hasNot(lost.says(), '还没有发布');
   has(textOn(lost.page), '连不上山雀内网');
+  assert.equal(loadingRows(lost.page), 0);
+  const answer = await startSlowly(lost);
+  hasNot(lost.says(), '还没有发布', '连不上');
+  assert.equal(loadingRows(lost.page), 1);
+  lost.world.answer = null;
+  await answer();
+  // Whether it is the team's own that still come, or those of one project.
+  for (const [isTeams, isProjects] of [[false, false], [true, false], [false, true]]) {
+    showWith(lost.app, lost.page, (one, content) => {
+      one.connection = 'waiting';
+      content.isPartial = isTeams;
+      content.projects[1].isPartial = isProjects;
+    });
+    assert.equal(loadingRows(lost.page), isTeams || isProjects ? 1 : 0);
+  }
 });
 
 test('a skill is there to read and to copy, also in its next version, until it is taken away', async () => {
@@ -245,7 +373,7 @@ test('a skill is there to read and to copy, also in its next version, until it i
   const { rules } = await fill(team);
   const { key } = app.team().content.resources.find(({ id }) => id === rules.id);
   const page = at('resource', key);
-  has(textOn(page), '结算口径说明 技能 · v1', '改了节假日', '按自然日结算。\n节假日顺延。');
+  has(textOn(page), '结算口径说明 技能 · v1 · 项目专用', '版本说明 改了节假日 内容', '按自然日结算。\n节假日顺延。');
   press(page, '复制');
   assert.deepEqual(pages.did, ['copy 按自然日结算。\n节假日顺延。 已复制']);
   assert.ok(all(page, 'Text').filter(({ copyOption }) => copyOption).length >= 2);
@@ -253,7 +381,7 @@ test('a skill is there to read and to copy, also in its next version, until it i
   await world.activate(settlement, []);
   await app.desk.refresh();
   has(look(pages, page), '技能 · v2', '按工作日结算。');
-  hasNot(textOn(page), '改了节假日');
+  hasNot(textOn(page), '改了节假日', '版本说明', '内容');
   await world.takeOut(settlement, team.chen);
   pages.did = [];
   await app.desk.refresh();
@@ -268,7 +396,7 @@ test('the devices page shows this phone, its fingerprint and the other devices w
   const whole = (fingerprint) => fingerprint.split(' ').reduce((text, part, i) => text + (i === 3 ? '\n' : ' ') + part);
   has(says(), '设备与安全 支付组', '这台手机 phone 这台手机 12 月', '核准 已核准设备', `设备指纹 ${own}`, '所有设备的密钥都是最新的。',
     '我的其他设备 1 computer 电脑', '恢复码和转让所有者，到电脑上操作。');
-  hasNot(textOn(page), whole(own), whole(computer), '没有别的设备', '注销');
+  hasNot(textOn(page), whole(own), whole(computer), '没有别的设备', '注销', '看过的提醒');
   press(page, '设备指纹');
   has(textOn(page), whole(own), '由你核准');
   press(page, '电脑');
@@ -304,9 +432,9 @@ test('without the server the pages keep what was saved, and pulling down ends', 
   app.broken = () => new AccountError('network');
   page.refreshing = true;
   await page.refresh();
-  has(says(), '连不上山雀内网，下面是 9:12 存下来的内容。', '结算口径说明', 'shanque / settlement', '陈默');
+  has(says(), `连不上山雀内网，下面是 ${teamTime(app.now)} 存下来的内容。`, '结算口径说明', 'shanque / settlement', '陈默');
   assert.equal(page.refreshing, false);
-  for (const [kind, part] of [['members', '陈默 2 台设备'], ['resources', '开场白'], ['devices', '已核准设备']]) {
+  for (const [kind, part] of [['members', '陈默 你 · 2 台设备'], ['resources', '开场白'], ['devices', '已核准设备']]) {
     has(textOn(at(kind)), '连不上山雀内网', part);
   }
 });
@@ -334,6 +462,18 @@ test('a long list grows as it is scrolled, and the last line waits for its end',
   assert.equal(shows(), 190);
 });
 
+test('what was read before comes after a long list of devices, with its heading', async () => {
+  const { app, page, lin, chen } = await teamPage('devices');
+  const shows = () => showWith(app, page, (_, content) => {
+    const [first] = content.devices;
+    content.devices = Array.from({ length: 80 }, (_, i) => ({ ...first, id: `d${i}`, kind: 'computer' }));
+    content.notices = [{ id: 'n', kind: 'devices-replaced', accountId: lin.id, fromId: chen.id, isNew: false }];
+  });
+  hasNot(shows(), '看过的提醒', '全部设备已更换', '恢复码和转让所有者');
+  all(page, 'Scroll')[0].onScrollEdge[0]('Edge.Bottom');
+  has(shows(), '看过的提醒 shield 林晓的全部设备已更换', '恢复码和转让所有者');
+});
+
 test('only the open team has pages, and only for a phone that may look into it', async () => {
   const { app, world, chen, pages } = await openTeam(OFFICIAL);
   const { teamId } = world;
@@ -341,6 +481,12 @@ test('only the open team has pages, and only for a phone that may look into it',
   const opens = (id = teamId) => teamForPage(app.desk.state(), id) !== null;
   assert.deepEqual([opens(), opens('another'), teamForPage(null, teamId)], [true, false, null]);
   has(look(pages, page), '陈默', '支付组');
+  const opensWith = (changes) => {
+    const state = structuredClone(app.desk.state());
+    Object.assign(state.servers[0].teams[0], changes);
+    return teamForPage(state, teamId) !== null;
+  };
+  assert.deepEqual([opensWith({}), opensWith({ approval: 'none' }), opensWith({ content: null })], [true, false, false]);
   await app.desk.choose(OFFICIAL.id, '');
   assert.equal(opens(), false);
   hasNot(look(pages, page), '陈默', '支付组');

@@ -41,7 +41,7 @@ test('a start shows what was saved before anybody answers, and nothing before it
   assert.deepEqual(app.teams, { shanque: ['支付组 online'] });
 });
 
-test('a sign-in that ended leaves its teams to read, also after a start', async () => {
+test('whoever signed out, or whose sign-in ended, still reads their teams, also after a start', async () => {
   const { app, chen } = await chensApp();
   await app.use(SHANQUE, null);
   assert.deepEqual([app.teams, app.team().content.projects.length], [{ shanque: ['支付组 signed-out'] }, 2]);
@@ -52,26 +52,6 @@ test('a sign-in that ended leaves its teams to read, also after a start', async 
   assert.equal(app.desk.state().servers[0].accountId, chen.id);
   await app.use(SHANQUE, chen);
   assert.deepEqual([app.teams, app.team().approval], [{ shanque: ['支付组 online'] }, 'approved']);
-});
-
-test('signing out hides the teams for good, and signing in again needs no new approval', async () => {
-  const { app, chen } = await chensApp();
-  await app.use(SHANQUE, null, true);
-  assert.deepEqual(app.teams, {});
-  app.start();
-  // Whether somebody signed out or a sign-in ended is no longer told after a start.
-  await app.use(SHANQUE, null, true);
-  assert.deepEqual(app.teams, {});
-  await app.desk.setInFront(true);
-  await app.use(SHANQUE, chen);
-  assert.deepEqual([app.teams, app.team().approval], [{ shanque: ['支付组 online'] }, 'approved']);
-});
-
-test('nobody signed in after a start is not somebody who signed out', async () => {
-  const { app } = await chensApp();
-  app.start();
-  await app.use(SHANQUE, null, true);
-  assert.deepEqual(app.teams, { shanque: ['支付组 waiting'] });
 });
 
 test('the servers that are not in use show what was saved and are not asked', async () => {
@@ -97,7 +77,7 @@ test('nobody is asked about the teams of another server or account', async () =>
     const { app, chen } = await chensApp();
     const [server, who] = seat[1] === null ? [OFFICIAL, chen] : seat;
     // The sign-in changes first, and the desk hears of it later. All there is then is a server without the team.
-    app.seat = { scope: server.scope, accountId: who.id, hasSignedOut: false };
+    app.seat = { scope: server.scope, accountId: who.id };
     app.asked = [];
     await app.desk.refresh();
     assert.deepEqual([app.asked, app.team().farewell, app.team().approval], [[], null, 'approved']);
@@ -154,7 +134,7 @@ test('a server that is removed takes its teams and their keys along', async () =
     ? new Promise((resolve) => { write = resolve; }) : null;
   const refreshed = app.desk.refresh();
   await until(() => write !== undefined);
-  app.seat = { scope: OFFICIAL.scope, accountId: '', hasSignedOut: false };
+  app.seat = { scope: OFFICIAL.scope, accountId: '' };
   const forgotten = app.desk.forget(SHANQUE.scope);
   for (let i = 0; i < 20; i++) await soon();
   write();
@@ -382,10 +362,12 @@ test('what the user chose while the app still starts counts, not what was saved'
   assert.equal(app.desk.state().openTeam, world.teamId);
 });
 
-test('a team is not open any more when nobody is signed in to it, or it is off the list', async () => {
-  const { app, world, chen } = await chensApp(OFFICIAL);
+test('a team stays open without a sign-in, and not for somebody else or once it is taken off the list', async () => {
+  const { app, world, chen, tang } = await chensApp(OFFICIAL);
   await app.desk.choose(OFFICIAL.id, world.teamId);
-  await app.use(OFFICIAL, null, true);
+  await app.use(OFFICIAL, null);
+  assert.deepEqual([app.desk.state().openTeam, app.teams], [world.teamId, { official: ['支付组 signed-out'] }]);
+  await app.use(OFFICIAL, tang);
   assert.equal(app.desk.state().openTeam, '');
   await app.use(OFFICIAL, chen);
   assert.equal(app.desk.state().openTeam, '');
@@ -454,13 +436,20 @@ test('a choice that cannot be saved holds nothing else up', async () => {
   assert.deepEqual([app.teams, app.desk.state().openTeam], [{ shanque: ['支付组 online'] }, world.teamId]);
 });
 
-test('signing out hides the teams even when that cannot be saved, and is saved later', async () => {
-  const { app } = await chensApp();
+test('whose teams are to be seen counts also when it cannot be saved, and is saved later', async () => {
+  const { app, chen, tang } = await chensApp();
   app.files.fails = noLastUse;
-  await app.use(SHANQUE, null, true);
+  await app.use(SHANQUE, tang);
+  await app.use(SHANQUE, null);
   assert.deepEqual(app.teams, {});
+  await app.use(SHANQUE, chen);
+  assert.deepEqual(app.teams, { shanque: ['支付组 online'] });
+  await app.use(SHANQUE, tang);
   app.files.fails = () => false;
+  await app.use(SHANQUE, tang);
+  app.files.log.length = 0;
   await app.desk.follow();
+  assert.deepEqual(app.files.log, []);
   app.start();
   await app.use(SHANQUE, null);
   assert.deepEqual(app.teams, {});

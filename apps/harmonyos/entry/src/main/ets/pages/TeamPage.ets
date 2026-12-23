@@ -3,7 +3,9 @@
 import { OpenTeam, TeamDeskState } from '@yuyu/kit';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
-import { TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote } from '../components/TeamParts';
+import {
+  TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote, TeamSkeletonRow,
+} from '../components/TeamParts';
 import { TeamPauseNote } from '../components/TeamPauseNote';
 import { YuyuButton } from '../components/YuyuControls';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -120,12 +122,20 @@ export struct TeamPage {
     return this.view()?.history ?? [];
   }
 
+  private historyTitle(): string {
+    return this.view()?.historyTitle ?? '';
+  }
+
   private foot(): string {
     return this.view()?.foot ?? '';
   }
 
   private pausedScope(): string | null {
     return this.view()?.pausedScope ?? null;
+  }
+
+  private summary(): string {
+    return this.text()?.summary ?? '';
   }
 
   private parts(): string[] {
@@ -170,10 +180,14 @@ export struct TeamPage {
     copyPlainText(this.text()?.body ?? '', yuyuInstanceCopy(this.lang()).actionCopied);
   }
 
+  private hasNothing(group: TeamPageGroup): boolean {
+    return group.rows.length === 0 && !group.isLoading && group.note.length === 0;
+  }
+
   @Builder
   private Rows(group: TeamPageGroup) {
     Column() {
-      if (group.rows.length === 0) {
+      if (this.hasNothing(group)) {
         TeamSideNote({
           title: group.emptyTitle,
           message: group.emptyBody,
@@ -195,15 +209,21 @@ export struct TeamPage {
           code: this.openRow === row.id ? row.code : '',
           codeSpoken: teamSpokenDigits(row.code, this.lang()),
           codeNote: row.note,
-          hasLine: index < group.rows.length - 1,
+          hasLine: index < group.rows.length - 1 || group.isLoading || group.note.length > 0,
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onOpen: (): void => this.tap(row),
         });
       }, (row: TeamPageRow): string => JSON.stringify(row));
+      if (group.isLoading) {
+        TeamSkeletonRow({ palette: this.palette });
+      }
+      if (group.note.length > 0) {
+        TeamSideNote({ title: group.note, palette: this.palette, textSizeIndex: this.store.textSizeIndex });
+      }
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: group.rows.length === 0 ? 6 : 0, bottom: group.rows.length === 0 ? 6 : 0 })
+    .padding({ left: 14, right: 14, top: this.hasNothing(group) ? 6 : 0, bottom: this.hasNothing(group) ? 6 : 0 })
     .borderRadius(16)
     .backgroundColor(this.palette.card)
     .border({ width: 0.5, color: this.palette.line });
@@ -256,6 +276,13 @@ export struct TeamPage {
       }
       .width('100%');
     }, (group: TeamPageGroup): string => JSON.stringify(group));
+    if (this.historyTitle().length > 0) {
+      TeamGroupTitle({
+        title: this.historyTitle(),
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+    }
     ForEach(this.history(), (line: TeamLine) => {
       TeamSideNote({
         icon: line.icon,
@@ -272,14 +299,24 @@ export struct TeamPage {
 
   @Builder
   private Reading() {
-    if ((this.text()?.summary ?? '').length > 0) {
-      Text(this.text()?.summary ?? '')
+    if (this.summary().length > 0) {
+      TeamGroupTitle({
+        title: yuyuTeamCopy(this.lang()).summary,
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+      Text(this.summary())
         .width('100%')
         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
         .lineHeight(scaledFont(20, this.store.textSizeIndex))
         .fontColor(this.palette.ink2)
         .copyOption(CopyOptions.LocalDevice)
         .padding({ left: 2, right: 2 });
+      TeamGroupTitle({
+        title: yuyuTeamCopy(this.lang()).text,
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+      });
     }
     if ((this.text()?.body ?? '').length > 0) {
       YuyuButton({
@@ -335,7 +372,7 @@ export struct TeamPage {
       } else {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
-            Column({ space: this.kind === 'resource' ? 12 : 0 }) {
+            Column({ space: this.kind === 'resource' ? 8 : 0 }) {
               if (this.kind === 'resource') {
                 this.Reading();
               } else {

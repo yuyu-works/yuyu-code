@@ -46,7 +46,8 @@ test('what was checked before is neither asked for nor checked again', async () 
   const { record, fault } = await extendTeamRecord(first, rows, [world.receiptKey]);
   assert.deepEqual([fault, record.state.members.size, record.states[0] === first.states[0]], ['', 3, true]);
   // The record it goes on from stays what it was.
-  assert.deepEqual([first.rows.length, first.state.members.size, first.keyChecks.size], [2, 2, 2]);
+  const sizes = ({ rows: all, state, keyChecks, approvals }) => [all.length, state.members.size, keyChecks.size, approvals.size];
+  assert.deepEqual([sizes(first), sizes(record)], [[2, 2, 2, 1], [3, 3, 3, 2]]);
 });
 
 test('a commit that was changed on the way is refused', async () => {

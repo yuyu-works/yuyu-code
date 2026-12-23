@@ -3,7 +3,7 @@
 
 import { AccountError } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
-import type { TeamContent, TeamContentNotice, TeamSavedContent } from './TeamContent';
+import type { TeamContent, TeamContentNotice, TeamSavedContent, TeamWaitingDevice } from './TeamContent';
 import { asTeamRequestError, TeamApi } from './TeamHttp';
 import type { TeamListing, TeamSender } from './TeamHttp';
 import { TeamPass, TeamSigner } from './TeamPass';
@@ -75,6 +75,8 @@ interface Entry {
 
 const CONTENT_FORMAT = 1;
 const MOST_REQUESTS = 6;
+/** How often a team is looked at in a row while its records refer to more than the server gives. */
+const MOST_LOOKS = 3;
 /** How far the saved time of a content that stays the same may fall behind. */
 const SAVE_AGAIN_MS = 10 * 60 * 1000;
 
@@ -118,6 +120,16 @@ function readContent(text: string | null): TeamSavedContent | null {
   }
   const file = JSON.parse(text) as { format: number; content: TeamSavedContent };
   return file.format === CONTENT_FORMAT ? file.content : null;
+}
+
+/**
+ * Without the requests whose time ran out since they were read. One whose time was up before that, by a clock that is
+ * wrong, still waits as long as the server says so.
+ */
+function upToDate(view: TeamContent, now: number): TeamContent {
+  const isOver = ({ expiresAt }: TeamWaitingDevice): boolean => view.savedAt < expiresAt && expiresAt <= now;
+  return view.waiting.some(isOver) ?
+    { ...view, waiting: view.waiting.filter((device: TeamWaitingDevice): boolean => !isOver(device)) } : view;
 }
 
 function timeless(content: TeamSavedContent): string {
@@ -338,6 +350,11 @@ export class TeamSync {
     }
     const { farewell, keys, rows } = entry.work.saved;
     if (farewell !== null && (listing === null || farewell.reason === 'revoked')) {
+      if (listing === null && farewell.reason === 'revoked') {
+        // Only this device was out until now.
+        await this.store.sayFarewell(teamId, { ...farewell, reason: 'removed' });
+        await this.renew(entry);
+      }
       entry.connection = 'online';
       this.show();
       return;
@@ -355,17 +372,14 @@ export class TeamSync {
     }
     entry.listing = listing;
     this.show();
-    let awaited = new Map<string, number>();
-    for (let round = 0; round < 2; round++) {
+    for (let look = 1; look <= MOST_LOOKS; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work,
-        { listing, isChecking, awaited, now: this.now() });
+        { listing, isChecking, isLast: look === MOST_LOOKS, now: this.now() });
       const end = await pass.run();
       await this.take(entry, end);
-      if (end.ahead.size === 0 || end.leaves !== null || this.isClosed) {
+      if (!end.isBehind || end.leaves !== null || this.isClosed) {
         return;
       }
-      // Something was written while this pass went on, and the next one finds it.
-      awaited = end.ahead;
     }
   }
 
@@ -477,7 +491,7 @@ export class TeamSync {
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
       deviceId: saved.keys.device?.id ?? '',
       isRestoring: entry.listing?.isRestoring === true, isChecking: entry.isChecking, pauses,
-      content: content?.view ?? null,
+      content: content === null ? null : upToDate(content.view, this.now()),
     };
   }
 }

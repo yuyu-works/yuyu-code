@@ -9,9 +9,10 @@ import type {
   TeamDeviceRow, TeamLine, TeamPersonRow, TeamResourceRow, TeamServerLook, TeamWaitingRow,
 } from './YuyuTeamViewText';
 import {
-  areTeamKeysFresh, areTeamResourcesWhole, teamActiveRows, teamDeviceRows, teamLines, teamNoticeCard, teamPersonRows,
-  teamProjectLines, teamProjectName, teamProjectPersonRows, teamProjectSubtitle, teamRepositoryName, teamResourceLines,
-  teamResourceRows, teamSentence, teamStanding, teamWaitingRows, yuyuTeamCopy,
+  areTeamKeysFresh, areTeamResourcesWhole, isTeamStillComing, teamActiveRows, teamDeviceRows, teamFillingLines,
+  teamLines, teamNoticeCard, teamPersonRows, teamProjectLines, teamProjectName, teamProjectPersonRows,
+  teamProjectSubtitle, teamRepositoryName, teamResourceFacts, teamResourceLines, teamResourceRows, teamSentence,
+  teamStanding, teamTitle, teamWaitingRows, yuyuTeamCopy,
 } from './YuyuTeamViewText';
 
 export type TeamPageKind = 'project' | 'members' | 'resources' | 'resource' | 'devices';
@@ -41,7 +42,11 @@ export interface TeamPageGroup {
   /** Whether it waits for the user. */
   isWaiting: boolean;
   rows: TeamPageRow[];
-  /** What to say without rows. */
+  /** More is on its way. */
+  isLoading: boolean;
+  /** A line after the rows, or ''. */
+  note: string;
+  /** What to say when that is nothing. */
   emptyTitle: string;
   emptyBody: string;
 }
@@ -64,8 +69,9 @@ export interface TeamPageView {
   keyNote: TeamKeyNote | null;
   lines: TeamLine[];
   groups: TeamPageGroup[];
-  /** After the groups. */
+  /** After the groups, with a heading or ''. */
   history: TeamLine[];
+  historyTitle: string;
   foot: string;
 }
 
@@ -82,9 +88,8 @@ export function teamForPage(state: TeamDeskState | null, teamId: string): OpenTe
   if (open === null) {
     return null;
   }
-  const { team } = open;
-  const isReadable = team.farewell === null && team.approval === 'approved' && team.content !== null;
-  return isReadable && team.teamId === teamId ? open : null;
+  const { approval, content, teamId: openId } = open.team;
+  return approval === 'approved' && content !== null && openId === teamId ? open : null;
 }
 
 function row(id: string, icon: string, title: string, detail: string, more: Partial<TeamPageRow> = {}): TeamPageRow {
@@ -95,7 +100,10 @@ function row(id: string, icon: string, title: string, detail: string, more: Part
 }
 
 function group(title: string, rows: TeamPageRow[], more: Partial<TeamPageGroup> = {}): TeamPageGroup {
-  return { title, count: rows.length, isWaiting: false, rows, emptyTitle: '', emptyBody: '', ...more };
+  return {
+    title, count: rows.length, isWaiting: false, rows, isLoading: false, note: '', emptyTitle: '', emptyBody: '',
+    ...more,
+  };
 }
 
 function personRow({ accountId, name, detail, badge }: TeamPersonRow): TeamPageRow {
@@ -146,35 +154,50 @@ type Parts = Omit<TeamPageView, 'isGone' | 'pausedScope'>;
 function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now: number, language: string): Parts {
   const words = yuyuTeamCopy(language);
   const content = team.content as TeamContent;
-  const { repository, keyState, isPartial } = project;
+  const { repository, keyState, isPartial, inUse } = project;
   const lines = teamProjectLines(team, project, me, now, language);
-  const groups = [group(words.projectPeople, teamProjectPersonRows(project, content, me, language).map(personRow))];
-  const active = teamActiveRows(project, content, language).map(resourceRow);
+  const isComing = isTeamStillComing(team, project);
   // Only what was read whole can say that nothing is there.
   const isKnown = keyState === 'open' && !isPartial;
-  if (repository !== null || isKnown) {
-    const rows = repository === null ? [] : [repositoryRow(repository, language)];
-    groups.push(group(words.projectRepository, rows, { count: 0, emptyTitle: words.noRepository }));
+  const groups: TeamPageGroup[] = [];
+  const people = teamProjectPersonRows(project, content, me, language).map(personRow);
+  if (people.length > 0 || isComing) {
+    groups.push(group(words.projectPeople, people, { isLoading: people.length === 0 }));
   }
-  if (active.length > 0 || isKnown) {
-    groups.push(group(words.projectResources, active, { emptyTitle: words.noActive }));
+  if (repository !== null || isKnown || isComing) {
+    const rows = repository === null ? [] : [repositoryRow(repository, language)];
+    groups.push(group(words.projectRepository, rows, {
+      count: 0, isLoading: isComing && repository === null, emptyTitle: words.noRepository,
+    }));
+  }
+  const active = teamActiveRows(project, content, language).map(resourceRow);
+  const isUpToDate = team.connection === 'online' && !team.pauses.has('') && !team.pauses.has(project.id);
+  const lacksSome = active.length < inUse;
+  if (active.length > 0 || isKnown || isComing || (lacksSome && keyState === 'open' && isUpToDate)) {
+    const isLoading = isComing && (lacksSome || active.length === 0);
+    groups.push(group(words.projectResources, active, {
+      count: Math.max(active.length, inUse), isLoading, note: lacksSome && !isLoading ? words.notHere : '',
+      emptyTitle: words.noActive,
+    }));
   }
   return {
-    title: teamProjectName(project), subtitle: teamProjectSubtitle(team, project, me, language),
+    title: teamProjectName(project, language), subtitle: teamProjectSubtitle(team, project, me, language),
     keyNote: keyNoteOf(lines, keyState === 'waiting'),
-    lines: lines.filter(({ icon }: TeamLine): boolean => icon !== 'key'), groups, history: [], foot: words.projectNote,
+    lines: lines.filter(({ icon }: TeamLine): boolean => icon !== 'key'), groups,
+    history: isPartial && !team.pauses.has(project.id) ? teamFillingLines(team, language) : [], historyTitle: '',
+    foot: words.projectNote,
   };
 }
 
 function memberParts(team: TeamSnapshot, me: string, now: number, language: string): Parts {
   const words = yuyuTeamCopy(language);
   const waiting = teamWaitingRows(team, me, now, language).map(waitingRow);
-  const people = teamPersonRows(team.content as TeamContent, language).map(personRow);
+  const people = teamPersonRows(team.content as TeamContent, me, language).map(personRow);
   return {
-    title: words.membersRow, subtitle: team.name, keyNote: null, lines: [],
+    title: words.membersRow, subtitle: teamTitle(team, language), keyNote: null, lines: [],
     groups: [...(waiting.length > 0 ? [group(words.waitingDevices, waiting, { isWaiting: true })] : []),
       group(words.members, people)],
-    history: [], foot: words.membersNote,
+    history: [], historyTitle: '', foot: words.membersNote,
   };
 }
 
@@ -182,12 +205,14 @@ function resourceParts(team: TeamSnapshot, language: string): Parts {
   const words = yuyuTeamCopy(language);
   const content = team.content as TeamContent;
   const rows = teamResourceRows(content, language).map(resourceRow);
+  const isLoading = [null, ...content.projects]
+    .some((project: TeamProject | null): boolean => isTeamStillComing(team, project));
   return {
-    title: words.resourcesRow, subtitle: team.name,
+    title: words.resourcesRow, subtitle: teamTitle(team, language),
     keyNote: keyNoteOf(teamResourceLines(team, language), content.keyState === 'waiting'), lines: [],
-    groups: rows.length > 0 || areTeamResourcesWhole(content) ?
-      [group('', rows, { emptyTitle: words.noResources })] : [],
-    history: content.isFilling ? [{ icon: 'clock', title: words.fillingTitle, body: words.fillingBody }] : [], foot: '',
+    groups: rows.length > 0 || isLoading || areTeamResourcesWhole(content) ?
+      [group('', rows, { isLoading, emptyTitle: words.noResources })] : [],
+    history: teamFillingLines(team, language), historyTitle: '', foot: '',
   };
 }
 
@@ -217,20 +242,20 @@ function deviceParts(team: TeamSnapshot, me: string, now: number, language: stri
       digits: own.fingerprint, tap: 'code', code: codeOf(own.fingerprint), note: own.approver,
     }),
   ];
+  const notices = content.notices.filter(({ isNew }: TeamContentNotice): boolean => !isNew);
   return {
-    title: words.devicesRow, subtitle: team.name, keyNote: null, lines: [],
+    title: words.devicesRow, subtitle: teamTitle(team, language), keyNote: null, lines: [],
     groups: [
       group(words.thisPhone, [...here, ...keyRows(team, me, now, language)], { count: 0 }),
       group(words.otherDevices, others.map(deviceRow), {
         emptyTitle: words.noOthersTitle, emptyBody: words.noOthersBody,
       }),
     ],
-    history: content.notices.filter(({ isNew }: TeamContentNotice): boolean => !isNew)
-      .map((notice: TeamContentNotice): TeamLine => {
-        const { title, body } = teamNoticeCard(notice, content, language);
-        return { icon: 'shield', title, body };
-      }),
-    foot: words.devicesNote,
+    history: notices.map((notice: TeamContentNotice): TeamLine => {
+      const { title, body } = teamNoticeCard(notice, content, language);
+      return { icon: 'shield', title, body };
+    }),
+    historyTitle: notices.length > 0 ? words.pastNotices : '', foot: words.devicesNote,
   };
 }
 
@@ -260,8 +285,8 @@ export function teamPageView(
   const parts = partsOf(place, open, now, language);
   if (parts === null) {
     return {
-      title: '', subtitle: team.name, isGone: true, pausedScope: null, keyNote: null, lines: [], groups: [],
-      history: [], foot: '',
+      title: '', subtitle: teamTitle(team, language), isGone: true, pausedScope: null, keyNote: null, lines: [],
+      groups: [], history: [], historyTitle: '', foot: '',
     };
   }
   const groups: TeamPageGroup[] = [];
@@ -275,7 +300,8 @@ export function teamPageView(
   return {
     ...parts, isGone: false, groups, lines: [...staleLines(team, server, now, language), ...parts.lines],
     pausedScope: team.pauses.has('') ? '' : team.pauses.has(place.id) ? place.id : null,
-    history: left >= 0 ? parts.history : [], foot: left >= 0 ? parts.foot : '',
+    history: left >= 0 ? parts.history : [], historyTitle: left >= 0 ? parts.historyTitle : '',
+    foot: left >= 0 ? parts.foot : '',
   };
 }
 
@@ -300,9 +326,8 @@ export function teamResourceView(content: TeamContent, key: string, language: st
   if (resource === undefined) {
     return null;
   }
-  const { skill, prompt } = yuyuTeamCopy(language);
-  const { kind, name, version, summary, body } = resource;
-  return { title: name, subtitle: `${kind === 'skill' ? skill : prompt} · v${version}`, summary, body };
+  const { name, summary, body } = resource;
+  return { title: name, subtitle: teamResourceFacts(resource, language), summary, body };
 }
 
 const MOST_IN_PART = 2000;

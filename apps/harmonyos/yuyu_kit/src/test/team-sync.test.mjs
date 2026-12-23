@@ -4,7 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { AccountError, generateTeamDevice, teamFingerprint } from '../main/ets/index.ts';
+import {
+  AccountError, currentCryptoPrimitives, decodeTeamCbor, encodeTeamCbor, generateTeamDevice, teamFingerprint,
+} from '../main/ets/index.ts';
 import {
   ADMIN, askToJoin, fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
@@ -64,10 +66,10 @@ test('a phone that is not approved sees who is in the team and nothing from insi
   const phone = new Phone(world, chen);
   await phone.sync.refresh();
   const { team, content } = phone;
-  assert.deepEqual([team.approval, team.deviceId, team.connection, content.keyState], ['none', '', 'online', 'waiting']);
+  assert.deepEqual([team.approval, team.deviceId, team.connection, content.keyState], ['none', '', 'online', 'unknown']);
   assert.deepEqual(content.people.map(({ name }) => name), ['林晓', '陈默']);
   assert.deepEqual(content.projects.map(({ name, people, keyState, isPartial }) => [name, people.length, keyState, isPartial]),
-    [['', 2, 'waiting', true], ['', 2, 'waiting', true]]);
+    [['', 2, 'unknown', true], ['', 2, 'unknown', true]]);
   assert.deepEqual([content.resources, content.isPartial, world.count('/envelopes/'), world.count('/resources')],
     [[], true, 0, 0]);
 });
@@ -199,8 +201,38 @@ test('whoever was removed keeps nothing of this team and everything of the other
   assert.deepEqual([phone.team, own()], [undefined, []]);
 });
 
+test('a record that tells how somebody left is believed', async () => {
+  for (const [reason, shows] of [[1, 'removed'], [2, 'suspended'], [3, 'suspended'], [4, 'removed']]) {
+    const { phone, world, lin, chen } = await chensPhone();
+    // They were out once before, for another reason.
+    await world.remove(chen, { reason: reason === 2 ? 1 : 2 });
+    const computer = await world.join(chen);
+    await phone.holds(await world.addDevice(chen, computer));
+    await phone.restart();
+    await phone.sync.refresh();
+    assert.equal(phone.team.farewell, null);
+    await world.remove(chen, { reason });
+    // And so was somebody else after them.
+    const he = person('何佳');
+    await world.join(he);
+    await world.remove(he, { reason: reason === 2 ? 1 : 2 });
+    // This server lets whoever was in the team read to the end.
+    world.answer = (request) => (request.path.includes('/chain/') ? world.route(request, lin) : null);
+    await phone.sync.refresh();
+    await phone.restart();
+    const farewell = { reason: shows, name: '支付组', at: phone.now };
+    assert.deepEqual([phone.team.farewell, phone.safe.keys.size, phone.content], [farewell, 0, null], String(reason));
+    await phone.sync.refresh();
+    assert.deepEqual(phone.team.farewell, farewell);
+    world.answer = null;
+    await world.join(chen);
+    await phone.sync.refresh();
+    assert.deepEqual([phone.team.farewell, phone.team.approval], [null, 'none']);
+  }
+});
+
 test('a phone that was revoked clears this team and says why', async () => {
-  const { phone, world, device } = await chensPhone();
+  const { phone, world, chen, device } = await chensPhone();
   await phone.sync.refresh();
   await world.revoke(device);
   await phone.sync.refresh();
@@ -208,7 +240,31 @@ test('a phone that was revoked clears this team and says why', async () => {
   // The account is still in the team, and only asking for a new approval changes what is shown.
   await phone.restart();
   await phone.sync.refresh();
-  assert.equal(phone.team.farewell.reason, 'revoked');
+  const { farewell } = phone.team;
+  assert.equal(farewell.reason, 'revoked');
+  // Later the account is out as well.
+  await world.remove(chen);
+  phone.now += 60_000;
+  await phone.sync.refresh();
+  await phone.restart();
+  assert.deepEqual([phone.team.farewell, phone.team.name], [{ ...farewell, reason: 'removed' }, '支付组']);
+});
+
+test('a record that does not know this phone pauses the team and leaves the keys', async () => {
+  const { world, chen, chenComputer } = await paymentsTeam();
+  const phone = new Phone(world, chen);
+  const device = await newDevice(chen, PHONE);
+  // Its keys say that it was approved.
+  await phone.holds(device);
+  for (const [isRestoring, pauses] of [[true, {}], [false, { team: 'device_missing' }]]) {
+    world.isRestoring = isRestoring;
+    await phone.sync.refresh();
+    assert.deepEqual([phone.pauses, phone.team.approval, phone.safe.keys.size, phone.team.farewell, world.alarms],
+      [pauses, 'approved', 1, null, []]);
+  }
+  await world.addDevice(chen, chenComputer, { device });
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual([phone.pauses, phone.project('结算服务')?.keyState], [{}, 'open']);
 });
 
 test('an owner is never removed: the team is paused and the keys stay', async () => {
@@ -323,8 +379,12 @@ test('nothing new is opened in a paused team until it has passed again', async (
   const { phone, world, greeting } = await chensPhone();
   await phone.sync.refresh();
   await world.write(world.team, { id: greeting.id, kind: PROMPT, name: '开场白', body: '您好' });
+  await world.join(person('何佳'));
   twist(world, /teams\/[^/]+\/resources\/[^/]+\/versions\/2$/, (row) => ({ ...row, signature: flipped(row.signature) }));
+  const before = structuredClone(phone.content);
   await phone.sync.refresh();
+  // Nor does anything else show that came along with what is wrong.
+  assert.deepEqual(phone.content, before);
   world.answer = null;
   const text = () => phone.content.resources.find(({ id, isNewest }) => id === greeting.id && isNewest).body;
   const { savedAt } = phone.content;
@@ -337,7 +397,7 @@ test('nothing new is opened in a paused team until it has passed again', async (
 });
 
 test('the end of a project that the team refers to and the server keeps back pauses the project', async () => {
-  const { phone, world, chenComputer, settlement } = await chensPhone();
+  const { phone, world, settlement } = await chensPhone();
   const he = person('何佳');
   await world.join(he);
   const last = settlement.rows.length - 1;
@@ -357,9 +417,13 @@ test('the end of a project that the team refers to and the server keeps back pau
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, phone.project('收银台')?.keyState], [{}, 'open']);
   world.isRestoring = false;
+  world.seen.length = 0;
   await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.project('收银台').keyState], [{ 'P-1': 'chain_conflict' }, 'open']);
-  assert.equal(chenComputer.owner.name, '陈默');
+  assert.deepEqual([phone.pauses, phone.project('收银台').keyState, world.alarms], [{ 'P-1': 'sync_required' }, 'open', []]);
+  assert.equal(world.count(`${settlement.project}/chain/`), 3);
+  world.answer = null;
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual([phone.pauses, phone.project('结算服务').keyState], [{}, 'open']);
 });
 
 test('a phone that is not approved yet follows a server that starts anew', async () => {
@@ -422,24 +486,23 @@ test('a record is for the one server that it names', async () => {
   assert.deepEqual([Object.keys(other.pauses), other.content], [['team'], null]);
 });
 
-test('what is written while a pass goes on is read in a second round', async () => {
+test('what is written while a pass goes on is read in the next look, or in the one after', async () => {
   const { phone, world, settlement } = await chensPhone();
   await phone.sync.refresh();
-  const he = person('何佳');
-  let isDone = false;
+  const names = ['何佳', '王敏'];
   world.answer = async ({ path }) => {
-    if (!isDone && path.includes(`${settlement.project}/chain/`)) {
-      isDone = true;
-      await world.join(he);
-      await world.grant(settlement, he, MEMBER);
+    if (names.length > 0 && path.includes(`${settlement.project}/chain/`)) {
+      const who = person(names.shift());
+      await world.join(who);
+      await world.grant(settlement, who, MEMBER);
     }
     return null;
   };
   await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.team.connection, phone.project('结算服务').people.length], [{}, 'online', 3]);
+  assert.deepEqual([phone.pauses, phone.team.connection, phone.project('结算服务').people.length], [{}, 'online', 4]);
 });
 
-test('a commit that others refer to and the server keeps back pauses the team', async () => {
+test('a project that refers to a commit which the server keeps back is paused', async () => {
   const { phone, world, settlement } = await chensPhone();
   await phone.sync.refresh();
   const he = person('何佳');
@@ -455,8 +518,18 @@ test('a commit that others refer to and the server keeps back pauses the team', 
     world.team.state = state;
     return answer;
   };
+  world.isRestoring = true;
   await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, phone.project('结算服务').people.length], [{ team: 'chain_conflict' }, 2]);
+  assert.deepEqual([phone.pauses, phone.project('结算服务').people.length], [{}, 2]);
+  world.isRestoring = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.project('结算服务').people.length, phone.project('收银台').keyState, world.alarms],
+    [{ 'P-1': 'sync_required' }, 2, 'open', []]);
+  // A check that ends the same way leaves the pause as it was.
+  const { at } = phone.team.pauses.get(settlement.project);
+  phone.now += 60_000;
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual(phone.team.pauses.get(settlement.project), { reason: 'sync_required', at, isStillWrong: true });
 });
 
 /** Lets the server answer one kind of request in its own wrong way. */
@@ -472,6 +545,13 @@ const flipped = (text) => {
   bytes[bytes.length - 1] ^= 1;
   return bytes.toString('base64');
 };
+/** The same header, as if it was written after commits that nobody has seen. */
+const fromLater = (header) => {
+  const map = decodeTeamCbor(new Uint8Array(Buffer.from(header, 'base64'))).asMap();
+  const all = Array.from({ length: Math.max(...map.keys()) + 1 }, (_, key) => map.get(key));
+  all[9] = [99, new Uint8Array(32)];
+  return Buffer.from(encodeTeamCbor(fields(...all))).toString('base64');
+};
 const missing = async () => ({ status: 404, headers: new Map(), body: '{"error":"not_found"}' });
 
 test('something published that is missing or wrong pauses its project and no other', async () => {
@@ -480,6 +560,7 @@ test('something published that is missing or wrong pauses its project and no oth
     ['text', (world, path) => twist(world, path, (row) => ({ ...row, ciphertext: flipped(row.ciphertext) }))],
     ['signature', (world, path) => twist(world, path, (row) => ({ ...row, signature: flipped(row.signature) }))],
     ['header', (world, path) => twist(world, path, (row) => ({ ...row, header: '' }))],
+    ['later header', (world, path) => twist(world, path, (row) => ({ ...row, header: fromLater(row.header) }))],
     ['older version', (world, path, scope) => {
       const [, first] = scope.objects.get(`1-${scope.project}`);
       twist(world, path, () => first);
@@ -580,6 +661,19 @@ test('a skill that fails its check pauses its scope, and an older one than befor
     [{ 'P-1': 'chain_conflict' }, 2]);
 });
 
+test('the newest version is one that was not taken back', async () => {
+  const { phone, world, settlement, rules } = await chensPhone();
+  await world.write(settlement, { id: rules.id, name: '结算口径说明', body: '改过了' });
+  await phone.sync.refresh();
+  const versions = () => phone.content.resources.filter(({ id }) => id === rules.id)
+    .map(({ version, isNewest, isWithdrawn }) => [version, isNewest, isWithdrawn]).toSorted();
+  assert.deepEqual(versions(), [[1, false, false], [2, true, false]]);
+  await world.withdraw(settlement, [{ ...rules, version: 2 }]);
+  await phone.sync.refresh();
+  // The project still uses the first one.
+  assert.deepEqual(versions(), [[1, true, false], [2, false, true]]);
+});
+
 test('a skill written after commits that the phone has not read waits for them', async () => {
   const { phone, world, settlement } = await chensPhone();
   await phone.sync.refresh();
@@ -595,13 +689,50 @@ test('a skill written after commits that the phone has not read waits for them',
   await phone.sync.refresh();
   assert.deepEqual([phone.pauses, phone.content.resources.some(({ name }) => name === '新的'), phone.project('结算 2')?.name],
     [{}, true, '结算 2']);
+  // The server gives one and never the commits before it.
+  await world.publish(settlement, 1, settlement.project, fields('结算 3'));
+  await world.write(settlement, { name: '更新的', body: '更新写的' });
+  world.answer = (request, who) => {
+    if (!request.path.includes(`${settlement.project}/chain/`)) return null;
+    const { state } = settlement;
+    const last = settlement.rows.pop();
+    settlement.state = settlement.states[last.seq - 1];
+    const answer = world.route(request, who);
+    settlement.rows.push(last);
+    settlement.state = state;
+    return answer;
+  };
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.content.resources.some(({ name }) => name === '更新的'), world.alarms],
+    [{ 'P-1': 'sync_required' }, false, []]);
+});
+
+test('a skill of the team written after commits that the server keeps back pauses the team', async () => {
+  const { phone, world } = await chensPhone();
+  await phone.sync.refresh();
+  const { rows, state } = world.team;
+  const known = [rows.slice(), state];
+  await world.join(person('何佳'));
+  await world.write(world.team, { name: '新的', body: '新写的' });
+  const now = [world.team.rows, world.team.state];
+  world.answer = (request, who) => {
+    if (!/teams\/[^/]+\/chain\//.test(request.path)) return null;
+    [world.team.rows, world.team.state] = known;
+    const answer = world.route(request, who);
+    [world.team.rows, world.team.state] = now;
+    return answer;
+  };
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.content.resources.some(({ name }) => name === '新的'), world.alarms],
+    [{ team: 'sync_required' }, false, []]);
 });
 
 test('only what the list names by its very bytes is in use', async () => {
   const { phone, world, settlement, greeting } = await chensPhone();
   await world.activate(settlement, [{ ...greeting, digest: new Uint8Array(32) }]);
   await phone.sync.refresh();
-  assert.deepEqual([phone.project('结算服务').active, phone.pauses, phone.content.rejected], [[], {}, 1]);
+  const { active, inUse } = phone.project('结算服务');
+  assert.deepEqual([active, inUse, phone.pauses, phone.content.rejected], [[], 1, {}, 1]);
 });
 
 test('without the newest key a project keeps what it showed and says that it waits', async () => {
@@ -636,7 +767,8 @@ test('older keys that are still to come are said to be, and those from before on
   assert.deepEqual([keyState, name, isPartial, phone.content.isFilling], ['open', '', true, true]);
   settlement.envelopes = [{ ...first, envelope: flipped(first.envelope) }, ...others];
   await phone.sync.refresh();
-  assert.deepEqual([phone.content.isFilling, phone.content.rejected], [true, 1]);
+  assert.deepEqual([phone.content.isFilling, phone.content.rejected, world.alarms.map(([reason]) => reason)],
+    [true, 0, ['invalid_envelope']]);
   settlement.envelopes = [first, ...others];
   await phone.sync.refresh();
   // 陈默 came into the project with its second key, and is not told to wait for the first.
@@ -646,15 +778,16 @@ test('older keys that are still to come are said to be, and those from before on
 
 test('what has not come yet is told apart from what is not there', async () => {
   const cases = [
-    ['repository', (path) => path.includes('/repositories/'), false, [true, false, 2]],
-    ['list in use', (path) => path.includes('/activations'), false, [true, true, 0]],
-    ['skill in use', (path) => /resources\/.+\/versions\/1$/.test(path), true, [true, true, 0]],
-    ['list of the team', (path) => path.endsWith('/resources'), true, [true, true, 2]],
+    ['repository', (path) => path.includes('/repositories/'), false, [true, false, 2, 2]],
+    ['list in use', (path) => path.includes('/activations'), false, [true, true, 0, 0]],
+    ['skill in use', (path) => /resources\/.+\/versions\/1$/.test(path), true, [true, true, 0, 2]],
+    ['list of the team', (path) => path.endsWith('/resources'), true, [true, true, 2, 2]],
   ];
+  const whole = [[false, true, 2, 2], [false, false, 0, 0]];
   for (const [name, isLost, isTeamPartial, inProject] of cases) {
     const { phone, world } = await chensPhone();
-    const shows = () => phone.content.projects.map(({ isPartial, repository, active }) =>
-      [isPartial, repository !== null, active.length]);
+    const shows = () => phone.content.projects.map(({ isPartial, repository, active, inUse }) =>
+      [isPartial, repository !== null, active.length, inUse]);
     world.answer = async ({ path }) => {
       if (isLost(path)) throw new Error('no network');
       return null;
@@ -664,12 +797,26 @@ test('what has not come yet is told apart from what is not there', async () => {
     world.answer = null;
     await phone.sync.refresh();
     // 收银台 has no repository and uses nothing, and that is known.
-    assert.deepEqual([phone.content.isPartial, shows()], [false, [[false, true, 2], [false, false, 0]]], name);
+    assert.deepEqual([phone.content.isPartial, shows()], [false, whole], name);
     // Once it was here it stays, also without the server.
     cut(world);
     await phone.sync.refresh();
-    assert.deepEqual([phone.content.isPartial, shows()], [false, [[false, true, 2], [false, false, 0]]], name);
+    assert.deepEqual([phone.content.isPartial, shows()], [false, whole], name);
   }
+});
+
+test('a project whose record did not come is not said to wait for its key', async () => {
+  const { phone, world, settlement } = await chensPhone();
+  world.answer = async ({ path }) => {
+    if (path.includes(`${settlement.project}/chain`)) throw new Error('no network');
+    return null;
+  };
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.projects.map(({ name, people, keyState }) => [name, people.length, keyState]),
+    [['', 0, 'unknown'], ['收银台', 2, 'open']]);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.equal(phone.project('结算服务')?.keyState, 'open');
 });
 
 test('a pause ends only when all of the scope passes', async () => {
@@ -703,108 +850,187 @@ test('a pause ends only when all of the scope passes', async () => {
     world.seen.filter(({ path }) => /resources\/[^/]+\/versions\//.test(path)).length], [3, 2]);
 });
 
+/** The projects that a phone has something of, by its record and by its keys. */
+async function scopesOf(phone) {
+  const { rows, keys } = await phone.store.read(phone.world.teamId);
+  return [rows.scopes, keys.scopes].map((map) => [...map.keys()].map((id) => phone.world.codes.get(id) ?? 'team').toSorted());
+}
+
 test('a project that somebody has left is gone with its keys, unless they led it', async () => {
   const { phone, world, chen, settlement, checkout } = await chensPhone();
   await phone.sync.refresh();
-  const scopes = async () => {
-    const { rows, keys } = await phone.store.read(world.teamId);
-    return [rows.scopes, keys.scopes].map((map) => [...map.keys()].map((id) => world.codes.get(id) ?? 'team').toSorted());
-  };
-  assert.deepEqual(await scopes(), [['P-1', 'P-2', 'team'], ['P-1', 'P-2', 'team']]);
+  assert.deepEqual(await scopesOf(phone), [['P-1', 'P-2', 'team'], ['P-1', 'P-2', 'team']]);
   await world.takeOut(checkout, chen);
+  // Something else does not come meanwhile.
+  world.answer = ({ path }) => { if (path.endsWith('/rekey')) throw new Error('no network'); };
   await phone.sync.refresh();
-  assert.deepEqual([await scopes(), phone.content.projects.length], [[['P-1', 'team'], ['P-1', 'team']], 1]);
+  assert.deepEqual([await scopesOf(phone), phone.content.projects.length, phone.team.connection],
+    [[['P-1', 'team'], ['P-1', 'team']], 1, 'offline']);
+  assert.ok(!(await phone.store.read(world.teamId)).content.includes('收银台'));
+  world.answer = null;
   settlement.lead = world.computer;
   await world.takeOut(settlement, chen);
   await phone.sync.refresh();
-  assert.deepEqual([await scopes(), phone.content.projects, phone.content.resources.map(({ name }) => name)],
+  assert.deepEqual([await scopesOf(phone), phone.content.projects, phone.content.resources.map(({ name }) => name)],
     [[['P-1', 'team'], ['P-1', 'team']], [], ['开场白']]);
+  // Nobody asks about it any more, and nothing of it is left to open.
+  world.seen.length = 0;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([world.count(settlement.project), phone.content.projects, phone.content.savedAt], [0, [], phone.now]);
+  assert.ok(!(await phone.store.read(world.teamId)).content.includes('结算'));
+  // Back in it, they go on with what is there.
+  await world.grant(settlement, chen);
+  await phone.sync.refresh();
+  assert.equal(phone.project('结算服务')?.keyState, 'open');
 });
 
-test('a project keeps its keys as long as its absence from the list may mean something else', async () => {
-  const { phone, world, chen, settlement, checkout } = await chensPhone();
+test('without any key of it a project is gone also for those who led it', async () => {
+  const { phone, world, chen, device, settlement } = await chensPhone();
+  world.dropEnvelopes(device.id);
+  await phone.sync.refresh();
+  assert.deepEqual(await scopesOf(phone), [['P-1', 'P-2', 'team'], ['P-1', 'P-2', 'team']]);
+  settlement.lead = world.computer;
+  await world.takeOut(settlement, chen);
+  await phone.sync.refresh();
+  assert.deepEqual(await scopesOf(phone), [['P-2', 'team'], ['P-2', 'team']]);
+});
+
+test('a record that says that somebody left takes the project and its keys along, also when they led it', async () => {
+  const { phone, world, lin, chen, settlement } = await chensPhone();
+  await phone.sync.refresh();
+  settlement.lead = world.computer;
+  await world.takeOut(settlement, chen);
+  // As long as the list has it, the server has not caught up with itself.
+  world.answer = (request) => (/\/(chain\/from\/\d+|projects)$/.test(request.path) ? world.route(request, lin) : null);
+  await phone.sync.refresh();
+  assert.deepEqual([await scopesOf(phone), phone.content.projects.map(({ name }) => name), phone.pauses],
+    [[['P-1', 'P-2', 'team'], ['P-1', 'P-2', 'team']], ['结算服务', '收银台'], {}]);
+  world.answer = (request) => (request.path.includes('/chain/') ? world.route(request, lin) : null);
+  await phone.sync.refresh();
+  assert.deepEqual([await scopesOf(phone), phone.content.projects.map(({ name }) => name), phone.pauses],
+    [[['P-2', 'team'], ['P-2', 'team']], ['收银台'], {}]);
+});
+
+/** Lets the server leave a project out of the account's list, and answer for its record with `chain`. */
+function leaveOut(world, who, project, chain = () => null) {
+  world.answer = (request) => {
+    if (request.path.includes(`${project}/chain/`)) return chain(request);
+    if (!request.path.endsWith('/projects')) return null;
+    const { projects } = JSON.parse(world.route(request, who).body);
+    return reply(200, { projects: projects.filter(({ id }) => id !== project) });
+  };
+}
+
+test('a project that is only off the list stays and is shown', async () => {
+  const { phone, world, chen, checkout } = await chensPhone();
   await phone.sync.refresh();
   const has = async () => (await phone.store.read(world.teamId)).keys.scopes.has(checkout.project);
-  const without = (request) => {
-    if (!request.path.endsWith('/projects')) return null;
-    const { projects } = JSON.parse(world.route(request, chen).body);
-    return {
-      status: 200, headers: new Map(), body: JSON.stringify({ projects: projects.filter(({ id }) => id !== checkout.project) }),
-    };
-  };
-  world.answer = without;
+  await world.publish(checkout, 1, checkout.project, fields('收银台 2'));
+  leaveOut(world, chen, checkout.project);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.project('收银台 2')?.keyState, phone.team.connection, await has()], ['open', 'online', true]);
+  // Nobody has said that this account is out.
+  const silent = () => { throw new Error('no network'); };
+  for (const chain of [silent, () => ({ status: 404, headers: new Map(), body: 'gone' })]) {
+    leaveOut(world, chen, checkout.project, chain);
+    await phone.sync.refresh();
+    assert.deepEqual([phone.project('收银台 2')?.keyState, phone.team.connection, await has()], ['open', 'offline', true]);
+  }
+  // Nor does it say much about one project when the whole team is off the list.
+  leaveOut(world, chen, checkout.project, missing);
+  const { answer } = world;
+  world.answer = (request) => (request.path === '/api/v1/teams' ? reply(200, { teams: [] }) : answer(request));
+  await phone.sync.refresh();
+  assert.deepEqual([phone.project('收银台 2')?.keyState, await has()], ['open', true]);
+  world.answer = answer;
+  // A server that is being restored may only have to be given the project again.
   world.isRestoring = true;
+  const { savedAt } = phone.content;
+  phone.now += 60_000;
   await phone.sync.refresh();
-  assert.equal(await has(), true);
-  // What was read before is lost, and the list does not come.
+  assert.deepEqual([phone.project('收银台 2')?.keyState, await has(), phone.content.savedAt], ['open', true, savedAt]);
   world.isRestoring = false;
-  phone.files.all.delete(phone.files.find('/content')[0]);
-  await phone.restart();
-  world.answer = (request) => (request.path.endsWith('/projects') ? missing() : null);
   await phone.sync.refresh();
-  assert.equal(await has(), true);
-  // Another project of the team is paused.
-  await world.publish(settlement, 1, settlement.project, fields('结算 2'));
-  const isInfo = (path) => path.endsWith(`${settlement.project}/versions/2`);
-  world.answer = (request) => (isInfo(request.path) ? missing() : without(request));
-  await phone.sync.refresh();
-  assert.deepEqual([phone.pauses, await has()], [{ 'P-1': 'invalid_object' }, true]);
-  world.answer = without;
-  await phone.sync.resync(world.teamId);
-  assert.deepEqual([phone.pauses, await has()], [{}, false]);
+  assert.deepEqual([phone.project('收银台 2'), await has(), phone.pauses], [undefined, false, {}]);
 });
 
-test('what happened to the owner or to a colleague is told until somebody has read it', async () => {
-  const { phone, world, chen, chenComputer } = await chensPhone();
-  const he = person('何佳');
-  const old = await world.join(he);
+test('a paused project stays until it was checked again', async () => {
+  const { phone, world, chen, settlement, checkout } = await chensPhone();
   await phone.sync.refresh();
-  assert.deepEqual(phone.content.notices, []);
-  await world.revoke(old);
-  await world.admit(await newDevice(he));
+  await world.publish(checkout, 1, checkout.project, fields('收银台 2'));
+  world.answer = (request) => (request.path.endsWith(`${checkout.project}/versions/2`) ? missing() : null);
   await phone.sync.refresh();
-  const [notice, ...others] = phone.content.notices;
-  assert.deepEqual([notice, others], [
-    { id: notice.id, kind: 'devices-replaced', accountId: he.id, fromId: '', isNew: true }, [],
-  ]);
-  await phone.sync.dismiss(world.teamId, notice.id);
-  assert.equal(phone.content.notices[0].isNew, false);
+  await world.takeOut(checkout, chen);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.pauses, phone.project('收银台')?.keyState, phone.content.savedAt, phone.team.connection],
+    [{ 'P-2': 'invalid_object' }, 'open', phone.now, 'online']);
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual([phone.pauses, phone.content.projects.map(({ id }) => id)], [{}, [settlement.project]]);
+});
+
+test('a project is given up also when what was shown of it is lost', async () => {
+  const { phone, world, chen, checkout } = await chensPhone();
+  await phone.sync.refresh();
+  phone.files.all.delete(phone.files.find('/content')[0]);
   await phone.restart();
+  // The list does not come.
+  world.answer = (request) => (request.path.endsWith('/projects') ? missing() : null);
   await phone.sync.refresh();
-  assert.deepEqual(phone.content.notices, [{ ...notice, isNew: false }]);
-  // 陈默 knows about devices of their own, and somebody who came later was not there.
-  await world.revoke(chenComputer);
-  const tang = person('唐棠');
-  const other = new Phone(world, tang);
-  await world.join(tang);
-  await other.sync.refresh();
-  assert.deepEqual(other.content.notices, []);
-  assert.equal(world.isMember(chen.id), true);
+  assert.deepEqual(await scopesOf(phone), [['P-1', 'P-2', 'team'], ['P-1', 'P-2', 'team']]);
+  world.answer = null;
+  await world.takeOut(checkout, chen);
+  await phone.sync.refresh();
+  assert.deepEqual(await scopesOf(phone), [['P-1', 'team'], ['P-1', 'team']]);
+});
+
+test('without the record of a project nobody can say who led it, so the keys stay', async () => {
+  const { phone, world, chen, checkout } = await chensPhone();
+  await phone.sync.refresh();
+  phone.files.all.delete(phone.files.find('record.json')[0]);
+  await phone.restart();
+  await world.takeOut(checkout, chen);
+  await phone.sync.refresh();
+  assert.deepEqual([await scopesOf(phone), phone.content.projects.map(({ name }) => name)],
+    [[['P-1', 'team'], ['P-1', 'P-2', 'team']], ['结算服务']]);
 });
 
 test('devices that wait are shown once their request holds', async () => {
   const { world, lin, tang } = await paymentsTeam();
   const phone = new Phone(world, lin);
   await phone.holds(await world.addDevice(lin, world.computer));
-  await askToJoin(world, tang, { inviteId: '22222222-2222-4222-8222-222222222222', deviceName: '唐棠的手机' });
-  const row = await askToJoin(world, lin, { kind: 1, deviceModel: 'MacBook Pro' });
+  await askToJoin(world, tang, { invite: 'web', deviceName: '唐棠的手机' });
+  const good = { ...await askToJoin(world, lin, { kind: 1, deviceModel: 'MacBook Pro' }) };
   await phone.sync.refresh();
-  assert.deepEqual(phone.content.waiting.map(({ name, kind, deviceName, model, isByLink, askedAt }) =>
-    [name, kind, deviceName, model, isByLink, new Date(askedAt).toISOString()]), [
-    ['唐棠', 'phone', '唐棠的手机', '', true, '2026-12-23T01:10:00.000Z'],
-    ['林晓', 'computer', '', 'MacBook Pro', false, '2026-12-23T01:10:00.000Z'],
+  assert.deepEqual(phone.content.waiting.map(({ name, kind, deviceName, model, invite, askedAt }) =>
+    [name, kind, deviceName, model, invite, new Date(askedAt).toISOString()]), [
+    ['唐棠', 'phone', '唐棠的手机', '', 'web', '2026-12-23T01:10:00.000Z'],
+    ['林晓', 'computer', '', 'MacBook Pro', '', '2026-12-23T01:10:00.000Z'],
   ]);
-  const good = { ...row };
   const spoils = [
     { signature: flipped(good.signature) }, { body: flipped(good.body) }, { accountId: tang.id }, { kind: 2 },
     { requestId: '33333333-3333-4333-8333-333333333333' }, { deviceId: world.computer.id }, { body: 'no base64!' },
   ];
   for (const spoil of spoils) {
-    await phone.restart();
-    world.requests[1] = { ...good, ...spoil };
-    await phone.sync.refresh();
-    assert.deepEqual([phone.content.waiting.length, phone.content.rejected, phone.pauses], [1, 1, {}], Object.keys(spoil)[0]);
+    // Once before the good one was seen, and once after.
+    for (const isKnown of [false, true]) {
+      if (isKnown) {
+        world.requests[1] = good;
+        await phone.sync.refresh();
+        assert.deepEqual([phone.content.waiting.map(({ invite }) => invite), phone.content.rejected], [['web', ''], 0]);
+      }
+      await phone.restart();
+      world.requests[1] = { ...good, ...spoil };
+      await phone.sync.refresh();
+      assert.deepEqual([phone.content.waiting.length, phone.content.rejected, phone.pauses], [1, 1, {}],
+        `${Object.keys(spoil)[0]} ${isKnown}`);
+    }
   }
+  world.requests.splice(0, 2, await askToJoin(world, tang, { invite: 'app' }));
+  world.requests.length = 1;
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.waiting.map(({ invite }) => invite), ['app']);
   world.requests.length = 0;
   await phone.sync.refresh();
   assert.deepEqual([phone.content.waiting, phone.content.rejected], [[], 0]);
@@ -834,6 +1060,113 @@ test('a phone shows the devices that its account may approve', async () => {
   for (const device of devicesOf(lin).filter(({ id }) => id !== world.computer.id)) await world.revoke(device);
   await world.revoke(world.computer);
   assert.equal(await seenBy(he, heComputer), '陈默,何佳,唐棠');
+});
+
+test('a request that somebody else has seen to is told of', async () => {
+  const { world, lin, chen, tang, chenComputer } = await paymentsTeam();
+  const he = person('何佳');
+  await world.join(he, { role: ADMIN });
+  const phone = new Phone(world, he);
+  await phone.holds(await world.addDevice(he, world.deviceOf(he)));
+  const row = await askToJoin(world, tang);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content.waiting.length, phone.content.handled], [1, []]);
+  // Gone from the list, and nobody knows yet what became of it.
+  world.requests.length = 0;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content.waiting, phone.content.handled], [[], []]);
+  await phone.restart();
+  world.now += 60;
+  await world.join(tang, { kind: PHONE, request: row.requestId });
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.handled, [{
+    requestId: row.requestId, accountId: tang.id, kind: 'phone', name: '唐棠', by: lin.id, at: world.now * 1000,
+  }]);
+  // It is told once, also when the server still lists the request.
+  world.requests.push(row);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content.waiting, phone.content.handled.length], [[], 1]);
+  const own = await askToJoin(world, he, { kind: 1 });
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.waiting.map(({ requestId }) => requestId), [own.requestId]);
+  world.now += 60;
+  await world.addDevice(he, world.deviceOf(he), { kind: 1, request: own.requestId });
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content.waiting, phone.content.handled.map(({ name, by }) => [name, by])],
+    [[], [['何佳', he.id], ['唐棠', lin.id]]]);
+  // Whoever never saw it waiting hears nothing.
+  const chens = new Phone(world, chen);
+  await chens.holds(await world.addDevice(chen, chenComputer));
+  await chens.sync.refresh();
+  assert.deepEqual(chens.content.handled, []);
+  // Only the latest ones are kept.
+  const others = Array.from({ length: 20 }, (_, i) => person(`第 ${i} 位`));
+  for (const who of others) await askToJoin(world, who, { id: randomUUID() });
+  await phone.sync.refresh();
+  for (const who of others) {
+    world.now += 60;
+    await world.join(who, { request: world.requests.find(({ accountId }) => accountId === who.id).requestId });
+  }
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.handled.map(({ name }) => name), others.map(({ name }) => name).reverse());
+});
+
+test('a request whose time is up waits no more, also without the server', async () => {
+  const { world, lin, tang } = await paymentsTeam();
+  const phone = new Phone(world, lin);
+  await phone.holds(await world.addDevice(lin, world.computer));
+  const early = Date.parse((await askToJoin(world, tang)).expiresAt);
+  await askToJoin(world, lin, { expiresAt: new Date(early + 60_000).toISOString() });
+  await phone.sync.refresh();
+  cut(world);
+  await phone.sync.refresh();
+  const waits = () => phone.content.waiting.map(({ name }) => name);
+  phone.now = early - 1;
+  assert.deepEqual(waits(), ['唐棠', '林晓']);
+  phone.now = early;
+  assert.deepEqual(waits(), ['林晓']);
+  phone.now = early + 60_000;
+  assert.deepEqual(waits(), []);
+  // A phone whose clock is days ahead hears from the server what still waits.
+  phone.now = early + 72 * 3600_000;
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual(waits(), ['唐棠', '林晓']);
+});
+
+test('a request that nobody saw to is forgotten after its time', async () => {
+  const { world, lin, tang } = await paymentsTeam();
+  const phone = new Phone(world, lin);
+  await phone.holds(await world.addDevice(lin, world.computer));
+  const row = await askToJoin(world, tang);
+  await phone.sync.refresh();
+  world.requests.length = 0;
+  phone.now = Date.parse(row.expiresAt) + 1;
+  await phone.sync.refresh();
+  await world.join(tang, { kind: PHONE, request: row.requestId });
+  await phone.sync.refresh();
+  assert.deepEqual(phone.content.handled, []);
+});
+
+test('people hear what happened to others since they came in', async () => {
+  const [lin, he, tang, wang] = ['林晓', '何佳', '唐棠', '王敏'].map(person);
+  const world = await TeamWorld.start(lin, { company: true });
+  await world.join(he);
+  await world.revoke(world.deviceOf(he));
+  await world.admit(await newDevice(he));
+  await world.join(tang);
+  // 王敏 is in the team by its list and has no device in it yet.
+  world.isMember = () => true;
+  const heard = async () => Promise.all([lin, he, tang, wang].map(async (who) => {
+    const phone = new Phone(world, who);
+    await phone.sync.refresh();
+    return phone.content.notices.map(({ kind, accountId, fromId }) => [kind, accountId, fromId]);
+  }));
+  const replaced = ['devices-replaced', he.id, ''];
+  assert.deepEqual(await heard(), [[replaced], [], [], []]);
+  await world.companyTransfer(he);
+  const recovered = ['owner-recovered', he.id, lin.id];
+  assert.deepEqual(await heard(), [[replaced, recovered], [recovered], [recovered], []]);
 });
 
 test('somebody who left is still known by name', async () => {
@@ -904,12 +1237,32 @@ test('refreshes that come together are one, and few requests are out at a time',
   assert.equal(world.seen.at(-1).quiet, true);
 });
 
-test('nothing is written and nothing is saved again when nothing changed', async () => {
-  const { phone } = await chensPhone();
-  await phone.sync.refresh();
+/** Does something with every check of a signature noted, and before each one what `first` says. */
+async function countChecks(run, first = () => {}) {
+  const crypto = currentCryptoPrimitives();
+  const { ed25519Verify } = crypto;
+  let checks = 0;
+  crypto.ed25519Verify = (...all) => {
+    checks++;
+    first(checks);
+    return ed25519Verify.apply(crypto, all);
+  };
+  try {
+    await run();
+  } finally {
+    crypto.ed25519Verify = ed25519Verify;
+  }
+  return checks;
+}
+
+test('nothing is checked, written or saved again when nothing changed', async () => {
+  const { phone, world, chen } = await chensPhone();
+  await askToJoin(world, chen);
+  assert.ok(await countChecks(() => phone.sync.refresh()) > 10);
+  assert.equal(phone.content.waiting.length, 1);
   phone.files.log.length = 0;
   phone.now += 60_000;
-  await phone.sync.refresh();
+  assert.equal(await countChecks(() => phone.sync.refresh()), 0);
   assert.deepEqual([phone.files.log, phone.content.savedAt], [[], phone.now]);
   phone.now += 3_600_000;
   await phone.sync.refresh();
@@ -933,7 +1286,7 @@ test('a write that failed is made up for by the next pass', async () => {
 });
 
 test('after an account or a server has changed nothing is saved or shown any more', async () => {
-  const { phone, world, chen } = await chensPhone();
+  const { phone, world, device } = await chensPhone();
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   world.answer = async ({ path }) => {
@@ -949,22 +1302,14 @@ test('after an account or a server has changed nothing is saved or shown any mor
   await Promise.all([pass, closed]);
   const isSame = () => [...phone.files.all].every(([path, bytes]) => files.get(path) === bytes);
   assert.deepEqual([phone.changes, isSame(), phone.sync.teams(), world.alarms], [changes, true, [], []]);
-  // That somebody is out of a team is not written down either: its files may be gone already.
+  // That this phone is out is not written down either, when it comes out just then: the files may be gone already.
   world.answer = null;
   await phone.restart();
   await phone.sync.refresh();
-  await world.remove(chen);
+  await world.revoke(device);
   phone.files.log.length = 0;
-  const { store } = phone;
-  const { sayFarewell } = store;
-  store.sayFarewell = (...all) => { throw new Error(`${all.length} said`); };
-  world.answer = ({ path }) => {
-    if (path.includes('/chain/')) void phone.sync.close();
-    return null;
-  };
-  await phone.sync.refresh();
-  store.sayFarewell = sayFarewell;
-  assert.deepEqual(phone.files.log, []);
+  const checks = await countChecks(() => phone.sync.refresh(), (count) => { if (count === 1) void phone.sync.close(); });
+  assert.deepEqual([checks > 0, phone.files.log], [true, []]);
 });
 
 test('closing waits for nobody who does not answer', async () => {
