@@ -1875,6 +1875,10 @@ export struct HomeSessionsTab {
       } else {
         state.title = formatInstanceTemplate(c.problemServerErrorTitle, 'server', active.name);
         state.body = c.problemServerErrorBody;
+        if (trouble.length > 0) {
+          state.signInAgainLabel = account.signInAgainLabel ?? '';
+          state.problem = companySignInAgainProblem(this.account, this.strings.language === 'zh-CN');
+        }
       }
       return state;
     }

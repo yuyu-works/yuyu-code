@@ -7,7 +7,7 @@ import {
   createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify,
 } from 'node:crypto';
 import {
-  ACCOUNT_REDIRECT_URI, AccountError, AccountService, AccountSession, buildPinnedHttpRequest,
+  AccountError, AccountService, AccountSession, buildPinnedHttpRequest,
   currentCryptoPrimitives, decodeBase64, decodeTeamCbor, pinnedTarget, SessionRenewal, setCryptoPrimitives,
 } from '../main/ets/index.ts';
 
@@ -102,6 +102,8 @@ export class CompanyServer {
   accountId = 'account-1';
   /** Off for a server that renews nothing, which also refuses parameters it does not know. */
   renews = true;
+  /** What it says it is. */
+  mode = 'self-hosted';
   accessMs = 15 * MINUTE;
   sessionMs = 7 * DAY;
   isIdpDown = false;
@@ -133,18 +135,28 @@ export class CompanyServer {
     return this.seen.filter(({ form }) => form.grant_type === 'refresh_token');
   }
 
-  /** What the browser does with the address the app opened. The result is where it goes afterwards. */
-  browse(startUrl) {
+  /**
+   * What the browser does with the address the app opened. The result is where it goes afterwards, with a code or the
+   * `error`, and from the servers in `named` by its own account.
+   */
+  browse(startUrl, { named = [this.origin], error = '' } = {}) {
     const { origin, pathname, searchParams } = new URL(startUrl);
     assert.equal(origin + pathname, `${this.origin}/api/auth/oidc/start`);
     const known = ['client_id', 'client_version', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state'];
     if (this.renews) known.push('bind_pk_sha256');
     for (const name of searchParams.keys()) assert.ok(known.includes(name), `The server refuses ${name}`);
-    const code = token('code+/=');
-    this.#codes.set(code, {
-      challenge: searchParams.get('code_challenge'), keyHash: searchParams.get('bind_pk_sha256'),
-    });
-    const back = new URLSearchParams({ code, state: searchParams.get('state') });
+    const back = new URLSearchParams();
+    if (error !== '') {
+      back.set('error', error);
+    } else {
+      const code = token('code+/=');
+      this.#codes.set(code, {
+        challenge: searchParams.get('code_challenge'), keyHash: searchParams.get('bind_pk_sha256'),
+      });
+      back.set('code', code);
+    }
+    for (const name of named) back.append('iss', name);
+    back.set('state', searchParams.get('state'));
     return `${searchParams.get('redirect_uri')}?${back}`;
   }
 
@@ -172,10 +184,11 @@ export class CompanyServer {
     switch (`${request.method} ${request.path}`) {
       case 'GET /api/v1/instance':
         return reply(200, {
-          schemaVersion: 1, instanceId: this.instanceId, mode: 'self-hosted', name: 'Work',
+          schemaVersion: 1, instanceId: this.instanceId, mode: this.mode, name: 'Work',
           identityProviders: [{ type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' }],
           endpoints: { account: this.origin, token: TOKEN, revoke: '/api/oauth/revoke', me: ME },
-          minimumClientVersion: '0.1.20', modules: ['account'], egress: 'internal', recovery: 'company-optional',
+          minimumClientVersion: '0.1.20', modules: ['account'], egress: 'internal',
+          recovery: this.mode === 'hosted' ? 'members-only' : 'company-optional',
           ...(this.renews ? { session: { renewal: 'idp', accessTtlSeconds: this.accessMs / SECOND } } : {}),
         });
       case `POST ${TOKEN}`:
@@ -353,7 +366,7 @@ export class Phone {
     this.session = new AccountSession(this.service(this.server), this.file(this.server), {
       randomToken: (bytes) => randomBytes(bytes).toString('base64url'),
       challenge: async (verifier) => sha256(verifier).toString('base64url'),
-    }, (state) => this.states.push(state), now, this.renewal);
+    }, (state) => this.states.push(state), now, this.renewal, (line) => this.logged.push(line));
     this.use(this.server);
   }
 
@@ -391,10 +404,10 @@ export class Phone {
   }
 
   /** Goes as far as the browser, and says where that then leads. */
-  async openSignIn() {
+  async openSignIn(answer) {
     this.opened = '';
     await this.session.signIn(CLIENT, async (url) => { this.opened = url; });
-    return this.opened === '' ? '' : this.server.browse(this.opened);
+    return this.opened === '' ? '' : this.server.browse(this.opened, answer);
   }
 
   async signIn() {
@@ -403,9 +416,7 @@ export class Phone {
   }
 
   async signInRefused(error) {
-    await this.openSignIn();
-    const { searchParams } = new URL(this.opened);
-    await this.session.completeSignIn(`${ACCOUNT_REDIRECT_URI}?error=${error}&state=${searchParams.get('state')}`);
+    await this.session.completeSignIn(await this.openSignIn({ error }));
   }
 
   toBackground() {
