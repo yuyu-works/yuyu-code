@@ -114,6 +114,8 @@ struct CompanyTroubleView: View {
       case .personal: app.canUseOwnComputers
       case .checkForUpdates: !app.companyManagesDevice
       case .copyDetails: trouble.certificate != nil
+      // It can only help where the trouble is that the last sign-in is not renewed.
+      case .signInAgain where trouble == .serverError: app.account.renewal.trouble == .serverError
       default: true
       }
     }

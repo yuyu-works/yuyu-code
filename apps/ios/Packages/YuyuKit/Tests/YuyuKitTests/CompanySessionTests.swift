@@ -170,6 +170,8 @@ private final class Company: Sendable {
     var faults: [Fault] = []
     /// What every renewal runs into after those.
     var outage: Fault?
+    /// What every request with access runs into.
+    var refusal: Fault?
     /// Whether nothing at all gets through.
     var isAway = false
     /// How often the app was started. Only the last one is still there to send anything.
@@ -328,6 +330,8 @@ private final class Company: Sendable {
       fault = state.silence
     } else if form["grant_type"] == "refresh_token" {
       fault = state.faults.isEmpty ? state.outage : state.faults.removeFirst()
+    } else if bearer != nil {
+      fault = state.refusal
     }
     switch fault {
     case .unreachable?: throw URLError(.cannotConnectToHost)
@@ -849,7 +853,6 @@ private final class Screen: Sendable {
     End(answer: .refusal(403, "group_not_allowed"), shown: .noAccess),
     End(answer: .refusal(403, "account_disabled", "account_disabled"), shown: .disabled),
     End(answer: .refusal(400, "invalid_session_proof", "signature"), shown: .expired),
-    End(answer: .refusal(400, "invalid_request"), shown: .expired),
     End(answer: last(access: 0), shown: .expired),
     End(answer: last(access: 5), shown: .expired),
   ]
@@ -886,9 +889,20 @@ private final class Screen: Sendable {
     Trouble(outage: .refusal(400, "invalid_session_proof", "replayed"), shown: .serverError),
     // A proxy in front of the server that is not set up right.
     Trouble(outage: .refusal(403, "forbidden"), shown: .serverError),
+    // Any other refusal, as a proxy on the way gives them, too.
+    Trouble(outage: .refusal(400, "invalid_request"), shown: .serverError),
+    Trouble(outage: .refusal(400, "invalid_session_proof"), shown: .serverError),
+    Trouble(outage: .refusal(401, "invalid_token"), shown: .serverError),
+    Trouble(outage: .refusal(404, "not_found"), shown: .serverError),
+    Trouble(outage: .refusal(426, "upgrade_required"), shown: .serverError),
     // The words that end a sign-in, though not from what may say them.
     Trouble(outage: .refusal(500, "invalid_grant", "expired"), shown: .serverError),
     Trouble(outage: .refusal(503, "account_disabled"), shown: .serverError),
+    Trouble(outage: .refusal(401, "invalid_grant", "expired"), shown: .serverError),
+    Trouble(outage: .refusal(401, "invalid_session_proof", "signature"), shown: .serverError),
+    Trouble(outage: .refusal(401, "account_disabled", "account_disabled"), shown: .serverError),
+    Trouble(outage: .refusal(401, "group_not_allowed"), shown: .serverError),
+    Trouble(outage: .refusal(401, "unsupported_grant_type"), shown: .serverError),
     Trouble(outage: .refusal(429, "invalid_token"), shown: nil),
     Trouble(outage: .distrusted, shown: nil),
     Trouble(
@@ -931,6 +945,37 @@ private final class Screen: Sendable {
     _ = try await next.account.clients()
     #expect(phone.company.good == [phone.record?.refreshToken])
     #expect(screen.statuses.count == 1)
+  }
+
+  private struct Refusal: Sendable {
+    let answer: Company.Fault
+    /// Nil where the sign-in goes on.
+    let ends: SignedOutReason?
+  }
+
+  private static let refusals = [
+    Refusal(answer: .refusal(401, "invalid_token"), ends: .invalid),
+    Refusal(answer: .refusal(403, "account_disabled", "account_disabled"), ends: .disabled),
+    // The same words, though not from what may say them.
+    Refusal(answer: .refusal(403, "invalid_token"), ends: nil),
+    Refusal(answer: .refusal(503, "account_disabled"), ends: nil),
+    Refusal(answer: .refusal(400, "invalid_grant", "expired"), ends: nil),
+  ]
+
+  /// The server refuses a request, and would renew the sign-in.
+  @Test(arguments: refusals.indices) func aRefusedRequestEndsASignInOnlyInTheServersWords(row: Int) async throws {
+    let refusal = Self.refusals[row]
+    let phone = try Phone()
+    let app = try await phone.signedIn()
+    phone.company.state.withLock { $0.refusal = refusal.answer }
+    await #expect(throws: AccountServiceError.self) { try await app.account.clients() }
+    guard refusal.ends == nil else {
+      #expect(await app.account.status == .signedOut(reason: refusal.ends, failure: nil))
+      return #expect(phone.keychain.items.isEmpty)
+    }
+    phone.company.state.withLock { $0.refusal = nil }
+    _ = try await app.account.clients()
+    #expect(phone.company.good == [phone.record?.refreshToken])
   }
 
   /// Numbers no server should give cost neither the app nor the sign-in.

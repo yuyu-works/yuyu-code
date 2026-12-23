@@ -6954,6 +6954,17 @@
         }
       }
     },
+    "Can’t connect to %@. Check that you’re on your company’s network or VPN, then try again in a bit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%@。看看是不是连着公司内网或 VPN，过一会儿再试。"
+          }
+        }
+      }
+    },
     "Can’t reach %@. Check that you’re on your company’s network or VPN, and that the address is right.": {
       "extractionState": "manual",
       "localizations": {

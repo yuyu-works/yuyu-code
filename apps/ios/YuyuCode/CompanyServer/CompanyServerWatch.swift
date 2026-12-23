@@ -217,8 +217,20 @@ extension AppModel {
     let outcome = await account.signIn(using: session)
     // While the last sign-in is still good, no page says that a new one did not finish.
     if account.isSignedIn, case .signedOut(_, let failure?) = outcome {
-      let words = words(for: CompanyTrouble(failure, policy: instancePolicy))
-      toast = Toast(message: words.title, action: String(localized: "OK")) {}
+      let trouble = CompanyTrouble(failure, policy: instancePolicy)
+      let server = activeInstance.displayTitle
+      let message =
+        switch trouble {
+        case .unreachable:
+          yuyuText(
+            "Can’t connect to \(server). Check that you’re on your company’s network or VPN, then try again in a bit.")
+        case .serverError:
+          yuyuText(
+            "Something went wrong on \(server). It’s not on your side. Try again in a bit, and tell IT if it keeps happening."
+          )
+        default: words(for: trouble).title
+        }
+      toast = Toast(message: message, action: String(localized: "OK"), seconds: 8) {}
     }
     return outcome
   }
