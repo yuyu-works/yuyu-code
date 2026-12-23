@@ -717,6 +717,14 @@ private final class SlowingSession {
     #expect(slowestMove(to: 290) { SlowingSession(150, beside: 120, hearing: everyMs) } <= 40)
   }
 
+  @Test func triesAnotherRelayOnceWhenItsOwnGotSlowerForGood() {
+    let session = SlowingSession(100, beside: 160, hearing: 2_000)
+    session.clock.pass(.seconds(60))
+    session.ms = 170
+    session.clock.pass(.seconds(1_200))
+    #expect(session.compared == 1 && !session.moved)
+  }
+
   @Test(arguments: [0, 2_000])
   func staysForASlowPingNowAndThen(everyMs: Int) {
     let session = SlowingSession(60, beside: 20, hearing: everyMs)
