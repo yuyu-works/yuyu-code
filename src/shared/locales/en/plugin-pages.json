@@ -71,7 +71,7 @@
   "pick": {
     "none": "No images were added",
     "unsupported_type": "At least one file is animated, or isn’t a type of image this page takes.",
-    "too_large": "There are too many, or one is too large. An image can be up to {{each}} MiB and {{edge}} pixels a side, and all of them together {{total}} MiB.",
+    "too_large": "There are too many, or one is too large. An image can be up to {{each}} MiB, {{edge}} pixels a side and {{pixels, number(notation: compact; compactDisplay: long)}} pixels overall, and all of them together {{total}} MiB.",
     "busy": "The page has as many images as it can hold, or others are still being added. Remove some, or try again in a moment.",
     "unavailable": "The images couldn’t be read. Choose them again.",
     "failed": "The images couldn’t be read. Choose them again.",

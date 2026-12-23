@@ -118,6 +118,7 @@ const PICK_LIMITS = {
   each: MEDIA_LIMITS.fileBytes / 1024 ** 2,
   total: MEDIA_LIMITS.batchBytes / 1024 ** 2,
   edge: MEDIA_LIMITS.edge,
+  pixels: MEDIA_LIMITS.pixels,
 }
 
 export interface PageHandle {
