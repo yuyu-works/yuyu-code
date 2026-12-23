@@ -39,7 +39,7 @@ struct DraftImagePresentation: Identifiable {
     sessionId: String? = nil
   ) -> MediaItem? {
     DraftAttachmentPreview.item(for: previewInput(for: attachment, in: attachments), sessionId: sessionId)
-      .map(MediaItem.init(draftPreview:))
+      .map { MediaItem(draftPreview: $0) }
   }
 
   static func presentation(
@@ -59,7 +59,9 @@ struct DraftImagePresentation: Identifiable {
       }
     }
     let lease = DraftPreviewLease(bytesByDraftId: localBytes)
-    let mediaItems = selection.items.map(MediaItem.init(draftPreview:))
+    let mediaItems = selection.items.map { entry in
+      MediaItem(draftPreview: entry, thumb: inputs.first { $0.id == entry.draftId }?.thumbDataURL)
+    }
     return DraftImagePresentation(
       host: host,
       target: MediaTarget(items: mediaItems, index: selection.startIndex),
