@@ -1499,13 +1499,16 @@ private struct MoveSetup: Sendable {
     pace(regionRelay, .milliseconds(40))
     pace(mainRelay, .milliseconds(60))
     var timing = timing
-    timing.quiet = .milliseconds(400)
+    timing.quiet = .milliseconds(200)
     timing.answer = .milliseconds(300)
+    // Pings 40 ms late already make a busy machine compare, which must not put off the comparison
+    // that this is about.
+    timing.slowCompareGap = .milliseconds(100)
     let (channel, recorder) = try await connect(timing)
     let sending = keepSending()
     defer { sending.cancel() }
     try await Task.sleep(for: .milliseconds(1000))
-    #expect(tries == 0)
+    #expect(recorder.reaches == [Self.here])
 
     pace(regionRelay, .milliseconds(200))
     try await recorder.until { $0.reaches.last == Self.there }
