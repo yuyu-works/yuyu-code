@@ -498,7 +498,7 @@ class RelayRegionStore {
       for (const legs of this.sponsorLegsByHost.values()) {
         for (const leg of legs) origins.add(leg.region.origin);
       }
-      void this.measureOrigins(Array.from(origins));
+      void this.measureSponsors(Array.from(origins));
     }
   }
 
@@ -644,7 +644,12 @@ class RelayRegionStore {
     this.publish();
     if (!this.sponsorsOn()) return;
     if (!accountSession.hasRelayToken) await this.ensureRelayToken();
-    await this.measureOrigins(legs.map((leg: HostLegRegion): string => leg.region.origin));
+    await this.measureSponsors(legs.map((leg: HostLegRegion): string => leg.region.origin));
+  }
+
+  /** Times those of `origins` still in use, each through the pin its signed entry gives. */
+  private async measureSponsors(origins: string[]): Promise<void> {
+    await this.measureOrigins(origins.filter((origin: string): boolean => this.sponsorInUse(origin) !== null));
   }
 
   /** The sponsor node at `origin` while nodes like it are used and no official node has its place. */

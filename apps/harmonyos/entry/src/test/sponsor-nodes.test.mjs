@@ -26,7 +26,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
   const signer = await crypto.generateEd25519KeyPair();
   const keys = { test: kit.encodeBase64Url(signer.publicKey) };
   const f = {
-    uptime: 1_000_000, wall: 1_700_000_000_000, dials: [], exchanges: 0, serial: 0, tokens: new Set(tokens),
+    uptime: 1_000_000, wall: 1_700_000_000_000, dials: [], timed: [], exchanges: 0, serial: 0, tokens: new Set(tokens),
     pings: { [official.origin]: 80, [nodeA.origin]: 10, [nodeB.origin]: 20 },
     answer: () => { throw new kit.HostClosedError('offline'); },
   };
@@ -72,7 +72,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
       if (url === MAIN + '/v1') {
         return { responseCode: 200, result: JSON.stringify({ relay: 'kettu', protocol: 1, features: ['regions', 'relay-tokens'] }) };
       }
-      return url === MAIN + '/v1/regions' ? { responseCode: 200, result: JSON.stringify(f.officialList), header: {} }
+      return (f.timed.push([url, null]), url === MAIN + '/v1/regions') ? { responseCode: 200, result: JSON.stringify(f.officialList), header: {} }
         : { responseCode: 200 };
     },
   }) };
@@ -83,7 +83,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
     fileIo: { OpenMode: {}, accessSync: () => false, openSync: () => ({ fd: 1 }), closeSync() {}, fsyncSync() {},
       writeSync: (_fd, text) => text.length, renameSync() {} },
     preferences: { getPreferencesSync: () => ({ getSync: (_key, fallback) => fallback, putSync() {}, async flush() {} }) },
-    AppStorage: { setOrCreate() {} }, pinnedPing: async origin => f.pings[origin] ?? null, pinnedHttpGet: async () => null,
+    AppStorage: { setOrCreate() {} }, pinnedPing: async (origin, pin) => { f.timed.push([origin, pin]); return f.pings[origin] ?? null; }, pinnedHttpGet: async () => null,
     systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => f.uptime },
   };
   f.store = new Function(...Object.keys(storeDeps), storeSource + '\nreturn relayRegions;')(...Object.values(storeDeps));
@@ -265,6 +265,18 @@ test('a sponsor node that its list drops or stops is no longer dialed, and offic
     assert.equal(f.dialed(official.origin).length, 1);
     assertTokensKept(f);
   }
+});
+
+test('sponsor nodes turned on again are timed through their pins, but for one its list dropped', async () => {
+  const f = await setup();
+  f.store.setOfficialOnly(true);
+  await f.store.adoptHostSponsors('another-host', await f.sponsorsMessage([nodeB]));
+  f.uptime += 86_400_000;
+  f.timed.length = 0;
+  f.store.setOfficialOnly(false);
+  for (let i = 0; i < 50; i++) await turn();
+  const nodes = f.timed.filter(([url]) => [nodeA, nodeB].some(node => url.startsWith(node.origin)));
+  assert.deepEqual(nodes, [[nodeB.origin, nodeB.pin]]);
 });
 
 test('a node with another certificate is refused before any token, and the next is tried', async () => {
