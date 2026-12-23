@@ -4,7 +4,7 @@ Mistakes made in this repository, and what to do instead. Read them before you c
 
 A review of each day's merges keeps this file current, and other changes leave it alone. A mistake gets in once two changes show it, or after one that lost data, leaked a secret or broke a release. Seen on three days, it becomes a lint rule, a test or a line in [AGENTS.md](./AGENTS.md), and leaves once that is in. It also leaves when nobody has seen it for 60 days. There are at most 30.
 
-Reviewed through `0d11caf90`.
+Reviewed through `17c651bfb`.
 
 ## Read a failed check before you run it again
 
@@ -52,7 +52,7 @@ Seen 2026-12-19 (#241, #274), 2026-12-20 (#327, #338, #350).
 
 Clients have called methods, sent parameters and read fields that the host does not have, often hiding the refusal or showing a made-up state, and have dropped what an older or newer host words differently. Check requests and decoders against the host's own tables and types, for current and older hosts, and offer a control only when the host announces support for it.
 
-Seen 2026-12-19 (#177, #226), 2026-12-20 (#297, #305), 2026-12-22 (#676, #686, #691, #694, #707, #731, #778, #821), 2026-12-23 (#852, #867, #1028).
+Seen 2026-12-19 (#177, #226), 2026-12-20 (#297, #305), 2026-12-22 (#579, #594, #676, #686, #691, #694, #707, #731, #778, #821), 2026-12-23 (#852, #867, #1028).
 
 ## Preserve credentials when secure storage is unavailable
 
@@ -124,13 +124,13 @@ Seen 2026-12-22 (#784), 2026-12-23 (#1021, #1131, #1182), 2026-12-24 (#1310).
 
 Settings, the session or the routine can change while a plugin preflight or a confirmation is being awaited, so a grant decided earlier no longer holds. After the last wait, read the current state again and ask when it no longer matches.
 
-Seen 2026-12-21 (#547), 2026-12-22 (#636).
+Seen 2026-12-21 (#547), 2026-12-22 (#609, #636).
 
 ## Send a code and translate where the text is shown
 
 Hosts and stores kept or sent finished sentences, so clients showed English in every language, or the old language after a switch. Store and send a code with its parameters, and translate it when it is drawn.
 
-Seen 2026-12-21 (#505, #516, #517), 2026-12-22 (#559, #700).
+Seen 2026-12-21 (#505, #516, #517, #543), 2026-12-22 (#559, #700).
 
 ## Clear an in-progress mark however the work ends
 
@@ -143,3 +143,15 @@ Seen 2026-12-21 (#498, #545), 2026-12-22 (#568).
 A HarmonyOS builder keeps the arguments it was first given by value, so a page showed one request while its button answered another. Read changing values from state inside the builder, and test a second value on the same page.
 
 Seen 2026-12-23 (#898, #1000).
+
+## Keep a loaded picture across view rebuilds
+
+Avatars flashed their placeholder each time a view was built again, because it started empty and loaded once more. Cache the decoded picture, draw it on the first pass, and show the placeholder only when there is nothing to show.
+
+Seen 2026-12-21 (#564), 2026-12-22 (#538).
+
+## Follow the language chosen in the app
+
+Phone apps kept showing English or the system's language after the user chose another in the app, because some strings were looked up elsewhere or were not rebuilt on a switch. Look up every shown string in the app's language, and switch it while the screen is open in a test.
+
+Seen 2026-12-22 (#546, #548).
