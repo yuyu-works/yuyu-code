@@ -178,12 +178,34 @@ public struct KeychainStore: SecretStore {
     throw KeychainError(status: status)
   }
 
-  private func addItem(_ secret: Data, account: String, group: String?) -> OSStatus {
+  /// The names of all items of `service`, without what is in them.
+  public func accounts() throws -> [String] {
+    var q: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: service,
+      kSecUseDataProtectionKeychain: true,
+      kSecReturnAttributes: true,
+      kSecMatchLimit: kSecMatchLimitAll,
+    ]
+    if let accessGroup { q[kSecAttrAccessGroup] = accessGroup }
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(q as CFDictionary, &result)
+    if status == errSecItemNotFound { return [] }
+    guard status == errSecSuccess else { throw KeychainError(status: status) }
+    return (result as? [[CFString: Any]] ?? []).compactMap { $0[kSecAttrAccount] as? String }
+  }
+
+  /// A new item, which stays on this device: never in a backup for another one, nor in iCloud.
+  func attributes(of secret: Data, account: String, group: String?) -> [CFString: Any] {
     var q = query(account, group: group)
     q[kSecValueData] = secret
     q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     q[kSecAttrSynchronizable] = false
-    return SecItemAdd(q as CFDictionary, nil)
+    return q
+  }
+
+  private func addItem(_ secret: Data, account: String, group: String?) -> OSStatus {
+    SecItemAdd(attributes(of: secret, account: account, group: group) as CFDictionary, nil)
   }
 
   public func add(_ secret: Data, account: String) throws -> Data {
