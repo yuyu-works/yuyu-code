@@ -235,6 +235,11 @@ export function codeNow<Code extends ResultCode>(
   }
 }
 
+/** Whether a commit is named by its whole hash, of either length that git has. */
+export function isFullCommit(commit: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)
+}
+
 /** As much of a commit as people read out to each other. */
 export function shortSha(commit: string): string {
   return commit.slice(0, 7)

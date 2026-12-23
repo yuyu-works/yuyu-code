@@ -29,6 +29,7 @@ import { ask } from './client'
 import { OpenCopy } from './copies'
 import {
   codeNow,
+  isFullCommit,
   isMine,
   isViewOnly,
   lastAttempt,
@@ -58,8 +59,6 @@ import { failureText, useTaskText, type TaskTextKey } from './text'
 
 type TextField = 'summary' | 'tests' | 'unfinished'
 type Switched = keyof ResultDraft['on']
-
-const FULL_COMMIT = /^[0-9a-f]{40}$/i
 
 const NEW_DRAFT: ResultDraft = {
   summary: '',
@@ -205,7 +204,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const commit = draft.commit.trim()
   const pullRequest = isOn('pullRequest') ? draft.pullRequest.trim() : ''
   const sendsBranch = repoId !== null && isOn('branch')
-  const isBranchGood = branch !== '' && FULL_COMMIT.test(commit)
+  const isBranchGood = branch !== '' && isFullCommit(commit)
   const toSend: TeamTaskDeliveryDraft = {
     summary: draft.summary.trimEnd(),
     tests: (isOn('tests') && draft.tests.trimEnd()) || null,
@@ -434,13 +433,13 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                       className="yy-task-wide font-mono"
                       spellCheck={false}
                       aria-label={t('deliver.commitHint')}
-                      aria-invalid={commit !== '' && !FULL_COMMIT.test(commit)}
+                      aria-invalid={commit !== '' && !isFullCommit(commit)}
                       placeholder={t('deliver.commitHint')}
                       value={draft.commit}
                       onChange={(event) => typeCode('commit', event.target.value)}
                     />
                   </div>
-                  {commit !== '' && !FULL_COMMIT.test(commit) && (
+                  {commit !== '' && !isFullCommit(commit) && (
                     <p className="yy-team-inline-error">{t('deliver.commitBad')}</p>
                   )}
                 </FieldFrame>

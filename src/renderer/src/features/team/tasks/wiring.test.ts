@@ -2,11 +2,12 @@
 // else, show a task as it stands now, and have a thing done once however often it is asked for.
 
 import { createInstance } from 'i18next'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
+  LocalRepoBindingRecord,
   TeamDetailSnapshot,
   TeamProjectSummary,
   TeamSummary,
@@ -52,8 +53,10 @@ import {
   readOpenTasks,
   readTask,
   useTaskStore,
+  useLinkedFolder,
   type ResultDraft,
 } from './store'
+import { TaskForm } from './task-form'
 import { TaskPage } from './task-page'
 
 const ids = { teamId: 'team', projectId: 'project' }
@@ -166,9 +169,11 @@ beforeAll(async () => {
               ? (listener: (run: TeamTaskRun) => void) => (runChange = listener)
               : tasks.api[name as keyof TeamTasksApi],
       }),
+      teams: { inspectLocalRepoFolder: async () => ({ ok: true, data: folder }) },
     },
   })
 })
+let folder: LocalRepoBindingRecord
 let change: (change: TeamTasksChange) => void
 let runChange: (run: TeamTaskRun) => void
 
@@ -192,7 +197,7 @@ const team = {
     ...{ myAccountId: 'me', myDeviceStatus: 'approved', connection: 'online', syncedAt: 1 },
     lockState: { level: 'none' },
   },
-  ...{ members: [], projects: [project], devices: [] },
+  ...{ members: [], projects: [project], devices: [], resources: [] },
 } as unknown as TeamDetailSnapshot
 
 /** What the window hears of the team, apart from its tasks. */
@@ -204,7 +209,7 @@ function showsTeam(changes: Partial<TeamSummary>, ofProject?: Partial<TeamProjec
 
 const names = { name: () => 'Lin', startName: () => 'Lin' }
 
-function draw(what: 'task' | 'board'): string {
+function draw(what: 'task' | 'board' | ReactElement): string {
   // A static render only reads a store's first state.
   Object.assign(unread, useTaskStore.getState())
   const scope = { team, project, lead: true, names }
@@ -214,7 +219,9 @@ function draw(what: 'task' | 'board'): string {
       children:
         what === 'task'
           ? createElement(TaskPage, { scope, taskId: 'task', page: undefined })
-          : createElement(TaskBoard, { team, projectId: 'project' }),
+          : what === 'board'
+            ? createElement(TaskBoard, { team, projectId: 'project' })
+            : what,
     }),
   )
 }
@@ -478,6 +485,49 @@ describe('asking for something', () => {
     await createTask(input)
     await createTask(input)
     expect(new Set(tasks.asked).size).toBe(3)
+  })
+})
+
+describe('the commit that a new task starts from', () => {
+  // As the team's records have the folder, which is from when it was linked.
+  const linked = {
+    ...{ projectId: 'project', repoId: 'repo', localPath: '/app', remoteName: 'origin' },
+    ...{ detectedRemoteUrl: null, detectedBranch: 'main', baselineCommit: null },
+    ...{ status: 'bound', checkedAt: 1 },
+  } as const satisfies LocalRepoBindingRecord
+  const withFolder = {
+    ...project,
+    repo: {
+      repoId: 'repo',
+      hostType: 'custom',
+      canonicalUrl: 'https://git.example/app',
+      version: 1,
+    },
+    localBinding: linked,
+  } as TeamProjectSummary
+  const Form = () =>
+    createElement(TaskForm, {
+      scope: { team, project: withFolder, lead: true, names },
+      detail: null,
+    })
+
+  it('is the one that its linked folder has now', async () => {
+    folder = { ...linked, baselineCommit: 'a'.repeat(40) }
+    expect(draw(createElement(Form))).toContain('teamTasks.make.repoUnlinked')
+    await vi.waitFor(() => expect(draw(createElement(Form))).toContain('main @ aaaaaaa'))
+  })
+
+  it('stays the same while it is not known whether the task was made', async () => {
+    const sees = (isSent: boolean) => {
+      const Folder = () => useLinkedFolder(withFolder, isSent)?.baselineCommit ?? 'none'
+      return draw(createElement(Folder))
+    }
+    folder = { ...linked, baselineCommit: 'a'.repeat(40) }
+    await vi.waitFor(() => expect(sees(false)).toContain('aaaaaaa'))
+    folder = { ...linked, baselineCommit: 'b'.repeat(40) }
+    sees(true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sees(true)).toContain('aaaaaaa')
   })
 })
 

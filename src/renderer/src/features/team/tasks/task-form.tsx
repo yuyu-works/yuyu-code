@@ -12,8 +12,11 @@ import {
   TEAM_TASK_DEFAULT_PRIORITY,
   TEAM_TASK_LIMITS,
   TEAM_TASK_PRIORITIES,
+  type LocalRepoBindingRecord,
+  type TeamProjectSummary,
   type TeamTaskContent,
   type TeamTaskDetail,
+  type TeamTaskRepository,
   type TeamTaskSummary,
 } from '@shared/teams'
 import { Segmented } from '@renderer/features/settings/controls'
@@ -31,7 +34,7 @@ import {
   TeamQuiet,
   TeamSideCard,
 } from '../team-parts'
-import { isViewOnly, peopleOf, PERMISSIONS, utf8Bytes } from './model'
+import { isFullCommit, isViewOnly, peopleOf, PERMISSIONS, utf8Bytes } from './model'
 import {
   Banner,
   Commit,
@@ -47,6 +50,7 @@ import {
   command,
   createTask,
   keepTaskDraft,
+  useLinkedFolder,
   usePresence,
   useSending,
   useTaskStore,
@@ -55,7 +59,6 @@ import {
 import { useTaskText } from './text'
 
 const NOBODY = ''
-const FULL_COMMIT = /^[0-9a-f]{40}$/i
 
 const PRIORITY_TEXT = { 1: 'make.p1', 2: 'make.p2', 3: 'make.p3', 4: 'make.p4' } as const
 
@@ -76,6 +79,17 @@ function draftOf(editing: Editing | null): TaskDraft {
     priority: editing?.task.priority ?? TEAM_TASK_DEFAULT_PRIORITY,
     base: editing?.task.contentVersion ?? null,
   }
+}
+
+/** Where a task starts: at the commit that the project's folder on this computer has. */
+function startOf(
+  { repo }: TeamProjectSummary,
+  folder: LocalRepoBindingRecord | null,
+): TeamTaskRepository[] {
+  const baseCommit = folder?.status === 'bound' ? folder.baselineCommit : null
+  const branch = folder?.detectedBranch ?? repo?.defaultBranch
+  if (!repo || !branch || !baseCommit || !isFullCommit(baseCommit)) return []
+  return [{ repoId: repo.repoId, branch, baseCommit }]
 }
 
 export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTaskDetail | null }) {
@@ -106,15 +120,11 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const assignee = lead ? people.find((p) => p.accountId === draft.assigneeId) : undefined
   const reviewer = lead ? people.find((p) => p.accountId === draft.reviewerId) : undefined
 
-  const { repo, localBinding: binding } = project
-  const baseCommit =
-    binding?.status === 'bound' && FULL_COMMIT.test(binding.baselineCommit ?? '')
-      ? binding.baselineCommit
-      : null
-  const branch = binding?.detectedBranch ?? repo?.defaultBranch ?? null
-  const repositories =
-    editing?.content.repositories ??
-    (repo && baseCommit && branch ? [{ repoId: repo.repoId, branch, baseCommit }] : [])
+  const { repo } = project
+  const folder = useLinkedFolder(project, sending !== null || failure?.code === 'unconfirmed')
+  // A task that was written before the folder was linked gets its repository with the next change.
+  const from = editing?.content.repositories ?? []
+  const repositories = from.length > 0 ? from : startOf(project, folder)
 
   const tooLong = (
     [
@@ -129,7 +139,8 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
     description === saved.description.trim() &&
     acceptance === saved.acceptance.trim() &&
     draft.permission === saved.permission &&
-    draft.priority === saved.priority
+    draft.priority === saved.priority &&
+    repositories.length === from.length
   const missing = !title
     ? t('make.needsName')
     : !description

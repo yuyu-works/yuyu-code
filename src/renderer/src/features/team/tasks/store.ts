@@ -8,6 +8,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import {
   TEAM_TASK_STATUSES,
+  type LocalRepoBindingRecord,
   type TeamProjectSummary,
   type TeamSummary,
   type TeamTaskCommandInput,
@@ -80,6 +81,8 @@ interface TaskStore {
   /** The runs of this computer; null until read. */
   runs: TeamTaskRun[] | null
   inbox: TeamTaskInboxItem[]
+  /** The projects' folders on this computer as they were last looked at. */
+  folders: Record<string, LocalRepoBindingRecord>
   /** The project last looked at, by team. */
   project: Record<string, string>
   filter: TaskFilter
@@ -96,6 +99,7 @@ const NOTHING: TaskStore = {
   presence: {},
   runs: null,
   inbox: [],
+  folders: {},
   project: {},
   filter: 'all',
   taskDrafts: {},
@@ -496,6 +500,41 @@ export function usePresence(
     }
   }, [teamId, projectId])
   return useTaskStore((s) => (projectId ? s.presence[projectId] : undefined))
+}
+
+/**
+ * The project's folder on this computer. What the team's records have of it is from when it was
+ * linked, and the member pulls and switches branches elsewhere, so it is looked at when a page
+ * opens and when they are back. Not while something that names its commit `isSent`, though: a
+ * second try after no answer has to ask for just the same.
+ */
+export function useLinkedFolder(
+  { teamId, projectId, localBinding }: TeamProjectSummary,
+  isSent: boolean,
+): LocalRepoBindingRecord | null {
+  const path = localBinding?.localPath
+  const key = `${projectId}:${path}`
+  useEffect(() => {
+    if (!path || isSent) return
+    let over = false
+    const look = () => {
+      const isLatest = takeTurn(`folder:${key}`)
+      void window.kettu?.teams
+        ?.inspectLocalRepoFolder(teamId, projectId, path)
+        .catch(() => null)
+        .then((found) => {
+          if (over || !found?.ok || !isLatest()) return
+          useTaskStore.setState((s) => ({ folders: { ...s.folders, [key]: found.data } }))
+        })
+    }
+    look()
+    window.addEventListener('focus', look)
+    return () => {
+      over = true
+      window.removeEventListener('focus', look)
+    }
+  }, [teamId, projectId, path, key, isSent])
+  return useTaskStore((s) => s.folders[key]) ?? localBinding
 }
 
 /** As the project's list shows them, or as the inbox has them until that list is read. */
