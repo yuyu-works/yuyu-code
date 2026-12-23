@@ -2278,7 +2278,10 @@ interface Live {
   cutNoticeId: string | null
   /** A replay failed partway, so the thread is not stored until one completes. */
   partial: boolean
-  /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
+  /**
+   * A replay resolved with zero entries, or nothing stored of a Bot's chat could be read, so an
+   * empty snapshot is not cached until entries arrive.
+   */
   emptyReplay: boolean
   /** Bytes of sent attachments for the next checkpoint, by hash. */
   blobs: Map<string, StoredBlob>
@@ -12623,15 +12626,7 @@ export class SessionManager {
       }
       return false
     }
-    // Fallback for persisted records created before `hasMessages` was recorded.
-    return (
-      record.lastTurn !== undefined ||
-      record.cache !== undefined ||
-      (record.queue?.length ?? 0) > 0 ||
-      (record.pendingInterSession?.length ?? 0) > 0 ||
-      record.customTitle !== undefined ||
-      record.titleSource === 'agent'
-    )
+    return hasTraceOfMessage(record)
   }
 
   /** Returns whether a local `bot_main` session (by ID) has real conversation content. */
@@ -12769,15 +12764,20 @@ export class SessionManager {
 
   /**
    * Whether a Bot's chat is known to hold no message. A record can miss one that its thread has,
-   * so the stored thread is asked too, and a thread that cannot be read is not an empty one.
+   * and so can an open chat whose thread was not read or whose agent did not send it again. So the
+   * stored thread is always asked, and one that cannot be read is not an empty one.
    */
   private async isKnownEmptyBotMain(record: SessionRecord): Promise<boolean> {
-    if (this.isNonEmptyBotMain(record)) return false
+    if (this.isNonEmptyBotMain(record) || hasTraceOfMessage(record)) return false
     const live = this.live.get(record.id)
-    if ((live && !live.partial && !live.emptyReplay) || !this.deps.threads) return true
+    // Until its agent answers its start, a new chat is stored nowhere, and memory holds all of it.
+    if (live && !live.saved) return true
     try {
-      const thread = await this.deps.threads.load(record.id)
-      if (!thread || thread.entries.some(({ entry }) => isConversationEntry(entry))) return false
+      // One made a moment ago may still wait to be stored, and would read like a lost one.
+      if (live) await this.flushed(live)
+      const thread = await this.deps.threads?.load(record.id)
+      if (!thread || thread.setAside.length > 0) return false
+      if (!thread.entries.every(({ entry }) => leavesChatEmpty(entry))) return false
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -25487,6 +25487,7 @@ export class SessionManager {
       return this.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.makeLive(record, true, 'starting')
+    live.emptyReplay = !page && record.origin === 'bot_main'
     if (page && page.session.config.length > 0) {
       live.thread.session.config = this.deps.agents.restoreConfig(
         record.agentId,
@@ -29231,6 +29232,7 @@ export class SessionManager {
         record.worktree?.removed === 'branch'
       ) {
         const live = this.makeLive(record, true, 'closed')
+        live.emptyReplay = !stored && record.origin === 'bot_main'
         if (stored && stored.session.config.length > 0) {
           live.thread.session.config = this.deps.agents.restoreConfig(
             record.agentId,
@@ -29250,6 +29252,7 @@ export class SessionManager {
       }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
+      live.emptyReplay = !stored && record.origin === 'bot_main'
       if (stored && stored.session.config.length > 0) {
         live.thread.session.config = this.deps.agents.restoreConfig(
           record.agentId,
@@ -58590,6 +58593,27 @@ export function turnRoundOf(
     if (id === entryId) return round > 0 ? round : undefined
   }
   return undefined
+}
+
+/** Whether a record tells of a message, for those saved before `hasMessages` was recorded. */
+function hasTraceOfMessage(record: SessionRecord): boolean {
+  return (
+    record.lastTurn !== undefined ||
+    record.cache !== undefined ||
+    (record.queue?.length ?? 0) > 0 ||
+    (record.pendingInterSession?.length ?? 0) > 0 ||
+    record.customTitle !== undefined ||
+    record.titleSource === 'agent'
+  )
+}
+
+/**
+ * Whether a chat can hold an entry without ever having had a message: a notice, but neither the one
+ * that says its earlier messages are not shown nor an old one that does not name its kind.
+ */
+function leavesChatEmpty(entry: ThreadEntry): boolean {
+  if (entry.kind !== 'notice' || !entry.noticeCopy) return false
+  return entry.noticeCopy.kind !== 'history_unavailable'
 }
 
 /** Whether a thread entry represents real conversation content (message or dispatch card). */
