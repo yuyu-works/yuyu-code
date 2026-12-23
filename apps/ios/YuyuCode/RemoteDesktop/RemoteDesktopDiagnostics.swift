@@ -63,9 +63,10 @@ struct RemoteDesktopDiagnostics: View {
 
   /// The route, the delay and the frame rate, or what the connection is up to without them.
   static func summary(host: HostModel, stream: RemoteDesktopStream) -> String {
-    guard stream.connectionState.isConnected else { return host.statusLabel }
+    guard !stream.isWaitingForHost else { return host.statusLabel }
     switch stream.phase {
-    case .connecting, .connectingP2p, .reconnectingP2p: return String(localized: "Connecting…")
+    case .connecting, .connectingP2p: return String(localized: "Connecting…")
+    case .reconnecting: return String(localized: "Reconnecting…")
     case .paused: return String(localized: "Stream paused")
     case .closed, .failed, .restricted: return String(localized: "Remote desktop session ended.")
     case .live: break
