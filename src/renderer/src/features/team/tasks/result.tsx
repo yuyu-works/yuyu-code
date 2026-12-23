@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Alert02Icon, FileExportIcon, SquareLock02Icon } from '@hugeicons/core-free-icons'
+import type { TeamWorktreeInspection } from '@shared/team-isolation'
 import {
   TEAM_TASK_LIMITS,
   type TeamTaskDeliveryDraft,
@@ -24,7 +25,7 @@ import {
   TeamPageLayout,
   TeamSideCard,
 } from '../team-parts'
-import { ask, type CopyInspection } from './client'
+import { ask } from './client'
 import { OpenCopy } from './copies'
 import { isMine, isViewOnly, lastAttempt, peopleOf, utf8Bytes, withoutSentence } from './model'
 import {
@@ -62,8 +63,11 @@ const PROBLEM_TEXT = {
  * What a run's copy of the code holds. Undefined until looked at, null when there is none. The
  * member commits and pushes elsewhere, so it is looked at again when they are back.
  */
-function useCopy(runId: string | null | undefined): CopyInspection | null | undefined {
-  const [copy, setCopy] = useState<{ runId: string; found: CopyInspection | null } | null>(null)
+function useCopy(runId: string | null | undefined): TeamWorktreeInspection | null | undefined {
+  const [copy, setCopy] = useState<{
+    runId: string
+    found: TeamWorktreeInspection | null
+  } | null>(null)
   useEffect(() => {
     if (!runId) return
     let over = false

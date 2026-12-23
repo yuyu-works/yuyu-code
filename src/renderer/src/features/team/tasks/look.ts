@@ -1,11 +1,12 @@
 // What is in the copy of the code that a run works in, which its member alone may delete.
 
-import { ask, type CopyInspection } from './client'
+import type { TeamWorktreeInspection } from '@shared/team-isolation'
+import { ask } from './client'
 import type { TaskTranslate } from './text'
 
 /** `found` is null when it could not be looked at, which is not the same as nothing in it. */
 export interface Look {
-  found: CopyInspection | null
+  found: TeamWorktreeInspection | null
 }
 
 export async function lookInto(runId: string): Promise<Look> {
@@ -14,7 +15,7 @@ export async function lookInto(runId: string): Promise<Look> {
 }
 
 /** Whether something may be lost with a copy. What could not be looked at may hold anything. */
-export function holdsWork(found: CopyInspection | null): boolean {
+export function holdsWork(found: TeamWorktreeInspection | null): boolean {
   return !found || found.dirtyFiles.length > 0 || found.aheadCommits > 0
 }
 

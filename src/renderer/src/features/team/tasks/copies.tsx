@@ -3,12 +3,13 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
+import type { TeamWorktreeInspection } from '@shared/team-isolation'
 import type { TeamTaskRun, TeamTaskSummary } from '@shared/teams'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import { Button, Head, TeamCard, TeamIcon, TeamItem, TeamMono } from '../team-parts'
 import { useAsked } from './asked'
-import { ask, type CopyInspection } from './client'
+import { ask } from './client'
 import { TaskDialog } from './dialogs'
 import { changesText, holdsWork, lookInto, type Look } from './look'
 import { mayGoOn } from './model'
@@ -159,7 +160,7 @@ function DeleteCopyDialog({
 }: {
   runId: string
   /** Null: what is in it could not be seen, which is not the same as nothing. */
-  found: CopyInspection | null
+  found: TeamWorktreeInspection | null
   open: boolean
   onClose: () => void
   onDeleted: (runId: string) => void
