@@ -69,6 +69,8 @@ export interface RemoveWorktreeOptions {
   onlySettled?: true
   /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
+  /** The branch `expected` was inspected with. */
+  deliveredInto?: string
 }
 
 /** Why a worktree still holds work that removing it could lose. */
@@ -185,7 +187,15 @@ export interface WorktreeGit {
   /** Copies the project's local files that `.worktreeinclude` and `extra` name. */
   copyLocalFiles(projectPath: string, worktreePath: string, extra: string[]): Promise<CopyResult>
   runSetup(command: string, options: SetupOptions): Promise<SetupRun>
-  inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
+  /**
+   * What removing the worktree would lose. `deliveredInto` names a branch its change is said to be
+   * merged into; the change counts as merged when the remote has it in there, as in its base.
+   */
+  inspect(
+    projectPath: string,
+    record: WorktreeRecord,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection>
   /**
    * Removes the worktree, and its branch when asked and safe. Rejects with `conflict` when the
    * worktree no longer matches `expected`, and never forces a dirty worktree away. Unless they are

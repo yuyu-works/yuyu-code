@@ -3556,6 +3556,8 @@ export interface BotWorkSessionState {
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null
+  /** When it last came back from the archive; only its own computer tells. */
+  restoredAt?: number | null
   interrupted?: SessionInterrupted | null
 }
 

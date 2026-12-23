@@ -294,8 +294,12 @@ export class WorktreeManager {
     return { log: log.slice(from - start), start: from, end }
   }
 
-  inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
-    return this.deps.git.inspect(projectPath, record)
+  inspect(
+    projectPath: string,
+    record: WorktreeRecord,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection> {
+    return this.deps.git.inspect(projectPath, record, deliveredInto)
   }
 
   /** 经真实 Git 元数据校验目标目录是否为有效 linked worktree 及其所属主仓。 */

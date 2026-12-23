@@ -679,6 +679,132 @@ describe('createWorktreeGit', () => {
     })
   })
 
+  describe('a change merged into a branch that its base does not show', () => {
+    const settled = { branch: 'delete', onlySettled: true, deliveredInto: 'dev' } as const
+    let n = 0
+
+    /** A project on `main`, whose remote has a `dev` as well. */
+    const makeRepo = async () => {
+      const repo = path.join(dir, `delivered-${++n}`)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+      git(dir, 'init', '-q', '--bare', `${repo}.git`)
+      git(repo, 'remote', 'add', 'origin', `${repo}.git`)
+      git(repo, 'push', '-q', 'origin', 'main', 'main:dev')
+      return repo
+    }
+    const makeWork = async (repo: string) => {
+      const record = await worktrees.create({ projectPath: repo, text: 'some work', ...base })
+      await commit(record.path, 'work.txt', 'x\n')
+      return record
+    }
+    /** Merges a branch into the remote's `dev`, as its pull request does there. */
+    const land = (repo: string, branch: string, how: 'merge' | 'squash' = 'merge') => {
+      git(repo, 'switch', '-q', '--detach', 'origin/dev')
+      git(repo, 'merge', '-q', how === 'squash' ? '--squash' : '--no-ff', branch)
+      if (how === 'squash') git(repo, 'commit', '-q', '-m', 'some work')
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'other work')
+      git(repo, 'push', '-q', 'origin', 'HEAD:dev')
+      git(repo, 'switch', '-q', 'main')
+    }
+
+    it.each([
+      ['merge', 'dev'],
+      ['squash', 'origin/dev'],
+    ] as const)('counts a %s into %s once the remote has it', async (how, into) => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      const options = { ...settled, deliveredInto: into }
+      const open = await worktrees.inspect(repo, record, into)
+      expect(worktreeUnsettled(open)).toBe('unpushed')
+      await expect(
+        worktrees.remove(repo, record, { ...options, expected: open }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+
+      land(repo, record.branch, how)
+      expect(await worktrees.inspect(repo, record)).toMatchObject({ merged: false })
+      const state = await worktrees.inspect(repo, record, into)
+      expect(worktreeUnsettled(state)).toBeNull()
+      expect(await worktrees.remove(repo, record, { ...options, expected: state })).toEqual({
+        branchDeleted: true,
+      })
+      expect(await isThere(record.path)).toBe(false)
+    })
+
+    it.each<[string, (repo: string, record: WorktreeRecord) => string]>([
+      ['its own branch', (_repo, { branch }) => branch],
+      ['a commit of its own branch', (_repo, { branch }) => `${branch}~0`],
+      [
+        'the branch it went on with',
+        (_repo, record) => {
+          git(record.path, 'switch', '-q', '-c', 'fix/1')
+          git(record.path, 'push', '-q', 'origin', 'fix/1')
+          return 'fix/1'
+        },
+      ],
+      [
+        'a branch the remote does not have',
+        (repo, { branch }) => {
+          git(repo, 'branch', '-q', 'landed', branch)
+          return 'landed'
+        },
+      ],
+    ])('does not take %s for it', async (_name, name) => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      git(record.path, 'push', '-q', 'origin', record.branch)
+      const into = name(repo, record)
+      const state = await worktrees.inspect(repo, record, into)
+      expect(worktreeUnsettled(state)).toBe('unpushed')
+      await expect(
+        worktrees.remove(repo, record, { ...settled, deliveredInto: into, expected: state }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(await isThere(path.join(record.path, 'work.txt'))).toBe(true)
+    })
+
+    it.each([
+      ['what the remote has', 'refs/remotes/origin/dev^{commit}', 'git_error'],
+      ['which remote there is', 'remote', 'conflict'],
+    ])('deletes nothing when git cannot tell %s', async (_name, asked, code) => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      land(repo, record.branch)
+      const state = await worktrees.inspect(repo, record, 'dev')
+      expect(worktreeUnsettled(state)).toBeNull()
+      const failing = createWorktreeGit({
+        exec: async (file, args, options) =>
+          args.at(-1) === asked
+            ? { stdout: '', stderr: '', failure: 'timeout', message: '', code: null }
+            : exec(file, args, options),
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+      await expect(
+        failing.remove(repo, record, { ...settled, expected: state }),
+      ).rejects.toMatchObject({ code })
+      expect(await isThere(path.join(record.path, 'work.txt'))).toBe(true)
+    })
+
+    it('counts it in a task folder once every repository has it', async () => {
+      const [repo, other] = [await makeRepo(), await makeRepo()]
+      const record = await worktrees.create({
+        projectPath: dir,
+        text: 'both',
+        ...base,
+        repositories: [repo, other],
+      })
+      for (const entry of record.repositories!) await commit(entry.path, 'work.txt', 'x\n')
+      land(repo, record.branch)
+      expect(worktreeUnsettled(await worktrees.inspect(dir, record, 'dev'))).toBe('unpushed')
+      land(other, record.branch)
+      const state = await worktrees.inspect(dir, record, 'dev')
+      expect(worktreeUnsettled(state)).toBeNull()
+      await worktrees.remove(dir, record, { ...settled, expected: state })
+      expect(await isThere(record.path)).toBe(false)
+    })
+  })
+
   describe('remembering merge checks', () => {
     let calls: string[][]
     let fail: string | null

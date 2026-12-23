@@ -2359,6 +2359,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           status: 'running',
           permissionCount: 0,
           archivedAt: null,
+          pinnedAt: 1500,
           workPending: false,
           lastTurn: null,
         },
@@ -2384,6 +2385,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         lastTurnEndedAt: null,
         lastTurnReason: null,
         workPending: false,
+        pinnedAt: 1500,
       },
     })
   })

@@ -16,6 +16,7 @@ import {
   unlink,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { branchFormatProblem, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import type {
   LooseCommits,
   WorktreeKeptRepository,
@@ -1933,6 +1934,22 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   /**
+   * The commit the remote has the branch `into` at, which an agent named; null when it is no branch
+   * of the remote. The work's `own` branches do not count: pushed, they have its change unmerged.
+   */
+  async function deliveredTarget(
+    repoPath: string,
+    into: string,
+    own: readonly (string | null | undefined)[],
+  ): Promise<string | null> {
+    const remote = await primaryRemote(repoPath)
+    const name = remote === null ? null : normalizeWorktreeBaseBranch(into, remote)
+    if (name === null || branchFormatProblem(name) !== null) return null
+    if (own.some((branch) => branch && fold(branch) === fold(name))) return null
+    return resolveCommit(repoPath, `refs/remotes/${remote}/${name}`)
+  }
+
+  /**
    * Whether what the worktree has checked out beside its branch is not in the base, or git cannot
    * tell: its agent may have moved it to another branch or a detached HEAD.
    */
@@ -1967,6 +1984,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     branch: string,
     baseRefName: string,
     baseOid: string,
+    deliveredInto?: string,
     containerRoot?: string,
     managedChildPaths?: ReadonlySet<string>,
   ): Promise<WorktreeInspection> {
@@ -2009,6 +2027,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       }
     }
     const targets = await mergeTargets(repoPath, baseRefName)
+    const delivered =
+      deliveredInto === undefined
+        ? null
+        : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
+    if (delivered !== null && !targets.includes(delivered)) targets.push(delivered)
     // Commits the base already has locally are not lost with the branch either.
     const known = [...new Set([baseOid, ...targets])]
     const count = await git(repoPath, [
@@ -2059,9 +2082,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return count === 0 ? null : { count, head: own.head }
   }
 
-  async function inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
+  async function inspect(
+    projectPath: string,
+    record: WorktreeRecord,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection> {
     if (!record.repositories || record.repositories.length === 0) {
-      return inspectOne(projectPath, record.path, record.branch, record.base, record.baseOid)
+      const { path: folder, branch, base, baseOid } = record
+      return inspectOne(projectPath, folder, branch, base, baseOid, deliveredInto)
     }
     const containerThere = await isDirectory(record.path)
     const repoStates: WorktreeRepositoryInspection[] = await mapLimit(
@@ -2075,6 +2103,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           record.branch,
           entry.base,
           entry.baseOid,
+          deliveredInto,
           record.path,
           managedChildren.size > 0 ? managedChildren : undefined,
         )
@@ -2181,7 +2210,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
-    const state = await inspect(projectPath, record)
+    const state = await inspect(projectPath, record, options.deliveredInto)
     if (
       state.exists !== expected.exists ||
       state.head !== expected.head ||
