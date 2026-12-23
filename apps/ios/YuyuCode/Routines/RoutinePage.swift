@@ -281,8 +281,9 @@ struct RoutinePage: View {
     case .waiting: return String(localized: "A run is waiting for you")
     case .running, .starting, .queued: return String(localized: "A run is going")
     case .paused(let pause):
-      if let percent = routine.pausePercent.map(UsageFormat.wholePercent) {
-        return pause?.resetsAt.map {
+      // A window that is used up pauses its routines whatever that number is.
+      if let pause, pause.usedPercent != nil, let percent = routine.pausePercent.map(UsageFormat.wholePercent) {
+        return pause.resetsAt.map {
           String(localized: "Plan use reached \(percent), paused until \(RoutineFormat.resume($0))", table: "Yuyu")
         } ?? String(localized: "Plan use reached \(percent)", table: "Yuyu")
       }
