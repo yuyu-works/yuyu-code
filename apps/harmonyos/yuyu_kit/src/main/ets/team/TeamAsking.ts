@@ -20,7 +20,7 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
 import type { TeamApi, TeamChallengeRow, TeamRequestState } from './TeamHttp';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamRequest } from './TeamKeys';
 import type { TeamFacts, TeamOwnCheck, TeamOwnRequest } from './TeamKeys';
-import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
+import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import type { TeamRecord } from './TeamRecord';
 import type { TeamRequestEnd, TeamRequestEndReason } from './TeamStore';
 import { judgeTeamApproval } from './TeamVerdict';
@@ -84,6 +84,11 @@ export interface TeamAskerOptions {
   keep: () => Promise<boolean>;
   /** Told what people are called. Somebody who is not in the team yet cannot read that anywhere else. */
   meet: (accountId: string, name: string) => void;
+  /**
+   * Whether the server is being restored from a backup. It may lack an approval then that comes back with the record.
+   * Fails when nobody tells.
+   */
+  isRestoring: () => Promise<boolean>;
 }
 
 const PHONE = 2;
@@ -189,6 +194,7 @@ export class TeamAsker {
   private readonly work: TeamWork;
   private readonly keep: () => Promise<boolean>;
   private readonly meet: (accountId: string, name: string) => void;
+  private readonly isRestoring: () => Promise<boolean>;
 
   constructor(options: TeamAskerOptions) {
     this.api = options.api;
@@ -196,6 +202,7 @@ export class TeamAsker {
     this.work = options.work;
     this.keep = options.keep;
     this.meet = options.meet;
+    this.isRestoring = options.isRestoring;
   }
 
   private get request(): TeamOwnRequest | null {
@@ -331,9 +338,12 @@ export class TeamAsker {
       if (failure.code === 'team_conflict') {
         return false;
       }
-      // One that the server does not have is over as well.
       if (!failure.isDenial) {
         throw teamObstacleOf(failure);
+      }
+      // One that the server does not have is over as well, unless its approval may come back.
+      if (await this.isRestoring().catch((other: Error): boolean => { throw asTeamObstacle(other); })) {
+        throw new TeamObstacle('restoring');
       }
     }
     if (this.request === request) {
@@ -384,7 +394,7 @@ export class TeamAsker {
 
   /**
    * Finds out what became of the request. Only the record lets this device in, and what the server says of the request
-   * tells no more than how it goes on. True when the server knows of an approval that is not in the record yet.
+   * tells no more than how it goes on. True when the server goes by something that is not in the record here yet.
    */
   async follow(record: TeamRecord, isLast: boolean): Promise<boolean> {
     const { request } = this;
@@ -445,9 +455,7 @@ export class TeamAsker {
         throw failure;
       }
       // The server keeps a request only for a while.
-      if (this.request === request) {
-        this.finish(endOf('expired'), false);
-      }
+      await this.expire(request);
       return;
     }
     const id = teamIdText(signer.id);
@@ -472,15 +480,22 @@ export class TeamAsker {
       if (!failure.isDenial) {
         throw failure;
       }
-      if (this.request === request && request.expiresAt === 0) {
+      if (request.expiresAt > 0) {
+        await this.expire(request);
+      } else if (!await this.isRestoring()) {
         // It never got there.
         await this.sendAgain();
-      } else if (this.request === request) {
-        this.finish(endOf('expired'), false);
       }
       return false;
     }
     return this.request === request && await this.take(state, request, record, isLast);
+  }
+
+  /** Ends a request that nobody can approve any more, unless its approval may come back. */
+  private async expire(request: TeamOwnRequest): Promise<void> {
+    if (!await this.isRestoring() && this.request === request) {
+      this.finish(endOf('expired'), false);
+    }
   }
 
   private async sendAgain(): Promise<void> {
@@ -496,13 +511,13 @@ export class TeamAsker {
     }
   }
 
-  /** Goes by what the server says of a request that is not in the record. */
+  /** Goes by what the server says of a request that is not in the record. True when the record may have more by now. */
   private async take(
     state: TeamRequestState, request: TeamOwnRequest, record: TeamRecord, isLast: boolean
   ): Promise<boolean> {
     const { marks } = this.work.saved;
     if (state.status !== 'pending') {
-      return this.close(state, isLast);
+      return this.close(state, request, isLast);
     }
     if (request.expiresAt === 0) {
       request.expiresAt = state.row.expiresAt;
@@ -524,7 +539,7 @@ export class TeamAsker {
       this.work.asking.offers = offers;
       // Each device compares a request once, so none of these can begin again.
       this.setTimedOut(rows.length > 0 && rows.every(({ isExpired }: TeamChallengeRow): boolean => isExpired));
-      return false;
+      return this.hasStranger(rows, offers);
     }
     const row = rows.find(({ deviceId }: TeamChallengeRow): boolean => deviceId === check.deviceId);
     if (row !== undefined && !(bytesEqual(row.nonce, check.nonce) && bytesEqual(row.sign, check.sign) &&
@@ -563,17 +578,34 @@ export class TeamAsker {
   }
 
   /** Whether the server has an approval that is not in the record yet. */
-  private close({ declinedBy, declinedByName, status }: TeamRequestState, isLast: boolean): boolean {
+  private async close(
+    { declinedBy, declinedByName, status }: TeamRequestState, request: TeamOwnRequest, isLast: boolean
+  ): Promise<boolean> {
     if (status === 'approved' && !isLast) {
       return true;
     }
     if (status === 'declined') {
       this.meet(declinedBy, declinedByName);
+      this.work.saved.marks.needsDigits = true;
       this.finish(endOf('declined', declinedBy), false);
+    } else if (status === 'withdrawn') {
+      this.finish(null, false);
     } else {
-      this.finish(status === 'withdrawn' ? null : endOf('expired'), false);
+      await this.expire(request);
     }
     return false;
+  }
+
+  /** Whether somebody new wants to compare digits who may not by the record here. It is read again once for each. */
+  private hasStranger(rows: TeamChallengeRow[], offers: TeamOffer[]): boolean {
+    const { strangers } = this.work.asking;
+    const known = strangers.size;
+    for (const { deviceId, isExpired } of rows) {
+      if (!isExpired && !offers.some(({ check }: TeamOffer): boolean => check.deviceId === deviceId)) {
+        strangers.add(deviceId);
+      }
+    }
+    return strangers.size > known;
   }
 
   /** The devices that want to compare digits, as far as the record says that they may let this one in. */
@@ -621,21 +653,17 @@ export class TeamAsker {
     } catch (error) {
       const failure = asTeamRequestError(error);
       if (failure.isDenial) {
-        return true;
+        return !await this.isRestoring();
       }
       throw failure;
     }
     if (this.request !== request) {
       return false;
     }
-    let isNew = state.status !== 'pending';
-    for (const { deviceId } of state.challenges) {
-      if (!record.state.devices.has(teamHex(deviceId)) && !asking.strangers.has(deviceId)) {
-        asking.strangers.add(deviceId);
-        isNew = true;
-      }
+    if (state.status !== 'pending') {
+      return state.status !== 'expired' || !await this.isRestoring();
     }
-    return isNew || this.take(state, request, record, false);
+    return this.take(state, request, record, false);
   }
 
   /** Picks the device to compare digits with. There is never another one for the same request. */
@@ -743,7 +771,8 @@ export class TeamAsker {
       await sent;
       return true;
     } catch (error) {
-      return asTeamRequestError(error).trouble === 'refused';
+      const { code, trouble } = asTeamRequestError(error);
+      return trouble === 'refused' && code !== 'restore_replay_mode';
     }
   }
 

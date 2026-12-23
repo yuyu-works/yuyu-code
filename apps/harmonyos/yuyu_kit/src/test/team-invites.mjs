@@ -84,12 +84,12 @@ export class Invites {
   route(method, action, { token, ...rest }, who) {
     const { world } = this;
     if (method !== 'POST') return refuse(405, 'method_not_allowed');
-    if (world.isRestoring && action !== 'chain') return refuse(409, 'restore_replay_mode');
     if (Object.keys(rest).some((name) => action !== 'chain' || name !== 'fromSeq')) {
       return refuse(400, 'invalid_request');
     }
     const row = this.find(token, who);
     if (row === undefined) return refuse(404, 'not_found');
+    if (world.isRestoring && action !== 'chain') return refuse(409, 'restore_replay_mode');
     switch (action) {
       case 'preview':
         return this.preview(row);

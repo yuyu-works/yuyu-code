@@ -163,6 +163,8 @@ export class TeamPass {
   private readonly left = new Set<string>();
   private instance: Uint8Array = new Uint8Array(0);
   private wasRefused = false;
+  /** The server is being restored and lacks something of this account that no list tells of. */
+  private isMissed = false;
   private isFilling = false;
   /** Whether the requests are those that wait now. */
   private hasRequests = false;
@@ -221,6 +223,9 @@ export class TeamPass {
     this.meet(invite?.inviterId ?? '', invite?.inviterName ?? '');
     const name = this.options.listing?.name ?? this.before?.name ?? invite?.teamName ?? '';
     await this.followRequest(asker, team);
+    if (!this.isMissed) {
+      this.missAt(0);
+    }
     if (isTeamGuest(this.work, this.options.listing)) {
       return this.lookAsGuest(team, asker, name);
     }
@@ -408,6 +413,7 @@ export class TeamPass {
     return new TeamAsker({
       api: this.api, accountId: this.place.accountId, work: this.work, keep: this.options.keep,
       meet: (accountId: string, name: string): void => this.meet(accountId, name),
+      isRestoring: (): Promise<boolean> => this.isServerRestoring(),
     });
   }
 
@@ -437,12 +443,7 @@ export class TeamPass {
     if (!this.wasRefused || this.options.listing !== null) {
       return false;
     }
-    const isRestoring = this.options.isServerRestoring || await this.ask('', () => this.api.isRestoring());
-    if (isRestoring === null) {
-      return false;
-    }
-    if (isRestoring) {
-      this.missAt(this.options.now);
+    if (await this.ask('', () => this.isServerRestoring()) !== false) {
       return false;
     }
     if (this.asker().loseInvite()) {
@@ -453,13 +454,24 @@ export class TeamPass {
     const { keys, rows } = this.work.saved;
     const record = await this.knownRecord('', null);
     if (record === null ? keys.device === null : record.state.owner !== this.me) {
-      return !isTeamAwaited(rows, this.options.now);
+      // Nobody brings back an account that the record does not have yet.
+      return record?.state.members.has(this.me) !== true || !isTeamAwaited(rows, this.options.now);
     }
     // Nobody can remove an owner. The team is gone, or the server went back to before it, and then the keys here may
     // be the last ones.
     this.missAt(0);
     this.pause('', TEAM_MISSING);
     return false;
+  }
+
+  /** Whether the server is being restored from a backup, whatever it says of this team. Fails when nobody tells. */
+  private async isServerRestoring(): Promise<boolean> {
+    const isIt = this.options.isServerRestoring || await this.api.isRestoring();
+    if (isIt && this.options.listing === null) {
+      this.isMissed = true;
+      this.missAt(this.options.now);
+    }
+    return isIt;
   }
 
   /** Remembers when the server did not know the account in the team, to the hour. 0 is for one that does again. */

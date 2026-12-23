@@ -9,7 +9,7 @@ import { parseTeamEnrollment, teamFingerprint } from '../main/ets/index.ts';
 import { ADMIN, COMPUTER, newDevice, paymentsTeam, person, PHONE, TeamWorld } from './team-world.mjs';
 import { base64Of, bytesOf } from './team-ids.mjs';
 import { HOUR, MINUTE, reply } from './company-server.mjs';
-import { cut, newPhone, obstacleOf, Phone } from './team-phone.mjs';
+import { cut, newcomer, newPhone, obstacleOf, Phone } from './team-phone.mjs';
 
 const NO_NETWORK = () => { throw new Error('no network'); };
 const isRevealing = ({ path }) => path.endsWith('/reveal');
@@ -422,6 +422,39 @@ test('a device that the record has had only since is offered', async () => {
   await world.check(row.requestId, next);
   await phone.check();
   assert.deepEqual(phone.asking.checkers.map(({ deviceId }) => deviceId), [next.id]);
+});
+
+test('the record is read again once for somebody who may not compare digits by the one here', async () => {
+  const { world, phone, computer, chen, chenComputer } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { requestId } = phone.asking;
+  const row = world.request(requestId);
+  const chainsRead = () => world.count(`${world.teamId}/chain/`);
+  // 陈默 does not run the team.
+  const checkBy = (time) => ({
+    deviceId: chenComputer.id, by: chen, nonce: base64Of(randomBytes(16)), expiresAt: world.time + time,
+  });
+  row.checks = [checkBy(-1)];
+  world.seen.length = 0;
+  await phone.check();
+  assert.equal(chainsRead(), 0);
+  row.checks = [checkBy(HOUR)];
+  for (let i = 0; i < 3; i++) await phone.check();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.asking.checkers, chainsRead()], [[], 2]);
+  // 林晓 may once 唐棠 has no other device. The phone has not read that yet.
+  await world.revoke(computer);
+  row.checks = [];
+  await world.check(requestId, world.computer);
+  world.seen.length = 0;
+  for (let i = 0; i < 3; i++) await phone.check();
+  assert.deepEqual([phone.asking.checkers.map(({ deviceId }) => deviceId), chainsRead()], [[world.computer.id], 1]);
+  // One that may takes no other look.
+  const other = await newcomer(world, chen, 'HUAWEI Mate 70');
+  await world.check(other.asking.requestId, chenComputer);
+  world.seen.length = 0;
+  await other.check();
+  assert.deepEqual([other.asking.checkers.map(({ deviceId }) => deviceId), chainsRead()], [[chenComputer.id], 0]);
 });
 
 test('managers let in the first device of somebody, and nobody lets in the owner', async () => {

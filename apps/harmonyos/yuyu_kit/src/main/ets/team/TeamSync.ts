@@ -17,7 +17,7 @@ import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
-import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
+import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
@@ -381,7 +381,7 @@ export class TeamSync {
    */
   ask(teamId: string, model: string = ''): Promise<void> {
     return this.act(teamId, async (entry: Entry, api: TeamApi, listings: TeamListing[]): Promise<void> => {
-      this.checkPlace(entry);
+      await this.checkPlace(entry, api);
       if (entry.work.saved.farewell !== null) {
         // Whoever asks again has read why this device was out.
         await this.startAnew(entry);
@@ -636,6 +636,7 @@ export class TeamSync {
           content.view = { ...content.view, names: { ...content.view.names, [accountId]: name } };
         }
       },
+      isRestoring: (): Promise<boolean> => api.isRestoring(),
     });
   }
 
@@ -675,11 +676,18 @@ export class TeamSync {
     return this.asker(entry, new TeamApi(this.sender, true));
   }
 
-  /** Whether the account is in a team, or on its way into it. */
-  private checkPlace({ listing, work }: Entry): void {
-    if (listing === null && !isTeamGuest(work, null)) {
-      throw new TeamObstacle('gone');
+  /** Fails unless the server knows the account in a team, or on its way into it, and takes requests for it now. */
+  private async checkPlace(entry: Entry, api: TeamApi): Promise<void> {
+    let isRestoring = this.isRestoring(entry);
+    if (!isRestoring && (entry.listing !== null || isTeamGuest(entry.work, null))) {
+      return;
     }
+    try {
+      isRestoring = isRestoring || await api.isRestoring();
+    } catch (error) {
+      throw asTeamObstacle(error);
+    }
+    throw new TeamObstacle(isRestoring ? 'restoring' : 'gone');
   }
 
   /** Has the server take an invitation, unless it did before. */
@@ -770,8 +778,9 @@ export class TeamSync {
       await asker.send();
     } catch (error) {
       if (error instanceof TeamObstacle && error.reason === 'gone') {
-        // The invitation is over, or the account is out of the team.
+        // The invitation is over, or the account is out of the team, unless the server only lacks them for now.
         await this.look(teamId, api);
+        await this.checkPlace(entry, api);
       }
       throw error;
     }
@@ -786,7 +795,7 @@ export class TeamSync {
     const wasOver = entry.work.saved.marks.end !== null;
     // Somebody may just have approved it.
     const end = await this.bring(entry.work.teamId, api, listings, READ_ALL);
-    this.checkPlace(entry);
+    await this.checkPlace(entry, api);
     if (end?.isTeamRead !== true) {
       throw new TeamObstacle(entry.connection === 'signed-out' ? 'sign-in' : 'unreached');
     }
@@ -835,8 +844,11 @@ export class TeamSync {
     if (teamFaultOf(work, '').length > 0 || teamFaultOf(work, projectId).length > 0) {
       throw new TeamObstacle('paused');
     }
+    if (this.isRestoring(entry)) {
+      throw new TeamObstacle('restoring');
+    }
     const record = work.records.get('');
-    if (!end.isTeamRead || end.isBehind || record === undefined) {
+    if (!end.isTeamRead || record === undefined) {
       throw new TeamObstacle(end.connection === 'signed-out' ? 'sign-in' : 'unreached');
     }
     return record;
@@ -1134,6 +1146,11 @@ export class TeamSync {
     return work.saved.farewell !== null || teamFaultOf(work, '') === TEAM_MISSING || isOver(entry);
   }
 
+  /** Whether the server is being restored, or was a short time ago and does not know the team again yet. */
+  private isRestoring({ listing, work }: Entry): boolean {
+    return listing?.isRestoring ?? isTeamAwaited(work.saved.rows, this.now());
+  }
+
   private nameOf({ listing, work }: Entry): string {
     const { farewell, keys } = work.saved;
     return listing?.name ?? work.content?.view.name ?? keys.invite?.teamName ?? farewell?.name ?? '';
@@ -1152,8 +1169,7 @@ export class TeamSync {
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
       deviceId: saved.keys.device?.id ?? '', isGuest: isTeamGuest(entry.work, entry.listing),
       asking: teamAskingOf(entry.work, this.place.accountId), checks: teamChecksOf(entry.work),
-      isRestoring: entry.listing?.isRestoring ?? isTeamAwaited(saved.rows, this.now()),
-      isChecking: entry.isChecking, pauses,
+      isRestoring: this.isRestoring(entry), isChecking: entry.isChecking, pauses,
       content: content === null ? null : upToDate(content.view, this.now()),
     };
   }

@@ -87,7 +87,7 @@ export interface TeamAskingNow {
   offers: TeamOffer[];
   /** The record has the approval, and only the user's word is missing. */
   awaitsWord: boolean;
-  /** Devices that want to compare digits and were looked for in the record already. */
+  /** Devices that wanted to compare digits and may not by the record, which was read again for them. */
   strangers: Set<string>;
 }
 

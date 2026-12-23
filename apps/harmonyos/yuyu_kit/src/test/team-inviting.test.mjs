@@ -5,7 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
-import { parseTeamEnrollment, readTeamInvitation, teamFingerprint, verifyTeamInvite } from '../main/ets/index.ts';
+import {
+  isPartOfTeamLink, parseTeamEnrollment, readTeamInvitation, teamFingerprint, verifyTeamInvite,
+} from '../main/ets/index.ts';
 import { ADMIN, newDevice, paymentsTeam, person, TeamWorld } from './team-world.mjs';
 import { bytesOf, idBytes, idText } from './team-ids.mjs';
 import { secretsOf } from './team-invites.mjs';
@@ -121,6 +123,11 @@ test('only whole invitations are read', async () => {
     `${page}${'/'.repeat(3000)}#${token}`,
   ];
   for (const text of refused) assert.equal(readTeamInvitation(text), null, text);
+  // Of these there is more to copy.
+  const parts = [page, `${page}#`, native, `${native}${token}.${secret}`, ` ${token}\n`];
+  const others = ['', '支付组', sent.code.slice(0, -1), `${token}.${secret}`, `${token}a`];
+  assert.deepEqual([parts, others].map((texts) => texts.map(isPartOfTeamLink)),
+    [parts.map(() => true), others.map(() => false)]);
 });
 
 test('an invitation is looked at before it is used', async () => {
@@ -554,15 +561,17 @@ test('an open invitation that runs out before the phone asks says so', async () 
   assert.deepEqual(world.requests, []);
 });
 
-test('whoever asks with an open invitation that ran out reads so at once', async () => {
-  const { world, phone } = await outside();
-  await phone.take(world.invitations.make().web);
-  await phone.sync.withdraw(world.teamId);
-  assert.equal(phone.asking, null);
-  pass(world, phone, 49 * HOUR);
-  assert.equal(await obstacleOf(phone.ask(MODEL)), 'gone');
-  assert.equal(phone.asking.end.reason, 'invite-gone');
-});
+for (const isWaiting of [false, true]) {
+  test(`whoever asks ${isWaiting ? 'again ' : ''}with an open invitation that ran out reads so at once`, async () => {
+    const { world, phone } = await outside();
+    await phone.take(world.invitations.make().web);
+    if (!isWaiting) await phone.sync.withdraw(world.teamId);
+    assert.equal(phone.asking?.step, isWaiting ? 'waiting' : undefined);
+    pass(world, phone, 49 * HOUR);
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'gone');
+    assert.equal(phone.asking.end.reason, 'invite-gone');
+  });
+}
 
 test('whoever is in the team after all reads nothing of an invitation that ran out', async () => {
   const { world, tang, phone } = await outside();

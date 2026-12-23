@@ -148,7 +148,7 @@ test('an older server is asked without the name of the phone', async () => {
 
 test('a request that is over says how, also after a restart, and makes room for another', async () => {
   const { world, phone, computer, tang } = await newPhone();
-  const ends = async (reason, by) => {
+  const ends = async (reason, by, isScannable) => {
     const over = { step: 'over', end: { reason, by, before: null, now: null }, requestId: '' };
     await phone.sync.refresh();
     const has = () => ({ step: phone.asking.step, end: phone.asking.end, requestId: phone.asking.requestId });
@@ -159,15 +159,18 @@ test('a request that is over says how, also after a restart, and makes room for 
     assert.deepEqual(has(), over);
     const { deviceId } = world.requests.at(-1);
     await phone.ask(MODEL);
-    assert.deepEqual([phone.asking.step, phone.asking.isScannable, phone.asking.end], ['waiting', true, null]);
+    assert.deepEqual([phone.asking.step, phone.asking.isScannable, phone.asking.end], ['waiting', isScannable, null]);
     assert.notEqual(world.requests.at(-1).deviceId, deviceId);
   };
   await phone.ask(MODEL);
   world.time += 49 * HOUR;
-  await ends('expired', '');
+  await ends('expired', '', true);
   await world.act(computer, phone.asking.requestId, 'decline');
-  await ends('declined', tang.id);
-  assert.deepEqual([world.requests.length, world.alarms], [3, []]);
+  // Somebody said no to it, so the next one takes digits, also when that one runs out.
+  await ends('declined', tang.id, false);
+  world.time += 49 * HOUR;
+  await ends('expired', '', false);
+  assert.deepEqual([world.requests.length, phone.code, world.alarms], [4, '', []]);
 });
 
 test('how the last request ended is told before there is another one', async () => {
@@ -245,6 +248,10 @@ test('a request can be taken back, and the next one has other keys', async () =>
   await world.act(computer, second.requestId, 'decline');
   await phone.sync.withdraw(world.teamId);
   assert.deepEqual([phone.asking.end.reason, phone.asking.end.by], ['declined', tang.id]);
+});
+
+test('a request that somebody has approved meanwhile is not taken back', async () => {
+  const { world, phone, computer } = await newPhone();
   await phone.ask(MODEL);
   await world.readCode(phone.code, computer);
   await world.approve(phone.asking.requestId, computer, 1);

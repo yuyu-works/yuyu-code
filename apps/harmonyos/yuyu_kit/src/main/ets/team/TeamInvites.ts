@@ -84,6 +84,9 @@ const MOST_CHARACTERS = 2048;
 const APP_LINK_RE = /^yuyu:\/\/team\/invite\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})#(.+)$/;
 const WEB_LINK_RE = /^([Hh][Tt][Tt][Pp][Ss]:\/\/[^/?#@]+)\/(?:team\/invite|join)\/*#(.+)$/;
 
+/** What is left when only the end of a link was copied. */
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
 /** The parts of a code, whose first one is the token. */
 function linkOf(code: string, isForApp: boolean): TeamLink {
   const { anchor, secret }: TeamParsedInvite = parseTeamInviteCode(code, isForApp);
@@ -116,6 +119,11 @@ export function readTeamInvitation(text: string): TeamInvitation | null {
     }
     throw error;
   }
+}
+
+/** Whether a text that is no invitation is a part of a link, so that copying all of it helps. */
+export function isPartOfTeamLink(text: string): boolean {
+  return text.includes('://') || TOKEN_RE.test(text.trim());
 }
 
 /**

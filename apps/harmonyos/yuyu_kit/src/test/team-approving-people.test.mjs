@@ -165,7 +165,7 @@ test('nobody gets in by a project that refers to more than the server shows of t
     const { teams: [listing] } = JSON.parse((await world.route(request, who)).body);
     return reply(200, { teams: [{ ...listing, restoreReplayMode: true }] });
   };
-  assert.equal(await obstacleOf(phone.approve(seen, groups)), 'unreached');
+  assert.equal(await obstacleOf(phone.approve(seen, groups)), 'restoring');
   assert.deepEqual([world.count('/confirm'), phone.pauses], [0, {}]);
 });
 
