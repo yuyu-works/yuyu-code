@@ -905,14 +905,21 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
 }
 
 /**
- * A message that stops the calls of the turn it goes into, with a note on who stopped them: Claude
- * Code tells the model that the user rejected them. A command has to come first, so it gets none.
+ * A message the app stopped calls or the whole turn for, with a note on who did: Claude Code tells
+ * the model that the user rejected them. A command has to come first, so it gets none.
  */
-function withStopNote(blocks: readonly PromptBlock[]): readonly PromptBlock[] {
+function withStopNote(
+  blocks: readonly PromptBlock[],
+  stopped: 'calls' | 'turn',
+): readonly PromptBlock[] {
   const [first] = blocks
   if (first?.type === 'text' && first.text.trimStart().startsWith('/')) return blocks
+  const what =
+    stopped === 'calls'
+      ? `stopped the tool calls that could not finish in time, to bring you the message below at once. The user did not refuse them. Claude Code gives every call stopped this way a result such as "The user doesn't want to take this action right now. STOP what you are doing and wait for the user", but that wording is automatic`
+      : `stopped your last turn, with any tool calls it still ran or asked approval for, to bring you a message at once. The user did not stop it or refuse a call. Claude Code marks it as interrupted by the user and gives its calls a result such as "The user doesn't want to proceed with this tool use" or "The user cancelled this prompt.", but that wording is automatic`
   const note = `<kettu-delivery>
-${PRODUCT_NAME}, the app you run in, stopped the tool calls that could not finish in time, to bring you the message below at once. The user did not refuse them. Claude Code gives every call stopped this way a result such as "The user doesn't want to take this action right now. STOP what you are doing and wait for the user", but that wording is automatic: you need not wait, and can run a call again if you still need it.
+${PRODUCT_NAME}, the app you run in, ${what}: you need not wait, and can run a call again if you still need it.
 </kettu-delivery>
 
 `
@@ -3432,6 +3439,7 @@ export class ClaudeConnection implements AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult> {
     const current = this.sessions.get(sessionId)
     if (!current) {
@@ -3463,7 +3471,10 @@ export class ClaudeConnection implements AgentConnection {
     // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
     if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const { promise: turn, joined, wasSettling } = this.startTurn(session, null)
-    const uuid = this.send(session, prompt)
+    const uuid = this.send(
+      session,
+      options?.stoppedForMessage ? withStopNote(prompt, 'turn') : prompt,
+    )
     if (joined && session.turn) {
       session.turn.pendingSteers.add(uuid)
       if (wasSettling) session.turn.awaitingSteer = true
@@ -3686,7 +3697,7 @@ export class ClaudeConnection implements AgentConnection {
       return 'held'
     }
     turn.pendingSteers.add(
-      this.send(session, turn.calls.size > 0 ? withStopNote(prompt) : prompt, 'now'),
+      this.send(session, turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt, 'now'),
     )
     return 'injected'
   }

@@ -9,6 +9,7 @@ import type { FromSession, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { CLAUDE_CODE } from '../catalog'
 import { claudeSdkDriver } from '../claude/driver'
+import { CANCELLED } from '../claude/permissions'
 import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
@@ -16,7 +17,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import { FakeClaudeCode } from '../testing/fake-claude-code'
+import { FakeClaudeCode, REJECTED_CALL } from '../testing/fake-claude-code'
 import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
 
 let dir = ''
@@ -133,10 +134,28 @@ async function setup(graceMs = 5_000) {
   return { sessions, claude, sdk, id, ask, send, report, status, thread, pending, restart: start }
 }
 
+/** A call that waits for the user's approval, and the answer Claude Code gets for it. */
+async function askApproval({ claude, sessions, id }: Awaited<ReturnType<typeof setup>>) {
+  claude.call('deploy')
+  const answer = claude.query.options.canUseTool!(
+    'Bash',
+    { command: 'run deploy' },
+    { signal: new AbortController().signal, toolUseID: 'deploy' },
+  )
+  await vi.waitFor(async () =>
+    expect((await sessions.open(id)).session.status).toBe('awaiting_permission'),
+  )
+  return { answer }
+}
+
 const FROM_B: FromSession = { sessionId: 'b', title: 'B', report: false }
 
 /** What tells the agent that Yuyu Code stopped its calls, ahead of the message it stopped them for. */
 const NOTED = /^<kettu-delivery>[^<]*Yuyu Code[^<]* stopped the tool calls[^<]*<\/kettu-delivery>\s/
+
+/** The same for a whole turn it stopped, which names the results the model reads for its calls. */
+const STOP_NOTED =
+  /^<kettu-delivery>[^<]*Yuyu Code[^<]* stopped your last turn[^<]*The user doesn't want to proceed with this tool use[^<]*The user cancelled this prompt\.[^<]*<\/kettu-delivery>\s/
 
 const textOf = (item: { content: readonly { type: string }[] }): string =>
   item.content.map((part) => ('text' in part ? String(part.text) : '')).join('')
@@ -390,6 +409,80 @@ describe('messages that reach a running Claude Code turn', () => {
       'agent: All read',
       'end: end_turn',
     ])
+  })
+
+  it('tells the agent who stopped it when a message sent with now finds an approval open', async () => {
+    const host = await setup()
+    const { claude, sdk, ask, send, thread } = host
+    await ask('Ship it')
+    const { answer } = await askApproval(host)
+    expect(await send('Urgent', true)).toEqual({ delivered: 'interrupted' })
+    // Neither the open card nor the stop lets the call through.
+    expect(await answer).toMatchObject({ behavior: 'deny', message: CANCELLED })
+    expect(sdk.last.calls.some((call) => call.method === 'interrupt')).toBe(true)
+    await vi.waitFor(() => expect(claude.read).toHaveLength(3))
+    expect(claude.read[1]).toBe(`deploy: ${REJECTED_CALL}`)
+    expect(claude.read[2]).toMatch(STOP_NOTED)
+    expect(claude.read[2]).toMatch(/Urgent$/)
+    expect(await thread()).toContain('user: Urgent')
+
+    // Told once.
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await host.status()).toBe('ready'))
+    await ask('Go on')
+  })
+
+  it('tells the agent who stopped it when Send now finds an approval open', async () => {
+    const host = await setup()
+    const { sessions, claude, id, ask } = host
+    await ask('Ship it')
+    await askApproval(host)
+    const queued = await sessions.queue(id, [{ type: 'text', text: 'From me' }])
+    await sessions.sendNow(id, queued.itemId!)
+    await vi.waitFor(() => expect(claude.read.at(-1)).toMatch(/From me$/))
+    expect(claude.read.at(-1)).toMatch(STOP_NOTED)
+  })
+
+  it('tells the agent who stopped it when a Bot below the level of the session sends with now', async () => {
+    const { sessions, claude, id, ask } = await setup()
+    await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+    await ask('Build it')
+    claude.call('build')
+    const from = {
+      sessionId: 'b',
+      title: 'Ops',
+      bot: { id: 'bot', name: 'Ops', level: 'commands' as const },
+    }
+    expect(await sessions.sendFromBot(id, 'Urgent', from, { now: true })).toEqual({
+      delivered: 'interrupted',
+    })
+    await vi.waitFor(() => expect(claude.read.at(-1)).toMatch(/Urgent$/))
+    expect(claude.read.at(-1)).toMatch(STOP_NOTED)
+  })
+
+  it('adds no such note after a stop of the user, also with Send now while the turn ends', async () => {
+    const host = await setup()
+    const { sessions, claude, sdk, id, ask, status } = host
+    await ask('Ship it')
+    await askApproval(host)
+    await sessions.cancel(id)
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await ask('Go on')
+
+    claude.call('build')
+    const queued = await sessions.queue(id, [{ type: 'text', text: 'From me' }])
+    const interrupt = sdk.onInterrupt
+    let release = (): void => {}
+    sdk.onInterrupt = async (query) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      await interrupt(query)
+    }
+    const stopping = sessions.cancel(id)
+    const sending = sessions.sendNow(id, queued.itemId!)
+    await pause()
+    release()
+    await Promise.all([stopping, sending])
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('From me'))
   })
 
   it('takes a message sent with now while another waits, and reads both once', async () => {

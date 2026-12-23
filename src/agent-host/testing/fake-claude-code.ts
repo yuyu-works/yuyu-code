@@ -9,6 +9,10 @@ import type { FakeClaudeSdk, FakeQuery } from './fake-claude-sdk'
 export const REFUSED_CALL =
   "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed."
 
+/** What it reads for a call an interrupt cut off. */
+export const REJECTED_CALL =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected."
+
 const INTERRUPTED_CALL = 'The tool call was interrupted before a result was received.'
 
 type Call = {
@@ -43,7 +47,7 @@ export class FakeClaudeCode {
     }
     sdk.onInterrupt = () => {
       if (!this.busy) return
-      for (const id of [...this.calls.keys()]) this.answerCall(id, INTERRUPTED_CALL, true)
+      for (const id of [...this.calls.keys()]) this.answerCall(id, REJECTED_CALL, true)
       this.end('aborted_tools')
     }
     sdk.onCancelMessage = (_query, uuid) => {

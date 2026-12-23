@@ -700,6 +700,11 @@ export interface PromptOptions {
    * nothing sends it as any other.
    */
   behindCalls?: SteerReceipt
+  /**
+   * For `prompt`, set when Kettu stopped the turn before to send a message, so an agent that takes
+   * every stop for the user's can be told otherwise.
+   */
+  stoppedForMessage?: boolean
 }
 
 /** What Kettu opens a session no thread shows for. */

@@ -1826,6 +1826,10 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** The app stopped it to send a message, not the user, which the next prompt tells the agent. */
+  stoppedForMessage?: boolean
+  /** The turn before was `stoppedForMessage`, so this one's prompt says so. */
+  explainsStop?: boolean
   /** The user resumed a paused queue before this cancellation settled. */
   resumeQueueAfterCancel?: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
@@ -2398,6 +2402,8 @@ interface Live {
   deliveringInterSession: boolean
   /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */
   heldInterSession: Set<string>
+  /** The agent has yet to be told that the app, not the user, stopped its last turn. */
+  stopUnexplained: boolean
   /** The last turn was stopped and nothing went on from it, so what is pending waits for a prompt. */
   stopped: boolean
   /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
@@ -16439,6 +16445,7 @@ export class SessionManager {
       interSessionTimer: null,
       deliveringInterSession: false,
       heldInterSession: new Set(),
+      stopUnexplained: false,
       stopped: record.lastTurn?.reason === 'cancelled',
       setAside: null,
       setAsideDirty: false,
@@ -34566,7 +34573,7 @@ export class SessionManager {
       }
       live.sendNext = itemId
       try {
-        await this.cancel(live.id)
+        await this.cancel(live.id, true)
       } catch (error) {
         if (live.sendNext === itemId) live.sendNext = null
         throw error
@@ -34581,7 +34588,7 @@ export class SessionManager {
     this.persist(live)
     live.sendNext = itemId
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, true)
     } catch (error) {
       // The stop did not go out, so the turn's end pauses the queue as before.
       if (live.sendNext === itemId) live.sendNext = null
@@ -37241,6 +37248,10 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        if (live.stopUnexplained && !slash) {
+          live.stopUnexplained = false
+          turn.explainsStop = true
+        }
         if (harnessOf(live.record.agentId) === 'codex') {
           turn.codexModel = this.activeCodexModelOf(live)
         }
@@ -37284,10 +37295,12 @@ export class SessionManager {
           }
         }
         const sending = (
-          turn.interSession
+          turn.interSession || turn.explainsStop
             ? connection.prompt(live.record.acpSessionId, wire, sent, {
-                interSession: true,
-                interSessionKind: turn.interSession,
+                ...(turn.interSession
+                  ? { interSession: true, interSessionKind: turn.interSession }
+                  : {}),
+                ...(turn.explainsStop ? { stoppedForMessage: true } : {}),
               })
             : connection.prompt(live.record.acpSessionId, wire, sent)
         )
@@ -39472,6 +39485,10 @@ export class SessionManager {
       live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
+    // One stopped before its prompt went out left the agent nothing to be told about.
+    if (stopReason === 'cancelled' && turn.promptDispatched) {
+      live.stopUnexplained = turn.stoppedForMessage === true
+    }
     // A turn stopped for a message goes on with it, so its work is still open.
     live.stopped =
       stopReason === 'cancelled' && !chosen && !chosenInterSession && !turn.resumeQueueAfterCancel
@@ -42004,7 +42021,8 @@ export class SessionManager {
     )
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  /** Stops the running turn, for the user or, with `forMessage`, to send a message at once. */
+  async cancel(sessionId: string, forMessage = false): Promise<void> {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
@@ -42060,6 +42078,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    turn.stoppedForMessage = forMessage
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
       dispatchedAt: null,
@@ -49825,7 +49844,7 @@ export class SessionManager {
     }
     live.sendNextInterSession = true
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, true)
       return { delivered: 'interrupted' }
     } catch (error) {
       live.sendNextInterSession = false
