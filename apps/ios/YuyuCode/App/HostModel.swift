@@ -1318,11 +1318,11 @@ final class HostModel: Identifiable {
   }
 
   func refreshBots() async {
-    let startedAtEpoch = cache.botMutationEpoch
+    let askedAt = cache.botChatsTaken
     async let listTask = try? client.bots()
     async let targetsTask = try? client.botTargets()
     if let list = await listTask {
-      cache.load(bots: list, startedAtEpoch: startedAtEpoch)
+      cache.load(bots: list, askedAt: askedAt)
       saveLists()
       settleBotOrder()
     }
@@ -1425,10 +1425,10 @@ final class HostModel: Identifiable {
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
-    let startedAtEpoch = cache.botMutationEpoch
+    let askedAt = cache.botChatsTaken
     guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
     if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
-    cache.applyBotSnapshot(fresh, startedAtEpoch: startedAtEpoch)
+    cache.applyBotSnapshot(fresh, askedAt: askedAt)
     saveLists()
   }
 
@@ -1475,7 +1475,7 @@ final class HostModel: Identifiable {
     } else {
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     }
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1501,85 +1501,43 @@ final class HostModel: Identifiable {
   ) async throws -> BotSendMainResult {
     let result = try await client.sendBotChat(
       botId: botId, chatId: chatId, text: text, content: content, start: start)
-    cache.applyBotMutation(result.bot)
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
 
-  /// Archives a Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
+  /// Archives a Bot chat, shown so before the host answers; a refusal brings that chat back.
   func archiveBotChat(botId: String, chatId: String) async throws -> BotView {
-    let previous = cache.bots[botId]
-    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: true) }
-    if let optimistic {
-      cache.applyBotMutation(optimistic)
-    }
+    cache.markBotChat(chatId, of: botId, archived: true)
     do {
       let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
-      cache.applyBotMutation(updated)
+      cache.settleBotChat(chatId, of: botId, archived: true, answer: updated)
       saveLists()
       return updated
     } catch {
-      if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.applyBotMutation(previous)
-      }
+      cache.settleBotChat(chatId, of: botId, archived: true, answer: nil)
       throw error
     }
   }
 
-  /// Restores an archived Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
+  /// Restores an archived Bot chat, shown so before the host answers; a refusal archives it again.
   func restoreBotChat(botId: String, chatId: String) async throws -> BotView {
-    let previous = cache.bots[botId]
-    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: false) }
-    if let optimistic {
-      cache.applyBotMutation(optimistic)
-    }
+    cache.markBotChat(chatId, of: botId, archived: false)
     do {
       let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
-      cache.applyBotMutation(updated)
+      cache.settleBotChat(chatId, of: botId, archived: false, answer: updated)
       saveLists()
       return updated
     } catch {
-      if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.applyBotMutation(previous)
-      }
+      cache.settleBotChat(chatId, of: botId, archived: false, answer: nil)
       throw error
     }
-  }
-
-  /// Applies a local archive/restore transition to a cached BotView before the host replies.
-  private static func optimisticBotChat(_ bot: BotView, chatId: String, archived: Bool) -> BotView? {
-    guard var chats = bot.chats, let index = chats.firstIndex(where: { $0.id == chatId }) else {
-      return nil
-    }
-    var next = bot
-    let target = chats[index]
-    if archived {
-      if target.sessionId == nil {
-        chats.remove(at: index)
-      } else {
-        chats[index].archived = true
-      }
-      next.chats = chats
-      if next.defaultChatId == chatId || (target.sessionId != nil && next.mainSessionId == target.sessionId) {
-        let nextDefault = chats.filter(\.isDefaultCandidate).max(by: { $0.updatedAt < $1.updatedAt })
-        next.defaultChatId = nextDefault?.id
-        next.mainSessionId = nextDefault?.sessionId
-      }
-    } else {
-      chats[index].archived = false
-      next.chats = chats
-      if next.defaultChatId == nil && chats[index].isDefaultCandidate {
-        next.defaultChatId = chatId
-        next.mainSessionId = chats[index].sessionId
-      }
-    }
-    return next == bot ? nil : next
   }
 
   /// 永久删除一条 Bot 对话及其底层会话。
   func deleteBotChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.deleteBotChat(botId: botId, chatId: chatId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1587,7 +1545,7 @@ final class HostModel: Identifiable {
   /// 重命名指定 Bot 对话。
   func renameBotChat(botId: String, chatId: String, title: String) async throws -> BotView {
     let updated = try await client.renameBotChat(botId: botId, chatId: chatId, title: title)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1595,7 +1553,7 @@ final class HostModel: Identifiable {
   /// 将指定个人对话设为当前默认对话。
   func setBotDefaultChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.setBotDefaultChat(botId: botId, chatId: chatId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1603,7 +1561,7 @@ final class HostModel: Identifiable {
   /// 单独设置某条对话的权限级别。
   func setBotChatLevel(botId: String, chatId: String, level: BotGrantLevel) async throws -> BotView {
     let updated = try await client.setBotChatLevel(botId: botId, chatId: chatId, level: level)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1675,7 +1633,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.connectBotChannel(
       botId: botId, channelKey: channelKey, credentials: credentials)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     await refreshBotChannels()
     return updated
   }
@@ -1683,7 +1641,7 @@ final class HostModel: Identifiable {
   /// 断开并忘掉单个 Bot 在一对一外部渠道的凭据。
   func disconnectBotChannel(botId: String, channelKey: String) async throws -> BotView {
     let updated = try await client.disconnectBotChannel(botId: botId, channelKey: channelKey)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     await refreshBotChannels()
     return updated
   }
@@ -1712,7 +1670,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.answerBotChannelReply(
       botId: botId, replyId: replyId, sendToChannel: sendToChannel, text: text)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1720,7 +1678,7 @@ final class HostModel: Identifiable {
   /// 新建 Webhook 入口并返回一次性签名密钥。
   func createBotWebhook(botId: String, webhook: BotWebhookInput) async throws -> BotWebhookSecretResult {
     let result = try await client.createBotWebhook(botId: botId, webhook: webhook)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -1728,7 +1686,7 @@ final class HostModel: Identifiable {
   /// 更新已有 Webhook 入口。
   func updateBotWebhook(botId: String, webhookId: String, changes: BotWebhookInput) async throws -> BotView {
     let updated = try await client.updateBotWebhook(botId: botId, webhookId: webhookId, changes: changes)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1736,7 +1694,7 @@ final class HostModel: Identifiable {
   /// 轮换 Webhook 签名密钥并返回新的一次性密钥。
   func rotateBotWebhook(botId: String, webhookId: String) async throws -> BotWebhookSecretResult {
     let result = try await client.rotateBotWebhook(botId: botId, webhookId: webhookId)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -1744,7 +1702,7 @@ final class HostModel: Identifiable {
   /// 删除指定 Webhook 入口。
   func removeBotWebhook(botId: String, webhookId: String) async throws -> BotView {
     let updated = try await client.removeBotWebhook(botId: botId, webhookId: webhookId)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1752,7 +1710,7 @@ final class HostModel: Identifiable {
   /// 在宿主机上创建新 Bot，并立即同步到本地缓存。
   func createBot(_ draft: BotDraft) async throws -> BotView {
     let created = try await client.createBot(draft)
-    cache.apply(.botChanged(created))
+    cache.applyBotAnswer(created)
     saveLists()
     return created
   }
@@ -1760,7 +1718,7 @@ final class HostModel: Identifiable {
   /// 增量更新 Bot 配置、受管项目、权限上限或 ROLE.md，并刷新本地状态。
   func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
     let updated = try await client.updateBot(botId, changes: changes)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1777,7 +1735,7 @@ final class HostModel: Identifiable {
   /// 重置 Bot 的主对话线程并同步新状态。
   func resetBotMain(_ botId: String) async throws -> BotView {
     let updated = try await client.resetBotMain(botId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1842,7 +1800,7 @@ final class HostModel: Identifiable {
 
   func bindBotChannel(botId: String, channelKey: String, binding: BotChannelBindingPatch) async throws -> BotView {
     let updated = try await client.bindBotChannel(botId: botId, channelKey: channelKey, binding: binding)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1865,7 +1823,7 @@ final class HostModel: Identifiable {
   func setBotPaused(_ botId: String, paused: Bool) {
     run {
       let updated = try await self.client.setBotPaused(botId, paused: paused)
-      self.cache.apply(.botChanged(updated))
+      self.cache.applyBotAnswer(updated)
       self.saveLists()
     }
   }
@@ -1877,7 +1835,7 @@ final class HostModel: Identifiable {
     let result = try await client.sendBotMain(
       botId: botId, text: text, content: content,
       sourceSessionId: sourceSessionId, sourceHostId: sourceHostId, start: start)
-    cache.applyBotMutation(result.bot)
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -2102,6 +2060,7 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          cache.reconnected()
           browserTabs.clear()
           clearSshLeases()
           client.invalidateArtifactLists()
@@ -2560,7 +2519,7 @@ final class HostModel: Identifiable {
         reportsRunState = false
       }
       // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
-      let botsStartedAtEpoch = cache.botMutationEpoch
+      let botsAskedAt = cache.botChatsTaken
       async let tasksList = try? client.tasks()
       async let botsList = try? client.bots()
       async let targetsList = try? client.botTargets()
@@ -2580,7 +2539,7 @@ final class HostModel: Identifiable {
       }
       if let tasks { cache.load(tasks: tasks) }
       if let bots {
-        cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
+        cache.load(bots: bots, askedAt: botsAskedAt)
         clearUnreadForVisibleBots()
         app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
       }
