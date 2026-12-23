@@ -946,6 +946,11 @@
     "repoUnborn": "{{path}} has no commits yet and cannot be added to a worktree",
     "notTaskFolder": "Repositories can only be added to a multi-repository task-folder worktree",
     "targetExists": "A folder or file already exists at {{path}} in the task folder",
+    "outOfReach": "The folder worktrees are kept in, {{path}}, can't be found. If it is on a drive, connect the drive. If you deleted it, make the folder again, then retry",
+    "notLinkedBack": "{{path}} could not be linked back to the project, and nothing in it was changed: {{reason}}",
+    "branchElsewhere": "Branch {{branch}} is checked out in {{path}}",
+    "otherFiles": "It has files that branch {{branch}} does not, such as {{file}}. Move the folder away to have the worktree made again",
+    "filesUnknown": "Could not tell whether {{path}} has uncommitted files. Check the folder, then retry",
     "includeProblem": {
       "nul": "contains a NUL character",
       "glob": "globs are not supported",
