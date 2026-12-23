@@ -107,6 +107,9 @@ export interface MarketServer {
   terminal?: boolean
   // It came through sync without the key its address or arguments hold on another computer.
   keyLeftOut?: true
+  // What the keys in `spec` were given for, where that is not just what it is now: see
+  // `yuyu/mcp-key-targets.ts`. Only the settings store writes it.
+  keyTargets?: Record<string, string[]>
 }
 
 /**
@@ -191,13 +194,34 @@ export interface MarketSearch {
   error: string | null
 }
 
-/** Which of each server's inputs have a value in the key store, by server id. */
+/** Which of each server's inputs have a value in the key store that it is sent, by server id. */
 export type MarketKeyState = Record<string, string[]>
+
+/**
+ * The saved keys of a server that were given for another address or command than it has now, such
+ * as after a sync. They go nowhere until their user confirms them on the host or types them again.
+ */
+export interface HeldMarketKeys {
+  /** The names of their inputs, headers, variables or arguments. */
+  names: string[]
+  /**
+   * What the server is now, line by line as its user reads it, which a confirmation repeats. Only
+   * on its own computer with the inputs of a command that are no keys, such as a host's name.
+   */
+  now: string[]
+  /** What they were given for; empty when nothing tells, as from an older version. */
+  given: string[]
+}
 
 /** What a client sends to fill or clear a server's inputs; null clears one. */
 export interface MarketKeysPatch {
   serverId: string
   values: Record<string, string | null>
+  /**
+   * What the server was when its user typed them, as `mcpTargetOf` gives it; otherwise what it is
+   * once they arrive. An older host refuses it, so only its own window sends it.
+   */
+  target?: string
 }
 
 /** The inputs a spec asks for, in order. */

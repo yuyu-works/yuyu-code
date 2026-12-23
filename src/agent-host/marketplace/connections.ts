@@ -11,6 +11,7 @@ import type {
   McpOAuth,
   McpSpec,
 } from '@shared/marketplace'
+import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
@@ -44,7 +45,10 @@ export interface ConnectionsDeps {
   log: LogFn
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
-  /** A server's fixed headers and filled inputs, which the probe sends as agents would. */
+  /**
+   * A server's fixed headers and filled inputs, which the probe sends as agents would; none while
+   * they wait to be confirmed for its address.
+   */
   headers(server: MarketServer): Record<string, string>
   /** Asks main to keep a sign-in, or with null to forget it. */
   keep(serverId: string, state: string | null): void
@@ -94,7 +98,7 @@ export class MarketConnectionsService {
   private readonly cleared = new Map<string, number>()
   private readonly errors = new Map<string, string>()
   private readonly logins = new Map<string, ActiveLogin>()
-  private readonly renewing = new Map<string, Promise<string | null>>()
+  private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
   private readonly fetch: typeof fetch
@@ -279,64 +283,70 @@ export class MarketConnectionsService {
   }
 
   /**
-   * A token for the proxy to send: the kept one, renewed first when it expires within five
-   * minutes, or kept until it expires while renewing fails on the way. Null when the server is not
-   * connected, needs signing in again or has only an expired token.
+   * A token for a request to `server`, as the one who sends it knows the server: the kept one,
+   * renewed first when it expires within five minutes, or kept until it expires while renewing
+   * fails on the way. Null when the server is not connected at that address, needs signing in
+   * again or has only an expired token.
    */
-  async token(serverId: string): Promise<string | null> {
-    const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
-    const sign = server ? this.current(server) : null
-    if (!sign?.tokens || sign.reconnect) return null
+  async token(server: MarketServer): Promise<string | null> {
+    const found = oauthServer(server)
+    const sign = found && this.current(found)
+    if (!found || !sign?.tokens || sign.reconnect) return null
     const { access, expiresAt, refresh } = sign.tokens
     if (!refresh || expiresAt === undefined || expiresAt - this.now() >= RENEW_EARLY_MS) {
       return access
     }
-    const renewed = await this.renewed(serverId, access)
+    const renewed = await this.renewed(found, access)
     if (renewed !== null) return renewed
-    return this.signs.get(serverId) === sign && expiresAt > this.now() ? access : null
+    return this.signs.get(server.id) === sign && expiresAt > this.now() ? access : null
   }
 
   /**
    * The server refused `used`: renews it once, or hands out the token another request renewed
    * meanwhile. Null when it cannot be renewed, which leaves the server to be connected again.
    */
-  async refused(serverId: string, used: string): Promise<string | null> {
-    const sign = this.signs.get(serverId)
-    if (!sign?.tokens || sign.reconnect) return null
-    if (sign.tokens.access !== used) return sign.tokens.access
-    return this.renewed(serverId, used)
+  async refused(server: MarketServer, used: string): Promise<string | null> {
+    const found = oauthServer(server)
+    if (!found) return null
+    return this.newer(found, used) ?? this.renewed(found, used)
   }
 
-  private renewed(serverId: string, used: string): Promise<string | null> {
-    let running = this.renewing.get(serverId)
+  /** The token of the sign-in for the server's address, once it is another than `used`. */
+  private newer(server: OAuthServer, used: string): string | null {
+    const sign = this.current(server)
+    if (!sign?.tokens || sign.reconnect) return null
+    return sign.tokens.access === used ? null : sign.tokens.access
+  }
+
+  private async renewed(server: OAuthServer, used: string): Promise<string | null> {
+    let running = this.renewing.get(server.id)
     if (!running) {
-      running = this.renewNow(serverId, used).finally(() => this.renewing.delete(serverId))
-      this.renewing.set(serverId, running)
+      running = this.renewNow(server, used).finally(() => this.renewing.delete(server.id))
+      this.renewing.set(server.id, running)
     }
-    return running
+    await running
+    // The user may have signed in at another address meanwhile, which is not where this one goes.
+    return this.newer(server, used)
   }
 
   /**
-   * Null when the token cannot be renewed now. Only a refusal leaves the server to be connected
+   * Renews the token when it can be renewed now. Only a refusal leaves the server to be connected
    * again; a renewal that failed on the way, such as on a network or service error, keeps the
    * sign-in and is tried again after a while.
    */
-  private async renewNow(serverId: string, used: string): Promise<string | null> {
-    const sign = this.signs.get(serverId)
-    if (!sign?.tokens) return null
-    if (sign.tokens.access !== used) return sign.tokens.access
-    if ((this.retryAt.get(serverId) ?? 0) > this.now()) return null
-    const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
-    const allowLocalFetch = server ? allowsLocalMcpFetch(server) : false
+  private async renewNow(server: OAuthServer, used: string): Promise<void> {
+    const serverId = server.id
+    const sign = this.current(server)
+    if (!sign?.tokens || sign.tokens.access !== used) return
+    if ((this.retryAt.get(serverId) ?? 0) > this.now()) return
+    const allowLocalFetch = allowsLocalMcpFetch(server)
     try {
       const next = await renew(sign, this.fetcherFor(allowLocalFetch), () => this.stamp(), {
         allowLocalFetch,
       })
-      if (this.signs.get(serverId) !== sign) return this.signs.get(serverId)?.tokens?.access ?? null
-      this.save(serverId, next)
-      return next.tokens!.access
+      if (this.signs.get(serverId) === sign) this.save(serverId, next)
     } catch (error) {
-      if (this.signs.get(serverId) !== sign) return null
+      if (this.signs.get(serverId) !== sign) return
       const reason = failure(error)
       const logged = error instanceof LocalizedError ? error.log : reason
       if (error instanceof RenewalRefused) {
@@ -346,7 +356,6 @@ export class MarketConnectionsService {
         this.retryAt.set(serverId, this.now() + RENEW_RETRY_MS)
         this.deps.log('warn', `Renewing the token for ${serverId} failed; trying again: ${logged}`)
       }
-      return null
     }
   }
 
@@ -387,10 +396,11 @@ export class MarketConnectionsService {
     if (server) this.deps.changed(serverId, this.connection(server), loginId)
   }
 
-  /** The sign-in for the server's present address. */
+  /** The sign-in for the server's address, wherever on its host the path leads. */
   private current(server: OAuthServer): SignIn | null {
     const sign = this.signs.get(server.id)
-    return sign && sign.url === server.spec.url ? sign : null
+    const issuedFor = sign && mcpTargetOf({ ...server.spec, url: sign.url })
+    return sign && issuedFor === mcpTargetOf(server.spec) ? sign : null
   }
 
   private connection(server: MarketServer): MarketConnection {

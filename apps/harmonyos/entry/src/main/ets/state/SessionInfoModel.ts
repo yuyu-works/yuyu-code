@@ -74,6 +74,8 @@ export interface SessionMcpRunState {
   kind: SessionMcpRunStateKind;
   instances: number;
   reason: string;
+  /** Its saved keys were given for another address or command: the computer asks before it uses them. */
+  held?: boolean;
 }
 
 export interface SessionMcpServer {
@@ -249,6 +251,7 @@ export function parseSessionMcpServers(raw: Object | null | undefined): SessionM
       instances: asNumber(rawState?.instances) ?? 1,
       reason: asString(rawState?.reason),
     };
+    if (kind === 'error' && rawState?.held === true) state.held = true;
     const rawChanges = asRecord(row.changes);
     const project = row.project === true;
     const addedCount = rawChanges !== null && Array.isArray(rawChanges.added) ? (rawChanges.added as Array<Object>).length : 0;

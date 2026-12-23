@@ -1,0 +1,470 @@
+// The keys of an MCP server are for the address their user gave them for. A server that arrives
+// with another address, or with another command, keeps them here and waits for its user.
+
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ConfigSyncDomain } from '@shared/config-sync'
+import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
+import {
+  heldKeyState,
+  parseMarketKeys,
+  serverCommand,
+  serverHeaders,
+} from '../../agent-host/marketplace/servers'
+import { FakeSyncGateway } from './fake-gateway'
+import type { ConfigSyncManager } from './manager'
+import { manager, removeDevices } from './test-devices'
+import { host, type TestHost } from './test-hosts'
+
+afterEach(removeDevices)
+
+const ID = 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11'
+const ONE = 'https://one.example/mcp'
+const TWO = 'https://two.example/mcp'
+const KEY = 'fixture-key-0001'
+const OTHER_KEY = 'fixture-key-0002'
+const INPUT: McpValue = { name: 'Authorization', input: true, secret: true, required: true }
+const ALL: ConfigSyncDomain[] = ['mcp', 'secrets']
+
+const at = (url: string, header: McpValue = INPUT): McpSpec => ({
+  type: 'http',
+  transport: 'streamable-http',
+  url,
+  headers: [header],
+})
+const command = (args: string[], env: McpValue[] = []): McpSpec => ({
+  type: 'stdio',
+  command: 'notes',
+  args,
+  env: [{ name: 'NOTES_KEY', input: true, secret: true, required: true }, ...env],
+})
+const HOST: McpValue = { name: 'NOTES_HOST', input: true, secret: false, required: false }
+const server = (spec: McpSpec): MarketServer => ({
+  id: ID,
+  name: 'notes',
+  title: 'Notes',
+  source: 'manual',
+  version: null,
+  spec,
+  agents: 'all',
+  on: true,
+})
+
+const serverOf = (on: TestHost): MarketServer => on.device.settings.get().marketplace.mcp[0]!
+const argsOf = (on: TestHost): string[] =>
+  (serverOf(on).spec as Extract<McpSpec, { type: 'stdio' }>).args
+const put = (on: TestHost, spec: McpSpec, more: Partial<MarketServer> = {}): unknown =>
+  on.device.settings.update({
+    marketplace: { mcp: [{ ...(serverOf(on) ?? server(spec)), spec, ...more }] },
+  })
+const type = (on: TestHost, value: string, name = INPUT.name): Promise<unknown> =>
+  on.keys.set({ serverId: ID, values: { [name]: value } })
+const confirm = (on: TestHost): Promise<void> =>
+  on.keys.confirm(ID, heldKeyState([serverOf(on)], keysOf(on), true)[ID]!.now, (target) =>
+    on.device.settings.confirmMcpKeys(ID, target),
+  )
+const keysOf = (on: TestHost) => {
+  const { values, keyTargets } = on.keys.contentsForHost()
+  return parseMarketKeys(values, keyTargets)!
+}
+/** Where the key goes from here now, and which one; null while it waits for its user. */
+const sentBy = (on: TestHost): [string, string | undefined] | null => {
+  const now = serverOf(on)
+  if (now.spec.type === 'http') {
+    const headers = serverHeaders(now, keysOf(on))
+    return typeof headers === 'string' ? null : [now.spec.url, headers.Authorization]
+  }
+  const run = serverCommand(now, keysOf(on), {}, undefined)
+  return typeof run === 'string' ? null : [run.args.join(' '), run.env.NOTES_KEY]
+}
+const heldBy = (on: TestHost): string[] => heldKeys(serverOf(on), keysOf(on).get(ID))
+
+async function computers(domains = ALL) {
+  const gateway = new FakeSyncGateway()
+  const a = await host(gateway, 'dev-a', undefined, domains)
+  const b = await host(gateway, 'dev-b', a, domains)
+  for (const { device, keys } of [a, b]) {
+    device.settings.onChange((_, changed) => {
+      if (changed.has('marketplace')) keys.prune()
+    })
+  }
+  const settle = async (...syncs: ConfigSyncManager[]) => {
+    for (const sync of syncs) {
+      const { status, conflicts } = await sync.sync()
+      expect([status, conflicts]).toEqual(['ok', []])
+    }
+  }
+  return { gateway, a, b, settle, round: () => settle(a.sync, b.sync, a.sync, b.sync) }
+}
+
+/** Uploads as versions did that do not say what a key was given for. */
+const asEarlierVersion = (on: TestHost): void => {
+  const read = on.adapter.readLocalInput.bind(on.adapter)
+  on.adapter.readLocalInput = async (...args) => {
+    const raw = await read(...args)
+    delete raw.secretsVault?.mcpTargets
+    return raw
+  }
+}
+
+describe('the key of a server that got another address on another computer', () => {
+  it.each([
+    ['only the servers sync', ['mcp']],
+    ['the keys sync too', ALL],
+  ] as [string, ConfigSyncDomain[]][])('waits to be confirmed here: %s', async (_, domains) => {
+    const { a, b, round } = await computers(domains)
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    if (domains === ALL) expect(sentBy(b)).toEqual([ONE, KEY])
+
+    put(b, at(TWO))
+    await round()
+    expect(serverOf(a).spec).toEqual(at(TWO))
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['Authorization']])
+    if (domains === ALL) expect(sentBy(b)).toBeNull()
+
+    await confirm(a)
+    expect(sentBy(a)).toEqual([TWO, KEY])
+    await round()
+    // Each computer asks its own user.
+    if (domains === ALL) expect(sentBy(b)).toBeNull()
+    expect(sentBy(a)).toEqual([TWO, KEY])
+  })
+
+  it('waits as well when the header holds it', async () => {
+    const { a, b, round } = await computers()
+    const typed = { name: 'Authorization', value: `Bearer ${KEY}` }
+    put(a, at(ONE, typed))
+    await round()
+    const [theirs] = (serverOf(b).spec as { headers: McpValue[] }).headers
+    expect(JSON.stringify(theirs)).not.toContain(KEY)
+
+    put(b, at(TWO, theirs))
+    await round()
+    expect(serverOf(a).spec).toEqual(at(TWO, typed))
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['Authorization']])
+    await confirm(a)
+    await round()
+    expect(sentBy(a)).toEqual([TWO, typed.value])
+  })
+
+  it('goes there at once when it was typed for it, and nowhere else', async () => {
+    const { a, b, round } = await computers()
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    put(b, at(TWO))
+    await type(b, OTHER_KEY)
+    await round()
+    expect([sentBy(a), sentBy(b)]).toEqual([
+      [TWO, OTHER_KEY],
+      [TWO, OTHER_KEY],
+    ])
+    put(a, at(ONE))
+    await round()
+    expect([sentBy(a), sentBy(b)]).toEqual([null, null])
+  })
+
+  it('is asked for when an earlier version sent it', async () => {
+    const { a, b, round } = await computers()
+    asEarlierVersion(b)
+    put(b, at(ONE))
+    await type(b, KEY)
+    await round()
+    expect([serverOf(a).spec, heldBy(a), sentBy(a)]).toEqual([at(ONE), ['Authorization'], null])
+    await confirm(a)
+    await round()
+    expect(sentBy(a)).toEqual([ONE, KEY])
+    await type(b, OTHER_KEY)
+    await round()
+    expect([heldBy(a), sentBy(a)]).toEqual([['Authorization'], null])
+  })
+
+  it('stays in use after another path, name or switch', async () => {
+    const { a, b, round } = await computers()
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    put(b, at('https://one.example/v2/mcp'), { title: 'Renamed', on: false })
+    await round()
+    expect(serverOf(a)).toMatchObject({ title: 'Renamed', on: false })
+    expect(sentBy(a)).toEqual(['https://one.example/v2/mcp', KEY])
+  })
+
+  it.each([
+    ['a stored key', INPUT],
+    ['a key in the header', { name: 'Authorization', value: `Bearer ${KEY}` }],
+  ] as [string, McpValue][])('is used again once the change is undone: %s', async (_, header) => {
+    const { a, b, round } = await computers(['mcp'])
+    put(a, at(ONE, header))
+    if ('input' in header) await type(a, `Bearer ${KEY}`)
+    await round()
+    put(b, at(TWO, (serverOf(b).spec as { headers: McpValue[] }).headers[0]))
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(sentBy(a)).toBeNull()
+    await a.sync.rollback((await a.sync.listBackups())[0]!.id)
+    expect(sentBy(a)).toEqual([ONE, `Bearer ${KEY}`])
+    put(a, at(TWO, header))
+    expect(sentBy(a)).toBeNull()
+  })
+
+  it.each([
+    ['port', 'https://one.example:8443/mcp'],
+    ['protocol', 'http://one.example/mcp'],
+    ['host', TWO],
+  ])('is left out of an address with another %s', async (_, url) => {
+    const { a, b, round } = await computers()
+    const own = `${ONE}?api_key=${KEY}`
+    const spec = (to: string): McpSpec => ({ ...at(to), headers: [] }) as McpSpec
+    put(a, spec(own))
+    await round()
+    put(b, spec(url))
+    await round()
+    expect(serverOf(a).spec).toEqual(spec(url))
+    put(b, spec('https://one.example/v2/mcp'))
+    await round()
+    expect(JSON.stringify(serverOf(a).spec)).not.toContain('8443')
+  })
+
+  it('writes nothing more once both computers know what it was given for', async () => {
+    const { gateway, a, b, round } = await computers()
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    put(b, at(TWO))
+    await round()
+    await confirm(b)
+    await round()
+    await confirm(a)
+    await round()
+    const written = gateway.writes('acc', 'secrets')
+    await round()
+    expect(gateway.writes('acc', 'secrets')).toEqual(written)
+    // Both addresses have been confirmed for it by now, on either computer.
+    const c = await host(gateway, 'dev-c', a, ALL)
+    await c.sync.sync()
+    expect(sentBy(c)).toEqual([TWO, KEY])
+  })
+
+  it('is asked for when it comes from this computer, in a server it does not know', async () => {
+    const { a, b, round } = await computers()
+    put(a, at(ONE, { name: 'X-Notes', value: '${NOTES_KEY}' }))
+    await round()
+    expect(heldBy(a)).toEqual([])
+    expect(serverOf(b).spec).toEqual(serverOf(a).spec)
+    expect(heldBy(b)).toEqual(['X-Notes'])
+    await confirm(b)
+    await round()
+    expect([heldBy(a), heldBy(b)]).toEqual([[], []])
+  })
+})
+
+describe('the values of a server that is not here yet', () => {
+  it('stay in the cloud and arrive with it once it is approved', async () => {
+    const { gateway, a, b } = await computers()
+    put(b, command(['serve']))
+    await type(b, KEY, 'NOTES_KEY')
+    await b.sync.sync()
+    const sync = manager({ ...a.device, adapter: a.adapter }, gateway, 'dev-a', {
+      enabledDomains: ALL,
+      requireExecutableGate: true,
+    })
+    const { pendingApprovals } = await sync.sync()
+    expect(serverOf(a)).toBeUndefined()
+    await sync.sync()
+    await b.sync.sync()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+    await sync.approveExecutables(pendingApprovals.map((item) => item.id))
+    await sync.sync()
+    expect(sentBy(a)).toEqual(['serve', KEY])
+  })
+})
+
+describe('the key of a command that was changed on another computer', () => {
+  async function approving() {
+    const all = await computers()
+    const { a, b, gateway, round } = all
+    put(a, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    const sync = manager({ ...a.device, adapter: a.adapter }, gateway, 'dev-a', {
+      enabledDomains: ALL,
+      requireExecutableGate: true,
+    })
+    const change = async (spec: McpSpec) => {
+      put(b, spec)
+      await b.sync.sync()
+      return (await sync.sync()).pendingApprovals.map((item) => item.id)
+    }
+    return { ...all, sync, change }
+  }
+
+  it('waits to be confirmed here', async () => {
+    const { a, b, round } = await computers()
+    put(a, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    put(b, command(['serve', '--other']))
+    await round()
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_KEY']])
+    await confirm(a)
+    expect(sentBy(a)).toEqual(['serve --other', KEY])
+  })
+
+  it('waits as well when it is no key there by now, also on a computer that is new', async () => {
+    const { gateway, a, b, round } = await computers()
+    put(a, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    const [input] = (command([]) as Extract<McpSpec, { type: 'stdio' }>).env
+    const env = [{ ...input, secret: false } as McpValue]
+    put(b, { type: 'stdio', command: 'notes', args: ['serve', '--other'], env })
+    await round()
+    const c = await host(gateway, 'dev-c', a, ALL)
+    await c.sync.sync()
+    for (const each of [a, b, c]) {
+      expect(serverOf(each).spec).toMatchObject({ args: ['serve', '--other'], env })
+      expect([sentBy(each), heldBy(each)]).toEqual([null, ['NOTES_KEY']])
+    }
+    await confirm(a)
+    expect(sentBy(a)).toEqual(['serve --other', KEY])
+  })
+
+  it('writes nothing more for the values beside it that are no keys', async () => {
+    const { gateway, a, b, round } = await computers(['secrets'])
+    put(a, command(['serve'], [HOST]))
+    put(b, command(['serve', '--other'], [HOST]))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_HOST: 'one.example' } })
+    await a.sync.sync()
+    const written = gateway.writes('acc', 'secrets')
+    expect(written).toHaveLength(1)
+    await round()
+    expect([heldBy(a), heldBy(b)]).toEqual([[], ['NOTES_KEY']])
+    expect(gateway.writes('acc', 'secrets')).toEqual(written)
+  })
+
+  it('is no reason to ask about a conflict again where it was let go to that command', async () => {
+    const { a, b } = await computers(['secrets'])
+    put(a, command(['serve']))
+    put(b, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await a.sync.sync()
+    await type(b, OTHER_KEY, 'NOTES_KEY')
+    const [conflict, ...others] = (await b.sync.sync()).conflicts
+    expect(others).toEqual([])
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    put(a, command(['serve', '--other']))
+    await confirm(a)
+    await a.sync.sync()
+    expect((await b.sync.sync()).conflicts).toEqual([])
+    await a.sync.sync()
+    expect([sentBy(a), sentBy(b)]).toEqual([null, ['serve', OTHER_KEY]])
+  })
+
+  it('is confirmed with the command where that is approved', async () => {
+    const { a, sync, change } = await approving()
+    const ids = await change(command(['serve', '--other']))
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    await sync.approveExecutables(ids)
+    expect(sentBy(a)).toEqual(['serve --other', KEY])
+  })
+
+  it('is still asked for when the approval did not show what changed', async () => {
+    const { a, sync, change } = await approving()
+    const elsewhere = [{ name: 'NOTES_URL', value: 'https://two.example' }]
+    await sync.approveExecutables(await change(command(['serve', '--other'], elsewhere)))
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_KEY']])
+    // Nor does a later one, which leaves that as it is.
+    await sync.approveExecutables(await change(command(['serve', '--third'], elsewhere)))
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_KEY']])
+  })
+
+  it('is still asked for when another value of the command came with the approved one', async () => {
+    const { a, b, round, gateway } = await computers()
+    put(a, command(['serve'], [HOST]))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_HOST: 'one.example' } })
+    await round()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+    const sync = manager({ ...a.device, adapter: a.adapter }, gateway, 'dev-a', {
+      enabledDomains: ALL,
+      requireExecutableGate: true,
+    })
+    put(b, command(['serve', '--other'], [HOST]))
+    await b.keys.set({ serverId: ID, values: { NOTES_HOST: 'two.example' } })
+    await b.sync.sync()
+    const { pendingApprovals } = await sync.sync()
+    expect(sentBy(a)).toBeNull()
+    await sync.approveExecutables(pendingApprovals.map((item) => item.id))
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_KEY']])
+    await confirm(a)
+    expect(sentBy(a)).toEqual(['serve --other', KEY])
+  })
+
+  it.each([
+    ['another value', (b) => type(b, 'two.example', 'NOTES_HOST')],
+    ['no value', (b) => b.keys.set({ serverId: ID, values: { NOTES_HOST: null } })],
+    [
+      'no such variable',
+      (b) => {
+        const spec = serverOf(b).spec as Extract<McpSpec, { type: 'stdio' }>
+        put(b, { ...spec, env: spec.env.filter(({ name }) => name !== HOST.name) })
+      },
+    ],
+    [
+      'a value with another start',
+      (b) => put(b, command(argsOf(b), [{ ...HOST, prefix: 'https://two.example/' }])),
+    ],
+    [
+      'a value that is called a key',
+      (b) => put(b, command(argsOf(b), [{ ...HOST, secret: true }])),
+    ],
+    [
+      'one key more',
+      (b) => put(b, command(argsOf(b), [HOST, { ...HOST, name: 'NOTES_TEAM', secret: true }])),
+    ],
+  ] as [string, (b: TestHost) => unknown][])(
+    'waits as well, also when the command itself holds it, once it has %s beside it',
+    async (_, change) => {
+      const { a, b, round } = await computers()
+      put(a, command(['serve'], [HOST]))
+      await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_HOST: 'one.example' } })
+      put(a, command(['serve', '--api-key', OTHER_KEY], [HOST]))
+      await confirm(a)
+      await round()
+      const sent = [`serve --api-key ${OTHER_KEY}`, KEY]
+      expect(sentBy(a)).toEqual(sent)
+
+      await change(b)
+      await round()
+      expect(sentBy(a)).toBeNull()
+      expect(heldBy(a)).toEqual(expect.arrayContaining(['NOTES_KEY', '--api-key']))
+      const { secretsVault } = await a.adapter.readLocalInput()
+      expect(JSON.stringify(secretsVault!.mcpTargets)).not.toContain(OTHER_KEY)
+      await confirm(a)
+      expect(sentBy(a)).toEqual(sent)
+      await round()
+      expect(sentBy(a)).toEqual(sent)
+    },
+  )
+
+  it('waits in the command itself until it is typed anew, whatever its variable is called', async () => {
+    const { a } = await computers()
+    const holding = (name: string, value: string): unknown =>
+      put(a, command(['serve'], [HOST, { name, value }]))
+    holding('NOTES_TOKEN', OTHER_KEY)
+    await type(a, KEY, 'NOTES_KEY')
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    await type(a, 'two.example', 'NOTES_HOST')
+    await type(a, KEY, 'NOTES_KEY')
+    expect(heldBy(a)).toEqual(['NOTES_TOKEN'])
+    holding('NOTES_SECRET', OTHER_KEY)
+    // What the command gets under another name, it can take for something else.
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_KEY', 'NOTES_SECRET']])
+    await type(a, KEY, 'NOTES_KEY')
+    expect([sentBy(a), heldBy(a)]).toEqual([null, ['NOTES_SECRET']])
+    holding('NOTES_SECRET', 'fixture-key-0003')
+    expect(sentBy(a)).toEqual(['serve', KEY])
+  })
+})

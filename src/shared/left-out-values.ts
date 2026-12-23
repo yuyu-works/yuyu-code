@@ -242,6 +242,18 @@ export function sanitizeStdioArgs(
   }
 }
 
+/** The keys among a command's arguments, each by the flag it belongs to or else by its place. */
+export function argSecrets(args: readonly string[]): { name: string; value: string }[] {
+  const names = new Set<string>()
+  return splitArgs(args, false).flatMap(({ key, bare, value }, index) => {
+    if (!key || !value) return []
+    const flag = key.replace(/=$/, '')
+    const name = bare || names.has(flag) ? `args[${index}]` : flag
+    names.add(name)
+    return [{ name, value }]
+  })
+}
+
 /** Synced arguments with the local keys in place of the marks; one not known here is left empty. */
 function keepArgSecrets(
   incoming: readonly string[],
@@ -289,7 +301,8 @@ function keepValueSecrets(incoming: readonly McpValue[], local: readonly McpValu
 
 /**
  * A synced server's spec with the keys of the local one. `missing` says that its address or
- * arguments still lack a key, which `leftOut` tells for an address.
+ * arguments still lack a key, which `leftOut` tells for an address. A key in the address itself
+ * goes to the same origin only, since there is no place to keep it for later.
  */
 export function keepSpecSecrets(
   incoming: McpSpec,
@@ -298,7 +311,8 @@ export function keepSpecSecrets(
 ): { spec: McpSpec; missing: boolean } {
   if (incoming.type === 'http') {
     const own = local?.type === 'http' ? local : undefined
-    const url = keepUrlSecrets(incoming.url, own?.url)
+    const isSameOrigin = own && URL.parse(own.url)?.origin === URL.parse(incoming.url)?.origin
+    const url = keepUrlSecrets(incoming.url, isSameOrigin ? own.url : undefined)
     return {
       spec: { ...incoming, url, headers: keepValueSecrets(incoming.headers, own?.headers ?? []) },
       missing: leftOut && !sanitizeUrlSecrets(url).stripped,

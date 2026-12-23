@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { MarketServer } from '@shared/marketplace'
+import type { MarketServer, McpValue } from '@shared/marketplace'
+import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { ProviderLibrary } from '../agent-host/providers/library'
 import type { Logger } from './log'
 import {
@@ -16,6 +17,7 @@ import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
+const GITHUB = 'https://api.githubcopilot.com'
 
 const github: MarketServer = {
   id: 'io.github.github/github-mcp-server',
@@ -177,6 +179,7 @@ describe('the Marketplace key store', () => {
     expect(pushed).toEqual([
       {
         values: { [github.id]: { Authorization: TOKEN } },
+        keyTargets: { [github.id]: { Authorization: ['key', GITHUB] } },
         oauth: {},
         agentEnv: {},
         pluginSecrets: {},
@@ -230,6 +233,7 @@ describe('the Marketplace key store', () => {
     expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
     expect(pushed.at(-1)).toEqual({
       values: { [notes.id]: { NOTES_TOKEN: 'n0tes' } },
+      keyTargets: { [notes.id]: { NOTES_TOKEN: ['key', mcpTargetOf(notes.spec)] } },
       oauth: {},
       agentEnv: {},
       pluginSecrets: {},
@@ -244,7 +248,9 @@ describe('the Marketplace key store', () => {
     servers = [github, { ...notes, spec: { ...spec, env: [spec.env[0]!] } }]
     keys.prune()
     await keys.flush()
-    expect(keys.state()).toEqual({ [notes.id]: ['NOTES_TOKEN'] })
+    expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
+    // It could have told the command where to connect.
+    expect(keys.state()).toEqual({ [notes.id]: [] })
   })
 
   it('removes the file once no key is left, and prunes on load', async () => {
@@ -311,6 +317,7 @@ describe('OAuth sign-ins in the key store', () => {
     expect(await keys.setOAuth(linear.id, SIGN_IN)).toBe(true)
     const pushedLast: MarketKeysPush = {
       values: { [github.id]: { Authorization: TOKEN } },
+      keyTargets: { [github.id]: { Authorization: ['key', GITHUB] } },
       oauth: { [linear.id]: SIGN_IN },
       agentEnv: {},
       pluginSecrets: {},
@@ -386,6 +393,7 @@ describe('OAuth sign-ins in the key store', () => {
     await keys.flush()
     expect(keys.contentsForHost()).toEqual({
       values: { [github.id]: { Authorization: TOKEN } },
+      keyTargets: { [github.id]: { Authorization: ['key', GITHUB] } },
       oauth: { [linear.id]: SIGN_IN },
       agentEnv: {},
       pluginSecrets: {},
@@ -455,10 +463,347 @@ describe('OAuth sign-ins in the key store', () => {
     )
     const keys = await load()
     await keys.flush()
-    expect(keys.contentsForHost()).toEqual({ values, oauth: {}, agentEnv: {}, pluginSecrets: {} })
+    const keyTargets = { [github.id]: { Authorization: ['key', GITHUB] } }
+    expect(keys.contentsForHost()).toEqual({
+      values,
+      keyTargets,
+      oauth: {},
+      agentEnv: {},
+      pluginSecrets: {},
+    })
     const stored = JSON.parse(await fileText()) as Record<string, unknown>
     expect(stored.version).toBe(3)
     expect((await load()).values()).toEqual(values)
+  })
+})
+
+describe('what the values of a server were given for', () => {
+  const ONE = 'https://one.example'
+  const TWO = 'https://two.example'
+  const at = (origin: string, over: Partial<MarketServer> = {}): MarketServer => ({
+    ...github,
+    spec: {
+      ...(github.spec as Extract<MarketServer['spec'], { type: 'http' }>),
+      url: `${origin}/mcp`,
+    },
+    ...over,
+  })
+  const command = (args: string[]): MarketServer => ({
+    ...notes,
+    spec: { ...(notes.spec as Extract<MarketServer['spec'], { type: 'stdio' }>), args },
+  })
+  const listsOf = (keys: MarketKeys, server: MarketServer) =>
+    keys.contentsForHost().keyTargets?.[server.id]
+  /** The same without the note that a value was given as a key. */
+  const given = (keys: MarketKeys, server: MarketServer) => {
+    const lists = Object.entries(listsOf(keys, server) ?? {})
+    if (lists.length === 0) return undefined
+    return Object.fromEntries(
+      lists.map(([name, list]) => [name, list.filter((each) => each !== 'key')]),
+    )
+  }
+  const set = (keys: MarketKeys, value: string) =>
+    keys.set({ serverId: github.id, values: { Authorization: value } })
+  /** What the settings were told to confirm, when `now` is what the server is. */
+  const confirm = async (keys: MarketKeys, id: string, now: string): Promise<string[]> => {
+    const own: string[] = []
+    await keys.confirm(id, [now], (target) => own.push(target))
+    return own
+  }
+
+  it('stays with them when the address changes, through a restart', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    servers = [at(TWO)]
+    keys.prune()
+    await keys.flush()
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    expect(keys.state()).toEqual({ [github.id]: [] })
+    const again = await load()
+    expect(given(again, github)).toEqual({ Authorization: [ONE] })
+    expect(await set(again, 'another-token')).toEqual({ [github.id]: ['Authorization'] })
+    expect(given(again, github)).toEqual({ Authorization: [TWO] })
+  })
+
+  it('takes in the present address only once its user confirms the one they were shown', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    servers = [at('https://three.example')]
+    await expect(confirm(keys, github.id, TWO)).rejects.toBeInstanceOf(MarketKeysError)
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    servers = [at(TWO)]
+    expect(await confirm(keys, github.id, TWO)).toEqual([TWO])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE, TWO] })
+    expect(given(await load(), github)).toEqual({ Authorization: [ONE, TWO] })
+  })
+
+  it('takes in an approved address only where it was for the one before', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    servers = [at('https://three.example')]
+    await keys.approve(github.id, TWO, 'https://three.example')
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    await keys.approve(github.id, ONE, 'https://three.example')
+    expect(given(keys, github)).toEqual({ Authorization: [ONE, 'https://three.example'] })
+  })
+
+  it('is the address the user was typing for, when that changes meanwhile', async () => {
+    servers = [at(TWO)]
+    const keys = await load()
+    await keys.set({ serverId: github.id, target: ONE, values: { Authorization: TOKEN } })
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it('is the address a server has when they are first recorded, written down at once', async () => {
+    const contents = {
+      values: { [github.id]: { Authorization: TOKEN }, 'io.gone/server': { KEY: 'x' } },
+      oauth: {},
+      agentEnv: {},
+    }
+    const sealed = flip(Buffer.from(JSON.stringify(contents), 'utf8')).toString('base64')
+    const before = JSON.stringify({ version: 3, encrypted: true, contents: sealed })
+    await writeFile(marketKeysFile(dir), before)
+    servers = [at(ONE)]
+    const keys = await load()
+    await keys.flush()
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    servers = [at(TWO)]
+    expect(given(await load(), github)).toEqual({ Authorization: [ONE] })
+
+    // The store could not be opened while the address changed, which the settings wrote down.
+    await writeFile(marketKeysFile(dir), before)
+    servers = [at(TWO, { keyTargets: { Authorization: [ONE] } })]
+    expect(given(await load(), github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it('is what the server is for all that come together, also for a key in its command', async () => {
+    const server = command(['--api-key', 'fixture-own-key'])
+    const secrets = { NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }
+    const here = [mcpTargetOf(server.spec)]
+    const file = { version: 3, encrypted: false }
+    const contents = { values: { [server.id]: secrets }, oauth: {}, agentEnv: {} }
+    await writeFile(marketKeysFile(dir), JSON.stringify({ ...file, contents }))
+    servers = [server]
+    const first = await load()
+    expect(given(first, server)).toEqual({ NOTES_TOKEN: here, NOTES_DIR: here })
+    servers = []
+    first.prune()
+    await first.flush()
+    const added = await load()
+    await added.install([{ server, secrets }], () => {
+      servers = [server]
+    })
+    expect(given(added, server)).toEqual({ NOTES_TOKEN: here, NOTES_DIR: here })
+  })
+
+  it('is what the other computer says for a new value, and unknown without it', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    const sync = (value: string, targets?: string[]) =>
+      keys.applySyncSecrets({
+        mcpValues: { [github.id]: { Authorization: value } },
+        ...(targets ? { mcpTargets: { [github.id]: { Authorization: targets } } } : {}),
+      })
+    // The same value again says nothing new about where this computer may send it.
+    await sync(TOKEN, [ONE, TWO])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    await sync(TOKEN)
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    await sync('from-two', [TWO])
+    expect(given(keys, github)).toEqual({ Authorization: [TWO] })
+    await sync('from-an-older-version')
+    expect(given(keys, github)).toEqual({ Authorization: [] })
+    await keys.applySyncSecrets({ mcpValues: { [github.id]: null } })
+    expect(given(keys, github)).toBeUndefined()
+  })
+
+  it('is asked for again when another input of a command changes, which can hold its address', async () => {
+    const OWN = 'fixture-own-key'
+    const own = (key: string) => command(['-y', '@example/notes-mcp', '--api-key', key])
+    servers = [own(OWN)]
+    const keys = await load()
+    const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
+    const at = (dir: string) =>
+      `NOTES_DIR=${dir} NOTES_TOKEN=<REDACTED> npx -y @example/notes-mcp --api-key <REDACTED>`
+    await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' })
+    const here = [mcpTargetOf(servers[0]!.spec)]
+    /** What the stored key and the one written in the command are for. */
+    const lists = () => {
+      const all = given(keys, notes)!
+      return [all.NOTES_TOKEN, all[OWN]]
+    }
+    // The key written in the command was there before.
+    expect(lists()).toEqual([here, []])
+    expect(await confirm(keys, notes.id, at('/one'))).toEqual(here)
+    expect(lists()).toEqual([here, here])
+    await type({ NOTES_DIR: '/two' })
+    expect(lists()).toEqual([[], []])
+    expect(keys.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
+    await expect(confirm(keys, notes.id, at('/one'))).rejects.toBeInstanceOf(MarketKeysError)
+    expect(lists()).toEqual([[], []])
+    await confirm(keys, notes.id, at('/two'))
+    expect(lists()).toEqual([here, here])
+    const sync = (values: Record<string, string> | null) =>
+      keys.applySyncSecrets({
+        mcpValues: { [notes.id]: values },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: here } },
+      })
+    await sync({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/three' })
+    expect(lists()).toEqual([[], []])
+    await type({ NOTES_TOKEN: TOKEN })
+    expect(lists()).toEqual([here, []])
+    // Typing the same again confirms nothing, as anybody can who knows no key.
+    await type({ NOTES_DIR: '/three' })
+    expect(lists()).toEqual([here, []])
+    await confirm(keys, notes.id, at('/three'))
+    await sync(null)
+    expect(given(keys, notes)).toEqual({ [OWN]: [] })
+    expect(given(await load(), notes)).toEqual({ [OWN]: [] })
+    await sync({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/three' })
+    expect(lists()).toEqual([here, []])
+    // One written there anew is for what the command has beside it by then.
+    servers = [own('another-own-key')]
+    keys.prune()
+    await keys.flush()
+    expect(lists()).toEqual([here, undefined])
+  })
+
+  it('goes with the note that it is a key, whatever its server calls it later', async () => {
+    const at = (arg: string, secret: boolean): MarketServer => {
+      const input = { name: 'NOTES_ID', input: true as const, secret, required: true }
+      const dir = { name: 'NOTES_DIR', input: true as const, secret: false, required: false }
+      return { ...notes, spec: { type: 'stdio', command: 'notes', args: [arg], env: [input, dir] } }
+    }
+    const [one, two] = [at('one', true), at('two', false)]
+    servers = [one]
+    const keys = await load()
+    const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
+    const first = mcpTargetOf(one.spec)
+    await type({ NOTES_ID: 'fixture', NOTES_DIR: '/one' })
+    expect(listsOf(keys, notes)).toEqual({ NOTES_ID: ['key', first], NOTES_DIR: [first] })
+    servers = [two]
+    keys.prune()
+    await keys.flush()
+    const again = await load()
+    // Any other value goes along with the command.
+    const second = mcpTargetOf(two.spec)
+    expect(listsOf(again, notes)).toEqual({ NOTES_ID: ['key', first], NOTES_DIR: [second] })
+    expect(again.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
+    await again.set({ serverId: notes.id, values: { NOTES_DIR: '/two' } })
+    expect(again.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
+
+    // What another computer says a value is for, it says of a key alone.
+    const sync = (targets?: Record<string, string[]>) =>
+      again.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_ID: `synced-${String(!!targets)}` } },
+        ...(targets ? { mcpTargets: { [notes.id]: targets } } : {}),
+      })
+    await sync({ NOTES_ID: [first] })
+    expect(again.state()).toEqual({ [notes.id]: [] })
+    await sync()
+    expect(again.state()).toEqual({ [notes.id]: ['NOTES_ID'] })
+  })
+
+  it('is asked for again once its server calls another input a key that was none', async () => {
+    const at = (secret: boolean): MarketServer => {
+      const { env, ...spec } = notes.spec as Extract<MarketServer['spec'], { type: 'stdio' }>
+      return { ...notes, spec: { ...spec, env: [env[0]!, { ...env[1]!, secret } as McpValue] } }
+    }
+    servers = [at(false)]
+    const keys = await load()
+    const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
+    await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' })
+    const here = mcpTargetOf(notes.spec)
+    servers = [at(true)]
+    keys.prune()
+    await keys.flush()
+    // From now on nobody can tell what the other one says of the command.
+    expect(listsOf(keys, notes)).toEqual({ NOTES_TOKEN: ['key'], NOTES_DIR: ['key', here] })
+    expect(keys.state()).toEqual({ [notes.id]: [] })
+    const now = 'NOTES_DIR=<REDACTED> NOTES_TOKEN=<REDACTED> npx -y @example/notes-mcp'
+    await confirm(keys, notes.id, now)
+    await type({ NOTES_DIR: '/two' })
+    expect(keys.state()).toEqual({ [notes.id]: ['NOTES_TOKEN', 'NOTES_DIR'] })
+  })
+
+  it('is asked for again once an input for no key gets what looks like one', async () => {
+    servers = [notes]
+    const keys = await load()
+    const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
+    await type({ NOTES_TOKEN: TOKEN })
+    expect(given(keys, notes)).toEqual({ NOTES_TOKEN: [mcpTargetOf(notes.spec)] })
+    await type({ NOTES_DIR: `sk-${'a'.repeat(20)}` })
+    expect(given(keys, notes)!.NOTES_TOKEN).toEqual([])
+    expect(keys.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
+  })
+
+  it('is asked for again when an address changes that is kept like a key', async () => {
+    const server = command([])
+    const env = ['NOTES_TOKEN', 'NOTES_AUTH_URL', 'NOTES_KEY'].map((name) => ({
+      name,
+      input: true as const,
+      secret: true,
+      required: false,
+    }))
+    servers = [{ ...server, spec: { ...server.spec, env } as MarketServer['spec'] }]
+    const keys = await load()
+    const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
+    await type({ NOTES_TOKEN: TOKEN, NOTES_AUTH_URL: 'https://one.example' })
+    const here = given(keys, notes)!.NOTES_TOKEN!
+    expect(here).toHaveLength(1)
+    await type({ NOTES_KEY: 'fixture-key' })
+    await type({ NOTES_AUTH_URL: 'https://one.example/v2' })
+    expect(given(keys, notes)!.NOTES_TOKEN).toEqual(here)
+    await type({ NOTES_AUTH_URL: 'https://two.example' })
+    expect(given(keys, notes)).toEqual({
+      NOTES_TOKEN: [],
+      NOTES_AUTH_URL: here,
+      NOTES_KEY: [],
+    })
+  })
+
+  it('comes back with the values of an uninstalled server', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    servers = [at(TWO)]
+    keys.prune()
+    servers = []
+    keys.prune()
+    servers = [at(TWO)]
+    keys.prune()
+    await keys.flush()
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it('comes back for a key in the command too, beside values that arrived meanwhile', async () => {
+    const OWN = 'fixture-own-key'
+    const own = command(['--api-key', OWN])
+    servers = [own]
+    const keys = await load()
+    const sync = (values: Record<string, string> | null) =>
+      keys.applySyncSecrets({ mcpValues: { [notes.id]: values } })
+    const takeAway = async (meanwhile?: () => Promise<void>) => {
+      servers = []
+      keys.prune()
+      await meanwhile?.()
+      servers = [own]
+      keys.prune()
+      await keys.flush()
+    }
+    await sync({ NOTES_DIR: '/one' })
+    await sync(null)
+    await takeAway()
+    expect(given(keys, notes)).toEqual({ [OWN]: [] })
+    await confirm(keys, notes.id, 'NOTES_TOKEN=<REDACTED> npx --api-key <REDACTED>')
+    await takeAway()
+    expect(given(keys, notes)).toEqual({ [OWN]: [mcpTargetOf(own.spec)] })
+    await takeAway(() => sync({ NOTES_DIR: '/two' }))
+    expect(given(keys, notes)).toMatchObject({ [OWN]: [] })
   })
 })
 
@@ -971,7 +1316,8 @@ describe('importing a discovered MCP server', () => {
           { name: 'X-Tenant', value: '${CLOUD_TENANT}' },
         ],
       })
-      const runtimeKeys = parseMarketKeys(reloadedKeys.values())!
+      const pushed = reloadedKeys.contentsForHost()
+      const runtimeKeys = parseMarketKeys(pushed.values, pushed.keyTargets)!
       expect(
         serverHeaders(saved, runtimeKeys, {
           env: { CLOUD_TOKEN: 'live-bearer', CLOUD_TENANT: 'acme' },

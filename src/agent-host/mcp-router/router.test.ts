@@ -4,7 +4,7 @@ import net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -35,6 +35,7 @@ import {
   routingHeaders,
   serverPath,
   type RouterCall,
+  type RouterDeps,
   type ServerCommand,
 } from './router'
 
@@ -162,6 +163,7 @@ async function setup(
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
+  keys: Partial<Pick<RouterDeps, 'headers' | 'mask'>> = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -173,10 +175,11 @@ async function setup(
     signsIn: (server: MarketServer) => server.spec.type === 'http' && !!server.spec.oauth,
     headers: () => ({}),
     token: async () => tokens.token ?? null,
-    refused: async (_: string, used: string) => {
+    refused: async (_: MarketServer, used: string) => {
       refused.push(used)
       return tokens.renewed ?? null
     },
+    ...keys,
   }
   const router = new McpRouter({
     ...deps,
@@ -361,6 +364,21 @@ describe('what an agent may use of a server', () => {
     }
     expect(router.logsOf(echo.id)).toMatchObject([{ serverId: echo.id, text: 'erased\n' }])
   })
+
+  it('masks the keys a process started with in its log, also once the server has others', async () => {
+    let key = 'erased'
+    const { access, router } = await setup([echo], {}, [echo], undefined, undefined, {
+      mask: () => {
+        const own = key
+        return (text) => text.replaceAll(own, '[key]')
+      },
+    })
+    const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
+    await client.callTool({ name: 'erase', arguments: {} })
+    key = 'another'
+    router.serversChanged(new Set([echo.id]))
+    await vi.waitFor(() => expect(router.logsOf(echo.id)[0]?.text).toBe('[key]\n'))
+  })
 })
 
 describe('tools that changed since the user accepted them', () => {
@@ -496,6 +514,33 @@ describe('a remote Streamable HTTP server', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'did read' }])
     await expect(client.callTool({ name: 'wipe', arguments: {} })).rejects.toThrow(/turned off/)
     expect(remote.seen.length).toBeGreaterThan(0)
+    expect(remote.seen.every((seen) => seen === 'Bearer fresh')).toBe(true)
+  })
+})
+
+describe('a remote server whose keys wait to be confirmed', () => {
+  it('sends it nothing and says why, until they are', async () => {
+    const remote = await streamableServer('fresh')
+    const notes: MarketServer = {
+      ...echo,
+      id: 'manual:notes',
+      name: 'notes',
+      spec: { type: 'http', transport: 'streamable-http', url: remote.url, headers: [] },
+    }
+    let isConfirmed = false
+    const { access, router } = await setup([notes], {}, [notes], undefined, undefined, {
+      headers: () => (isConfirmed ? { Authorization: 'Bearer fresh' } : 'confirm its keys first'),
+    })
+    const url = `${access.origin}${serverPath(notes.id)}`
+    await expect(agentClient(url, access.token)).rejects.toThrow(/confirm its keys first/)
+    expect(remote.seen).toHaveLength(0)
+    expect(router.state(notes)).toMatchObject({ state: 'error' })
+
+    isConfirmed = true
+    router.serversChanged(new Set([notes.id]))
+    expect(router.state(notes)).toEqual({ state: 'idle' })
+    const client = await agentClient(url, access.token)
+    expect((await client.listTools()).tools).toHaveLength(2)
     expect(remote.seen.every((seen) => seen === 'Bearer fresh')).toBe(true)
   })
 })

@@ -18,6 +18,7 @@ import com.anzhiyu.yuyucode.kit.model.McpTerminalApps
 import com.anzhiyu.yuyucode.kit.model.McpTerminalRow
 import com.anzhiyu.yuyucode.kit.model.McpToolChanges
 import com.anzhiyu.yuyucode.kit.model.AgentOwnSkill
+import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.PluginSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
@@ -35,6 +36,7 @@ internal enum class InstalledKindFilter { All, Plugins, Skills, Mcp, Workflows, 
 internal sealed interface InstalledAttentionAction {
     data class SignInMcp(val server: MarketServer) : InstalledAttentionAction
     data class ReviewMcpTools(val server: MarketServer) : InstalledAttentionAction
+    data class OpenMcpServer(val server: MarketServer) : InstalledAttentionAction
     data class OpenPlugin(val plugin: InstalledYuyuPlugin) : InstalledAttentionAction
     data class OpenWorkflow(val workflow: WorkflowEntry) : InstalledAttentionAction
     data class ResolveTerminalDrift(val row: McpTerminalRow) : InstalledAttentionAction
@@ -150,21 +152,35 @@ internal fun buildInstalledAttentionRows(
     plugins: List<InstalledYuyuPlugin>,
     servers: List<MarketServer>,
     connections: Map<String, MarketConnection>,
+    checks: Map<String, McpCheck>,
     toolChanges: Map<String, McpToolChanges>,
     terminalRows: List<McpTerminalRow>,
     workflows: List<WorkflowEntry>,
     agentNames: Map<String, String>,
+    hostName: String,
     brokenTheme: BrokenThemeNotice? = null,
 ): List<InstalledAttentionRow> {
     val rows = mutableListOf<InstalledAttentionRow>()
 
-    // 1. MCP servers needing sign-in or tool change review (one problem per item)
+    // 1. MCP servers needing their keys confirmed, sign-in or tool change review (one problem per item)
     servers.forEach { srv ->
         val displayTitle = srv.title.ifBlank { srv.name }
         val conn = connections[srv.id]
         val changes = toolChanges[srv.id]
         val needsSignIn = srv.on && srv.spec.oauthFlow != null && conn !is MarketConnection.Connected
         when {
+            srv.on && checks[srv.id] is McpCheck.KeysHeld -> {
+                rows += InstalledAttentionRow(
+                    key = "mcp-keys:${srv.id}",
+                    title = displayTitle,
+                    warning = YuyuStrings.t("Keys not confirmed"),
+                    explanation = YuyuStrings.tf("Agents can use it once you confirm its saved keys on %@.", hostName),
+                    actionLabel = YuyuStrings.t("Review"),
+                    filterKind = InstalledKindFilter.Mcp,
+                    siteUrl = srv.spec.url,
+                    action = InstalledAttentionAction.OpenMcpServer(srv),
+                )
+            }
             needsSignIn -> {
                 val warning = if (conn is MarketConnection.NeedsReconnect) {
                     YuyuStrings.t("Sign-in expired")

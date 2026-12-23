@@ -698,6 +698,7 @@ const api: YuyuApi = {
   },
   marketplace: {
     setKeys: (patch) => invoke('marketplace:set-keys', patch),
+    confirmKeys: (serverId, now) => invoke('marketplace:confirm-keys', serverId, now),
     setAgentEnv: (agentId, variable, value) =>
       invoke('marketplace:set-agent-env', agentId, variable, value),
   },

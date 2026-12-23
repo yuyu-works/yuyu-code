@@ -329,6 +329,7 @@ import type {
   MarketCatalog,
   MarketConnection,
   MarketConnections,
+  HeldMarketKeys,
   MarketKeyState,
   MarketSearch,
   MarketSkill,
@@ -2582,8 +2583,12 @@ export interface HostContract {
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
   // The registry's servers whose name has `query` in it, for the Marketplace's search.
   'market.search': { params: { query: string }; result: MarketSearch }
-  // Which inputs of the servers Kettu keeps have a value; never the values.
+  // Which inputs of the servers Kettu keeps have a value it sends them; never the values.
   'market.keys': { params: void; result: MarketKeyState }
+  // The servers whose saved keys wait to be confirmed, by id; never the keys. Only the window of
+  // this computer reads the other inputs of a command. Both answers change with
+  // `market.keysChanged`.
+  'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -5553,6 +5558,7 @@ export const HOST_METHODS = [
   'market.catalog',
   'market.search',
   'market.keys',
+  'market.heldKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',

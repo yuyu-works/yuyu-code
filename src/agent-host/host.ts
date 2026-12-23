@@ -406,14 +406,19 @@ import {
 } from './settings/tools'
 import {
   ALL_TRANSPORTS,
+  heldCheck,
+  heldKeyState,
+  keysFor,
   keyState,
   GATED_SERVER_BYTES,
   libraryServers,
   serverMasker,
   parseMarketKeys,
+  parseSecretValues,
   serverCommand,
   serverHeaders,
   type MarketKeys,
+  type ServerKeys,
 } from './marketplace/servers'
 import {
   McpDiscoveryService,
@@ -679,6 +684,7 @@ import {
 import { CONNECTORS_URL } from '@shared/yuyu/brand'
 import { canPublish, PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { letterYear, type LetterYear } from '@shared/yuyu/letter'
 import {
@@ -1159,7 +1165,7 @@ export class AgentHost {
    * by id, with the values their files give; kept in memory only, and read again at each attach.
    */
   private readonly projectServers = new Map<string, MarketServer>()
-  private readonly projectKeys = new Map<string, ReadonlyMap<string, string>>()
+  private readonly projectKeys = new Map<string, ServerKeys>()
   private readonly mcpDiscovery: McpDiscoveryService
   private readonly mcpDrafts = new Map<string, Map<string, ConfiguredMcp>>()
   private readonly mcpCheckStates = new Map<string, McpCheck>()
@@ -2533,8 +2539,11 @@ export class AgentHost {
     this.marketConnections = new MarketConnectionsService({
       log,
       servers: () => this.settings.marketplace.mcp,
-      headers: (server) =>
-        serverHeaders(server, this.marketKeys, { env: this.env.agentEnv(), platform }),
+      headers: (server) => {
+        const env = this.env.agentEnv()
+        const headers = serverHeaders(server, this.marketKeys, { env, platform })
+        return typeof headers === 'string' ? {} : headers
+      },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
         this.connectionChanged(serverId, connection, loginId, error),
@@ -2570,9 +2579,10 @@ export class AgentHost {
         ),
       headers: (server) =>
         serverHeaders(server, this.routedKeys(), { env: this.env.agentEnv(), platform }),
+      mask: (server) => this.keyMask(server),
       signsIn,
-      token: (serverId) => this.marketConnections.token(serverId),
-      refused: (serverId, used) => this.marketConnections.refused(serverId, used),
+      token: (server) => this.marketConnections.token(server),
+      refused: (server, used) => this.marketConnections.refused(server, used),
       answers: this.mcpAnswers,
       tools: this.mcpToolChanges,
       called: ({ serverId, sessionId, outcome, terminal }) => {
@@ -6699,6 +6709,8 @@ export class AgentHost {
     }
     this.marketChanged(previous.marketplace.mcp, this.marketKeys)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // A new address or command may hold keys back, or take back those it held.
+      this.hub.broadcast({ type: 'market.keysChanged' })
       void this.marketBundles.sweep()
       for (const waiter of [...this.libraryWaiters])
         if (waiter()) this.libraryWaiters.delete(waiter)
@@ -7837,7 +7849,7 @@ export class AgentHost {
     })
     if (error) throw new HostError('unavailable', error)
     for (const { server, secrets, project } of entries) {
-      void this.checkMcpServer(server, new Map(Object.entries(secrets)), project)
+      void this.checkMcpServer(server, keysFor(server.spec, secrets), project)
     }
     this.hub.broadcast({ type: 'market.discoveryChanged' })
     return entries.map(({ server }) => server.id)
@@ -8247,7 +8259,7 @@ export class AgentHost {
   /** Checks a server, or joins the check already going, and gives what it found. */
   private checkMcpServer(
     server: MarketServer,
-    keys: ReadonlyMap<string, string>,
+    keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
@@ -8260,9 +8272,7 @@ export class AgentHost {
     changed({ state: 'checking' })
     const env = this.env.agentEnv()
     const token =
-      server.spec.type === 'http' && server.spec.oauth
-        ? this.marketConnections.token(server.id)
-        : null
+      server.spec.type === 'http' && server.spec.oauth ? this.marketConnections.token(server) : null
     const checked = Promise.all([token, import('./marketplace/mcp-check')])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {
@@ -8281,6 +8291,35 @@ export class AgentHost {
       .finally(() => this.mcpChecking.delete(server.id))
     this.mcpChecking.set(server.id, checked)
     return checked
+  }
+
+  /** What the last check of each server found; held keys are known without one. */
+  private mcpChecks(): Record<string, McpCheck> {
+    const checks = Object.fromEntries(this.mcpCheckStates)
+    for (const server of this.settings.marketplace.mcp) {
+      const held = server.on && heldCheck(server, this.marketKeys.get(server.id))
+      if (held) checks[server.id] = held
+    }
+    return checks
+  }
+
+  /** Whether the keys of a server wait for their user, as it is now. */
+  private hasHeldKeys(serverId: string): boolean {
+    const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
+    return server !== undefined && heldKeys(server, this.marketKeys.get(serverId)).length > 0
+  }
+
+  /**
+   * Tells every client that a server's keys wait for their user, or how it answers once they do
+   * not any more.
+   */
+  private async recheckKeys(serverId: string): Promise<void> {
+    await this.mcpChecking.get(serverId)
+    const last = this.mcpCheckStates.get(serverId)
+    const wasHeld = last?.state === 'error' && last.held === true
+    const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
+    if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
+    await this.checkMcpServer(server, this.marketKeys.get(serverId) ?? new Map())
   }
 
   /** `market-result`: main's or the daemon's answer to a Marketplace call. */
@@ -8348,6 +8387,7 @@ export class AgentHost {
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
     providerQueries?: unknown,
+    keyTargets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -8377,7 +8417,7 @@ export class AgentHost {
           )
         : {}
     this.channelSecretsPushed(channelSecrets)
-    const keys = parseMarketKeys(values)
+    const keys = parseMarketKeys(values, keyTargets)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
       this.diagnostics.log('warn', 'host:market-keys was not a map of values; ignored')
@@ -8423,7 +8463,7 @@ export class AgentHost {
     this.marketChanged(this.settings.marketplace.mcp, previous)
     if (signIns) this.signInsPushed(signIns)
     this.hub.broadcast({ type: 'market.keysChanged' })
-    const secrets = parseMarketKeys(pluginSecrets ?? {})
+    const secrets = parseSecretValues(pluginSecrets ?? {})
     if (secrets) {
       const held = Object.fromEntries(
         [...secrets].map(([id, inputs]) => [id, Object.fromEntries(inputs)]),
@@ -8558,7 +8598,7 @@ export class AgentHost {
       on: true,
     }
     this.projectServers.set(id, entry)
-    const keys = new Map(Object.entries(server.secrets))
+    const keys = keysFor(server.spec, server.secrets)
     this.projectKeys.set(id, keys)
     // The list a first check sees once the user allowed it is what is accepted; later changes
     // are held for the user in the session's context popover.
@@ -8566,16 +8606,27 @@ export class AgentHost {
     return entry
   }
 
-  /** Masks a server's keys and fixed values, the host's own secrets and the home folder. */
-  private mcpMask(serverId: string): (text: string) => string {
-    const server = this.routedServers().find((item) => item.id === serverId)
-    return serverMasker(server, this.routedKeys(), redactLogText, {
+  /** Masks a server's keys and fixed values as they are now, then what `then` does. */
+  private keyMask(
+    server: MarketServer | undefined,
+    then?: (text: string) => string,
+  ): (text: string) => string {
+    return serverMasker(server, this.routedKeys(), then, {
       env: this.env.agentEnv(),
       platform: this.options.platform,
     })
   }
 
+  /** Masks a server's keys and fixed values, the host's own secrets and the home folder. */
+  private mcpMask(serverId: string): (text: string) => string {
+    const server = this.routedServers().find((item) => item.id === serverId)
+    return this.keyMask(server, redactLogText)
+  }
+
   private mcpState(server: MarketServer): McpRunState {
+    if (heldKeys(server, this.routedKeys().get(server.id)).length > 0) {
+      return { state: 'error', reason: t('hostError.mcpKeysHeld'), at: Date.now(), held: true }
+    }
     const signs = server.spec.type === 'http' && server.spec.oauth !== undefined
     if (signs && this.marketConnections.access(server) === null) return { state: 'needs-sign-in' }
     return this.mcpRouter.state(server)
@@ -8718,13 +8769,22 @@ export class AgentHost {
       now
         .filter((server) => {
           const was = before.get(server.id)
-          const runs = (item: MarketServer) => JSON.stringify([item.name, item.spec, item.run])
-          const inputs = (held: MarketKeys) => JSON.stringify([...(held.get(server.id) ?? [])])
-          return !was || runs(was) !== runs(server) || inputs(keys) !== inputs(this.marketKeys)
+          const runs = (item: MarketServer, all: MarketKeys) => {
+            const own = all.get(item.id)
+            const values = [...(own ?? [])].map(([name, { value }]) => [name, value])
+            return JSON.stringify([item.name, item.spec, item.run, values, heldKeys(item, own)])
+          }
+          return !was || runs(was, keys) !== runs(server, this.marketKeys)
         })
         .map((server) => server.id),
     )
     this.mcpRouter.serversChanged(changed)
+    for (const { id } of now) {
+      const was = before.get(id)
+      if (was && heldKeys(was, keys.get(id)).length > 0 !== this.hasHeldKeys(id)) {
+        void this.recheckKeys(id)
+      }
+    }
     // Projects do not change what an agent is handed in general, only which sessions get it.
     const projects = (list: typeof servers, agentId: AgentId): string =>
       JSON.stringify(
@@ -11649,6 +11709,8 @@ export class AgentHost {
         this.marketCatalog.catalog(refresh === true, cached === true),
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
+      'market.heldKeys': (_, { device }) =>
+        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === undefined),
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
@@ -11680,7 +11742,7 @@ export class AgentHost {
         if (!server) throw new HostError('not_found', 'This MCP server is no longer installed.')
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
-      'market.mcpChecks': () => Object.fromEntries(this.mcpCheckStates),
+      'market.mcpChecks': () => this.mcpChecks(),
       'market.connect': ({ serverId, openOnHost }) =>
         this.marketConnections.connect(
           serverId,

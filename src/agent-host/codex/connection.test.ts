@@ -31,7 +31,7 @@ import {
   type SessionTarget,
   type SideTurnSteerHandle,
 } from '../connection'
-import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
+import { libraryServers, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import {
@@ -1060,7 +1060,7 @@ describe('sessions', () => {
         }),
         library('docs', { ...stdio('docs.js'), env: [] }),
       ],
-      parseMarketKeys({})!,
+      new Map(),
       'codex',
       init.capabilities,
       {

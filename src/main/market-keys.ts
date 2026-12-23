@@ -15,6 +15,22 @@ import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
 import { isHeldProviderQueries, type HeldProviderQueries } from '@shared/yuyu/key-origins'
 import {
+  confirmedTargets,
+  fixedKeysOf,
+  givenKeys,
+  heldKeys,
+  isListOfKey,
+  keyTargetList,
+  listOfInput,
+  mcpTargetOf,
+  plainInput,
+  shownTarget,
+  syncedTargets,
+  withKeyTarget,
+  withoutTargets,
+  type KeyTargets,
+} from '@shared/yuyu/mcp-key-targets'
+import {
   specInputs,
   type MarketKeyState,
   type MarketServer,
@@ -41,6 +57,8 @@ export type PluginVersionCheck = (pluginId: string) => boolean
 /** The whole store as `host:market-keys` carries it: input values, and OAuth sign-ins by server id. */
 export interface MarketKeysPush {
   values: MarketKeyValues
+  /** What each value was given for; a store with values but without these predates them. */
+  keyTargets?: Record<string, KeyTargets>
   oauth: Record<string, string>
   agentEnv: Record<string, Record<string, string>>
   /** The secrets the plugins declare, by plugin id then key; only that plugin's script reads one. */
@@ -103,9 +121,13 @@ const invalid = (message: string): MarketKeysError => new MarketKeysError('inval
 
 type Keys = Map<string, Map<string, string>>
 
+/** What each value was given for, with a list for every one of them; see `givenKeys` for others. */
+type Targets = Map<string, Map<string, string[]>>
+
 /** What the store holds: input values, and the agent host's opaque OAuth sign-in per server. */
 interface Contents {
   keys: Keys
+  targets: Targets
   oauth: Map<string, string>
   agentEnv: Map<string, Map<string, string>>
   pluginSecrets: Keys
@@ -263,6 +285,84 @@ function parseValues(raw: unknown, limit = MAX_MARKET_SERVERS): Keys | null {
   return keys
 }
 
+function parseTargets(raw: unknown, keys: Keys): Targets {
+  const byId = isRecord(raw) ? raw : {}
+  return new Map(
+    [...new Set([...keys.keys(), ...Object.keys(byId)])].map((id) => {
+      const lists = isRecord(byId[id]) ? byId[id] : {}
+      const names = new Set([...(keys.get(id)?.keys() ?? []), ...Object.keys(lists)])
+      return [id, new Map([...names].map((name) => [name, keyTargetList(lists[name])]))]
+    }),
+  )
+}
+
+/** The lists of `inputs` for their server as it is now, each with what `given` says of it. */
+function inputTargets(
+  server: MarketServer | undefined,
+  inputs: ReadonlyMap<string, string>,
+  given: (name: string, value: string) => string[],
+): Map<string, string[]> {
+  return new Map(
+    [...inputs].map(([name, value]) => [
+      name,
+      listOfInput(server?.spec, name, { value, targets: given(name, value) }),
+    ]),
+  )
+}
+
+/** For a store from before these: each value is for its server as the settings have known it. */
+function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targets {
+  return new Map(
+    [...keys].map(([id, inputs]) => {
+      const server = servers.find((each) => each.id === id)
+      const here = server ? [mcpTargetOf(server.spec)] : []
+      return [id, inputTargets(server, inputs, (name) => server?.keyTargets?.[name] ?? here)]
+    }),
+  )
+}
+
+/**
+ * What the keys of a server were given for once `inputs` replace the values in `before`. One that
+ * stays keeps its list. A command can take its address from another input, so the keys beside one
+ * that changes or goes are asked for again, unless that is just a key itself.
+ */
+function nextTargets(
+  server: MarketServer | undefined,
+  before: Pick<HeldServer, 'keys' | 'targets'>,
+  inputs: ReadonlyMap<string, string>,
+  given: (name: string, kept: string[] | undefined) => string[],
+): Map<string, string[]> {
+  const { keys, targets } = before
+  const spec = server?.spec.type === 'stdio' ? server.spec : null
+  const declared = spec ? specInputs(spec) : []
+  const told = (name: string, value: string | undefined, isKey: boolean): string | null => {
+    const input = declared.find((each) => each.name === name) ?? { name, secret: false }
+    const secret = input.secret && isKey
+    return value === undefined ? null : plainInput({ ...input, secret }, value)
+  }
+  const moved = [...new Set([...(keys?.keys() ?? []), ...inputs.keys()])].filter((name) => {
+    // One that was no key counts as such until now, also when its server just began to call it one.
+    const before = told(name, keys?.get(name), isListOfKey(targets?.get(name) ?? []))
+    return spec !== null && before !== told(name, inputs.get(name), true)
+  })
+  const next = inputTargets(server, inputs, (name, value) => {
+    const list = targets?.get(name) ?? []
+    const kept = moved.some((each) => each !== name) ? withoutTargets(list) : list
+    return given(name, keys?.get(name) === value ? kept : undefined)
+  })
+  for (const { value } of spec ? fixedKeysOf(spec) : []) {
+    const list = moved.length > 0 ? [] : targets?.get(value)
+    if (list && !next.has(value)) next.set(value, list)
+  }
+  return next
+}
+
+/** The entry of `id`, which is left out with nothing in it. */
+function put<T>(map: Map<string, Map<string, T>>, id: string, entry: Map<string, T>): void {
+  if (entry.size > 0) map.set(id, entry)
+  else map.delete(id)
+}
+
 /** An OAuth sign-in as the agent host gives it: JSON text, and not too large. */
 function isOAuthState(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0) return false
@@ -357,12 +457,17 @@ function parseOAuth(raw: unknown): Map<string, string> | null {
 }
 
 /** What a file of `version` holds: version 1 kept the input values alone. */
-function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
+function parseContents(
+  raw: unknown,
+  version: 1 | 2 | 3,
+  servers: readonly MarketServer[],
+): Contents | null {
   if (version === 1) {
     const keys = parseValues(raw)
     return (
       keys && {
         keys,
+        targets: firstTargets(keys, servers),
         oauth: new Map(),
         agentEnv: new Map(),
         pluginSecrets: new Map(),
@@ -403,6 +508,10 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
     providerKeys &&
     providerQueries && {
       keys,
+      targets:
+        raw.keyTargets === undefined
+          ? firstTargets(keys, servers)
+          : parseTargets(raw.keyTargets, keys),
       oauth,
       agentEnv,
       pluginSecrets,
@@ -424,6 +533,7 @@ function isBackupKey(value: unknown): value is string {
 
 function contentsObject({
   keys,
+  targets,
   oauth,
   agentEnv,
   pluginSecrets,
@@ -436,6 +546,7 @@ function contentsObject({
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
+    ...(targets.size > 0 ? { keyTargets: toObject(targets) } : {}),
     oauth: Object.fromEntries(oauth),
     agentEnv: toObject(agentEnv),
     pluginSecrets: toObject(pluginSecrets),
@@ -463,9 +574,9 @@ function signsIn(server: MarketServer): boolean {
   return server.spec.type === 'http' && server.spec.oauth !== undefined
 }
 
-function toObject(keys: Keys): MarketKeyValues {
+function toObject<T>(byServer: Map<string, Map<string, T>>): Record<string, Record<string, T>> {
   return Object.fromEntries(
-    [...keys].map(([id, inputs]) => [id, Object.fromEntries(inputs)] as const),
+    [...byServer].map(([id, inputs]) => [id, Object.fromEntries(inputs)] as const),
   )
 }
 
@@ -476,6 +587,7 @@ function toObject(keys: Keys): MarketKeyValues {
 function pruned(
   {
     keys,
+    targets,
     oauth,
     agentEnv,
     pluginSecrets,
@@ -490,6 +602,7 @@ function pruned(
 ): Contents {
   const next: Contents = {
     keys: new Map(),
+    targets: new Map(),
     oauth: new Map(),
     agentEnv,
     pluginSecrets,
@@ -501,12 +614,15 @@ function pruned(
     providerKeyAddresses,
   }
   for (const server of servers) {
-    const inputs = keys.get(server.id)
-    if (inputs) {
-      const declared = inputsOf(server.spec)
-      const kept = new Map([...inputs].filter(([name]) => declared.has(name)))
-      if (kept.size > 0) next.keys.set(server.id, kept)
-    }
+    const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
+    const declared = inputsOf(server.spec)
+    const kept = new Map([...(before.keys ?? [])].filter(([name]) => declared.has(name)))
+    put(next.keys, server.id, kept)
+    put(
+      next.targets,
+      server.id,
+      nextTargets(server, before, kept, (_, list = []) => list),
+    )
     const state = oauth.get(server.id)
     if (state !== undefined && signsIn(server)) next.oauth.set(server.id, state)
   }
@@ -518,14 +634,19 @@ function sameContents(a: Contents, b: Contents): boolean {
 }
 
 /** A patch's shape, before it is checked against the server it names. */
-function parsePatch(raw: unknown): { serverId: string; values: [string, string | null][] } {
+function parsePatch(raw: unknown): {
+  serverId: string
+  values: [string, string | null][]
+  target?: string
+} {
   if (!isRecord(raw)) throw invalid('The keys must be an object')
-  const extra = Object.keys(raw).find((key) => key !== 'serverId' && key !== 'values')
+  const extra = Object.keys(raw).find((key) => !['serverId', 'values', 'target'].includes(key))
   if (extra) throw invalid(`Unknown field "${extra}"`)
-  const { serverId, values } = raw
+  const { serverId, values, target } = raw
   if (typeof serverId !== 'string' || serverId.length === 0 || serverId.length > MAX_SERVER_ID) {
     throw invalid('"serverId" must name a server')
   }
+  if (target !== undefined && typeof target !== 'string') throw invalid('"target" must be a string')
   if (!isRecord(values)) throw invalid('"values" must be an object')
   const entries = Object.entries(values)
   if (entries.length > MAX_INPUTS) throw invalid(`"values" may set at most ${MAX_INPUTS} inputs`)
@@ -534,7 +655,11 @@ function parsePatch(raw: unknown): { serverId: string; values: [string, string |
       throw invalid(`"values.${name}" must be a string, or null to clear it`)
     }
   }
-  return { serverId, values: entries as [string, string | null][] }
+  return {
+    serverId,
+    values: entries as [string, string | null][],
+    ...(target === undefined ? {} : { target }),
+  }
 }
 
 interface KeysFile {
@@ -555,6 +680,7 @@ interface HeldServer {
   /** The server's spec as it was, so only that same server takes them back. */
   spec: string
   keys: Map<string, string> | undefined
+  targets: Map<string, string[]> | undefined
   oauth: string | undefined
   at: number
 }
@@ -630,6 +756,7 @@ export class MarketKeys {
     const read = await readJsonFile(file)
     let contents: Contents = {
       keys: new Map(),
+      targets: new Map(),
       oauth: new Map(),
       agentEnv: new Map(),
       pluginSecrets: new Map(),
@@ -645,8 +772,12 @@ export class MarketKeys {
     let resave = false
     let storedClears: unknown
     const parse = (raw: unknown, version: 1 | 2 | 3) => {
-      const parsed = parseContents(raw, version)
-      if (parsed && version === VERSION && isRecord(raw)) storedClears = raw.clearedPlugins
+      const parsed = parseContents(raw, version, options.servers())
+      if (parsed && version === VERSION && isRecord(raw)) {
+        storedClears = raw.clearedPlugins
+        // Written down at once: a later start would take a changed address for the one they had.
+        resave = parsed.keys.size > 0 && raw.keyTargets === undefined
+      }
       return parsed
     }
     const quarantine = async (reason: string): Promise<void> => {
@@ -682,7 +813,7 @@ export class MarketKeys {
           storedPlainText = true
         } else await quarantine('the values are not valid')
         // Encrypted from now on where the system can.
-        resave = parsed !== null && (version !== VERSION || !options.plainTextAllowed)
+        resave ||= parsed !== null && (version !== VERSION || !options.plainTextAllowed)
       } else {
         const opened = await openSecretJson(cipher, stored, MAX_SEALED_CHARS)
         if (opened.kind === 'unavailable') {
@@ -692,7 +823,7 @@ export class MarketKeys {
           const parsed = opened.kind === 'ok' ? parse(opened.value, version) : null
           if (opened.kind === 'ok' && parsed) {
             contents = parsed
-            resave = opened.shouldReEncrypt || version !== VERSION
+            resave ||= opened.shouldReEncrypt || version !== VERSION
           } else await quarantine('the values are not valid')
         }
       }
@@ -734,10 +865,17 @@ export class MarketKeys {
     return store
   }
 
-  /** Which inputs of each server have a value; never the values. */
+  /** Which inputs of each server have a value it is sent; never the values. */
   state(): MarketKeyState {
+    const servers = this.options.servers()
     return Object.fromEntries(
-      [...this.contents.keys].map(([id, inputs]) => [id, [...inputs.keys()]]),
+      [...this.contents.keys].map(([id, inputs]) => {
+        const server = servers.find((each) => each.id === id)
+        const held = server
+          ? heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
+          : []
+        return [id, [...inputs.keys()].filter((name) => !held.includes(name))]
+      }),
     )
   }
 
@@ -1046,12 +1184,56 @@ export class MarketKeys {
       if (!server) throw invalid(t('marketKeys.noServer'))
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const keys: Keys = new Map(this.contents.keys)
-      if (inputs.size > 0) keys.set(server.id, inputs)
-      else keys.delete(server.id)
-      const next = { ...this.contents, keys }
+      const targets: Targets = new Map(this.contents.targets)
+      const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
+      const typed = new Set(patch.values.map(([name]) => name))
+      const here = patch.target ?? mcpTargetOf(server.spec)
+      const lists = nextTargets(server, before, inputs, (name, kept = []) =>
+        typed.has(name) ? withKeyTarget(kept, here) : kept,
+      )
+      put(keys, server.id, inputs)
+      put(targets, server.id, lists)
+      const next = { ...this.contents, keys, targets }
       await this.commit(this.awaitsServers ? next : pruned(next, this.options.servers()), true)
       return this.state()
     })
+  }
+
+  /**
+   * The user of this computer lets the keys of a server go to what it is now, `now` as they were
+   * shown it. `confirmOwn` does the same for those in its settings. Settles once the file holds it.
+   */
+  async confirm(
+    serverId: string,
+    now: readonly string[],
+    confirmOwn: (target: string) => void,
+  ): Promise<void> {
+    await this.run(async () => {
+      const server = this.options.servers().find((each) => each.id === serverId)
+      if (!server) throw invalid(t('marketKeys.noServer'))
+      const { keys, targets } = this.contents
+      const shown = shownTarget(server, givenKeys(keys.get(serverId), targets.get(serverId)))
+      if (shown.join('\n') !== now.join('\n')) throw invalid(t('marketKeys.serverChanged'))
+      const target = mcpTargetOf(server.spec)
+      confirmOwn(target)
+      await this.giveFor(serverId, target)
+    })
+  }
+
+  /** The user of this computer approved that a server which was `from` is `target` now. */
+  async approve(serverId: string, from: string, target: string): Promise<void> {
+    await this.run(() => this.giveFor(serverId, target, from))
+  }
+
+  private async giveFor(serverId: string, target: string, from?: string): Promise<void> {
+    const lists = this.contents.targets.get(serverId)
+    if (!lists) return
+    if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+    const given = confirmedTargets(Object.fromEntries(lists), target, from)
+    const targets: Targets = new Map(this.contents.targets)
+    targets.set(serverId, new Map(Object.entries(given)))
+    const next = { ...this.contents, targets }
+    if (!sameContents(next, this.contents)) await this.commit(next, true)
   }
 
   /**
@@ -1061,6 +1243,7 @@ export class MarketKeys {
   async install(entries: readonly McpInstallEntry[], publish: () => void): Promise<void> {
     await this.run(async () => {
       const keys: Keys = new Map(this.contents.keys)
+      const targets: Targets = new Map(this.contents.targets)
       let addedKeys = false
       for (const { server, secrets } of entries) {
         if (Object.keys(secrets).length === 0) continue
@@ -1068,9 +1251,14 @@ export class MarketKeys {
         const patch = parsePatch({ serverId: server.id, values: secrets })
         const inputs = changedInputs(server, undefined, patch.values)
         keys.set(server.id, inputs)
+        const here = [mcpTargetOf(server.spec)]
+        targets.set(
+          server.id,
+          inputTargets(server, inputs, () => here),
+        )
         addedKeys = true
       }
-      const next = { ...this.contents, keys }
+      const next = { ...this.contents, keys, targets }
       if (addedKeys) await this.save(next)
       try {
         publish()
@@ -1150,6 +1338,8 @@ export class MarketKeys {
       /** The addresses the synced keys were entered for, left out for one that came without them. */
       providerKeyAddresses?: Record<string, string[]>
       mcpValues?: Record<string, Record<string, string> | null>
+      /** What the synced values were given for, left out for those that came without it. */
+      mcpTargets?: Record<string, KeyTargets>
       mcpOauth?: Record<string, string | null>
       agentEnv?: Record<string, Record<string, string> | null>
       pluginSecrets?: Record<string, Record<string, string> | null>
@@ -1292,6 +1482,16 @@ export class MarketKeys {
         }
       }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      const targets: Targets = new Map(this.contents.targets)
+      for (const id of Object.keys(patch.mcpValues ?? {})) {
+        const before = { keys: this.contents.keys.get(id), targets: targets.get(id) }
+        const synced = patch.mcpTargets?.[id]
+        const server = this.options.servers().find((each) => each.id === id)
+        // One that is here already stays under the control of this computer.
+        const given = (name: string, kept: string[] | undefined): string[] =>
+          kept ?? syncedTargets(synced?.[name])
+        put(targets, id, nextTargets(server, before, keys.get(id) ?? new Map(), given))
+      }
       applyFlat(
         'mcpOauth',
         oauth,
@@ -1358,6 +1558,7 @@ export class MarketKeys {
 
       const next: Contents = {
         keys,
+        targets,
         oauth,
         agentEnv,
         pluginSecrets,
@@ -1401,15 +1602,23 @@ export class MarketKeys {
   private withHeld(servers: readonly MarketServer[]): Contents {
     const now = (this.options.now ?? Date.now)()
     let keys: Keys | null = null
+    let targets: Targets = this.contents.targets
     let oauth: Map<string, string> | null = null
     for (const server of servers) {
       const held = this.held.get(server.id)
       if (!held) continue
       this.held.delete(server.id)
       if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
-      if (held.keys && !this.contents.keys.has(server.id)) {
+      if (held.targets) {
+        // Values that sync brought meanwhile are newer, and so is what they were given for.
+        const synced = this.contents.keys.get(server.id)
+        const lists = synced && this.contents.targets.get(server.id)
+        const inputs = synced ?? held.keys ?? new Map<string, string>()
+        const given = (name: string, kept: string[] = []): string[] => lists?.get(name) ?? kept
         keys ??= new Map(this.contents.keys)
-        keys.set(server.id, held.keys)
+        targets = new Map(targets)
+        put(keys, server.id, inputs)
+        put(targets, server.id, nextTargets(server, held, inputs, given))
       }
       if (held.oauth !== undefined && !this.contents.oauth.has(server.id)) {
         oauth ??= new Map(this.contents.oauth)
@@ -1420,6 +1629,7 @@ export class MarketKeys {
     return {
       ...this.contents,
       keys: keys ?? this.contents.keys,
+      targets,
       oauth: oauth ?? this.contents.oauth,
     }
   }
@@ -1431,9 +1641,10 @@ export class MarketKeys {
     for (const [id, spec] of this.known) {
       if (ids.has(id)) continue
       const keys = this.contents.keys.get(id)
+      const targets = this.contents.targets.get(id)
       const oauth = this.contents.oauth.get(id)
-      if (keys === undefined && oauth === undefined) continue
-      const entry: HeldServer = { spec, keys, oauth, at: now }
+      if (targets === undefined && oauth === undefined) continue
+      const entry: HeldServer = { spec, keys, targets, oauth, at: now }
       this.held.set(id, entry)
       // Lets go of the values once Undo can no longer take them, prune or not.
       setTimeout(() => {
@@ -1497,6 +1708,7 @@ export class MarketKeys {
     if (
       cleared.size === 0 &&
       contents.keys.size === 0 &&
+      contents.targets.size === 0 &&
       contents.oauth.size === 0 &&
       contents.agentEnv.size === 0 &&
       contents.pluginSecrets.size === 0 &&

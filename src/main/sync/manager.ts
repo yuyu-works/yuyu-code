@@ -39,6 +39,7 @@ import {
 import type { ProviderEndpoints } from '@shared/providers'
 import type { RoutineSource } from '@shared/routines'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
+import { joinedKeyTargets, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   isSameProviderChoice,
@@ -195,7 +196,13 @@ const HOST_SCOPES: Partial<
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
-  upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  upserts: Array<{
+    domain: Exclude<ConfigSyncDomain, 'settings'>
+    itemId: string
+    value: unknown
+    /** The user of this computer has just approved it, as the approval describes it. */
+    approved?: true
+  }>
   expectedPluginSecrets?: MarketKeyValues
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
@@ -611,6 +618,7 @@ interface SyncedCollectionItemPayload extends SentItem {
   keyOrigins?: string[]
   editedModels?: string[]
   presetOrigins?: string[]
+  keyTargets?: KeyTargets
 }
 
 interface StagedExecutableEntry {
@@ -789,6 +797,8 @@ interface LocalRead {
   /** Client preferences as last synced, which stand in for those unset or held here. */
   knownPrefs: Readonly<Record<string, unknown>>
   originals: LocalOriginals
+  /** What the values of each MCP server here were given for, by their item. */
+  keyTargets: ReadonlyMap<string, KeyTargets>
   /** yuyu: What this computer's providers do not export, by their item. */
   providers: ReadonlyMap<string, LocalProvider>
   gaps: SyncGaps
@@ -1009,6 +1019,7 @@ const NOTHING_BESIDE = {
   keyOrigins: undefined,
   editedModels: undefined,
   presetOrigins: undefined,
+  keyTargets: undefined,
 } satisfies Partial<PersistedItemState>
 
 function clearPendingApply(entry: PersistedItemState): void {
@@ -1995,7 +2006,8 @@ export class ConfigSyncManager {
         if (!conflict) {
           pulls.push(id)
         } else if (conflict.pendingChoice) {
-          const resolve = this.conflictResolution(conflict.id, conflict.pendingChoice.strategy)
+          const { strategy } = conflict.pendingChoice
+          const resolve = this.conflictResolution(conflict.id, strategy, undefined, undefined, true)
           settled.push(...(await this.gate.approve([id])))
           await resolve()
         }
@@ -2012,6 +2024,7 @@ export class ConfigSyncManager {
           domain: staged.domain,
           itemId: staged.itemId,
           value: structuredClone(staged.value),
+          approved: true,
         })
       }
 
@@ -2200,6 +2213,7 @@ export class ConfigSyncManager {
     customValue?: unknown,
     pluginChoiceCurrent:
       PluginChoiceCheck | null | undefined = this.options.adapter.capturePluginVersions?.(),
+    isApproved = false,
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -2430,11 +2444,12 @@ export class ConfigSyncManager {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
             // yuyu: this provider was kept over the cloud's. The computer that sent that one does so
-            // once more after its update, with the fields added since: no reason to ask again.
+            // once more after its update, with the fields added since: no reason to ask again. Nor is
+            // it that the values of an MCP server may go to its new address there.
+            const isSentAgain =
+              (pair && !isKeyOfProvider) || conflict.itemId.startsWith('mcp-values:')
             const declined =
-              pair && !isKeyOfProvider && conflict.remoteValue !== null
-                ? conflict.remoteChecksum
-                : null
+              isSentAgain && conflict.remoteValue !== null ? conflict.remoteChecksum : null
             // A remote choice may still include fields that only exist here.
             const baseChecksum =
               pluginBase ??
@@ -2446,10 +2461,12 @@ export class ConfigSyncManager {
                 domain: conflict.domain,
                 itemId: conflict.itemId,
                 value: structuredClone(chosenValue),
+                ...(isApproved ? { approved: true } : {}),
               })
             }
             nextItemState = {
               ...(choice === 'remote' ? conflict.beside : {}),
+              ...(choice === 'local' ? { keyTargets: local?.keyTargets.get(conflict.itemId) } : {}),
               ...(isKeyOfProvider && choice === 'local'
                 ? {
                     keyOrigins: keyOriginsOf(local!.providers.get(pair.provider.itemId)?.endpoints),
@@ -3108,6 +3125,12 @@ export class ConfigSyncManager {
       unset,
       knownPrefs,
       originals: localOriginals(raw),
+      keyTargets: new Map(
+        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
+          `mcp-values:${id}`,
+          targets,
+        ]),
+      ),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
           ({ id, endpoints, models, key, presetOrigins, removedModels, headers }) => [
@@ -4805,8 +4828,11 @@ export class ConfigSyncManager {
     return isChanged && entry.etag !== null ? { side: 'here', id, entry } : null
   }
 
-  /** A provider as the agent host takes it, with what stands beside it. */
+  /** A provider or the values of an MCP server as they are written here, with what stands beside. */
   private withBeside(item: SyncUpsert, beside: BesideItem | undefined): SyncUpsert {
+    if (item.domain === 'secrets' && item.itemId.startsWith('mcp-values:')) {
+      return { ...item, value: { ...(item.value as object), targets: beside?.keyTargets } }
+    }
     const { editedModels, presetOrigins } = item.domain === 'optional' ? (beside ?? {}) : {}
     if (!editedModels && !presetOrigins) return item
     return { ...item, value: { ...(item.value as object), editedModels, presetOrigins } }
@@ -5472,6 +5498,7 @@ export class ConfigSyncManager {
     const keyOrigins = pair
       ? keyOriginsOf(local.providers.get(pair.provider.itemId)?.endpoints)
       : undefined
+    const keyTargets = domain === 'secrets' ? local.keyTargets.get(itemId) : undefined
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
     let rawChecksum: string | undefined
@@ -5538,6 +5565,7 @@ export class ConfigSyncManager {
         revision: 0,
         pendingUpload: true,
         ...(keyOrigins ? { keyOrigins } : {}),
+        ...(keyTargets ? { keyTargets } : {}),
         record: activeRecord(null),
       }
       return
@@ -5582,6 +5610,8 @@ export class ConfigSyncManager {
       }
       existing.record = activeRecord(existing.record.baseChecksum)
       if (keyOrigins) existing.keyOrigins = keyOrigins
+      delete existing.keyTargets
+      if (keyTargets) existing.keyTargets = keyTargets
       delete existing.moved
       delete existing.encryptedValue
       delete existing.preservedLocalChecksum
@@ -5598,6 +5628,14 @@ export class ConfigSyncManager {
       // The addresses changed here and the key did not: its user gave it for the new ones too.
       existing.keyOrigins = [...existing.keyOrigins!, ...added]
       existing.pendingUpload = true
+    }
+    if (keyTargets) {
+      // As above, what the values of an old record were for is known here only.
+      const joined = joinedKeyTargets((existing.keyTargets ??= keyTargets), keyTargets)
+      if (joined) {
+        existing.keyTargets = joined
+        existing.pendingUpload = true
+      }
     }
     // Rehydrate redacted secret payloads in memory from the local store for push/merge use.
     if (domain === 'secrets' && existing.record.value === null) {
@@ -5908,6 +5946,7 @@ export class ConfigSyncManager {
           ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),
+          ...(entry.keyTargets ? { keyTargets: entry.keyTargets } : {}),
         }),
         sending: () => this.noteSending(state, entry),
         isSame: (remote) =>
@@ -5915,7 +5954,8 @@ export class ConfigSyncManager {
             entry.record.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),
-          ),
+          ) &&
+          !joinedKeyTargets(besideItem(remote as object).keyTargets ?? {}, entry.keyTargets ?? {}),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
           delete entry.preferenceBase

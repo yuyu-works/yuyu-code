@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillConflictStrategy
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillImportResult
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
+import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketDirectorySort
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.McpCheck
@@ -29,6 +30,7 @@ import com.anzhiyu.yuyucode.kit.model.McpSpec
 import com.anzhiyu.yuyucode.kit.model.PluginViewActionResult
 import com.anzhiyu.yuyucode.kit.model.PluginViewContent
 import com.anzhiyu.yuyucode.kit.model.PluginViewResult
+import com.anzhiyu.yuyucode.kit.model.SessionMcpRunState
 
 /**
  * 验证 Marketplace v2 新增 MCP 托管、终端接管、工具变更审阅与插件管理 RPC 的协议契约。
@@ -156,6 +158,36 @@ class HostClientMarketMcpTest {
         assertEquals("new_tool", diffs.first().name)
         client.acceptMcpTools("srv-1", listOf("new_tool"))
         assertEquals("market.acceptMcpTools", channel.lastRequest?.method)
+    }
+
+    @Test
+    fun `a server whose saved keys wait to be confirmed is told from one that fails`() = runTest {
+        val waits = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN", "held": true }"""
+        val fails = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN" }"""
+        val channel = FixtureChannel()
+            .respondJson("market.mcpChecks", """{ "a": $waits, "b": $fails }""")
+            .respondJson("market.heldKeys", """{ "a": { "names": ["NOTES_TOKEN"], "now": "https://b.test" } }""")
+            .respondJson(
+                "sessions.mcpServers",
+                """
+                [
+                  { "serverId": "a", "name": "a", "title": "A", "state": $waits },
+                  { "serverId": "b", "name": "b", "title": "B", "state": $fails }
+                ]
+                """.trimIndent(),
+            )
+        val client = HostClient(channel)
+
+        val checks = client.mcpChecks()
+        assertEquals(McpCheck.KeysHeld, checks["a"])
+        assertTrue(checks["b"] is McpCheck.Error)
+        val signedOut = MarketConnection.Disconnected
+        assertEquals(McpCheck.KeysHeld, McpCheck.shown(checks["a"], oauth = true, connection = signedOut))
+        assertEquals(mapOf("a" to listOf("NOTES_TOKEN")), client.marketHeldKeys())
+
+        val servers = client.sessionMcpServers("s-1")
+        assertEquals(SessionMcpRunState.KeysHeld, servers[0].state)
+        assertTrue(servers[1].state is SessionMcpRunState.Error)
     }
 
     @Test

@@ -746,6 +746,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     marketplace: {
       setKeys: (patch) => admin('marketplace.setKeys', { patch }),
+      confirmKeys: () => unsupported('confirm saved keys'),
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
     },

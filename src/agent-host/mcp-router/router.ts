@@ -124,14 +124,16 @@ export interface RouterDeps {
   servers(): readonly MarketServer[]
   /** The program a command server runs, or why it cannot, such as a key with no value. */
   command(server: MarketServer): ServerCommand | string
-  /** A remote server's fixed headers and filled inputs. */
-  headers(server: MarketServer): Record<string, string>
+  /** A remote server's fixed headers and filled inputs, or why no request may go to it. */
+  headers(server: MarketServer): Record<string, string> | string
+  /** Masks the keys a server has now in what its process prints, also once it has others. */
+  mask?(server: MarketServer): (text: string) => string
   /** Whether requests to it carry the user's sign-in, rather than none for an open server. */
   signsIn(server: MarketServer): boolean
-  /** A fresh token of a server that signs in, or null when it is not connected. */
-  token(serverId: string): Promise<string | null>
+  /** A fresh token for the address of a server that signs in, or null when it is not connected. */
+  token(server: MarketServer): Promise<string | null>
   /** The server refused `used`: a renewed token, or null. */
-  refused(serverId: string, used: string): Promise<string | null>
+  refused(server: MarketServer, used: string): Promise<string | null>
   answers: Answers
   /** The tools each server's user accepted, which changed ones are held back against. */
   tools?: ToolChanges
@@ -235,6 +237,7 @@ interface InstanceLog {
   sessionId: string | null
   folder: string
   text: string
+  mask?: (text: string) => string
   instance: Instance | null
 }
 
@@ -699,6 +702,7 @@ export class McpRouter {
       if (this.closing || signal?.aborted) throw new Error('The server stopped')
       if (!where?.isDirectory()) throw new Error(`The folder ${folder} does not exist`)
       let tail = ''
+      log.mask = this.deps.mask?.(server)
       if (!this.logs.includes(log)) this.logs.push(log)
       const transport = await startCommand(
         server.name,
@@ -774,25 +778,26 @@ export class McpRouter {
       if (init?.headers) {
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value)
       }
-      for (const [name, value] of Object.entries(this.deps.headers(server)))
-        headers.set(name, value)
+      const own = this.deps.headers(server)
+      if (typeof own === 'string') throw new Error(own)
+      for (const [name, value] of Object.entries(own)) headers.set(name, value)
       routingHeaders(headers, init?.body)
       let token: string | null = null
       if (oauth) {
-        token = await this.deps.token(server.id)
+        token = await this.deps.token(server)
         if (token === null) throw new Error(signInNeeded(server.name))
         headers.set('Authorization', `Bearer ${token}`)
       }
       let answer = await sendOnce(url, init, headers)
       if (answer.status !== 401 || token === null) return answer
       void answer.body?.cancel()
-      const renewed = await this.deps.refused(server.id, token)
+      const renewed = await this.deps.refused(server, token)
       if (renewed === null) throw new Error(signInNeeded(server.name))
       headers.set('Authorization', `Bearer ${renewed}`)
       answer = await sendOnce(url, init, headers)
       if (answer.status === 401) {
         void answer.body?.cancel()
-        await this.deps.refused(server.id, renewed)
+        await this.deps.refused(server, renewed)
         throw new Error(signInNeeded(server.name))
       }
       return answer
@@ -927,7 +932,9 @@ export class McpRouter {
     for (const log of [...this.logs]) {
       if (!servers.has(log.serverId)) this.logs.splice(this.logs.indexOf(log), 1)
     }
-    for (const id of [...this.failures.keys()]) if (!servers.has(id)) this.failures.delete(id)
+    // What a changed server failed with is of what it was before.
+    for (const id of [...this.failures.keys()])
+      if (!servers.has(id) || changed.has(id)) this.failures.delete(id)
     for (const server of servers.values()) {
       const off = JSON.stringify(server.toolsOff ?? [])
       const seen = this.toolsOffSeen.get(server.id)
@@ -1033,7 +1040,7 @@ export class McpRouter {
     return out
   }
 
-  /** The stderr each instance of a server wrote, as it is: the caller masks it. */
+  /** The stderr each instance of a server wrote, its own keys masked: the caller masks the rest. */
   logsOf(serverId?: string): McpServerLog[] {
     return this.logs
       .filter((log) => serverId === undefined || log.serverId === serverId)
@@ -1043,7 +1050,7 @@ export class McpRouter {
         sessionId: log.sessionId,
         folder: log.folder,
         running: log.instance?.running === true,
-        text: log.text,
+        text: log.mask ? log.mask(log.text) : log.text,
       }))
   }
 

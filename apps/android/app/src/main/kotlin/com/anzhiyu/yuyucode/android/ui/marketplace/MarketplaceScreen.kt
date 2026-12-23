@@ -893,10 +893,12 @@ fun MarketplaceScreen(
         installedPlugins,
         settings.mcp,
         connections,
+        mcpChecks,
         mcpToolChanges,
         mcpTerminalRows,
         workflowList,
         agentNames,
+        hostUi.name,
         themeState.brokenActiveTheme,
     ) {
         buildInstalledAttentionRows(
@@ -904,10 +906,12 @@ fun MarketplaceScreen(
             plugins = installedPlugins,
             servers = settings.mcp,
             connections = connections,
+            checks = mcpChecks,
             toolChanges = mcpToolChanges,
             terminalRows = mcpTerminalRows,
             workflows = workflowList,
             agentNames = agentNames,
+            hostName = hostUi.name,
             brokenTheme = themeState.brokenActiveTheme,
         )
     }
@@ -1253,6 +1257,9 @@ fun MarketplaceScreen(
                                             startOAuthConnect(act.server.id, act.server.title.ifBlank { act.server.name })
                                         }
                                         is InstalledAttentionAction.ReviewMcpTools -> {
+                                            navigateFromMarketplace(AppRoute.McpServerDetail(activeHost.id, act.server.id))
+                                        }
+                                        is InstalledAttentionAction.OpenMcpServer -> {
                                             navigateFromMarketplace(AppRoute.McpServerDetail(activeHost.id, act.server.id))
                                         }
                                         is InstalledAttentionAction.OpenPlugin -> {

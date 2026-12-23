@@ -49,6 +49,9 @@ sealed class SessionMcpRunState {
 
     data class Error(val reason: String = "") : SessionMcpRunState()
 
+    /** Its saved keys were given for another address or command: the computer asks before it uses them. */
+    data object KeysHeld : SessionMcpRunState()
+
     /** Any newer state reported by a future host version. */
     data object Other : SessionMcpRunState()
 }
@@ -72,6 +75,10 @@ private object SessionMcpRunStateSerializer : KSerializer<SessionMcpRunState> {
                 put("state", "error")
                 put("reason", value.reason)
             }
+            SessionMcpRunState.KeysHeld -> buildJsonObject {
+                put("state", "error")
+                put("held", true)
+            }
             SessionMcpRunState.Other -> buildJsonObject { put("state", "other") }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -81,7 +88,9 @@ private object SessionMcpRunStateSerializer : KSerializer<SessionMcpRunState> {
         val jsonDecoder = decoder as? JsonDecoder
             ?: throw SerializationException("SessionMcpRunState only supports JSON decoding")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return SessionMcpRunState.Other
-        return when (obj.str("state")) {
+        val state = obj.str("state")
+        if (state == "error" && obj.bool("held") == true) return SessionMcpRunState.KeysHeld
+        return when (state) {
             "running" -> SessionMcpRunState.Running(instances = obj.flexInt("instances") ?: 1)
             "idle" -> SessionMcpRunState.Idle
             "starting" -> SessionMcpRunState.Starting

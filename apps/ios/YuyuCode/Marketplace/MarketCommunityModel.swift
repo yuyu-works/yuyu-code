@@ -565,7 +565,7 @@ extension MarketplaceModel {
       return .done
     }
     if plan.blocked != nil { return .blocked(plan) }
-    let keys = kept.map { self.keys[$0.id] ?? [] } ?? []
+    let keys = kept.map { savedInputs($0.id) } ?? []
     let values = plan.previous ?? [:]
     let asks = plan.inputs.contains { input in
       if let env = input.env { return input.required && !keys.contains(env) }

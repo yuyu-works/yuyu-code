@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+import type { MarketServer } from '@shared/marketplace'
+import { MarketConnectionsService } from './connections'
+import type { SignIn } from './oauth'
+
+const AS = 'https://auth.example'
+
+const at = (url: string): MarketServer => ({
+  id: 'manual:notes',
+  name: 'notes',
+  title: 'Notes',
+  source: 'manual',
+  version: null,
+  spec: {
+    type: 'http',
+    transport: 'streamable-http',
+    url,
+    headers: [],
+    oauth: { flow: 'browser' },
+  },
+  agents: 'all',
+  on: true,
+})
+
+const signIn = (url: string, access: string, expiresAt: number, savedAt = 1): string =>
+  JSON.stringify({
+    v: 1,
+    url,
+    savedAt,
+    kind: 'browser',
+    account: null,
+    issuer: AS,
+    client: { client_id: 'client' },
+    tokens: { access, refresh: `${access}-refresh`, type: 'Bearer', expiresAt },
+  } satisfies SignIn)
+
+function service(server: () => MarketServer, renewal?: () => Promise<Response>) {
+  return new MarketConnectionsService({
+    log: () => {},
+    servers: () => [server()],
+    headers: () => ({}),
+    keep: () => {},
+    changed: () => {},
+    now: () => 0,
+    fetch: (async (_, init) => {
+      if ((init?.method ?? 'GET') === 'POST') return renewal!()
+      return Response.json({
+        issuer: AS,
+        authorization_endpoint: `${AS}/authorize`,
+        token_endpoint: `${AS}/token`,
+        response_types_supported: ['code'],
+      })
+    }) as typeof fetch,
+  })
+}
+
+const HOUR = 3_600_000
+const one = at('https://one.example/mcp')
+const two = at('https://two.example/mcp')
+
+describe('the sign-in of a server whose address changed', () => {
+  it('serves its own address alone, whatever the path', async () => {
+    let now = one
+    const signs = service(() => now)
+    signs.load({ [one.id]: signIn('https://one.example/mcp', 'token-1', HOUR) })
+    expect(await signs.token(one)).toBe('token-1')
+
+    now = at('https://one.example/v2/mcp')
+    expect(signs.access(now)).toBe('proxy')
+    expect(await signs.token(now)).toBe('token-1')
+
+    for (const url of [
+      'https://two.example/mcp',
+      'https://one.example:8443/mcp',
+      'http://one.example/mcp',
+    ]) {
+      now = at(url)
+      expect(signs.access(now)).toBeNull()
+      expect(await signs.token(now)).toBeNull()
+      expect(await signs.refused(now, 'another')).toBeNull()
+      expect(signs.view()).toEqual({ [one.id]: { state: 'disconnected' } })
+    }
+  })
+
+  it('gives a request on its way to the old address nothing of a sign-in at the new one', async () => {
+    let now = one
+    let renewed!: () => void
+    const started = Promise.withResolvers<void>()
+    const signs = service(
+      () => now,
+      () => {
+        started.resolve()
+        return new Promise((resolve) => {
+          renewed = () =>
+            resolve(
+              Response.json({ access_token: 'token-1b', token_type: 'Bearer', expires_in: 3600 }),
+            )
+        })
+      },
+    )
+    signs.load({ [one.id]: signIn('https://one.example/mcp', 'token-1', 1_000) })
+    const early = signs.token(one)
+    const refused = signs.refused(one, 'token-1')
+    await started.promise
+    now = two
+    signs.load({ [one.id]: signIn('https://two.example/mcp', 'token-2', HOUR, 2) })
+    renewed()
+    expect(await early).toBeNull()
+    expect(await refused).toBeNull()
+    expect(await signs.refused(one, 'token-1')).toBeNull()
+    expect(await signs.token(two)).toBe('token-2')
+  })
+})

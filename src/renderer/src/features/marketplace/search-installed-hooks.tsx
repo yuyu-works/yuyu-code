@@ -202,7 +202,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected'))
       const hasError = server.on && check?.state === 'error'
       const warnText = hasError
-        ? t('redesign.installed.connError')
+        ? t(check.held ? 'mcp.heldKeys.pill' : 'redesign.installed.connError')
         : needsSignIn
           ? t(
               conn?.state === 'needs-reconnect'

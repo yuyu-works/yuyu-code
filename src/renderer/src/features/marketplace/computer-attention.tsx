@@ -133,6 +133,13 @@ export function describeAttention(
         ),
       }
     }
+    if (item.why === 'setup') {
+      return {
+        marker: t('marketplace:mcp.heldKeys.pill'),
+        note: t('marketplace:mcp.heldKeys.note'),
+        action: review,
+      }
+    }
     const check = scope.useMarketplaceStore.getState().mcpChecks[source.server.id]
     return {
       marker: t('marketplace:redesign.installed.connError'),
