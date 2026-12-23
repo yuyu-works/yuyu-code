@@ -3,9 +3,10 @@ import Foundation
 import Synchronization
 import os
 
-/// What this device keeps of its sign-in: the refresh token (hosted) or short-lived access token
-/// (self-hosted), and the account as last read so the app shows it at once. Isolated per instance
-/// in the keychain, readable only on this device after it was first unlocked, never in a backup.
+/// What this device keeps of its sign-in: the refresh token (hosted, or self-hosted with its key where the
+/// server renews sign-ins) or short-lived access token (self-hosted otherwise), and the account as last read
+/// so the app shows it at once. Isolated per instance in the keychain, readable only on this device after it
+/// was first unlocked, never in a backup.
 public final class AccountStore: Sendable {
   struct Stored: Codable, Hashable, Sendable {
     var refreshToken: String?
@@ -14,37 +15,73 @@ public final class AccountStore: Sendable {
     var instanceId: String?
     var origin: String?
     var account: SignedInAccount
+    /// Set for a company sign-in that is renewed.
+    var session: Session?
+  }
+
+  /// What it takes to renew a company sign-in, beside its refresh token.
+  struct Session: Codable, Hashable, Sendable {
+    /// `SessionKey.seed`.
+    var key: Data
+    /// When the browser is needed again whatever happens.
+    var endsAt: Date?
   }
 
   private static let legacyItem = "kettu-account"
+  private static let service = "sh.kettu.ios"
   private let item: String
   private let scope: InstanceStorageScope?
   private let store: any SecretStore
   private let voiceStore: (any SecretStore)?
   private let defaults: @Sendable () -> UserDefaults
+  /// What owns the item of a company server, so that a renewal never brings back what was removed. Nil for the
+  /// official service.
+  let session: CompanySession?
 
   public convenience init(scope: InstanceStorageScope? = nil) {
+    let store = KeychainStore(service: Self.service)
+    let company = scope.flatMap { $0.isOfficial ? nil : $0 }
     self.init(
-      store: KeychainStore(service: "sh.kettu.ios"),
-      voiceStore: (scope?.isOfficial ?? true) ? KeychainStore(service: VoiceInputStorage.service) : nil,
-      scope: scope)
+      store: store,
+      voiceStore: company == nil ? KeychainStore(service: VoiceInputStorage.service) : nil,
+      scope: scope,
+      session: company.map { CompanySession.shared($0, in: store) })
   }
 
-  public init(
+  /// A store on its own, as for an example. The app's come from `init(scope:)`: only those for the same company server
+  /// share the one session that may renew its sign-in.
+  public convenience init(
     store: any SecretStore,
     voiceStore: (any SecretStore)? = nil,
     defaults: @escaping @Sendable () -> UserDefaults = { .standard },
     scope: InstanceStorageScope? = nil
   ) {
+    self.init(
+      store: store, voiceStore: voiceStore, defaults: defaults, scope: scope,
+      session: scope.flatMap { $0.isOfficial ? nil : CompanySession(store: store, scope: $0) })
+  }
+
+  init(
+    store: any SecretStore,
+    voiceStore: (any SecretStore)? = nil,
+    defaults: @escaping @Sendable () -> UserDefaults = { .standard },
+    scope: InstanceStorageScope?,
+    session: CompanySession?
+  ) {
     self.store = store
     self.voiceStore = voiceStore
     self.defaults = defaults
     self.scope = scope
+    self.session = session
     self.item = scope?.keychainAccount ?? Self.legacyItem
   }
 
   func read(now: Date = .now) throws -> Stored? {
-    guard let data = try store.read(account: item) else { return nil }
+    try store.read(account: item).flatMap { try Self.decode($0, for: scope, now: now) }
+  }
+
+  /// Nil for the sign-in to another server, and for a company sign-in that is of no use any more.
+  static func decode(_ data: Data, for scope: InstanceStorageScope?, now: Date) throws -> Stored? {
     let decoded = try JSONDecoder().decode(Stored.self, from: data)
     if let scope, !scope.isOfficial {
       guard decoded.origin == scope.expectedOrigin,
@@ -52,7 +89,7 @@ public final class AccountStore: Sendable {
       else {
         return nil
       }
-      // Self-hosted credentials have no refresh token; discard expired access tokens on read.
+      // Without a refresh token, discard expired access tokens on read.
       if decoded.refreshToken == nil {
         guard let token = decoded.accessToken, !token.isEmpty,
           let expiresAt = decoded.accessExpiresAt, expiresAt > now
@@ -84,7 +121,16 @@ public final class AccountStore: Sendable {
         }
       }
     }
-    try store.delete(account: item)
+    if let session { session.discard() } else { try store.delete(account: item) }
+  }
+
+  /// Takes every sign-in to a company server but the one of `scope` off this device. One can be left when its server
+  /// moved, when device management closed it, or from before the app was installed again, which the Keychain outlives.
+  public static func removeOthers(than scope: InstanceStorageScope) {
+    let store = KeychainStore(service: service)
+    do { CompanySession.removeOthers(than: scope, of: try store.accounts(), in: store) } catch {
+      Logger.account.error("Could not look for old company sign-ins: \(error.localizedDescription)")
+    }
   }
 
   fileprivate enum Conflict: UInt8, Codable {
@@ -215,7 +261,8 @@ struct DaemonApproval: Sendable {
 /// The app's Kettu account: signing in through the website with PKCE, the system's web sign-in
 /// handing the code back at `AccountService.redirectURI`; refreshing the access token when needed,
 /// one refresh at a time since every use replaces the refresh token; and signing out at the
-/// service. The access token is kept only in memory.
+/// service. The access token is kept only in memory. A company sign-in that its server renews is
+/// `CompanySession`'s, and this follows what becomes of it.
 public actor YuyuAccount {
   /// Opens the website's sign-in at a URL and returns the URL it hands back with the app's scheme;
   /// throws `SignInCancelled` when the user closed it.
@@ -239,6 +286,20 @@ public actor YuyuAccount {
   private var refreshing: Task<String, any Error>?
   /// Changes whenever the sign-in is replaced or forgotten, so late answers are dropped.
   private var generation = 0
+  /// Changes with each try to sign in and when one is given up, so what the browser hands back late is dropped.
+  private var attempt = 0
+  private let session: CompanySession?
+  /// The company sign-in this follows, while there is one that is renewed.
+  private var renewing: UUID?
+  /// The Keychain did not say at launch whether there is a company sign-in, which is not the same as none.
+  private var isUnread = false
+  private let holding: @Sendable () async -> (@Sendable () async -> Void)
+  private let observer = UUID()
+  private var isInFront = false
+  /// What wakes this for the company sign-in, and when that is due.
+  private var timer: (due: ContinuousClock.Instant, task: Task<Void, Never>)?
+  private var renewal = SignInRenewal()
+  private var renewalWatchers: [UUID: AsyncStream<SignInRenewal>.Continuation] = [:]
   private var syncedMetadataGeneration: Int?
   private var metadataSyncUnsupportedGeneration: Int?
   private var watchers: [UUID: AsyncStream<AccountStatus>.Continuation] = [:]
@@ -250,17 +311,22 @@ public actor YuyuAccount {
   /// - Parameters:
   ///   - client: how the account page lists this device.
   ///   - language: `en` or `zh-CN`, for the website's pages and the plan's name.
+  ///   - holding: keeps the app running, also off the screen, until what it returns is called, so that the renewal of a
+  ///     company sign-in comes to its end.
   public init(
     service: AccountService,
     store: AccountStore = AccountStore(),
     client: AccountClientInfo,
     policy: (@Sendable () -> InstancePolicy)? = nil,
     language: @escaping @Sendable () -> String,
+    holding: @escaping @Sendable () async -> (@Sendable () async -> Void) = { {} },
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.service = service
     self.store = store
     self.client = client
+    self.holding = holding
+    session = store.session
     self.policy =
       policy ?? {
         InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
@@ -268,20 +334,34 @@ public actor YuyuAccount {
     self.language = language
     self.now = now
     do {
-      stored = try store.read(now: now())
+      if let session {
+        let kept = try session.resume(now: now())
+        stored = kept?.record
+        renewing = kept?.signIn
+      } else {
+        stored = try store.read(now: now())
+      }
       if let kept = stored, let token = kept.accessToken, let expiresAt = kept.accessExpiresAt, expiresAt > now() {
         access = (token, expiresAt)
       }
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
+      isUnread = session != nil
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
     pairing = Mutex(PairingAccount(status.account?.profile.id))
+    session?.observe(observer) { [weak self] in Task { await self?.follow() } }
   }
 
-  /// When the current short-lived access token expires, if one is held (useful for self-hosted UI).
+  deinit {
+    timer?.task.cancel()
+    session?.removeObserver(observer)
+  }
+
+  /// When the current short-lived access token expires, if one is held (useful for self-hosted UI). Nil while a
+  /// company sign-in is renewed, since its access running out means nothing to the user.
   public var accessExpiresAt: Date? { access?.expiresAt }
 
   /// The status now, then each change.
@@ -308,84 +388,104 @@ public actor YuyuAccount {
 
   /// Signs in through the website (hosted) or company OIDC provider (self-hosted), opened with `web`,
   /// and returns how it ended. Cancelling the task, or the user closing the page, leaves the app signed out
-  /// without a failure.
+  /// without a failure. A company sign-in that is renewed can be replaced while it is good, as just before its
+  /// end; it goes on until the new one is there, and `status` stays as it is if that never comes.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
-    guard case .signedOut = status else { return status }
+    if readAgain() { return status }
+    let replaces = renewing != nil
+    if !replaces { guard case .signedOut = status else { return status } }
+    func ended(_ outcome: AccountStatus) -> AccountStatus { replaces ? outcome : set(outcome) }
+    func failed(_ failure: SignInFailure) -> AccountStatus { ended(.signedOut(reason: nil, failure: failure)) }
     let policy = policy()
     if !policy.canSignIn {
-      if policy.requiresUpgrade {
-        return set(.signedOut(reason: nil, failure: .upgradeRequired))
-      }
-      if policy.blockingReasons.contains(.certificateChanged) {
-        return set(.signedOut(reason: nil, failure: .certificateChanged))
-      }
-      return set(.signedOut(reason: nil, failure: .policyBlocked))
+      if policy.requiresUpgrade { return failed(.upgradeRequired) }
+      if policy.blockingReasons.contains(.certificateChanged) { return failed(.certificateChanged) }
+      return failed(.policyBlocked)
     }
 
+    attempt += 1
+    let signing = attempt
+    if !replaces { set(.signingIn) }
     let pkce = PKCE()
     let state = randomToken(bytes: 24)
+    var key: SessionKey?
     let url: URL
     if service.instance.mode == .selfHosted {
+      let allowLoopbackHTTP = service.base.scheme?.lowercased() == "http"
+      do {
+        // Asked each time, since it can change. No answer is not a no: a sign-in for some minutes would take the place
+        // of one that goes on for days.
+        let server = try await service.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP)
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
+        guard server.instanceId == service.instance.instanceId?.lowercased() else {
+          throw AccountServiceError(
+            code: "instance_mismatch", message: "Another server is at \(service.instance.origin) now.", status: 200)
+        }
+        // Without a safe place for it there is no key, and the server gives access for a few minutes only.
+        if server.renewsSignIns, session?.canKeep() == true { key = SessionKey() }
+      } catch {
+        guard attempt == signing else { return status }
+        if error is SignedOut || error is CancellationError || Task.isCancelled { return ended(.signedOut) }
+        Logger.account.error("The company server did not say how it signs in: \(error.localizedDescription)")
+        return failed(
+          error is AccountServiceError || error is InstanceDiscoveryError ? .serverError : SignInFailure(error))
+      }
       guard let oidc = service.instance.oidcProvider,
         let startPath = oidc.start,
         let built = service.oidcSignInURL(
           startPath: startPath,
           challenge: pkce.challenge,
           state: state,
-          clientVersion: client.version ?? "1.0.0",
-          allowLoopbackHTTP: service.base.scheme?.lowercased() == "http")
+          clientVersion: clientVersion,
+          keyFingerprint: key?.fingerprint,
+          allowLoopbackHTTP: allowLoopbackHTTP)
       else {
-        return set(.signedOut(reason: nil, failure: .policyBlocked))
+        return failed(.policyBlocked)
       }
       url = built
     } else {
       url = service.signInURL(challenge: pkce.challenge, state: state, client: client, language: language())
     }
 
-    generation += 1
-    let signing = generation
-    set(.signingIn)
     let callback: URL
     do {
       callback = try await web(url)
     } catch {
-      guard generation == signing else { return status }
-      if error is SignInCancelled || error is CancellationError { return set(.signedOut) }
+      guard attempt == signing else { return status }
+      if error is SignInCancelled || error is CancellationError { return ended(.signedOut) }
       Logger.account.error("The web sign-in did not open: \(error.localizedDescription)")
-      return set(.signedOut(reason: nil, failure: .local))
+      return failed(.local)
     }
-    guard generation == signing else { return status }
+    guard attempt == signing else { return status }
     let query = Dictionary(
       (URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value) },
       uniquingKeysWith: { first, _ in first })
     guard query["state"] == state else {
       Logger.account.error("The sign-in came back with another state")
-      return set(.signedOut(reason: nil, failure: .service))
+      return failed(.service)
     }
     switch query["error"] ?? nil {
     case nil: break
-    case "access_denied": return set(.signedOut)
+    case "access_denied": return ended(.signedOut)
     // The website hands this back when the user leaves its full-devices step.
-    case "device_limit": return set(.signedOut(reason: nil, failure: .deviceLimit))
-    case "client_upgrade_required": return set(.signedOut(reason: nil, failure: .upgradeRequired))
-    case "account_disabled": return set(.signedOut(reason: nil, failure: .disabled))
-    case "group_not_allowed": return set(.signedOut(reason: nil, failure: .notAllowed))
-    case "provider_failed": return set(.signedOut(reason: nil, failure: .providerFailed))
+    case "device_limit": return failed(.deviceLimit)
+    case "client_upgrade_required": return failed(.upgradeRequired)
+    case "account_disabled": return failed(.disabled)
+    case "group_not_allowed": return failed(.notAllowed)
+    case "provider_failed": return failed(.providerFailed)
     case let error?:
       Logger.account.error("The sign-in came back with \(error)")
-      return set(.signedOut(reason: nil, failure: .service))
+      return failed(.service)
     }
-    guard let code = query["code"] ?? nil, !code.isEmpty else {
-      return set(.signedOut(reason: nil, failure: .service))
-    }
+    guard let code = query["code"] ?? nil, !code.isEmpty else { return failed(.service) }
     var tokens: TokenSet?
     do {
-      let exchanged = try await service.exchangeCode(code, verifier: pkce.verifier)
-      tokens = exchanged
-      let reading = try await service.me(exchanged.accessToken, language: language())
+      let given = try await exchange(code, verifier: pkce.verifier, key: key)
+      tokens = given.tokens
+      let reading = try await service.me(given.tokens.accessToken, language: language())
       // Cancelled while the code was exchanged: the new sign-in is ended at once.
-      guard generation == signing, !Task.isCancelled else { throw SignedOut() }
-      try keep(exchanged, reading.account)
+      guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
+      try keep(given.tokens, reading.account, renewable: given.renewable)
     } catch {
       if let tokens {
         let service = service
@@ -396,31 +496,52 @@ public actor YuyuAccount {
           Task { try? await service.revokeAccessToken(accessToken) }
         }
       }
-      guard generation == signing else { return status }
-      if error is SignedOut || error is CancellationError { return set(.signedOut) }
+      guard attempt == signing else { return status }
+      if error is SignedOut || error is CancellationError { return ended(.signedOut) }
       Logger.account.error("Could not finish signing in: \(error.localizedDescription)")
-      return set(.signedOut(reason: nil, failure: SignInFailure(error)))
+      return failed(SignInFailure(error))
     }
+    // The sign-in this one took the place of, if any. Nobody has to wait for that.
+    Task { await giveBack() }
     return status
+  }
+
+  /// - Returns: `renewable` where the server renews the sign-in, whose refresh token is in both.
+  private func exchange(_ code: String, verifier: String, key: SessionKey?) async throws
+    -> (tokens: TokenSet, renewable: CompanySession.Given?)
+  {
+    guard let key, let session else { return (try await service.exchangeCode(code, verifier: verifier), nil) }
+    let askedAt = session.time.now()
+    let given = try await service.exchangeCode(code, verifier: verifier, key: key, clock: session.clock)
+    var tokens = service.accessOnly(given.accessToken, expiresIn: given.lifetime)
+    guard let refreshToken = given.refreshToken else { return (tokens, nil) }
+    tokens.refreshToken = refreshToken
+    return (tokens, CompanySession.Given(tokens: given, key: key, askedAt: askedAt))
   }
 
   /// Gives up a sign-in in progress; what it hands back later is dropped.
   public func cancelSignIn() {
-    guard case .signingIn = status else { return }
-    generation += 1
-    set(.signedOut)
+    attempt += 1
+    if case .signingIn = status { set(.signedOut) }
   }
 
   /// Forgets the sign-in here, then ends it at the service. In this order a service that is away, or an app
   /// that closes meanwhile, never leaves the sign-in on this device.
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
+    attempt += 1
     guard stored != nil else {
-      // The service ended it already: only the reason is left to forget.
+      // The service ended it already, or it was taken off this device by `forgetCredentials`: only the reason is left
+      // to forget.
       set(.signedOut)
-      return
+      return await giveBack()
     }
     pairingAccount.invalidate()
+    if renewing != nil {
+      // A renewal under way ends by itself what it still gets.
+      forget(nil)
+      return await giveBack()
+    }
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
     let refreshToken = stored?.refreshToken
@@ -437,8 +558,23 @@ public actor YuyuAccount {
     }
   }
 
-  /// Reads the account again, refreshing the access token when needed (hosted only), as the account's
-  /// page does when it shows. A sign-in the service ended signs out here and says why.
+  /// Takes the sign-in off this device before anything else can happen, as when the app leaves its server for good.
+  /// `signOut` then ends it at the service.
+  public nonisolated func forgetCredentials() {
+    do { try store.remove() } catch {
+      Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
+    }
+  }
+
+  /// Ends at the company server what is gone from this device.
+  private func giveBack() async {
+    do { try await session?.giveBack(using: service) } catch {
+      Logger.account.warning("Signed out here, but not at the company server: \(error.localizedDescription)")
+    }
+  }
+
+  /// Reads the account again, refreshing the access token when needed, as the account's page does when it
+  /// shows. A sign-in the service ended signs out here and says why.
   @discardableResult
   public func check() async -> AccountStatus {
     guard stored != nil, case .signedIn = status else { return status }
@@ -448,7 +584,7 @@ public actor YuyuAccount {
       let reading: AccountReading
       do {
         reading = try await service.me(token, language: language())
-      } catch let error as AccountServiceError where error.code == "invalid_token" && service.instance.mode == .hosted {
+      } catch let error as AccountServiceError where error.code == "invalid_token" && canRefresh {
         token = try await accessToken(refusing: token)
         reading = try await service.me(token, language: language())
       }
@@ -457,23 +593,27 @@ public actor YuyuAccount {
         kept.account = reading.account
         stored = kept
         set(.signedIn(reading.account))
-        do { try store.write(kept) } catch {
+        do {
+          if let renewing { try session?.update(reading.account, of: renewing) } else { try store.write(kept) }
+        } catch {
           Logger.account.error("Could not keep the account: \(error.localizedDescription)")
         }
       }
-      if service.instance.mode == .hosted {
-        await syncClientMetadata(using: token, generation: checking)
-      }
+      if canRefresh { await syncClientMetadata(using: token, generation: checking) }
     } catch {
       failed(error)
     }
     return status
   }
 
+  /// Whether the service gives new access without the browser. A company server that does not is left as it is.
+  private var canRefresh: Bool { service.instance.mode == .hosted || renewing != nil }
+
   /// Syncs this app's current version, OS, arch, and installation deviceId to the account service
-  /// once per sign-in generation (hosted mode only), degrading quietly on older services or transient failures.
+  /// once per sign-in generation, degrading quietly on older services or transient failures. A company
+  /// server gets no deviceId, and nothing at all unless it renews sign-ins.
   public func syncClientMetadata() async {
-    guard service.instance.mode == .hosted, stored != nil, case .signedIn = status else { return }
+    guard canRefresh, stored != nil, case .signedIn = status else { return }
     let currentGeneration = generation
     guard syncedMetadataGeneration != currentGeneration,
       metadataSyncUnsupportedGeneration != currentGeneration
@@ -492,6 +632,8 @@ public actor YuyuAccount {
       syncedMetadataGeneration != expected,
       metadataSyncUnsupportedGeneration != expected
     else { return }
+    var client = client
+    if service.instance.mode == .selfHosted { client.deviceId = nil }
     do {
       try await service.updateCurrentClient(token, client: client)
       if self.generation == expected { syncedMetadataGeneration = expected }
@@ -780,8 +922,12 @@ public actor YuyuAccount {
   }
 
   private func accessToken(refusing refused: String?) async throws -> String {
+    if renewing != nil, let session {
+      defer { follow() }
+      return try await session.access(refusing: refused, using: renewer)
+    }
     if let access, access.token != refused, access.expiresAt > now() { return access.token }
-    // Self-hosted instances never refresh tokens; expiry requires interactive re-authentication.
+    // Other self-hosted instances never refresh tokens; expiry requires interactive re-authentication.
     if service.instance.mode == .selfHosted || stored?.refreshToken == nil {
       throw AccountServiceError(code: "invalid_grant", message: "Access token expired.", status: 401, reason: "expired")
     }
@@ -815,35 +961,51 @@ public actor YuyuAccount {
     return tokens.accessToken
   }
 
-  private func keep(_ tokens: TokenSet, _ account: SignedInAccount) throws {
+  private func keep(_ tokens: TokenSet, _ account: SignedInAccount, renewable: CompanySession.Given?) throws {
     let isSelfHosted = service.instance.mode == .selfHosted
-    let kept = AccountStore.Stored(
+    var kept = AccountStore.Stored(
       refreshToken: tokens.refreshToken,
       accessToken: isSelfHosted ? tokens.accessToken : nil,
       accessExpiresAt: isSelfHosted ? tokens.accessExpiresAt : nil,
       instanceId: service.instance.instanceId,
       origin: service.instance.origin,
       account: account)
-    try store.write(kept)
+    if renewable != nil {
+      // Its access stays in memory, and what renews it with the session.
+      kept.refreshToken = nil
+      kept.accessToken = nil
+      kept.accessExpiresAt = nil
+    }
+    if let session { renewing = try session.adopt(kept, renewable) } else { try store.write(kept) }
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = kept
-    access = (tokens.accessToken, tokens.accessExpiresAt)
+    access = renewable == nil ? (tokens.accessToken, tokens.accessExpiresAt) : nil
+    isUnread = false
     set(.signedIn(account))
+    guard renewing == nil else { return follow() }
+    // Nothing of what was said of the sign-in before holds for this one.
+    say(SignInRenewal())
+    plan()
   }
 
   /// A refused refresh or token signs out, with the service's reason; anything else, as no
   /// network, keeps the sign-in.
   private func failed(_ error: any Error) {
     guard let error = error as? AccountServiceError else { return }
+    // What a renewal of a company sign-in ends, `follow` finds out. This may be why the last one failed, so only a
+    // request's own refusal counts here.
+    let isRenewed = renewing != nil
     switch error.code {
-    case "invalid_grant":
+    case "invalid_grant" where !isRenewed:
       Logger.account.warning("The account service ended the sign-in: \(error.message)")
       forget(SignedOutReason(serviceReason: error.reason))
-    case "account_disabled": forget(.disabled)
+    case "account_disabled" where !isRenewed || error.status == 403: forget(.disabled)
     // Refused right after a refresh: the service no longer knows this sign-in.
-    case "invalid_token": forget(.invalid)
+    case "invalid_token" where !isRenewed || error.status == 401:
+      forget(.invalid)
+      Task { await giveBack() }
     default: Logger.account.warning("Could not read the account: \(error.message)")
     }
   }
@@ -856,10 +1018,134 @@ public actor YuyuAccount {
     metadataSyncUnsupportedGeneration = nil
     stored = nil
     access = nil
-    do { try store.remove() } catch {
+    let renewed = renewing
+    renewing = nil
+    do {
+      // One of its own only: the next one may be there already.
+      if let renewed { session?.discard(renewed) } else { try store.remove() }
+    } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
     set(.signedOut(reason: reason, failure: nil))
+    say(SignInRenewal())
+    plan()
+  }
+
+  // MARK: Company sign-ins that are renewed
+
+  private var clientVersion: String { client.version ?? "1.0.0" }
+
+  private var renewer: CompanySession.Renewer {
+    CompanySession.Renewer(service: service, clientVersion: clientVersion, hold: holding)
+  }
+
+  /// Tells whether the app is in front. Only there is a company sign-in renewed by itself, before its access runs
+  /// out; coming back catches up at once.
+  public func setForeground(_ isInFront: Bool) async {
+    guard self.isInFront != isInFront else { return }
+    self.isInFront = isInFront
+    if isInFront { await wake() }
+    plan()
+  }
+
+  /// Renews a company sign-in now if that is due or failed before, as once the network is back or the user asks. What
+  /// did not work when a sign-in began or ended is made up for as well.
+  public func wake() async {
+    guard let session else { return }
+    session.catchUp()
+    readAgain()
+    Task { await giveBack() }
+    guard renewing != nil else { return }
+    await session.renewIfDue(urgently: true, using: renewer)
+    follow()
+  }
+
+  /// Takes over the company sign-in the Keychain did not give at launch, if it does now.
+  /// - Returns: whether there is one.
+  @discardableResult
+  private func readAgain() -> Bool {
+    guard isUnread, let session, case .signedOut = status else { return false }
+    do {
+      let kept = try session.resume(now: now())
+      isUnread = false
+      guard let kept else { return false }
+      stored = kept.record
+      renewing = kept.signIn
+      if let token = kept.record.accessToken, let expiresAt = kept.record.accessExpiresAt {
+        access = (token, expiresAt)
+      }
+      generation += 1
+      set(.signedIn(kept.record.account))
+      follow()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /// What there is to say of the renewal of a company sign-in now, then each change.
+  public nonisolated func renewals() -> AsyncStream<SignInRenewal> {
+    let (stream, continuation) = AsyncStream<SignInRenewal>.makeStream()
+    let id = UUID()
+    Task { await self.watchRenewal(id, continuation) }
+    continuation.onTermination = { _ in Task { await self.unwatchRenewal(id) } }
+    return stream
+  }
+
+  private func watchRenewal(_ id: UUID, _ continuation: AsyncStream<SignInRenewal>.Continuation) {
+    renewalWatchers[id] = continuation
+    continuation.yield(renewal)
+  }
+
+  private func unwatchRenewal(_ id: UUID) { renewalWatchers[id] = nil }
+
+  private func say(_ next: SignInRenewal) {
+    guard next != renewal else { return }
+    renewal = next
+    for watcher in renewalWatchers.values { watcher.yield(next) }
+  }
+
+  /// Takes over what became of the company sign-in, whoever renewed, replaced or ended it.
+  private func follow() {
+    guard let session, let renewing else { return }
+    let view = session.view()
+    guard view.signIn == renewing else {
+      guard let next = view.signIn, let account = view.account else { return forget(view.ended) }
+      self.renewing = next
+      generation += 1
+      stored?.account = account
+      set(.signedIn(account))
+      return follow()
+    }
+    say(view.renewal)
+    plan()
+  }
+
+  /// Sets the timer for what comes next of the company sign-in.
+  private func plan() {
+    guard isInFront, renewing != nil, let session, let due = session.nextWake() else {
+      timer?.task.cancel()
+      timer = nil
+      return
+    }
+    // One that is due sooner plans again anyway, so not every request sets a new one.
+    if let timer, timer.due <= due { return }
+    timer?.task.cancel()
+    let at = max(due, session.time.now() + .seconds(1))
+    let task = Task { [weak self] in
+      guard (try? await session.time.sleep(at)) != nil else { return }
+      await self?.timeCame()
+    }
+    timer = (due, task)
+  }
+
+  private func timeCame() async {
+    // Given up or replaced just as it went off.
+    guard !Task.isCancelled else { return }
+    timer = nil
+    guard renewing != nil, let session else { return }
+    await session.renewIfDue(using: renewer)
+    follow()
   }
 
   @discardableResult
