@@ -308,6 +308,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   beforeEach(() => {
     vi.useFakeTimers()
     vi.resetModules()
+    // Creating a session loads the Markdown renderer in the background. A load that outlives its
+    // test can deadlock with the next one's imports, as the modules import each other in circles.
+    vi.doMock('@renderer/features/session/markdown/preload', () => ({
+      loadMarkdown: () => Promise.resolve(undefined),
+      preloadRenderers: () => {},
+    }))
     hostMock.mockReset()
     hostAtMock.mockReset()
     terminalsMock.mockReset()
@@ -17114,17 +17120,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('pending session retry preserves worktree and start configuration (#7515)', () => {
-    beforeEach(() => {
-      vi.doMock('@renderer/features/session/markdown/preload', () => ({
-        loadMarkdown: () => Promise.resolve(undefined),
-        preloadRenderers: () => {},
-      }))
-    })
-
-    afterEach(() => {
-      vi.doUnmock('@renderer/features/session/markdown/preload')
-    })
-
     const makeCreatedSummary = (
       id: string,
       projectPath: string,
@@ -26349,17 +26344,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('New session copied quote expansion and draft recovery (#7092)', () => {
-    beforeEach(() => {
-      vi.doMock('@renderer/features/session/markdown/preload', () => ({
-        loadMarkdown: () => Promise.resolve(undefined),
-        preloadRenderers: () => {},
-      }))
-    })
-
-    afterEach(() => {
-      vi.doUnmock('@renderer/features/session/markdown/preload')
-    })
-
     it('expands pasted inline quote chips into Markdown blockquotes in first message while preserving raw chips on failure recovery', async () => {
       const actionsMod = await import('@renderer/app/actions')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
