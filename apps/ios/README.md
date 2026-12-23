@@ -17,7 +17,7 @@
 </div>
 
 > [!NOTE]
-> 鱼鱼 Code iPhone 和 iPad 版还没有发布，TestFlight 和 App Store 上都没有。想试用，请从源码构建。
+> 鱼鱼 Code iPhone 和 iPad 版在 [TestFlight](https://testflight.apple.com/join/pRDaYPyp) 公开测试，需要 iOS 18 或更高，还没有上架 App Store。从源码构建见下面的[开发](#开发)一节。
 
 ## 基于 Kettu iOS 版
 

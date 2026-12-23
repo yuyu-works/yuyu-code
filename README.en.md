@@ -8,7 +8,7 @@
   <p><a href="https://code.anzhiyu.com/en/download/">Download</a> · <a href="https://code.anzhiyu.com/en/">Website</a> · <a href="https://code.anzhiyu.com/en/#community">QQ group</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.md">简体中文</a></p>
 </div>
 
-_One session on every screen. The iPhone and iPad app has no release yet. You can [build it from source](./apps/ios/README.en.md). HarmonyOS is a community preview. Apple Watch shows notifications from your iPhone and has no app of its own._
+_One session on every screen. The iPhone and iPad app is in public beta on [TestFlight](https://testflight.apple.com/join/pRDaYPyp) and is not on the App Store yet. HarmonyOS is a community preview. Apple Watch shows notifications from your iPhone and has no app of its own._
 
 <a href="https://code.anzhiyu.com/en/">
 <picture>
@@ -27,7 +27,7 @@ On a Mac with [Homebrew](https://brew.sh/), run this command. The app updates it
 brew install --cask yuyu-works/tap/yuyu-code
 ```
 
-Installers for macOS, Windows, Linux and Android are on the [download page](https://code.anzhiyu.com/en/download/).
+Installers for macOS, Windows, Linux and Android are on the [download page](https://code.anzhiyu.com/en/download/). On iPhone and iPad, install the app through the TestFlight link on that page.
 
 The [HarmonyOS community preview](./apps/harmonyos/README.en.md) requires HarmonyOS NEXT 6.1.0 (API 23) or later. Use developer mode and sign the HAP for your own device. It is distributed outside AppGallery. Remote Desktop is included as a preview while physical-device verification continues; Huawei Push Kit and App Linking are unavailable.
 
