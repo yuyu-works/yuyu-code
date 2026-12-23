@@ -440,7 +440,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useRoutinesStore.getState().receiveRun(event.run, hostId)
       return
     case 'bot.changed':
-      useBotsStore.getState().receiveBot(event.bot, hostId)
+      useBotsStore.getState().receiveBot(event.bot, hostId, { pushed: true })
       return
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)

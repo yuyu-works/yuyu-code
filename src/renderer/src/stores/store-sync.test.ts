@@ -9,7 +9,7 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
-import type { BotRequest, BotView } from '@shared/bots'
+import type { BotChat, BotList, BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
@@ -15119,6 +15119,313 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ).toBe(retriedTitle)
       }
     })
+
+    // On a slow connection an answer overtakes the updates queued before it.
+    describe('states of a Bot from before the answer to a click (#1113)', () => {
+      const BOT_ID = 'bot-busy-1113'
+      const BOT_KEY = mockBotKey(HOST_B, BOT_ID)
+
+      const chat = (id: string, overrides: Partial<BotChat> = {}): BotChat => ({
+        id,
+        kind: 'user',
+        sessionId: `sess-${id}`,
+        title: `Chat ${id}`,
+        archived: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        ...overrides,
+      })
+      const MAIN = chat('main', { kind: 'main' })
+      const SIDE = chat('side', { updatedAt: 2_000 })
+      const BLANK = chat('blank', {
+        sessionId: null,
+        title: '',
+        createdAt: 5_000,
+        updatedAt: 5_000,
+      })
+
+      /** The Bot as its own computer had it at `at`. */
+      const botAt = (at: number, chats: BotChat[], overrides: Partial<BotView> = {}): BotView =>
+        makeBot({
+          id: BOT_ID,
+          mainSessionId: MAIN.sessionId,
+          defaultChatId: MAIN.id,
+          chats,
+          updatedAt: at,
+          ...overrides,
+        })
+      const listOf = (bot: BotView): BotList => ({ bots: [bot], requests: [], channels: [] })
+      type BotsState = ReturnType<(typeof import('./bots'))['useBotsStore']['getState']>
+
+      const openBotPage = async (chats: BotChat[] = [MAIN, SIDE]) => {
+        const { followBotHosts, useBotsStore } = await import('./bots')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { botChats } = await import('@shared/bots')
+        const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+        followBotHosts((id) => id === HOST_B)
+        const bots = () => useBotsStore.getState()
+        bots().receiveBotList(listOf(botAt(3_000, chats)), HOST_B)
+        const openChats = () => botChats(bots().byId[BOT_KEY]!).filter((item) => !item.archived)
+        // As the Bot's page picks the chat it shows, and the draft its box holds.
+        const shown = () =>
+          openChats().find((item) => item.id === bots().chatShown[BOT_KEY]) ?? openChats()[0]!
+        const draft = () =>
+          resolveBotEmptyComposerTarget({
+            botId: BOT_KEY,
+            chatId: shown().id,
+            isMain: shown().kind === 'main',
+            hostId: HOST_B,
+          }).draft
+        return {
+          bots,
+          shown,
+          draft,
+          openIds: () => openChats().map((item) => item.id),
+          type: (text: string) => {
+            drafts.writeDraft(draft(), text)
+            drafts.flushDraft(draft())
+          },
+          typed: () => drafts.readDraft(draft()),
+          push: (bot: BotView) => bots().receiveBot(bot, HOST_B, { pushed: true }),
+        }
+      }
+
+      it('stays on a new chat while a hundred updates from before the click come in', async () => {
+        const { stashPrompt, stashedPromptsForScope } = await import('./prompt-stash')
+        const page = await openBotPage()
+        hostAtMock.mockResolvedValueOnce({
+          chatId: BLANK.id,
+          bot: botAt(5_000, [MAIN, SIDE, BLANK]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        page.type('Half a sentence')
+        const start = { agentId: 'codex' as const, model: 'picked', effort: null, mode: null }
+        page.bots().setEmptyStart(`${BOT_KEY}:${BLANK.id}`, start)
+        const scopeKey = page.draft()
+        stashPrompt({
+          scopeKey,
+          text: 'Put aside',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          artifacts: [],
+          browserAnnotations: [],
+        })
+
+        for (let i = 1; i <= 100; i++) {
+          // The last twenty were made in the millisecond the chat was.
+          const at = Math.min(3_000 + i * 25, 5_000)
+          page.push(botAt(at, [MAIN, SIDE], { activeCount: i }))
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+          expect(page.typed()).toBe('Half a sentence')
+          // Everything but the chats follows each update as before.
+          expect(page.bots().byId[BOT_KEY]!.activeCount).toBe(i)
+        }
+        expect(page.bots().emptyStart[`${BOT_KEY}:${BLANK.id}`]).toEqual(start)
+        expect(stashedPromptsForScope(scopeKey).map((item) => item.text)).toEqual(['Put aside'])
+      })
+
+      it.each([
+        { order: 'before', echoed: false },
+        { order: 'after', echoed: true },
+      ])(
+        'stays on a new chat when a list asked for earlier comes $order its own update',
+        async ({ echoed }) => {
+          const page = await openBotPage()
+          const asked = deferred<BotList>()
+          hostAtMock.mockReturnValueOnce(asked.promise)
+          const loading = page.bots().load(HOST_B)
+
+          const made = botAt(5_000, [MAIN, SIDE, BLANK])
+          hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+          await page.bots().newChat(BOT_KEY)
+          page.type('Half a sentence')
+          if (echoed) page.push(made)
+          asked.resolve(listOf(botAt(3_000, [MAIN, SIDE], { activeCount: 7 })))
+          await loading
+
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+          expect(page.typed()).toBe('Half a sentence')
+          expect(page.bots().byId[BOT_KEY]!.activeCount).toBe(7)
+        },
+      )
+
+      it('stays on the blank chat its computer reuses for the click', async () => {
+        const page = await openBotPage()
+        // Made on another device, so its update still waits behind the older ones.
+        const reused = { ...BLANK, createdAt: 3_500, updatedAt: 3_500 }
+        const answer = { chatId: BLANK.id, bot: botAt(3_500, [MAIN, SIDE, reused]) }
+        hostAtMock.mockResolvedValue(answer)
+        await page.bots().newChat(BOT_KEY)
+        page.type('Half a sentence')
+        page.push(botAt(3_100, [MAIN, SIDE]))
+        page.push(botAt(3_500, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+
+        // A second click brings the same chat back with the same times.
+        page.bots().showChat(BOT_KEY, MAIN.id)
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(3_200, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+        expect(page.typed()).toBe('Half a sentence')
+
+        page.push(answer.bot)
+        page.push({ ...answer.bot, activeCount: 3 })
+        expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+        expect(page.shown().id).toBe(BLANK.id)
+      })
+
+      const archived = { ...SIDE, archived: true }
+      const changes: Array<{
+        change: string
+        before: BotChat[]
+        after: BotChat[]
+        overrides?: Partial<BotView>
+        run: (bots: BotsState) => Promise<unknown>
+        answer?: (bot: BotView) => unknown
+      }> = [
+        {
+          change: 'a first message',
+          before: [MAIN, SIDE, BLANK],
+          after: [
+            MAIN,
+            SIDE,
+            { ...BLANK, sessionId: 'sess-blank', title: 'Hello', updatedAt: 6_000 },
+          ],
+          run: (bots) => bots.sendChat(BOT_KEY, BLANK.id, 'Hello'),
+          answer: (bot) => ({ sessionId: 'sess-blank', bot }),
+        },
+        {
+          change: 'archiving',
+          before: [MAIN, SIDE],
+          after: [MAIN, { ...archived, updatedAt: 6_000 }],
+          run: (bots) => bots.archiveChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'restoring',
+          before: [MAIN, archived],
+          after: [MAIN, { ...SIDE, updatedAt: 6_000 }],
+          run: (bots) => bots.restoreChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'renaming',
+          before: [MAIN, SIDE],
+          after: [MAIN, { ...SIDE, title: 'Renamed', titleManuallySet: true, updatedAt: 6_000 }],
+          run: (bots) => bots.renameChat(BOT_KEY, SIDE.id, 'Renamed'),
+        },
+        {
+          change: 'deleting',
+          before: [MAIN, SIDE],
+          after: [MAIN],
+          run: (bots) => bots.deleteChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'choosing the default',
+          before: [MAIN, SIDE],
+          after: [MAIN, SIDE],
+          overrides: { defaultChatId: SIDE.id, mainSessionId: SIDE.sessionId },
+          run: (bots) => bots.setDefaultChat(BOT_KEY, SIDE.id),
+        },
+      ]
+      it.each(changes)(
+        'keeps $change through older updates and an older list',
+        async ({ before, after, overrides, run, answer }) => {
+          const page = await openBotPage(before)
+          page.bots().showChat(BOT_KEY, before.at(-1)!.id)
+          const asked = deferred<BotList>()
+          hostAtMock.mockReturnValueOnce(asked.promise)
+          const loading = page.bots().load(HOST_B)
+          const changed = botAt(6_000, after, overrides)
+          hostAtMock.mockResolvedValueOnce(answer ? answer(changed) : changed)
+          await run(page.bots())
+
+          const state = () => {
+            const { chats, mainSessionId, defaultChatId } = page.bots().byId[BOT_KEY]!
+            return { chats, mainSessionId, defaultChatId, shown: page.shown().id }
+          }
+          const settled = state()
+          expect(settled).toMatchObject({
+            chats: after,
+            mainSessionId: changed.mainSessionId,
+            defaultChatId: changed.defaultChatId,
+          })
+          for (const at of [3_000, 6_000, 4_000]) {
+            page.push(botAt(at, before))
+            expect(state()).toEqual(settled)
+          }
+          asked.resolve(listOf(botAt(5_000, before)))
+          await loading
+          expect(state()).toEqual(settled)
+        },
+      )
+
+      it('keeps the newer of two answers that come in the wrong order', async () => {
+        const page = await openBotPage()
+        const renamed = deferred<BotView>()
+        const deleted = deferred<BotView>()
+        hostAtMock.mockReturnValueOnce(renamed.promise).mockReturnValueOnce(deleted.promise)
+        const renaming = page.bots().renameChat(BOT_KEY, MAIN.id, 'Renamed')
+        const deleting = page.bots().deleteChat(BOT_KEY, SIDE.id)
+        const main = { ...MAIN, title: 'Renamed', updatedAt: 6_000 }
+        deleted.resolve(botAt(6_100, [main]))
+        await deleting
+        renamed.resolve(botAt(6_000, [main, SIDE]))
+        await renaming
+        expect(page.bots().byId[BOT_KEY]!.chats).toEqual([main])
+      })
+
+      it.each([
+        { gone: 'deleted', chats: [MAIN, SIDE] },
+        { gone: 'archived', chats: [MAIN, SIDE, { ...BLANK, archived: true, updatedAt: 7_000 }] },
+      ])('leaves a new chat a newer update says was $gone', async ({ chats }) => {
+        const page = await openBotPage()
+        hostAtMock.mockResolvedValueOnce({
+          chatId: BLANK.id,
+          bot: botAt(5_000, [MAIN, SIDE, BLANK]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(4_000, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+        page.push(botAt(7_000, chats))
+        expect(page.shown().id).toBe(MAIN.id)
+        expect(page.openIds()).toEqual(['main', 'side'])
+      })
+
+      it('takes every update as it comes once that of the click has arrived', async () => {
+        const page = await openBotPage()
+        const made = botAt(5_000, [MAIN, SIDE, BLANK])
+        hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(4_000, [MAIN, SIDE]))
+        page.push(made)
+        // Deleted elsewhere within the same millisecond.
+        page.push(botAt(5_000, [MAIN, SIDE]))
+        expect(page.openIds()).toEqual(['main', 'side'])
+        expect(page.shown().id).toBe(MAIN.id)
+        // The clock of the computer was set back.
+        page.push(botAt(1_500, [MAIN]))
+        expect(page.openIds()).toEqual(['main'])
+      })
+
+      it('takes the state of a computer that restarted with its clock set back', async () => {
+        const page = await openBotPage()
+        const made = { ...BLANK, createdAt: 9_000, updatedAt: 9_000 }
+        hostAtMock.mockResolvedValueOnce({
+          chatId: made.id,
+          bot: botAt(9_000, [MAIN, SIDE, made]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        // The connection ended before the update of the click, and the next one reads the list.
+        const later = chat('later', { createdAt: 2_500, updatedAt: 2_500 })
+        hostAtMock.mockResolvedValueOnce(listOf(botAt(2_500, [MAIN, SIDE, later])))
+        await page.bots().load(HOST_B)
+        expect(page.openIds()).toEqual(['main', 'side', 'later'])
+        page.push(botAt(2_600, [MAIN, later]))
+        expect(page.openIds()).toEqual(['main', 'later'])
+      })
+    })
   })
 
   describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {
@@ -29901,6 +30208,63 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(draftsMod.readDraft(botDraftKey)).toBe('')
       expect(draftsMod.readDraft(`bot:${remoteBotId}:chat-rem-1`)).toBe('Check remote cluster')
       expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+    })
+
+    it('ends on the new chat of a remote Bot while its older updates come in (#1113)', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const remoteBotId = scopedBotIdForHost(REMOTE_HOST, 'bot-busy')
+      const main = { ...makeBotView('bot-busy').chats![0]!, sessionId: 'sess-main' }
+      const botWith = (at: number, chats: NonNullable<BotView['chats']>) =>
+        makeBotView('bot-busy', { mainSessionId: 'sess-main', chats, updatedAt: at })
+      const older = () => {
+        for (const at of [2_000, 2_500, 3_000]) {
+          botsMod.useBotsStore
+            .getState()
+            .receiveBot(botWith(at, [main]), REMOTE_HOST, { pushed: true })
+        }
+      }
+      botsMod.useBotsStore.getState().receiveBot(botWith(1_500, [main]), REMOTE_HOST)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      viewMod.chooseNewSessionBot(remoteBotId)
+      const draftKey = draftsMod.newSessionDraftId({ botId: remoteBotId })
+      draftsMod.writeDraft(draftKey, 'Look at the build')
+      draftsMod.flushDraft(draftKey)
+
+      const made = {
+        id: 'chat-new',
+        kind: 'user' as const,
+        sessionId: null as string | null,
+        title: '',
+        archived: false,
+        createdAt: 3_000,
+        updatedAt: 3_000,
+      }
+      const shown: Array<string | null> = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'bots.newChat') {
+          return Promise.resolve({ chatId: made.id, bot: botWith(3_000, [main, made]) })
+        }
+        if (method === 'bots.sendChat') {
+          older()
+          shown.push(botsMod.useBotsStore.getState().chatShown[remoteBotId] ?? null)
+          const sent = { ...made, sessionId: 'sess-new', title: 'Look', updatedAt: 3_100 }
+          return Promise.resolve({ sessionId: 'sess-new', bot: botWith(3_100, [main, sent]) })
+        }
+        return Promise.resolve(undefined)
+      })
+      await sendBotMod.startNewSessionBotChat({ botId: remoteBotId, draftKey, paneId: null })
+      older()
+
+      expect(shown).toEqual([made.id])
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+      expect(botsMod.useBotsStore.getState().chatShown[remoteBotId]).toBe(made.id)
+      expect(botsMod.shownBotChatSession(remoteBotId)).toBe('sess-new')
     })
 
     it('keeps the New session draft untouched when bots.newChat fails', async () => {
