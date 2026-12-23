@@ -797,7 +797,10 @@
       "cantOpenTitle": "打不开浏览器",
       "cantOpenBody": "把这个地址复制到浏览器里打开。",
       "notProvisionedTitle": "你的公司账号还没开通鱼鱼 Code",
-      "notProvisionedBody": "找 IT 给你的账号开通，再试一次。"
+      "notProvisionedBody": "找 IT 给你的账号开通，再试一次。",
+      "providerFailedBody": "公司登录服务没能完成验证。过一会儿再试，一直这样就找 IT。",
+      "wrongServerTitle": "没登录成功",
+      "wrongServerBody": "再试一次。"
     },
     "home": {
       "barSignedInInternal": "已登录 · 不连公网",

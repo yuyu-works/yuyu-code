@@ -801,7 +801,10 @@
       "cantOpenTitle": "Couldn’t open your browser",
       "cantOpenBody": "Copy this address into your browser.",
       "notProvisionedTitle": "Your company account isn’t set up for Yuyu Code",
-      "notProvisionedBody": "Ask IT to give your account access, then try again."
+      "notProvisionedBody": "Ask IT to give your account access, then try again.",
+      "providerFailedBody": "Your company’s sign-in service couldn’t finish. Try again in a bit, or ask IT if it keeps happening.",
+      "wrongServerTitle": "Couldn’t sign in",
+      "wrongServerBody": "Try again."
     },
     "home": {
       "barSignedInInternal": "Signed in · Internet off",

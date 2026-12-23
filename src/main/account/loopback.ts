@@ -1,3 +1,4 @@
+import { answeredBy } from '@shared/account-api'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // The loopback redirect a desktop sign-in comes back on (RFC 8252 section 7.3): a server on
 // 127.0.0.1 with a port of the system's choosing, waiting for the browser at `/callback`.
@@ -9,6 +10,8 @@ export type CallbackResult =
   /** The user cancelled on the sign-in page. */
   | { kind: 'denied' }
   | { kind: 'error'; error: string }
+  /** Not from the server the sign-in began at: it names another one, or none where it has to. */
+  | { kind: 'wrong-server'; named: boolean }
   | { kind: 'timeout' }
   /** Closed here before anything came, as by Cancel. */
   | { kind: 'closed' }
@@ -17,13 +20,13 @@ export type LoopbackReply = { location: string } | { status: number; text: strin
 
 export interface Loopback {
   redirectUri: string
-  /** The first callback that carries the state, or why none came. */
+  /** The first callback that carries the state and says something, or why none came. */
   result: Promise<CallbackResult>
   /** Whether the loopback server is still listening for incoming connections. */
   readonly listening: boolean
   /** Resolves once the loopback server stops listening and all connections have closed. */
   readonly closed: Promise<void>
-  /** Answers the browser that brought a code or an error, then stops listening. */
+  /** Answers the browser that came back, then stops listening. */
   answer(reply: LoopbackReply): void
   close(): void
 }
@@ -103,13 +106,35 @@ function send(
   return cleanup
 }
 
+/** What a callback says, or null for nothing. Who answered comes before why, for an error too. */
+function readCallback(
+  params: URLSearchParams,
+  signInServer: string,
+  mustNameServer: boolean,
+): CallbackResult | null {
+  const from = answeredBy(params, signInServer)
+  if (from === 'another' || (from === 'none' && mustNameServer)) {
+    return { kind: 'wrong-server', named: from === 'another' }
+  }
+  const error = params.get('error')
+  if (error) return error === 'access_denied' ? { kind: 'denied' } : { kind: 'error', error }
+  const code = params.get('code')
+  return code ? { kind: 'code', code } : null
+}
+
 /** Listens for the browser to come back with `state`, for at most `timeoutMs`. */
 export function listenLoopback({
   state,
+  signInServer,
+  mustNameServer,
   timeoutMs,
   flushTimeoutMs = RESPONSE_FLUSH_TIMEOUT_MS,
 }: {
   state: string
+  /** The address the sign-in begins at, to the letter. */
+  signInServer: string
+  /** Whether the answer has to name that server. One that names another is never taken. */
+  mustNameServer: boolean
   timeoutMs: number
   flushTimeoutMs?: number
 }): Promise<Loopback> {
@@ -195,9 +220,8 @@ export function listenLoopback({
       })
       return
     }
-    const error = url.searchParams.get('error')
-    const code = url.searchParams.get('code')
-    if (!error && !code) {
+    const callback = readCallback(url.searchParams, signInServer, mustNameServer)
+    if (!callback) {
       send(response, { status: 400, text: 'The sign-in came back without a code.' })
       return
     }
@@ -213,13 +237,7 @@ export function listenLoopback({
       response.once('close', onWaitingClosed)
       response.once('error', onWaitingClosed)
     }
-    settle(
-      error
-        ? error === 'access_denied'
-          ? { kind: 'denied' }
-          : { kind: 'error', error }
-        : { kind: 'code', code: code! },
-    )
+    settle(callback)
   })
 
   return new Promise((done, fail) => {

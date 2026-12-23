@@ -128,11 +128,19 @@ interface SignInFailed extends FailureDetails {
   failure: InstanceSignInFailure
 }
 
+/** What a server says of itself right before a sign-in. */
+interface ServerInfo {
+  /** Whether it renews sign-ins. */
+  renews: boolean
+  minimumClientVersion: string
+}
+
 /** What the sign-in page sends back instead of a code. */
 const CALLBACK_FAILURES: Partial<Record<string, InstanceSignInFailure>> = {
   account_disabled: 'disabled',
   client_upgrade_required: 'upgrade-required',
   group_not_allowed: 'not-provisioned',
+  provider_failed: 'provider-failed',
   upgrade_required: 'upgrade-required',
 }
 
@@ -1434,6 +1442,8 @@ export class InstanceManager {
     try {
       loopback = await listenLoopback({
         state,
+        signInServer: instance.origin,
+        mustNameServer: true,
         timeoutMs: this.options.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS,
       })
     } catch (error) {
@@ -1485,7 +1495,7 @@ export class InstanceManager {
       this.emit()
     }
     void this.untilClosed(
-      this.finishOidcSignIn(instance, pending, loopback, pkce.verifier, seed, server.renews),
+      this.finishOidcSignIn(instance, pending, loopback, pkce.verifier, seed, server),
     )
     return null
   }
@@ -1541,7 +1551,7 @@ export class InstanceManager {
   private async askServer(
     instance: SavedInstanceRecord,
     signal: AbortSignal,
-  ): Promise<{ renews: boolean } | SignInFailed> {
+  ): Promise<ServerInfo | SignInFailed> {
     try {
       const { status, document } = await this.askDiscovery(
         instance.origin,
@@ -1553,7 +1563,10 @@ export class InstanceManager {
         return { failure: 'service' }
       }
       if (document.instanceId !== instance.id) return { failure: 'instance-mismatch' }
-      return { renews: document.session !== undefined }
+      return {
+        renews: document.session !== undefined,
+        minimumClientVersion: document.minimumClientVersion,
+      }
     } catch (error) {
       if (error instanceof InstanceCertificateChangedError) {
         return { failure: 'certificate-changed', changedCertificate: error.certificate }
@@ -1569,7 +1582,7 @@ export class InstanceManager {
     loopback: Loopback,
     verifier: string,
     seed: Uint8Array | null,
-    renews: boolean,
+    { renews, minimumClientVersion }: ServerInfo,
   ): Promise<void> {
     // What the server has issued, for as long as this sign-in has not taken it on.
     let issued: string | null = null
@@ -1595,13 +1608,25 @@ export class InstanceManager {
         this.failSignIn(pending, { failure: 'timeout' })
         return
       }
+      if (callback.kind === 'wrong-server') {
+        // Only which of the two it was. The address the browser came back to has the code in it.
+        this.options.log.warn(
+          `The company sign-in came back ${callback.named ? 'from another server' : 'without its server'}`,
+        )
+        fail(400, { failure: 'wrong-server' })
+        return
+      }
       if (callback.kind === 'denied') {
         fail(200, { failure: 'cancelled' })
         return
       }
       if (callback.kind === 'error') {
         const failure = CALLBACK_FAILURES[callback.error] ?? 'service'
-        fail(400, { failure, state: failure === 'disabled' ? 'disabled' : 'signed-out' })
+        fail(400, {
+          failure,
+          state: failure === 'disabled' ? 'disabled' : 'signed-out',
+          ...(failure === 'upgrade-required' ? { minimumClientVersion } : {}),
+        })
         return
       }
 

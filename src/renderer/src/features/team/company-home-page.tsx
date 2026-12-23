@@ -67,9 +67,14 @@ import { teamSwitcherStatusKind } from './team-ui-model'
 
 /** Sign-ins a server ended, turned down or cannot confirm: the bar's note and what helps first. */
 const ACCESS_PAGES: Partial<
-  Record<InstanceSignInFailure, { note: TeamTextKey; first: 'leave' | 'sign-in' | 'wait' }>
+  Record<
+    InstanceSignInFailure,
+    { note: TeamTextKey; first: 'leave' | 'sign-in' | 'try-again' | 'wait' }
+  >
 > = {
-  'not-provisioned': { note: 'teamInstances.switcher.noteSignedOut', first: 'sign-in' },
+  'not-provisioned': { note: 'teamInstances.switcher.noteSignedOut', first: 'try-again' },
+  'provider-failed': { note: 'teamInstances.switcher.noteSignedOut', first: 'try-again' },
+  'wrong-server': { note: 'teamInstances.switcher.noteSignedOut', first: 'try-again' },
   'no-access': { note: 'teamInstances.switcher.noteNoAccess', first: 'leave' },
   'signed-out-for-safety': { note: 'teamInstances.switcher.noteExpired', first: 'sign-in' },
   'signed-out-elsewhere': { note: 'teamInstances.switcher.noteExpired', first: 'sign-in' },
@@ -531,7 +536,8 @@ export default function CompanyHomePage() {
   const access = session?.failure ? ACCESS_PAGES[session.failure] : undefined
   const problem = companySignInProblem(t, instance, session, snapshot?.clientVersion ?? '')
   if (session && access && problem) {
-    const leave = canBackToPersonal && access.first !== 'sign-in'
+    const signsIn = access.first === 'sign-in' || access.first === 'try-again'
+    const leave = canBackToPersonal && !signsIn
     return (
       <TeamPageLayout
         glyph={Building03Icon}
@@ -546,7 +552,7 @@ export default function CompanyHomePage() {
               className="yy-team-status-hero__head"
               data-tone={access.first === 'leave' ? 'bad' : 'warn'}
             >
-              <TeamIcon icon={access.first === 'sign-in' ? Login01Icon : Alert02Icon} size={18} />
+              <TeamIcon icon={signsIn ? Login01Icon : Alert02Icon} size={18} />
               <h1>{problem.title}</h1>
             </div>
             <p className="yy-team-status-hero__body">{problem.body}</p>
@@ -570,7 +576,7 @@ export default function CompanyHomePage() {
                 variant={access.first === 'wait' || leave ? 'secondary' : 'primary'}
                 onClick={() => void signInInstance(instance.id)}
               >
-                {session.failure === 'not-provisioned'
+                {access.first === 'try-again'
                   ? t('teamInstances.common.retry')
                   : access.first === 'sign-in'
                     ? t('teamInstances.common.signIn')
