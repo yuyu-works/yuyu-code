@@ -7670,6 +7670,35 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a', 'S-b'])
     })
 
+    it('reads the threads of a host that connected once, and again only when that failed', async () => {
+      const host = farHost()
+      for (const id of ['S', 'S-here']) host.add(id, texts('e', 0, 10))
+      await shown('S-here', 1)
+      const view = await shown('S', 1)
+      sessionHosts.set('S', 'mac')
+      host.asked.length = 0
+      const asked = () => host.asked.splice(0).map(({ sessionId }) => sessionId)
+
+      host.line.bytesPerSecond = 1
+      view.threads.rewatchHost('mac')
+      view.threads.rewatchHost('mac', { failed: true })
+      await vi.advanceTimersByTimeAsync(31_000)
+      expect([asked(), view.replica().status]).toEqual([['S'], 'error'])
+
+      host.line.bytesPerSecond = Infinity
+      host.line.freeAt = 0
+      host.add('S', texts('new', 0, 1))
+      view.threads.rewatchHost('mac', { failed: true })
+      view.threads.rewatchHost('mac')
+      await vi.advanceTimersByTimeAsync(100)
+      expect([asked(), view.replica().status]).toEqual([['S'], 'ready'])
+      expect(view.order().at(-1)).toBe('new0')
+
+      view.threads.rewatchHost('mac', { failed: true })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(asked()).toEqual([])
+    })
+
     it('takes a message shown as sending for arrived when the gap holds it', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 100))

@@ -1775,6 +1775,21 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
   })()
 }
 
+/**
+ * Reads the sessions of another host again as soon as its connection opens, or with `failed`, once
+ * its lists came, those that could not be read, as one that only the lists told to be there. One
+ * whose page is asked for already waited for this connection and is not asked for twice.
+ */
+export function rewatchHost(hostId: string, { failed = false } = {}): void {
+  const { replicas } = useThreadsStore.getState()
+  rewatchAll(
+    (sessionId) =>
+      sessionHost(sessionId) === hostId &&
+      !currentSnapshotInFlight(sessionId) &&
+      (!failed || replicas[sessionId]?.status === 'error'),
+  )
+}
+
 export function forgetSession(sessionId: string): void {
   const at = watched.indexOf(sessionId)
   if (at >= 0) watched.splice(at, 1)
