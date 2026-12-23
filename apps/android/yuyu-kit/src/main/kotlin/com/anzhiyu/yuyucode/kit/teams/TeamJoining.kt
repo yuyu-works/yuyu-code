@@ -52,7 +52,7 @@ internal class TeamJoining(private val api: TeamApi, private val server: TeamSer
         if (said.instance != TeamIds.text(known.instance)) throw TeamCallException.Unreachable()
         val ledger = TeamLedger(TeamSession.scope(known, said.team), known.mode)
         try {
-            RecordReader(server).pull(ledger, isRestoring = false) { api.invitedChain(token, it) }
+            RecordReader(server).pull(ledger) { api.invitedChain(token, it) }
         } catch (e: TeamCryptoException) {
             // Something that it names and does not give proves nothing.
             if (e.reason == ProtocolReason.SYNC_REQUIRED) throw TeamCallException.Unreachable()

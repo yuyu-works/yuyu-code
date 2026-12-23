@@ -421,15 +421,13 @@ private fun LazyListScope.waitingDevices(app: AppModel, view: TeamView, now: Lon
 private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Unit) {
     // Those that only wait for their key are one row. What else is wrong with one is said of it alone.
     val (own, waiting) = view.projects.partition { it.name != null || it.stop != null }
+    // A project that is known to be there and was not read yet does not count as none.
+    val unread = view.projectCount - view.projects.size
     item(key = "team_projects") {
-        TeamGroupTitle(YuyuTeamStrings.t("Projects"), count = view.projects.size.takeIf { it > 0 })
+        val count = maxOf(view.projects.size, view.projectCount).takeIf { view.projects.isNotEmpty() }
+        TeamGroupTitle(YuyuTeamStrings.t("Projects"), count = count)
     }
-    if (view.projects.isEmpty()) {
-        // A project that is known to be there and was not read yet does not count as none.
-        item(key = "team_projects_none") {
-            if (view.projectCount == 0) NoProjects() else GreyRows(minOf(view.projectCount, GREY_ROWS))
-        }
-    }
+    if (view.projects.isEmpty() && unread == 0) item(key = "team_projects_none") { NoProjects() }
     items(own, key = { "team_project_${it.id}" }) { project ->
         TeamRow(
             title = project.title,
@@ -450,6 +448,7 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
             ) { TeamTile(YuyuIcon.Key) }
         }
     }
+    if (unread > 0) item(key = "team_projects_unread") { GreyRows(minOf(unread, GREY_ROWS)) }
 }
 
 private val TeamProjectView.detail: String

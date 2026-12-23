@@ -194,6 +194,35 @@ class ServerTeamsTest {
     }
 
     @Test
+    fun `whoever comes back finds their teams, and hears of the ones that ended`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        line.account.signInAs(tang)
+        line.account.signOut()
+        line.account.signInAs(lin)
+        assertEquals(lin.account, teams.directory.value?.account)
+        following.cancelAndJoin()
+
+        // Meanwhile the app started anew, and one of the teams went on without them.
+        other.people.remove(tang.account)
+        val restarted = start()
+        val again = line()
+        val back = launch(Dispatchers.Unconfined) { restarted.follow(again) }
+        world.isOffline = true
+        again.account.signInAs(tang)
+        assertEquals(listOf("Payments", "Studio"), restarted.names())
+        assertTrue(restarted.directory.value!!.state.value.teams.all { it.standing == TeamStanding.APPROVED })
+
+        world.isOffline = false
+        restarted.directory.value!!.refresh()
+        assertEquals(listOf(null, TeamEnding.REMOVED), restarted.directory.value!!.state.value.teams.map { it.ending })
+        assertNull(store.keys(tang.account, other.id))
+        assertNotNull(store.keys(tang.account, team.id))
+        back.cancelAndJoin()
+    }
+
+    @Test
     fun `the service that came with the app has teams as well`() = runTest {
         isHosted = true
         settle()

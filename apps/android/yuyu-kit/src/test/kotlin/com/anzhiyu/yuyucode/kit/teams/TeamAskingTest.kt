@@ -373,7 +373,7 @@ class TeamAskingTest {
         for (answer in answers) {
             world.instead = { path -> answer.takeIf { path.endsWith(id) } }
             look()
-            assertEquals(TeamReach.UNREACHABLE, state.reach)
+            assertNotEquals(TeamReach.ANSWERED, state.reach)
             assertEquals(id, request.id)
             assertEquals(RequestStage.WAITING, stage)
             assertArrayEquals(keys.seed, kept!!.device.seed)

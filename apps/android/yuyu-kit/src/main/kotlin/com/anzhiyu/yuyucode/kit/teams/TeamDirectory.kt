@@ -69,7 +69,7 @@ class TeamDirectory internal constructor(
             if (readKept()) {
                 current.update { it.copy(isRefreshing = true) }
                 try {
-                    calling("Teams were not read") { readTeams() }
+                    calling("Teams were not read") { readTeams(number) }
                 } finally {
                     current.update { it.copy(isRefreshing = false) }
                     publish()
@@ -164,7 +164,7 @@ class TeamDirectory internal constructor(
     /** Leaves alone a team that let this phone in and is not the one the user meant. */
     suspend fun giveUp(team: String): TeamTrouble? = act(team) { asking(it).giveUp() }
 
-    private fun asking(session: TeamSession) = TeamAsking(account, session, api, store, model)
+    private fun asking(session: TeamSession, through: TeamApi = api) = TeamAsking(account, session, through, store, model)
 
     // Invitations.
 
@@ -320,7 +320,7 @@ class TeamDirectory internal constructor(
             withContext(dispatcher) { api.request(team, request) }
         } catch (e: TeamCallException) {
             log("A request was not read: ${e.message}")
-            if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachOf(e)) }
+            if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachAfter(e, it.reach)) }
             return troubleOf(e)
         }
         current.update { it.copy(reach = TeamReach.ANSWERED) }
@@ -512,6 +512,15 @@ class TeamDirectory internal constructor(
         }
     }
 
+    /** Whether the service answers, after [e] ended a request to it. */
+    private fun reachAfter(e: TeamCallException, before: TeamReach): TeamReach = when {
+        e is TeamCallException.SignInNeeded -> TeamReach.SIGN_IN
+        !e.isEnough -> TeamReach.UNREACHABLE
+        // It is there, and what it has is known no better than before.
+        before == TeamReach.UNREACHABLE -> TeamReach.UNKNOWN
+        else -> before
+    }
+
     private suspend fun alone(block: suspend () -> Unit) = withContext(dispatcher) {
         mutex.withLock { if (!store.isClosed) block() }
     }
@@ -569,7 +578,7 @@ class TeamDirectory internal constructor(
         block()
     } catch (e: TeamCallException) {
         log("Something about a team was not done: ${e.message}")
-        if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachOf(e)) }
+        if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachAfter(e, it.reach)) }
         troubleOf(e)
     } catch (e: TeamStoreException) {
         log("Something about a team was not kept: ${e.message}")
@@ -586,22 +595,19 @@ class TeamDirectory internal constructor(
 
     /** Runs [block], which asks the server, and shows whether that answered. */
     private suspend fun calling(what: String, block: suspend () -> Unit) {
-        val reach = try {
+        try {
             block()
-            TeamReach.ANSWERED
+            current.update { it.copy(reach = TeamReach.ANSWERED) }
         } catch (e: TeamCallException) {
             log("$what: ${e.message}")
-            reachOf(e)
+            current.update { it.copy(reach = reachAfter(e, it.reach)) }
         }
-        current.update { it.copy(reach = reach) }
     }
-
-    private fun reachOf(e: TeamCallException): TeamReach =
-        if (e is TeamCallException.SignInNeeded) TeamReach.SIGN_IN else TeamReach.UNREACHABLE
 
     private fun troubleOf(e: TeamCallException): TeamTrouble = when (e) {
         is TeamCallException.Unreachable -> TeamTrouble.UNREACHABLE
         is TeamCallException.SignInNeeded -> TeamTrouble.SIGN_IN
+        is TeamCallException.Spent -> TeamTrouble.TOO_OFTEN
         is TeamCallException.Refused -> when {
             e.code == TeamCallException.RESTORING -> TeamTrouble.RESTORING
             e.code == TeamCallException.QUOTA_EXCEEDED -> TeamTrouble.TOO_MANY_DEVICES
@@ -696,9 +702,11 @@ class TeamDirectory internal constructor(
         false
     }
 
-    private suspend fun readTeams() {
+    /** Reads the list of teams, and then each of them unless that is too much for one reading. */
+    private suspend fun readTeams(number: Long) {
+        val once = api.forOneReading()
         val rows = try {
-            api.teams()
+            once.teams()
         } catch (e: TeamCallException.Refused) {
             // A server without teams. One that had them before does not answer as it should.
             if (e.isNotThere && sessions.isEmpty()) return
@@ -709,12 +717,27 @@ class TeamDirectory internal constructor(
             session.rename(row, position)
         }
         publish()
-        for (row in rows) {
-            readTeam(sessions.getValue(row.id), row.isRestoring)
-            publish()
+        untilEnough {
+            // Those that had no turn the last time come first.
+            for (row in rows.sortedBy { sessions.getValue(it.id).lastReading }) {
+                val session = sessions.getValue(row.id)
+                session.lastReading = number
+                readTeam(session, row.isRestoring, through = once)
+                publish()
+            }
         }
         val listed = rows.mapTo(HashSet()) { it.id }
-        for (session in sessions.values.filter { it.id !in listed }) if (session.isGuest) visit(session, rows) else leave(session, rows)
+        untilEnough {
+            for (session in sessions.values.filter { it.id !in listed }) if (session.isGuest) visit(session, rows) else leave(session, rows)
+        }
+    }
+
+    /** Runs [block] up to where enough was asked for. The rest has its turn the next time. */
+    private inline fun untilEnough(block: () -> Unit) = try {
+        block()
+    } catch (e: TeamCallException) {
+        if (!e.isEnough) throw e
+        log("Not all was read: ${e.message}")
     }
 
     /** Reads what became of this phone's request in a team. False when the server has no such team for this account. */
@@ -770,12 +793,17 @@ class TeamDirectory internal constructor(
     }
 
     /** Null when it was not read for want of what is kept or of a device that counts, and false when the server refuses it to this account. */
-    private suspend fun readTeam(session: TeamSession, isRestoring: Boolean, depth: TeamSync.Depth = TeamSync.Depth.ALL): Boolean? {
+    private suspend fun readTeam(
+        session: TeamSession,
+        isRestoring: Boolean,
+        depth: TeamSync.Depth = TeamSync.Depth.ALL,
+        through: TeamApi = api,
+    ): Boolean? {
         if (!finishClearing(session) || session.isStateLost) return null
         if (!guarded(session) { session.open(store, account) }) return null
         var isRead: Boolean? = false
         try {
-            isRead = guarded(session) { take(session, isRestoring, depth) }.takeIf { it }
+            isRead = guarded(session) { take(session, isRestoring, depth, through) }.takeIf { it }
         } catch (e: TeamCallException.Refused) {
             if (e.code == TeamCallException.DEVICE_NOT_ALLOWED) {
                 // The server has shut this phone out. It is over here once the records say so.
@@ -797,8 +825,8 @@ class TeamDirectory internal constructor(
         if (trouble != null) session.trouble = trouble
     }
 
-    private suspend fun take(session: TeamSession, isRestoring: Boolean, depth: TeamSync.Depth) {
-        val sync = syncOf(session, isRestoring)
+    private suspend fun take(session: TeamSession, isRestoring: Boolean, depth: TeamSync.Depth, through: TeamApi) {
+        val sync = syncOf(session, isRestoring, through)
         if (session.saved.stops.any { it.project == null }) {
             // All that counts in a stopped team is whether this phone is still in it.
             sync.findEnding()?.let { clear(session, it) }
@@ -808,23 +836,26 @@ class TeamDirectory internal constructor(
         try {
             val outcome = sync.run(skipped, depth, onProgress = ::publish)
             if (outcome is TeamSync.Outcome.Out) return clear(session, outcome.ending)
+            session.isBehind = outcome is TeamSync.Outcome.Behind
         } catch (e: TeamStopException) {
             stop(session, e)
         } finally {
             for (e in sync.stopped) stop(session, e)
         }
-        if (depth != TeamSync.Depth.RECORDS) tend(session, sync)
+        if (depth != TeamSync.Depth.RECORDS) tend(session, sync, through)
     }
 
-    private fun syncOf(session: TeamSession, isRestoring: Boolean) =
-        TeamSync(account, session, api, store, server, nowMs, isRestoring, asking = asking(session))
+    private fun syncOf(session: TeamSession, isRestoring: Boolean, through: TeamApi = api) =
+        TeamSync(account, session, through, store, server, nowMs, isRestoring, asking = asking(session, through))
 
-    private suspend fun tend(session: TeamSession, sync: TeamSync) {
-        if (session.device == null || session.saved.view.isRestoring || session.saved.stops.any { it.project == null }) return
-        upkeep(session, sync).run()
+    private suspend fun tend(session: TeamSession, sync: TeamSync, through: TeamApi = api) {
+        val isReady = session.device != null && !session.isBehind && !session.saved.view.isRestoring
+        if (!isReady || session.saved.stops.any { it.project == null }) return
+        upkeep(session, sync, through).run()
     }
 
-    private fun upkeep(session: TeamSession, sync: TeamSync) = TeamUpkeep(account, session, api, store, sync)
+    private fun upkeep(session: TeamSession, sync: TeamSync, through: TeamApi = api) =
+        TeamUpkeep(account, session, through, store, sync)
 
     /**
      * Reads the records of a team on, or those of [project] in it, so that what is signed follows the last
@@ -840,7 +871,7 @@ class TeamDirectory internal constructor(
                 stop(session, e)
                 stuck(TeamTrouble.STOPPED)
             }
-            if (!isCurrent) stuck(TeamTrouble.RESTORING)
+            if (!isCurrent) stuck(TeamTrouble.FAILED)
             return
         }
         val row = api.teams().firstOrNull { it.id == session.id } ?: stuck(TeamTrouble.NOT_ALLOWED)
@@ -850,6 +881,8 @@ class TeamDirectory internal constructor(
             session.trouble != null -> stuck(TeamTrouble.STORAGE)
             session.saved.stops.any { it.project == null } -> stuck(TeamTrouble.STOPPED)
             session.saved.view.ending != null || session.device == null -> stuck(TeamTrouble.NOT_ALLOWED)
+            // What the server lacks may be the very thing that somebody did meanwhile.
+            session.isBehind -> stuck(TeamTrouble.FAILED)
         }
     }
 
@@ -867,7 +900,9 @@ class TeamDirectory internal constructor(
 
     /** [listed] is where the server's list has the team, or null for one that this account is not taken in to yet. */
     private suspend fun startOver(session: TeamSession, listed: IndexedValue<TeamRow>?) {
-        val fresh = TeamSession(session.id, session.saved.copy(objects = emptyMap(), resources = emptyMap(), stops = emptyList()))
+        val isRestoring = listed?.value?.isRestoring == true
+        // What was opened stays good, as the records only pass when they go on from the ones it went by.
+        val fresh = TeamSession(session.id, session.saved.copy(stops = emptyList()))
         listed?.let { (position, row) -> fresh.rename(row, position) }
         fresh.takeRequest(session)
         fresh.reported.addAll(session.reported)
@@ -878,7 +913,7 @@ class TeamDirectory internal constructor(
             // Records that are lost left their last one with the keys.
             log("What is kept of a team is out of reach: ${e.message}")
         }
-        val sync = TeamSync(account, fresh, api, store, server, nowMs, listed?.value?.isRestoring == true, former = session)
+        val sync = TeamSync(account, fresh, api, store, server, nowMs, isRestoring, former = session)
         var found: TeamStopException? = null
         val outcome = try {
             sync.run(emptySet(), if (listed == null) TeamSync.Depth.REQUEST else TeamSync.Depth.ALL, onProgress = {})
@@ -896,11 +931,11 @@ class TeamDirectory internal constructor(
         when (outcome) {
             is TeamSync.Outcome.Out -> guarded(session) { clear(session, outcome.ending) }
             // There is nothing yet to check it against.
-            TeamSync.Outcome.Behind -> session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true))
+            TeamSync.Outcome.Behind ->
+                session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = isRestoring))
             TeamSync.Outcome.Read -> {
-                // A project that does not pass holds up neither the team nor the others.
-                val held = sync.stopped.mapNotNullTo(HashSet()) { it.project }
-                fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { it.project in held })
+                // A project that does not pass, or was not there to be checked, holds up neither the team nor the others.
+                fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { sync.leftAsItWas(it.project) })
                 for (e in sync.stopped) stop(fresh, e)
                 fresh.isOpen = true
                 sessions[session.id] = fresh

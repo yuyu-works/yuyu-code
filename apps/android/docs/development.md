@@ -67,14 +67,21 @@ the other apps check theirs against. Company servers are off in released builds
 signed in there. It asks over that server's own sign-in, so the rules for company servers hold here too.
 
 `TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it. What does not match
-stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. What
-could not be read is told apart from what is not there: a view says so with `isRepositoryRead`,
-`areResourcesRead` and `lacksTexts`. What was checked stays in `TeamStore`, encrypted, so that a team can be
-read without its server. The keys are in a store of their own for each server. Neither is part of a backup
-(`CredentialBackupTest`). Both are cleared when the checked records say that this phone is out of the team, and
-when the server has no such team for this account. In the second case `TeamDirectory` first asks whether the
-server is being put back from a backup, and keeps everything while it is. It goes on waiting for the team for a
-week after that, or until this account has taken up another invitation to it.
+stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. A
+server that has fewer of the same records than the phone is only behind, and changes nothing. What could not
+be read is told apart from what is not there: a view says so with `isRepositoryRead`, `areResourcesRead` and
+`lacksTexts`.
+
+One reading of all teams makes at most 100 requests, as a sign-in has 120 in a minute for the whole app. The
+next one goes on from there, and begins with the teams that had no turn. A server that was asked enough for
+now does not show as out of reach.
+
+What was checked stays in `TeamStore`, encrypted, so that a team can be read without its server. The keys are
+in a store of their own for each server. Neither is part of a backup (`CredentialBackupTest`). Both are cleared
+when the checked records say that this phone is out of the team, and when the server has no such team for this
+account. In the second case `TeamDirectory` first asks whether the server is being put back from a backup, and
+keeps everything while it is. It goes on waiting for the team for a week after that, or until this account has
+taken up another invitation to it.
 
 What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
 comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
