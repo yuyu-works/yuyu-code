@@ -25,6 +25,7 @@ import { BotManager, type BotManagerDeps, type BotSessionBridge } from '../bots/
 import { BotWorkUserSends } from '../bots/user-send'
 import type { AgentConnection, PromptResult } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import type { GitServiceApi } from '../git/api'
 import { createExec } from '../git/exec'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -249,7 +250,7 @@ async function startHost(
     threads: null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
-    git: () => null,
+    git: () => seen.git,
     events: new Proxy(events, {
       get: (target, key) => target[key as keyof typeof target] ?? (() => {}),
     }) as unknown as SessionEvents,
@@ -269,6 +270,8 @@ async function startHost(
     state: {} as Partial<BotWorkSessionState>,
     /** What happens while the project is fetched. */
     fetching: null as (() => void) | null,
+    /** The git of the sessions, which only work sent here from another computer needs. */
+    git: null as GitServiceApi | null,
   }
   const reports: string[] = []
   const bridge = {
@@ -535,11 +538,19 @@ async function workSentHere(h: Host, project: Project) {
   await vi.waitFor(() => expect(h.sessions.sessionHoldReason(sessionId)).toBeNull(), PATIENT)
   const folder = h.sessions.summary(sessionId).worktree!.path
   const work: Work = { botId: bot.botId, id: '', sessionId, folder, branch: branch! }
-  const clean = async () => {
-    git(project.repo, 'fetch', '-q')
+  const fetched: string[] = []
+  const service = {
+    branchPullRequests: () => new Map(),
+    fetch: async (folder: string) => {
+      fetched.push(folder)
+      git(folder, 'fetch', '-q')
+    },
+  }
+  const clean = () => {
+    h.seen.git = service as unknown as GitServiceApi
     return h.sessions.botWorkDelivery(sessionId, { op: 'clean', why: 'merged' }, 'home')
   }
-  return { work, clean }
+  return { work, clean, fetched }
 }
 
 /** What keeps a session where it is, for as long as it lasts. */
@@ -741,6 +752,16 @@ describe('work with nothing to deliver', () => {
     expect(existsSync(work.folder)).toBe(true)
     h.seen.terminal = false
     expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it('is not fetched for again once it is gone, however often it is asked for', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { clean, fetched } = await workSentHere(h, project)
+    expect(await clean()).toEqual({ result: 'removed' })
+    expect(await clean()).toEqual({ result: 'gone' })
+    expect(await clean()).toEqual({ result: 'gone' })
+    expect(fetched).toEqual([project.repo])
   })
 
   it.each<[string, (work: Work) => Promise<void>, (work: Work, project: Project) => unknown]>([

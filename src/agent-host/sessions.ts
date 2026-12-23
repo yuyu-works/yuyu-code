@@ -12209,8 +12209,9 @@ export class SessionManager {
     // session was only left alone, so whoever has it open here comes first.
     const left = op.why === 'merged' && !op.explain && record.botDelivery === undefined
     if (left && (await this.workHeldOpen(sessionId))) return { result: 'kept' }
-    // A merge done on the remote shows once the project's remote is fetched.
-    if (op.why === 'merged')
+    // A merge done on the remote shows once the project's remote is fetched. The home may ask again
+    // for each of its ended work after a restart, so none is fetched for once its worktree is gone.
+    if (op.why === 'merged' && this.worktreeState(sessionId) === 'active')
       await this.deps
         .git()
         ?.fetch(record.projectPath)
