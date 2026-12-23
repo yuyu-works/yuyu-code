@@ -44,6 +44,9 @@ const PUNCH_AGAIN_MS = 10_000
 const NODE_AGAIN_MS = 1_000
 const NODE_AGAIN_UNTIL_MS = 20_000
 
+/** What a way ends with that was no longer wanted, so nobody knows whether it would have done. */
+export const GIVEN_UP = new Error('Given up')
+
 function lineBroke(error: unknown): boolean {
   const data = error instanceof PortRequestError ? error.data : null
   return (data as { lineBroke?: boolean } | null)?.lineBroke === true
@@ -76,11 +79,11 @@ export class Attempt {
     }
     this.settled = connect(way, { viewerId: this.viewerId, signal: given, fresh, reached }).then(
       (path) => {
-        if (given.aborted) return this.fail(null)
+        if (given.aborted) return this.fail(GIVEN_UP)
         this.path = path
         this.settledAt = performance.now()
       },
-      (error: unknown) => this.fail(error, lineBroke(error)),
+      (error: unknown) => this.fail(given.aborted ? GIVEN_UP : error, lineBroke(error)),
     )
   }
 
@@ -94,7 +97,7 @@ export class Attempt {
 
   fail(error: unknown, broke = false): void {
     this.path = null
-    this.error = error ?? new Error('Given up')
+    this.error = error
     this.broke = broke
     this.settledAt = performance.now()
     this.giving.abort()

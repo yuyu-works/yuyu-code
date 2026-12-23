@@ -327,9 +327,14 @@ function open(
         contacted.push(now())
       }
       const step = plan[way] === undefined ? { failsAt: 0 } : plan[way]
-      if (step === null) return new Promise(() => {})
+      const givenUp = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true })
+      })
+      givenUp.catch(() => {})
+      const takes = (ms: number): Promise<unknown> => Promise.race([passing(ms), givenUp])
+      if (step === null) return givenUp
       if ('failsAt' in step) {
-        if (step.failsAt > 0) await passing(step.failsAt)
+        if (step.failsAt > 0) await takes(step.failsAt)
         throw new PortRequestError({
           code: 'restricted',
           message: 'to 192.0.2.7 port 4711',
@@ -342,10 +347,10 @@ function open(
         })
       }
       if (way === 'node') {
-        await passing(step.at / 2)
+        await takes(step.at / 2)
         reached('host there')
-        await passing(step.at / 2)
-      } else await passing(step.at)
+        await takes(step.at / 2)
+      } else await takes(step.at)
       attempt.line = new Line(host, ROUTES[way])
       if (step.but) attempt.line[step.but] = true
       return { lane: attempt.line, ...(way === 'node' ? { nodeName: 'Bluebird' } : {}) }
@@ -562,6 +567,7 @@ describe('which way a picture takes', () => {
   it('leaves one line in the log for each opening, without an address', async () => {
     const reached = open({ direct: { failsAt: 50 }, p2p: null, node: { at: 500 } })
     const failed = open({ direct: { failsAt: 50 }, p2p: { failsAt: 900 } })
+    const unsure = open({ direct: null, p2p: null, node: { at: 500 } })
     await passed(5_000)
     expect(reached.log).toEqual([
       'picture after 3300 ms over rd-relay; direct restricted after 50 ms, p2p under way, ' +
@@ -571,6 +577,7 @@ describe('which way a picture takes', () => {
       'no picture after 950 ms (timeout); direct restricted after 50 ms, p2p timeout after 900 ms, ' +
         'relay restricted after 0 ms, node restricted after 0 ms',
     ])
+    expect(unsure.log.join()).toContain('; direct given up after 3500 ms, p2p under way, ')
   })
 })
 

@@ -18,7 +18,7 @@ import {
 } from '@shared/remote-desktop'
 import type { DataLaneRouteKind } from './data-lane'
 import { HostViewer } from './rd-viewer-lane'
-import { Attempt, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
+import { Attempt, GIVEN_UP, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
 
 /** A better way has to answer this often in a row before anything moves there. */
 const STEADY_ANSWERS = 3
@@ -126,6 +126,7 @@ export function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
 
 /** One word for the log: a message may name an address. */
 function wordFor(error: unknown): string {
+  if (error === GIVEN_UP) return 'given up'
   const { relayReason, p2pReason, code } = viewerErrorOf(error)
   return relayReason ?? p2pReason ?? code
 }
