@@ -424,6 +424,8 @@ class TeamDirectory internal constructor(
                 // It is out already.
                 if (e.status != 404 && e.code != TeamCallException.CONFLICT) throw e
             }
+            val view = session.saved.view
+            session.saved = session.saved.copy(view = view.copy(devices = view.devices.filter { it.id != device }))
         }
         askAnew(session)
     }
@@ -729,7 +731,7 @@ class TeamDirectory internal constructor(
         val view = saved.view
         saved = if (view.ending?.isOfAccount == true) {
             // Asked back in, it starts anew.
-            SavedTeam(position = position, view = TeamView(id, row.name), isDigitsOnly = saved.isDigitsOnly)
+            SavedTeam(position = position, view = TeamView(id, row.name), isDigitsOnly = saved.isDigitsOnly, lost = saved.lost)
         } else {
             saved.copy(position = position, view = view.copy(name = row.name))
         }

@@ -604,6 +604,32 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `a device without keys that was let in after all is told apart, until it is taken out`() = runTest {
+        settle()
+        val id = compare()
+        world.isOffline = true
+        answer(isSame = false)
+        world.isOffline = false
+        team.approve(id, by = laptop, method = 2)
+        phone.app.refresh()
+        val useless = TeamIds.text(team.requests.getValue(id).gear.id)
+        val useful = TeamIds.text(laptop.id)
+        fun devices() = view.devices.associate { it.id to it.isLost }
+        assertEquals(mapOf(useless to true, useful to false), devices())
+        phone.restart()
+        phone.app.load()
+        assertEquals(mapOf(useless to true, useful to false), devices())
+
+        // The server shuts it out at once, and the records follow when a device signs them.
+        assertNull(phone.app.replace(team.id, setOf(useless)))
+        assertEquals(mapOf(useful to false), devices())
+        phone.app.refresh()
+        assertTrue(TeamIds.hex(useless) in team.records.state.devices)
+        assertEquals(mapOf(useful to false), devices())
+        assertEquals(RequestStage.WAITING, stage)
+    }
+
+    @Test
     fun `the server hears that a request ended here`() = runTest {
         settle()
         val id = compare()

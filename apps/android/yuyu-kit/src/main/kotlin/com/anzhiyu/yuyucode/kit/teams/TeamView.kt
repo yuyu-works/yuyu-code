@@ -99,6 +99,8 @@ data class TeamDeviceView(
     val approvedBy: String? = null,
     val fingerprint: String,
     val isThisPhone: Boolean = false,
+    /** Its keys were on this phone and are deleted, so that nobody can use it any more. */
+    val isLost: Boolean = false,
 )
 
 /** How far this phone is with being let in. */
@@ -381,6 +383,9 @@ data class TeamView(
     val savedAtMs: Long? = null,
 ) {
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
+
+    /** The user's other devices that can let one in. */
+    val otherDevices: List<TeamDeviceView> get() = devices.filterNot { it.isThisPhone || it.isLost }
 
     /** Whether a key of the team or of one of its projects has to change. */
     val isRekeying: Boolean get() = rekeyingSinceMs != null || projects.any { it.rekeyingSinceMs != null }

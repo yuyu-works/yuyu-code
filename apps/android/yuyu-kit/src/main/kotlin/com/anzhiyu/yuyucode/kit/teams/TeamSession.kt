@@ -123,6 +123,8 @@ internal data class SavedTeam(
     val handed: Map<String, Set<Long>> = emptyMap(),
     /** This phone has nothing left to tell a scanned code by, so its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
+    /** The devices that this phone was or asked to be, whose keys it has deleted. The records may still have one. */
+    val lost: Set<String> = emptySet(),
     val invited: SavedInvite? = null,
     /** The keys and the content are being cleared, and [view] says what is left once they are gone. */
     val isClearing: Boolean = false,
@@ -241,9 +243,11 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     }
 
     fun dropRequest(store: TeamStore, account: String) {
+        // Once this phone is in, the keys of the request are its own.
+        val lost = request?.deviceId.takeIf { keys.device == null }
         store.deleteRequest(account, id)
         forgetRequest()
-        saved = saved.copy(view = saved.view.copy(request = null))
+        saved = saved.copy(view = saved.view.copy(request = null), lost = saved.lost + listOfNotNull(lost).map(TeamIds::text))
     }
 
     private fun forgetRequest() {
@@ -304,7 +308,8 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
      * ended is shown only once they are gone.
      */
     fun clear(store: TeamStore, account: String, left: SavedTeam) {
-        saved = left.copy(isClearing = true)
+        val lost = saved.lost + listOfNotNull(deviceId, request?.deviceId).map(TeamIds::text)
+        saved = left.copy(isClearing = true, lost = lost)
         keys = TeamKeys()
         forgetRequest()
         ledger = null
@@ -318,7 +323,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         store.deleteKeys(account, id)
         note.getOrThrow()
         deleteFiles(store, account)
-        saved = left.copy(isClearing = false)
+        saved = left.copy(isClearing = false, lost = lost)
         saveState(store, account)
     }
 

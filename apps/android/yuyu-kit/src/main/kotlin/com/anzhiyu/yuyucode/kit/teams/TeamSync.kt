@@ -377,10 +377,12 @@ internal class TeamSync(
             )
         }
         val models = api.devices(team).associate { it.deviceId to (it.model ?: it.name) }
+        val devices = ownDevices(ledger, state, models)
+        val gone = if (session.device == null && devices.isNotEmpty()) shutOut() else emptySet()
         view = view.copy(
             role = role,
             members = members.sortedBy { it.role },
-            devices = ownDevices(ledger, state, models),
+            devices = devices.filterNot { it.id in gone },
             notices = notices(ledger, state),
         )
         rejected += TeamWaiting(account, session, api).read(rows)
@@ -398,9 +400,14 @@ internal class TeamSync(
                 approvedBy = approval.account?.takeIf { device.added > 0 }?.let { nameOf(TeamSuite.hexEncode(it)) },
                 fingerprint = TeamIdentity.fingerprint(device.keys()),
                 isThisPhone = id == phone,
+                isLost = TeamIds.textOfHex(id) in saved.lost,
             )
         }.sortedWith(compareByDescending<TeamDeviceView> { it.isThisPhone }.thenByDescending { it.approvedAtMs })
     }
+
+    /** The devices that can let nobody in any more, as the server shut them out, while the records have yet to say so. */
+    private suspend fun shutOut(): Set<String> = api.keyTasks(team)
+        .filter { it.project == null && it.reason == KeyReason.DEVICE_REVOKED }.mapNotNullTo(HashSet()) { it.device }
 
     /** What happened since this phone was let in that everybody should hear about. */
     private fun notices(ledger: TeamLedger, state: ChainState): List<TeamNotice> {

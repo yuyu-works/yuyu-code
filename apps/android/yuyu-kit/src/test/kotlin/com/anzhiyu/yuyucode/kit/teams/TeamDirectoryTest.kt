@@ -329,6 +329,22 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a phone that is back before the records had it out knows that its former device is of no use`() = runTest {
+        settle()
+        phone.app.refresh()
+        assertFalse(view.devices.single().isLost)
+        team.people.remove(tang.account)
+        phone.app.refresh()
+        assertEquals(TeamEnding.REMOVED, view.ending)
+
+        team.people[tang.account] = tang
+        phone.app.refresh()
+        assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+        assertEquals(TeamIds.text(phone.gear.id), view.devices.single().id)
+        assertTrue(view.devices.single().isLost)
+    }
+
+    @Test
     fun `a stopped team lets go of a phone that was taken out`() = runTest {
         settle()
         team.records.withdraw(desk, Triple(checklist, true, 1))
