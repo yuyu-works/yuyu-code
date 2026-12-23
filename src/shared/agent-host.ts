@@ -4,6 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { IdleArchiveDays } from './idle-archive'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -3680,6 +3681,9 @@ export interface HostContract {
   'tasks.get': { params: { taskId: string }; result: TaskView }
   // The summaries of its steps' sessions still there, which the session list leaves out.
   'tasks.sessions': { params: { taskId: string }; result: SessionSummary[] }
+  // yuyu: The tasks this client has open or holds text not sent for, all of them, which are not
+  // archived on their own.
+  'tasks.reportInUse': { params: { taskIds: string[] }; result: void }
   // `from` is the session whose agent suggested it.
   'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
   // Approves what a step handed in, or sends it back to the same step with a note.
@@ -4360,6 +4364,11 @@ export interface HostContract {
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
+  // The sessions this client holds an unsent draft for, all of them, which are not archived on
+  // their own; ids that are not this host's are left out.
+  'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // How many sessions, and yuyu: tasks, archiving after these days without activity would take now.
+  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -5758,6 +5767,8 @@ export const HOST_METHODS = [
   'sessions.markUnread',
   'sessions.dismissReference',
   'sessions.delete',
+  'sessions.reportDrafts',
+  'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',
   'sessions.removeAll',
@@ -5918,6 +5929,7 @@ export const HOST_METHODS = [
   'tasks.list',
   'tasks.get',
   'tasks.sessions',
+  'tasks.reportInUse',
   'tasks.start',
   'tasks.review',
   'tasks.answer',

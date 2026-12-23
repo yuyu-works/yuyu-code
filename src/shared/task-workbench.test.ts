@@ -5,6 +5,7 @@ import {
   clearTaskDrafts,
   clearTaskDraftVersions,
   clearTaskStepDraft,
+  draftedTaskIds,
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
@@ -282,6 +283,19 @@ describe('task step composer drafts', () => {
     )
     expect(emptyOverflow.accepted).toEqual([])
     expect(emptyOverflow.overflow).toEqual([makeAttachment('x')])
+  })
+
+  // yuyu: What a host is told is held back by a draft here.
+  it('tells the tasks a draft belongs to, once each', () => {
+    let drafts: TaskStepDraftMap<TestAttachment> = {}
+    expect(draftedTaskIds(drafts)).toEqual([])
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'build', 'Use the new icon')
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'check', 'On both themes')
+    drafts = setTaskStepDraftText(drafts, 'task:10:x', 'build', 'Wait')
+    expect(draftedTaskIds(drafts)).toEqual(['task-1', 'task:10:x'])
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'build', '')
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'check', '')
+    expect(draftedTaskIds(drafts)).toEqual(['task:10:x'])
   })
 
   it('drops every step draft for a removed task without touching prefix-similar task IDs', () => {

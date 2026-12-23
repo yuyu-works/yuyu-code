@@ -251,6 +251,12 @@ export interface TaskRecord {
   outside?: boolean
   pinnedAt: number | null
   archivedAt: number | null
+  /** yuyu: When it was last restored, from which its time without activity counts anew. */
+  unarchivedAt?: number
+  /** yuyu: The steps' sessions archived along with it, which restoring it brings back. */
+  archivedSessions?: string[]
+  /** yuyu: When a client last had it open, once it had ended. */
+  viewedAt?: number
   unread: boolean
   /** The user marked it unread, which only opening it, or writing in it, takes back. */
   manualUnread?: true
@@ -643,6 +649,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.outside === undefined || typeof value.outside === 'boolean') &&
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
+    (value.unarchivedAt === undefined || isTime(value.unarchivedAt)) &&
+    (value.archivedSessions === undefined || isStringList(value.archivedSessions)) &&
+    (value.viewedAt === undefined || isTime(value.viewedAt)) &&
     typeof value.unread === 'boolean' &&
     (value.manualUnread === undefined || value.manualUnread === true) &&
     isTime(value.createdAt) &&
