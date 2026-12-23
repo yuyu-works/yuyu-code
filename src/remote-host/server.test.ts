@@ -870,6 +870,7 @@ describe("a device's notifications", () => {
     ports[0]!.send(patch(4, 1))
     await back.port.request('sessions.watch', { sessionId: 'a' })
     expect(back.messages).toContainEqual({ type: 'resync', sessionId: 'a', seq: 2 })
+    await back.send({ type: 'ack', received: phone.received() + back.received() })
     await expect
       .poll(() => back.port.events.map((e) => e.type === 'session.patches' && e.batch.seq))
       .toEqual([3, 4])
