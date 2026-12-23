@@ -4,13 +4,14 @@ import { create } from 'zustand'
 import {
   OFFICIAL_INSTANCE_ID,
   type EffectiveInstancePolicy,
+  type FailedSignIn,
   type InstanceAccountSession,
   type InstancesSnapshot,
   type SavedInstanceRecord,
 } from '@shared/instances'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, showToast } from '@renderer/components/ui/toast'
-import { signInNotStarted } from '@renderer/features/team/server-sign-in'
+import { failedSignInText } from '@renderer/features/team/server-sign-in'
 import { teamText, type TeamTextKey } from '@renderer/features/team/team-i18n'
 
 interface InstancesStore {
@@ -33,8 +34,8 @@ const DEFAULT_POLICY: EffectiveInstancePolicy = {
   allowSiteIcons: true,
   allowNativePluginDownloads: true,
   minimumClientVersion: '0.0.0',
-  allowedModelEndpoints: [],
-  allowedGitHosts: [],
+  allowedModelEndpoints: null,
+  allowedGitHosts: null,
   retentionDays: null,
   managedLocked: false,
   lockedInstanceOrigin: null,
@@ -81,6 +82,11 @@ export async function initInstances(): Promise<void> {
     api.onChanged((snapshot) => {
       applyInstancesSnapshot(snapshot)
     })
+    api.onSignInFailed?.((failed) => {
+      // The browser said to come back here for the reason, and until then nobody is looking.
+      if (document.hasFocus()) showFailedSignIn(failed)
+      else window.addEventListener('focus', () => showFailedSignIn(failed), { once: true })
+    })
     const recheck = () => {
       const snap = useInstancesStore.getState().snapshot
       for (const session of Object.values(snap?.accounts ?? {})) {
@@ -112,6 +118,22 @@ function showFailure(title: TeamTextKey, body?: TeamTextKey): void {
   failureToast = showToast(teamText(title), undefined, {
     tone: 'warning',
     ...(body && { description: teamText(body) }),
+  })
+}
+
+function showFailedSignIn({ instanceId, ...failed }: FailedSignIn): void {
+  const { snapshot } = useInstancesStore.getState()
+  const instance = snapshot?.instances.find((item) => item.id === instanceId)
+  const session = snapshot?.accounts[instanceId]
+  if (!snapshot || !instance || !session) return
+  const tried = { ...session, ...failed }
+  const problem = failedSignInText(teamText, instance, tried, snapshot.clientVersion)
+  if (!problem) return
+  // The user may have waited for the server and looked away.
+  failureToast = showToast(problem.title, undefined, {
+    tone: 'warning',
+    description: problem.body,
+    duration: 8000,
   })
 }
 
@@ -166,8 +188,8 @@ export async function retryInstanceAccess(instanceId: string): Promise<void> {
 
 /**
  * Opens the browser. When it was not opened, a page says why from the session, which it cannot while
- * a sign-in from before still holds: a toast does then. `toast`: also otherwise, for a place that
- * shows nothing of it.
+ * a sign-in from before still holds: a toast does then, as when the browser brings nothing back.
+ * `toast`: also otherwise, for a place that shows nothing of it.
  */
 export async function signInInstance(
   instanceId: string,
@@ -179,19 +201,8 @@ export async function signInInstance(
   try {
     const { snapshot, notStarted } = await api.signIn(instanceId)
     applyInstancesSnapshot(snapshot)
-    const instance = snapshot.instances.find((item) => item.id === instanceId)
-    const session = snapshot.accounts[instanceId]
-    if (!notStarted || !instance || !session) return
-    if (session.failure === notStarted && !toast) return
-    const tried = { ...session, failure: notStarted }
-    const problem = signInNotStarted(teamText, instance, tried, snapshot.clientVersion)
-    if (!problem) return
-    // The user may have waited for the server and looked away.
-    failureToast = showToast(problem.title, undefined, {
-      tone: 'warning',
-      description: problem.body,
-      duration: 8000,
-    })
+    const shown = snapshot.accounts[instanceId]?.failure === notStarted
+    if (notStarted && (toast || !shown)) showFailedSignIn({ instanceId, failure: notStarted })
   } catch (error) {
     console.warn('Could not start server sign-in', error)
   }

@@ -45,6 +45,7 @@ import {
   lastEnded,
   nextProgress,
   pauseNotice,
+  pausePercent,
   routineProject,
   routineState,
   routineUnseenCount,
@@ -303,6 +304,12 @@ export function RoutineCard({
     )
   }
 
+  const from = routine.syncedFrom
+  const synced = !from
+    ? null
+    : from.name === null
+      ? t('card.syncedFromOther')
+      : t(routine.state === 'off' ? 'card.syncedFromOff' : 'card.syncedFrom', { host: from.name })
   const where = [
     host ?? (hostAway ? hostName(routineOn) : null),
     routine.botId && routine.projectPath === null ? null : (projectName ?? t('routine.noProject')),
@@ -421,6 +428,7 @@ export function RoutineCard({
             onViewRun={viewRun}
             openingRun={openingRun}
           />
+          {synced && <small className="k-rk__sub">{synced}</small>}
         </div>
         <div className="k-rk__runs">
           <RunStrip
@@ -675,7 +683,9 @@ function NextLine({
             {runNow}
           </span>
           {state.pause && (
-            <small className="k-rk__sub">{pauseNotice(state.pause, now, hostId)}</small>
+            <small className="k-rk__sub">
+              {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+            </small>
           )}
         </>
       )
@@ -877,7 +887,9 @@ function SlotTip({
           <b>{t('card.paused')}</b>
         </div>
         {state.pause && (
-          <div className="k-rstrip__tip-meta">{pauseNotice(state.pause, now, hostId)}</div>
+          <div className="k-rstrip__tip-meta">
+            {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+          </div>
         )}
         {runNow(t('tip.runAnyway'))}
       </>

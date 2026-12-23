@@ -2092,6 +2092,16 @@ describe("a Bot's message origin", () => {
 })
 
 describe("Kettu's event on a message origin", () => {
+  it('keeps when an inbox answer was given and reads one without a usable time', () => {
+    const event = { kind: 'inbox_answer', inboxId: 'ibx-1', inboxKind: 'hand_off' }
+    const parsed = (answeredAt?: unknown) =>
+      parseFromSession({ sessionId: '', title: '', event: { ...event, answeredAt } })?.event
+    expect(parsed(1_800_000_000_000)).toEqual({ ...event, answeredAt: 1_800_000_000_000 })
+    for (const bad of [undefined, null, '5', 0, -1, NaN, Infinity, 9e15]) {
+      expect(parsed(bad)).toEqual(event)
+    }
+  })
+
   it('keeps a work stall event with whole minutes only (#8518)', () => {
     expect(parseFromYuyuEvent({ kind: 'work_stall', minutes: 5, extra: 1 })).toEqual({
       kind: 'work_stall',

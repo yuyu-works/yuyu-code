@@ -408,6 +408,7 @@ import type {
   PluginPageActionReply,
   PluginPageReply,
 } from './plugin-pages'
+import type { PluginPickProgress } from './plugin-files'
 import type { PluginJobCardView, PluginJobConsentAsk, PluginJobOutcome } from './plugin-jobs'
 import type {
   InstalledYuyuPlugin,
@@ -3500,6 +3501,12 @@ export interface HostContract {
     params: { pluginId: string; instance: string; ref: string }
     result: { dataUrl: string } | null
   }
+  // The user took images off the window's page: the host lets go of those it holds for it, and
+  // says how many those were.
+  'plugins.pageMediaRelease': {
+    params: { pluginId: string; instance: string; refs: string[] }
+    result: { released: number }
+  }
   // Pending dedicated cost confirmation cards for managed plugin jobs on this host.
   'plugins.pendingJobConsents': { params: void; result: { asks: PluginJobConsentAsk[] } }
   // Answers a dedicated plugin job cost confirmation card; local user windows only.
@@ -4961,10 +4968,13 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { dispatched: boolean }
   }
-  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports). The host
+  // keeps every open one, so a client reads the list in pages: `cursor` null asks for the first,
+  // and each answer's `nextCursor` for the next. Without `cursor` the answer holds the newest open
+  // ones alone. An answer without `nextCursor` has no more to read, as from a host with no pages.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number }
-    result: { items: AgentInboxItem[] }
+    params: { status?: AgentInboxListStatus; limit?: number; cursor?: string | null }
+    result: { items: AgentInboxItem[]; nextCursor?: string | null }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
@@ -5863,6 +5873,7 @@ export const HOST_METHODS = [
   'plugins.pageAction',
   'plugins.pageClose',
   'plugins.pageMedia',
+  'plugins.pageMediaRelease',
   'plugins.pendingJobConsents',
   'plugins.answerJobConsent',
   'plugins.jobGet',
@@ -6266,6 +6277,13 @@ export type HostEvent =
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
   // To the windows showing a plugin's page: its script asked them to read it again.
   | { type: 'plugins.pageInvalidated'; pluginId: string; page: string }
+  // To the window whose page opened a file picker with `action`, once its user chose images.
+  | ({
+      type: 'plugins.pagePick'
+      pluginId: string
+      instance: string
+      action: string
+    } & PluginPickProgress)
   | { type: 'plugins.jobConsentAsked'; ask: PluginJobConsentAsk }
   | { type: 'plugins.jobConsentSettled'; job: string; outcome: PluginJobOutcome }
   | { type: 'plugins.jobChanged'; pluginId: string; job: PluginJobCardView }

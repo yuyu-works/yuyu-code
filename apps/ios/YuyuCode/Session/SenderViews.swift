@@ -288,19 +288,24 @@ struct YuyuEventLine: View {
       }
     case .decisionUndo:
       return String(localized: "Undid the last choice")
-    case .inboxAnswer(_, _, _, let label, let note):
+    case .inboxAnswer(_, _, _, let label, let note, let answeredAt):
       let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
       let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      if let cleanLabel, let cleanNote {
-        return String(localized: "Replied from inbox: \(cleanLabel) — \(cleanNote)")
-      }
-      if let cleanLabel {
-        return String(localized: "Replied from inbox: \(cleanLabel)")
-      }
-      if let cleanNote {
-        return String(localized: "Replied from inbox: \(cleanNote)")
-      }
-      return String(localized: "Replied from inbox")
+      let line =
+        if let cleanLabel, let cleanNote {
+          String(localized: "Replied from inbox: \(cleanLabel) — \(cleanNote)")
+        } else if let cleanLabel {
+          String(localized: "Replied from inbox: \(cleanLabel)")
+        } else if let cleanNote {
+          String(localized: "Replied from inbox: \(cleanNote)")
+        } else {
+          String(localized: "Replied from inbox")
+        }
+      guard let answeredAt, answeredAt > 0 else { return line }
+      let date = Date(timeIntervalSince1970: answeredAt / 1000)
+      let day: Date.FormatStyle.DateStyle =
+        Calendar.current.isDateInToday(date) ? .omitted : .abbreviated
+      return "\(line) · \(date.formatted(date: day, time: .shortened))"
     case .other(let kind):
       return kind
     case .retried, .fileAccessReopened, .fileAccessAllowed:

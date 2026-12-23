@@ -39,6 +39,8 @@ internal class RdTestCatalog(
     var marked = true
     var pin = Base64Url.encode(ByteArray(32) { 3 })
     var serial = 17
+    /** When the lists were signed. By default each read finds a list signed just now, which is a new one. */
+    var issuedAt: () -> Long = nowMs
     var session = 1L
     var status = 200
     var tag = "\"view-1\""
@@ -63,7 +65,7 @@ internal class RdTestCatalog(
     private fun sign(message: String): String = Base64Url.encode(CryptoPrimitives.ed25519Sign(seed, message.toByteArray()))
 
     private fun signed(context: String, regions: JsonArray): SignedRegionList {
-        val body = jsonObj("v" to 1, "issuedAt" to nowMs(), "serial" to serial, "regions" to regions)
+        val body = jsonObj("v" to 1, "issuedAt" to issuedAt(), "serial" to serial, "regions" to regions)
         val payload = Base64Url.encode(body.toString().toByteArray())
         return SignedRegionList("test", payload, sign(context + payload))
     }

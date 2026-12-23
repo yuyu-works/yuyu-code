@@ -494,6 +494,69 @@ export interface PluginPageClosedEvent {
   instance: string
 }
 
+/** The still images the user can choose for a plugin, by what each file is and not by its name. */
+export type PluginMediaType = 'image/png' | 'image/jpeg' | 'image/webp'
+
+/**
+ * An image the user chose for a page. `ref` is a name only the host can use, for this plugin and
+ * this page: pass it to a page component or a job. The script never gets the file's path, its name
+ * or the image itself.
+ */
+export interface PluginMediaRef {
+  ref: string
+  mime: PluginMediaType
+  /** The size of the image in bytes. */
+  bytes: number
+  width: number
+  height: number
+  /** When the reference ends, in milliseconds since the epoch. */
+  expiresAt?: number
+}
+
+export interface PluginFilesPickInput {
+  /** The types to offer. Left out, all three. */
+  accept?: PluginMediaType[]
+  /** Whether the user may choose more than one. Left out, one. */
+  multiple?: boolean
+  /** The most images to choose with `multiple`, 1 to 14. Left out, 14. */
+  maxItems?: number
+  /** Where to choose from. Today only `system`, the system's own file picker. */
+  source?: 'system'
+}
+
+export interface PluginFilesPickResult {
+  /** Names this choice in the `yuyu.page.result` that ends it. */
+  pending: string
+}
+
+export type PluginPickFailureCode =
+  'unsupported_type' | 'too_large' | 'busy' | 'unavailable' | 'failed'
+
+/**
+ * How something the user was asked on a page ended. `declined` is the user closing the picker, and
+ * `failed` is the app taking none of the images. A page that closed is told nothing.
+ */
+export type PluginPageResultEvent = { instance: string; pending: string } & (
+  | { outcome: 'accepted'; value: { items: PluginMediaRef[] } }
+  | { outcome: 'declined' | 'expired' }
+  | { outcome: 'failed'; failureCode: PluginPickFailureCode }
+)
+
+export interface PluginMediaRefsInput {
+  /** 1 to 14 references. */
+  refs: string[]
+}
+
+export interface PluginMediaRefsResult {
+  /** Those of them the plugin still holds, which may be none. */
+  items: PluginMediaRef[]
+}
+
+export interface PluginMediaReleaseResult {
+  /** How many of them the plugin still held. */
+  released: number
+}
+
 export interface PluginPagesInvalidateInput {
   page: string
 }

@@ -437,6 +437,11 @@ function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
   return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
 }
 
+/** Whether time alone may bring what could not be read of a team. */
+function needsRetry({ connection, deviceNotAllowed }: TeamSummary): boolean {
+  return !deviceNotAllowed && (connection === 'offline' || connection === 'partial')
+}
+
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
 function nameIn(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || null
@@ -1064,6 +1069,12 @@ export class TeamManager {
 
   setActiveTeam(teamId: string | null): TeamsSnapshot {
     this.activeTeamId = teamId && this.details.has(teamId) ? teamId : null
+    const summary = this.activeTeamId && this.details.get(this.activeTeamId)?.summary
+    // No timer asks about it, so whoever opens it does.
+    if (summary && summary.deviceNotAllowed) {
+      const { instanceId, teamId: opened } = summary
+      void this.act(opened, () => this.syncTeam(instanceId, opened))
+    }
     this.emit()
     return this.snapshot()
   }
@@ -1779,7 +1790,10 @@ export class TeamManager {
     void this.syncAllTeams()
   }
 
-  /** Asks again in a while, since nothing tells when a server can be reached again. */
+  /**
+   * Asks again in a while, since nothing tells when a server can be reached again. A team that has
+   * shut this computer out is left alone: people have to act first, not time.
+   */
   private retryLater(): void {
     this.retry ??= setTimeout(() => {
       this.retry = null
@@ -1788,11 +1802,10 @@ export class TeamManager {
         if (state === 'failed') waiting.add(instanceId)
       }
       for (const { summary } of this.details.values()) {
-        const { instanceId, connection } = summary
-        if (connection === 'offline' || connection === 'partial') waiting.add(instanceId)
+        if (needsRetry(summary)) waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
-        if (waiting.has(account.instanceId)) void this.syncAccount(account)
+        if (waiting.has(account.instanceId)) void this.syncAccount(account, true)
       }
     }, RETRY_MS)
     this.retry.unref()
@@ -1813,10 +1826,11 @@ export class TeamManager {
     return this.snapshot()
   }
 
-  private async syncAccount(account: TeamAccount): Promise<void> {
+  private async syncAccount(account: TeamAccount, timed = false): Promise<void> {
     const { instanceId, storageKey, accountId } = account
     const saved = await listLocalTeamIds(this.options.userDataPath, storageKey, accountId)
     const each = async (teamId: string, run: () => Promise<unknown>) => {
+      if (timed && this.details.get(teamId)?.summary.deviceNotAllowed) return
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
@@ -2325,9 +2339,11 @@ export class TeamManager {
       for (const projectId of Object.keys(localState.projectChains)) {
         if (listed.has(projectId)) continue
         leftProject?.(teamId, projectId, dir)
-        const held = secrets?.projectKeys[projectId]
-        if (held && (await this.wasOnlyMember(ctx, teamId, projectId, localState))) {
-          delete secrets.projectKeys[projectId]
+        const { activations, withdrawals } = pass.lists
+        const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]
+        if (!kept.some((byProject) => projectId in byProject)) continue
+        if (await this.wasOnlyMember(ctx, teamId, projectId, localState)) {
+          for (const byProject of kept) delete byProject[projectId]
         }
       }
     }
@@ -2476,9 +2492,8 @@ export class TeamManager {
   }
 
   private show(detail: TeamDetailSnapshot): void {
-    const { teamId, connection } = detail.summary
-    this.details.set(teamId, detail)
-    if (connection === 'offline' || connection === 'partial') this.retryLater()
+    this.details.set(detail.summary.teamId, detail)
+    if (needsRetry(detail.summary)) this.retryLater()
     this.emit()
   }
 
@@ -6008,7 +6023,7 @@ export class TeamManager {
         teamEnvelopes: envelopeMapToWire(built.envelopes),
         backfillEnvelopes: backfill,
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapQuotaError(res, 'new_owner_limit')
 
       secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
       await writeTeamSecrets(

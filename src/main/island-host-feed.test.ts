@@ -191,6 +191,7 @@ function hostStateOf(feed: HostFeed, key = 'local'): HostState {
     requests: feed.requests,
     tasks: feed.tasks,
     botNames: feed.botNames,
+    botRequests: feed.botRequests,
   }
 }
 
@@ -293,6 +294,17 @@ describe('HostFeed load() live event buffering and replay', () => {
       requests: ['task:local/t1'],
     })
     expect(feed.botNames.get('bot-1')).toBe('Triage Bot')
+  })
+
+  it('keeps the ids of the work requests its Bots made', async () => {
+    const request = async (method: string) =>
+      method === 'bots.list' ? { bots: [], requests: [{ id: 'r1' }, null] } : []
+    const feed = new HostFeed({ request: request as never, changed: () => {}, warn: () => {} })
+    await feed.load()
+    feed.event({ type: 'bot.request', request: { id: 'r2' } as never })
+    expect([...feed.botRequests]).toEqual(['r1', 'r2'])
+    feed.event({ type: 'bot.requestsRemoved', botId: 'b1', requestIds: ['r1'] })
+    expect([...feed.botRequests]).toEqual(['r2'])
   })
 
   it('prevents superseded load() generations from overwriting newer state or leaking buffered events across generations', async () => {

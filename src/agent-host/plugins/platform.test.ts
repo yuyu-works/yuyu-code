@@ -55,6 +55,29 @@ describe('Yuyu platform negotiation', () => {
     expect(parseManifest(text, { ...versions, profiles: true }).platform).toEqual(entry)
   })
 
+  it('offers images only on hosts with a window, and holds back what no host does yet', () => {
+    const asking = (permission: string) =>
+      parseManifest(
+        pack({
+          ...base,
+          requires: ['yuyu.files@1', 'yuyu.media@1'],
+          permissions: [permission],
+        }),
+        versions,
+        true,
+      ).platform!
+    const picks = asking('yuyu.files.pick')
+    expect(getPlatformIssues(picks, versions.app, true)).toEqual([])
+    expect(getPlatformIssues(picks, versions.app, false)).toEqual([
+      'Requires yuyu.files@1.',
+      'Requires yuyu.media@1.',
+    ])
+    for (const planned of ['yuyu.library', 'yuyu.media.export']) {
+      const issues = getPlatformIssues(asking(planned), versions.app, true)
+      expect(issues).toEqual([`Requires ${planned}.`])
+    }
+  })
+
   it('does not infer platform access from the script API or grant optional permissions', () => {
     expect(parseManifest(pack({ app: '*' }), versions)).not.toHaveProperty('platform')
     const manifest = parseManifest(

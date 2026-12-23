@@ -180,6 +180,11 @@ export function monthDayTime(at: number): string {
   return format().monthDayClock.format(at)
 }
 
+/** When something was sent: the clock time on the same day, with the day before it otherwise. */
+export function sentTime(at: number, now = Date.now()): string {
+  return daysBefore(at, now) === 0 ? clockTime(at) : monthDayTime(at)
+}
+
 /** Calendar days from `at` to `now`: 0 the same day, 1 the day before. */
 export function daysBefore(at: number, now = Date.now()): number {
   const day = (t: number): number => new Date(t).setHours(0, 0, 0, 0)

@@ -19,6 +19,8 @@ import { promptParts as clinePromptParts } from './cline/connection'
 import { userInputs as codexUserInputs } from './codex/connection'
 import { promptContent as dshPromptContent } from './dsh/connection'
 import { promptMessage as piPromptMessage } from './pi/connection'
+import { corruptName } from './storage'
+import { tempFolder } from './testing/temp'
 
 describe('Attachments.addFolder', () => {
   const dirs: string[] = []
@@ -706,6 +708,71 @@ function makeGifBuffer(frameCount: number, commentPadBytes = 0): Buffer {
   bytes.push(0x3b)
   return Buffer.from(bytes)
 }
+
+describe('Attachments.dropOld', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000
+
+  /** The drafts of a data folder at a start: two of 31 days ago and one of 29. */
+  async function atStart(change?: (list: string) => Promise<unknown>) {
+    const root = await tempFolder('yuyu-attachments-')
+    let days = 0
+    const options = { userDataPath: root, log: () => {}, now: () => days * DAY_MS }
+    const before = new Attachments(options)
+    await before.load()
+    const add = async (name: string): Promise<string> => {
+      const bytes = toArrayBuffer(Buffer.from(name))
+      return (await before.add({ bytes, mimeType: 'application/pdf', name }, null)).id
+    }
+    const ids = { draft: await add('draft'), queued: await add('queued') }
+    days = 2
+    await add('recent')
+    await before.flush()
+    await change?.(path.join(root, 'state', 'attachments.json'))
+    days = 31
+    const store = new Attachments(options)
+    await store.load()
+    return {
+      ids,
+      store,
+      /** What the saved bytes there are hold. */
+      saved: async (): Promise<string[]> => {
+        const names = await readdir(path.join(root, 'attachments'))
+        const texts = names.map((name) => readFile(path.join(root, 'attachments', name), 'utf8'))
+        return (await Promise.all(texts)).sort()
+      },
+    }
+  }
+
+  it('drops drafts older than 30 days with their bytes, but none a waiting message names', async () => {
+    const { ids, store, saved } = await atStart()
+    await store.dropOld(new Set([ids.queued]))
+    expect(await saved()).toEqual(['queued', 'recent'])
+    expect(store.get(ids.queued).name).toBe('queued')
+    expect(() => store.get(ids.draft)).toThrow()
+    await store.flush()
+  })
+
+  it('drops nothing when it is not known which messages wait', async () => {
+    const { ids, store, saved } = await atStart()
+    await store.dropOld(null)
+    expect(await saved()).toEqual(['draft', 'queued', 'recent'])
+    expect(store.get(ids.draft).name).toBe('draft')
+  })
+
+  it.each<[string, (list: string) => Promise<unknown>]>([
+    ['is damaged', (list) => writeFile(list, '{"version":1,"attach')],
+    ['is from a newer app', (list) => writeFile(list, '{"version":999}')],
+    ['is missing', (list) => rm(list)],
+    [
+      'or that of the sessions was damaged at an earlier start',
+      (list) => writeFile(corruptName(path.join(path.dirname(list), 'sessions.json'), 1), '{'),
+    ],
+  ])('drops nothing when the list of drafts %s', async (_name, change) => {
+    const { store, saved } = await atStart(change)
+    await store.dropOld(new Set())
+    expect(await saved()).toEqual(['draft', 'queued', 'recent'])
+  })
+})
 
 describe('animated GIF preservation and link delivery (#6688)', () => {
   const dirs: string[] = []

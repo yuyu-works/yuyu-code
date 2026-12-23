@@ -86,7 +86,10 @@
     "publishZipFilter": "Archive (.zip)",
     "zipArchiveFilter": "ZIP Archive",
     "themeFilter": "Theme",
-    "themePackageFilter": "Theme Package (.zip)"
+    "themePackageFilter": "Theme Package (.zip)",
+    "pluginImages_one": "Choose an Image for {{plugin}}",
+    "pluginImages_other": "Choose up to {{count}} Images for {{plugin}}",
+    "imagesFilter": "Images"
   },
   "quit": {
     "titleQuit": "Quit {{name}}?",

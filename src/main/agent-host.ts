@@ -1,5 +1,6 @@
 import type { PluginProfiles } from './plugin-profiles'
 import type { PluginJobRunner } from './plugin-job-runner'
+import { pickPluginFiles } from './plugin-files'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -56,6 +57,7 @@ import type {
   BotFileResult,
   BusyCounts,
   BusySession,
+  BusyTeamTask,
   ComputerControlAction,
   HostToMain,
   MainToHost,
@@ -513,14 +515,24 @@ function isMediaGrant(value: unknown): value is MediaGrantRecord {
 
 function isBusySession(value: unknown): value is BusySession {
   if (typeof value !== 'object' || value === null) return false
-  const { sessionId, agentId, title, turnStartedAt, background } = value as Record<string, unknown>
+  const { sessionId, agentId, title, turnStartedAt, background, teamTask } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof sessionId === 'string' &&
     typeof agentId === 'string' &&
     (title === null || typeof title === 'string') &&
     (turnStartedAt === null || Number.isFinite(turnStartedAt)) &&
-    (background === null || isBackgroundWork(background))
+    (background === null || isBackgroundWork(background)) &&
+    (teamTask === undefined || isBusyTeamTask(teamTask))
   )
+}
+
+function isBusyTeamTask(value: unknown): value is BusyTeamTask {
+  if (typeof value !== 'object' || value === null) return false
+  const { teamId, projectId, taskId } = value as Record<string, unknown>
+  return [teamId, projectId, taskId].every((id) => typeof id === 'string')
 }
 
 function isBackgroundWork(value: unknown): value is BackgroundWork {
@@ -1618,6 +1630,13 @@ export class AgentHost {
       case 'host:plugin-media-cancel':
         cancelPluginImage(message.id)
         break
+      case 'host:plugin-files-pick': {
+        const { id } = message
+        void pickPluginFiles(message, (answer) =>
+          this.host.post({ type: 'plugin-files-result', id, answer }),
+        )
+        break
+      }
       case 'host:plugin-job-prepare': {
         const { callId } = message
         if (typeof callId !== 'string' || !callId) break

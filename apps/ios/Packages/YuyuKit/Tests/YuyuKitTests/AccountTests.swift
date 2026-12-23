@@ -239,13 +239,15 @@ struct AccountSetup {
 }
 
 @Suite struct AccountSignIns {
-  @Test func opensTheWebsitesSignInWithPKCEAndKeepsTheSignIn() async throws {
+  /// The website may still be an older one, which does not say that it is the one that answered.
+  @Test(arguments: ["", "&iss=https%3A%2F%2Fwww.kettu.test"])
+  func opensTheWebsitesSignInWithPKCEAndKeepsTheSignIn(server: String) async throws {
     let setup = AccountSetup()
     let account = setup.account()
     let opened = Mutex<URL?>(nil)
     let status = await account.signIn { url in
       opened.withLock { $0 = url }
-      return setup.service.approve(url)
+      return URL(string: "\(setup.service.approve(url))\(server)")!
     }
     let url = try #require(opened.withLock { $0 })
     #expect(url.absoluteString.hasPrefix("https://www.kettu.test/en/signin/app/?"))
@@ -292,6 +294,15 @@ struct AccountSetup {
     // A callback for another sign-in is not taken.
     let other = await account.signIn { _ in URL(string: "\(AccountService.redirectURI)?code=c&state=other")! }
     #expect(other == .signedOut(reason: nil, failure: .service))
+
+    // Nor one from another server, whatever it says.
+    let others = [
+      "code=c&iss=https%3A%2F%2Fother.example", "code=c&iss=", "error=access_denied&iss=https%3A%2F%2Fother.example",
+    ]
+    for answer in others {
+      #expect(await account.signIn(with: back(answer)) == .signedOut(reason: nil, failure: .wrongServer))
+    }
+    #expect(setup.service.state.withLock { $0.lastForm }.isEmpty)
 
     // The plan filled up between the website's step and the exchange.
     setup.service.state.withLock {

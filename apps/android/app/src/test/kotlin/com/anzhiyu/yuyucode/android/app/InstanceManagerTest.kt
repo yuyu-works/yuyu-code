@@ -7,8 +7,10 @@ import com.anzhiyu.yuyucode.android.share.discard
 import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
 import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.SignInBrowser
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
@@ -42,8 +44,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -62,6 +66,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLEncoder
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -442,6 +448,113 @@ class InstanceManagerTest {
         }
     }
 
+    /** The user can choose another server while the browser is open, and Android can end the app. */
+    @Test
+    fun `a sign-in is finished by the server it began at, whichever is in use`(@TempDir root: File) = runBlocking {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(root)
+            val vaults = Vaults(context)
+            val manager = startApp(context, vaults)
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val began = manager.save(company(InstancePolicyDocument(), origin))
+            val inUse = manager.save(company(InstancePolicyDocument(), "https://other.corp.example"))
+            val asked = CopyOnWriteArrayList<String>()
+            val answers = listOf(
+                discovery(origin, session = null),
+                discovery(origin, session = null),
+                """{"access_token":"access-1","token_type":"Bearer","expires_in":900}""",
+                """{"instanceId":"$COMPANY_ID","account":{"id":"user-1"}}""",
+            )
+            thread(isDaemon = true) { for (body in answers) server.accept().use { asked += it.answer(body) } }
+
+            /** How a sign-in ends in an app that started anew, when the answer says that it is from [named]. */
+            suspend fun signIn(named: String): AccountStatus? {
+                val callback = leaveInBrowser(manager, began, named)
+                manager.registry.select(inUse.key)
+                val restarted = startApp(context, vaults)
+                assertEquals(inUse.key, restarted.registry.activeInstance.key)
+                val awaiting = restarted.instanceAwaitingCallback(callback)
+                assertEquals(began.key, awaiting?.key)
+                return restarted.createScope(checkNotNull(awaiting)).account.completeSignIn(callback)
+            }
+
+            withTimeout(30_000) {
+                assertEquals(AccountStatus.SignedOut(failure = SignInFailure.WRONG_SERVER), signIn(inUse.origin))
+                assertTrue(signIn(origin) is AccountStatus.SignedIn)
+            }
+            assertEquals(
+                listOf("GET /api/v1/instance", "GET /api/v1/instance", "POST /api/oauth/token", "GET /api/v1/me"),
+                asked.map { it.substringBeforeLast(' ') },
+            )
+        }
+    }
+
+    /** The user is back in the app then, and sees that it goes on. */
+    @Test
+    fun `a sign-in that goes on after a restart can be cancelled`(@TempDir root: File) = runBlocking {
+        val cases = listOf("exchanging", "to begin again", "saved", "never")
+        for (cancelled in cases) ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(File(root, cancelled))
+            val vaults = Vaults(context)
+            val manager = startApp(context, vaults)
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val began = manager.save(company(InstancePolicyDocument(), origin))
+            val isExchanging = CompletableDeferred<Unit>()
+            val goOn = CompletableDeferred<Unit>()
+            thread(isDaemon = true) {
+                try {
+                    while (true) server.accept().use { socket ->
+                        socket.answer { request ->
+                            when (request.substringBeforeLast(' ')) {
+                                "GET /api/v1/instance" -> discovery(origin, session = null)
+                                "POST /api/oauth/token" -> {
+                                    isExchanging.complete(Unit)
+                                    runBlocking { goOn.await() }
+                                    """{"access_token":"access-1","token_type":"Bearer","expires_in":900}"""
+                                }
+                                "GET /api/v1/me" -> """{"instanceId":"$COMPANY_ID","account":{"id":"user-1"}}"""
+                                else -> "{}"
+                            }
+                        }
+                    }
+                } catch (_: IOException) {
+                }
+            }
+
+            withTimeout(30_000) {
+                val callback = leaveInBrowser(manager, began, origin)
+                val target = startApp(context, vaults).createScope(began)
+                val used = ArrayList<InstanceScope>()
+                var shown = 0
+                val signIns = CompanySignIns(this, SignInBrowser(this), use = used::add)
+                val resuming = launch { signIns.resume(target, callback) { shown++ } }
+                isExchanging.await()
+                assertEquals(CompanySignIn(began.key), signIns.latest.value)
+                // The same callback can come twice.
+                signIns.resume(target, callback) { shown++ }
+                if (cancelled == "exchanging" || cancelled == "to begin again") signIns.cancel()
+                if (cancelled == "to begin again") signIns.start(target) {}
+                goOn.complete(Unit)
+                if (cancelled == "saved") {
+                    target.account.status.first { it is AccountStatus.SignedIn }
+                    signIns.cancel()
+                }
+                resuming.join()
+                if (cancelled == "to begin again") {
+                    assertEquals(began.key, signIns.latest.value?.instanceKey)
+                    signIns.cancel()
+                }
+
+                assertEquals(if (cancelled == "never") listOf(target) else emptyList(), used, cancelled)
+                assertEquals(cancelled == "never", target.account.status.value is AccountStatus.SignedIn, cancelled)
+                val saved = vaults.secretStoreFor(target.layout).read(AccountStore.ITEM_KEY)
+                assertEquals(cancelled == "never", saved != null, cancelled)
+                assertNull(signIns.latest.value, cancelled)
+                assertEquals(1, shown, cancelled)
+            }
+        }
+    }
+
     @Test
     fun `a removal the app did not live to finish ends at the next start`(@TempDir root: File) {
         val context = DeviceContext(root)
@@ -578,13 +691,30 @@ class InstanceManagerTest {
         }
     """.trimIndent()
 
-    /** Reads the one request that comes in on this connection and answers it. */
-    private fun Socket.answer(body: String, status: Int = 200) {
+    /** Begins a sign-in to [server] that Android ends the app behind. Its callback says that it is from [named]. */
+    private suspend fun CoroutineScope.leaveInBrowser(manager: InstanceManager, server: ServerInstance, named: String): String {
+        val opened = CompletableDeferred<String>()
+        val left = launch(Dispatchers.IO) {
+            manager.createScope(server).account.signIn {
+                opened.complete(it)
+                awaitCancellation()
+            }
+        }
+        val state = opened.await().substringAfter("state=").substringBefore('&')
+        left.cancel()
+        return "${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=$state&iss=" + URLEncoder.encode(named, "UTF-8")
+    }
+
+    private fun Socket.answer(body: String, status: Int = 200): String = answer(status) { body }
+
+    /** Reads the one request that comes in on this connection and answers it. Returns its first line. */
+    private fun Socket.answer(status: Int = 200, bodyFor: (request: String) -> String): String {
         val input = getInputStream().bufferedReader()
         val headers = generateSequence { input.readLine()?.takeIf { it.isNotEmpty() } }.toList()
         // Closing a connection with something left unread would take the answer back.
         val length = headers.firstNotNullOfOrNull { it.lowercase().removePrefix("content-length:").trim().toIntOrNull() } ?: 0
         repeat(length) { input.read() }
+        val body = bodyFor(headers.first())
         val head = listOf(
             "HTTP/1.1 $status Answer",
             "Content-Type: application/json",
@@ -592,6 +722,7 @@ class InstanceManagerTest {
             "Connection: close",
         )
         getOutputStream().write((head.joinToString("\r\n", postfix = "\r\n\r\n") + body).toByteArray())
+        return headers.first()
     }
 
     private fun company(

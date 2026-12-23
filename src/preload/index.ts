@@ -271,6 +271,7 @@ const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
 const onInstancesChanged = subscribe('instances:changed')
+const onInstanceSignInFailed = subscribe('instances:sign-in-failed')
 const onTeamsChanged = subscribe('teams:changed')
 const onTeamTasksChanged = subscribe('team-tasks:changed')
 const onTeamTaskRunChanged = subscribe('team-tasks:run-changed')
@@ -583,6 +584,7 @@ const api: YuyuApi = {
           claimInvite: (rawLink: string) => invoke('instances:invite-claim', rawLink),
           declineInvite: (rawLink: string) => invoke('instances:invite-decline', rawLink),
           onChanged: onInstancesChanged,
+          onSignInFailed: onInstanceSignInFailed,
         },
         teams: {
           snapshot: () => invoke('teams:snapshot'),

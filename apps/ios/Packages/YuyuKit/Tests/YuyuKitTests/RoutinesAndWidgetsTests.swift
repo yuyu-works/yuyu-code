@@ -243,6 +243,25 @@ import YuyuKit
     // Non-Bot routines never show Full access.
     #expect(nonBotRoutine.displayedBotFullAccess(connected: true, features: supported) == nil)
   }
+
+  @Test func readsWhereRoutinesPauseAndNothingFromOlderHosts() throws {
+    let skip: JSONObject = [
+      "id": "run1", "routineId": "r1", "trigger": "schedule", "status": "skipped", "reason": "plan_limit",
+    ]
+    let routine = try makeRoutine([
+      "pausePercent": 80, "lastRun": .object(skip.merging(["pausePercent": 70]) { _, new in new }),
+    ])
+    #expect(routine.pausePercent == 80)
+    #expect(routine.lastRun?.pausePercent == 70)
+    let general: JSONValue = ["sessionTitles": true, "routinePausePercent": 80]
+    #expect(try general.decode(as: HostSettings.General.self).routinePausePercent == 80)
+
+    let older = try makeRoutine(["lastRun": .object(skip)])
+    #expect(older.pausePercent == nil)
+    #expect(older.lastRun?.pausePercent == nil)
+    let olderGeneral: JSONValue = ["sessionTitles": true]
+    #expect(try olderGeneral.decode(as: HostSettings.General.self).routinePausePercent == nil)
+  }
 }
 
 @Suite struct RoutineAgentSelectionTests {

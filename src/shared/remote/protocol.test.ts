@@ -102,6 +102,13 @@ describe('structured-diff feature negotiation', () => {
   })
 })
 
+it('takes the computer a port device is only as a host id', () => {
+  const id = '0123456789abcdef0123456789abcdef'
+  const hostId = 'a'.repeat(32)
+  expect(parsePortDevice({ id, name: 'Studio', hostId })).toEqual({ id, name: 'Studio', hostId })
+  expect(parsePortDevice({ id, name: 'Studio', hostId: 'Studio' })).toEqual({ id, name: 'Studio' })
+})
+
 describe('device-list-watch feature negotiation', () => {
   it('preserves device-list-watch in hello, welcome, web link hello, and PortDevice parsing', () => {
     const parsedHello = parseHello({ ...HELLO, features: [DEVICE_LIST_WATCH_FEATURE] })

@@ -9,7 +9,7 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
-import type { BotRequest, BotView } from '@shared/bots'
+import type { BotChat, BotList, BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
@@ -20,6 +20,7 @@ import type {
   Attachment,
   ConfigOption,
   HarnessId,
+  Patch,
   SessionSnapshot,
   ThreadEntry,
   ThreadState,
@@ -6607,7 +6608,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(afterBackward.state?.byId['e-79400']).toBeDefined()
 
-      // 5. Resync snapshot (seq gap) requests `from: gap.before` (NOT 0!) and preserves the jumped prefix.
+      // 5. Resync snapshot (seq gap) asks for the latest page alone and preserves the jumped prefix.
       threadsMod.receiveBatch({
         sessionId: 'S-long',
         seq: 50,
@@ -6615,7 +6616,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       await flushMicrotasks()
       await vi.waitFor(() => expect(snapshotCalls.length).toBe(1))
-      expect(snapshotCalls[0]).toEqual({ sessionId: 'S-long', from: 79400 })
+      expect(snapshotCalls[0]).toEqual({ sessionId: 'S-long', from: undefined })
       const afterResync = threadsMod.useThreadsStore.getState().replicas['S-long']!
       expect(afterResync.older).toBeNull()
       expect(afterResync.state?.byId['e-0']).toBeDefined()
@@ -7309,7 +7310,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(loadingLoaded?.error).toBeNull()
       expect(loadingLoaded?.older).toBe(500)
       expect(loadingLoaded?.state?.session.title).toBe('loaded-v1')
-      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err', from: 500 })
+      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err' })
 
       retrySnap.resolve({ ...makeSnapshot('S-loaded-err', 2, 'loaded-v2'), older: 500 })
       await loadedRetry
@@ -7318,6 +7319,653 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(readyLoaded?.error).toBeNull()
       expect(readyLoaded?.seq).toBe(2)
       expect(readyLoaded?.state?.session.title).toBe('loaded-v2')
+    })
+  })
+
+  describe('refreshing a loaded thread over a slow line (#1104)', () => {
+    const PAGE = 60
+    const KB = 1024
+
+    /** Another computer: its threads by session, and the one line its answers come over. */
+    function farHost(bytesPerSecond = Infinity) {
+      interface Thread {
+        rows: { pos: number; entry: ThreadEntry }[]
+        nextPos: number
+        seq: number
+        session: Partial<SessionSnapshot['session']>
+      }
+      const threads = new Map<string, Thread>()
+      const asked: { method: string; sessionId: string; from?: number; entryId?: string }[] = []
+      const line = { bytesPerSecond, freeAt: 0 }
+      /** Methods whose next request times out. */
+      const failing = new Set<string>()
+      let snapshots = 0
+      const most = { snapshots: 0 }
+      const thread = (id: string): Thread => {
+        const known = threads.get(id)
+        if (known) return known
+        const made: Thread = { rows: [], nextPos: 0, seq: 1, session: {} }
+        threads.set(id, made)
+        return made
+      }
+      /** The rows from `start` on up to `end`, and the cursor for the page before them. */
+      const cut = ({ rows }: Thread, start: number, end = rows.length) => ({
+        entries: rows.slice(start, end).map((row) => row.entry),
+        older: start > 0 && start < rows.length ? rows[start]!.pos : null,
+      })
+      const at = ({ rows }: Thread, pos: number): number => {
+        const index = rows.findIndex((row) => row.pos >= pos)
+        return index < 0 ? rows.length : index
+      }
+      const read = (method: string, params: Record<string, unknown>): unknown => {
+        const id = params.sessionId as string
+        const known = thread(id)
+        const from = params.from as number | undefined
+        switch (method) {
+          case 'sessions.open':
+          case 'sessions.snapshot': {
+            const start =
+              from === undefined ? Math.max(0, known.rows.length - PAGE) : at(known, from)
+            const base = makeSnapshot(id, known.seq, id)
+            const plan = known.rows.slice(0, start).findLast((row) => row.entry.kind === 'plan')
+            return {
+              ...base,
+              session: { ...base.session, ...known.session },
+              ...cut(known, start),
+              plan: plan?.entry ?? null,
+            }
+          }
+          case 'sessions.page': {
+            const end = at(known, params.before as number)
+            return cut(known, Math.max(0, end - PAGE), end)
+          }
+          case 'sessions.pageWindow': {
+            const start = at(known, from ?? 0)
+            const bound = at(known, params.before as number)
+            const end = Math.min(bound, start + PAGE)
+            return { ...cut(known, start, end), newer: end < bound ? known.rows[end]!.pos : null }
+          }
+          case 'sessions.entry': {
+            const row = known.rows.find(({ entry }) => entry.id === params.entryId)
+            if (!row) throw Object.assign(new Error('No such entry'), { code: 'not_found' })
+            return row.entry
+          }
+        }
+        return undefined
+      }
+      hostMock.mockImplementation((method: string, params: Record<string, unknown> = {}) => {
+        const isSnapshot = method === 'sessions.snapshot' || method === 'sessions.open'
+        if (method.startsWith('sessions.') && !method.endsWith('watch')) {
+          asked.push({ method, ...params } as (typeof asked)[number])
+        }
+        if (failing.delete(method)) {
+          return Promise.reject(Object.assign(new Error('timed out'), { code: 'timeout' }))
+        }
+        let answer: unknown
+        try {
+          answer = structuredClone(read(method, params))
+        } catch (error) {
+          return new Promise((_, reject) => setTimeout(reject, 10, error))
+        }
+        if (answer === undefined) return Promise.resolve(undefined)
+        if (isSnapshot) most.snapshots = Math.max(most.snapshots, ++snapshots)
+        const size = JSON.stringify(answer).length
+        const now = Date.now()
+        line.freeAt = Math.max(now, line.freeAt) + (size / line.bytesPerSecond) * 1000
+        const wait = line.freeAt - now
+        return new Promise((resolve, reject) => {
+          // The limit of a request to the host, whose answer is dropped when it comes later.
+          const late = wait > 30_000
+          setTimeout(
+            () => {
+              if (isSnapshot) snapshots--
+              if (late) reject(Object.assign(new Error('timed out'), { code: 'timeout' }))
+              else resolve(answer)
+            },
+            late ? 30_000 : wait,
+          )
+        })
+      })
+      return {
+        asked,
+        line,
+        failing,
+        most,
+        seq: (id: string) => thread(id).seq,
+        /** Puts entries at the thread's end, `skip` positions after its last. */
+        add(id: string, entries: ThreadEntry[], skip = 0) {
+          const known = thread(id)
+          known.nextPos += skip
+          for (const entry of entries) known.rows.push({ pos: known.nextPos++, entry })
+          known.seq += entries.length
+        },
+        set(id: string, entry: ThreadEntry) {
+          const known = thread(id)
+          known.rows.find((row) => row.entry.id === entry.id)!.entry = entry
+          known.seq++
+        },
+        /** Takes back everything from the entry on, as an edit of an earlier message does. */
+        rewind(id: string, entryId: string) {
+          const known = thread(id)
+          known.rows.splice(known.rows.findIndex((row) => row.entry.id === entryId))
+          known.seq++
+        },
+        session(id: string, changes: Partial<SessionSnapshot['session']>) {
+          const known = thread(id)
+          known.session = { ...known.session, ...changes }
+          known.seq++
+        },
+        ids: (id: string) => thread(id).rows.map((row) => row.entry.id),
+        entries: (id: string) => thread(id).rows.map((row) => row.entry),
+      }
+    }
+
+    const texts = (prefix: string, start: number, count: number, bytes = 20): ThreadEntry[] =>
+      Array.from({ length: count }, (_, i) => ({
+        kind: 'agent' as const,
+        id: `${prefix}${start + i}`,
+        markdown: `${start + i} `.padEnd(bytes, 'x'),
+        attachments: [],
+        streaming: false,
+      }))
+
+    const tool = (id: string, status: ToolEntry['status']): ToolEntry => ({
+      kind: 'tool',
+      id,
+      title: 'npm test',
+      toolKind: 'execute',
+      status,
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    })
+
+    /** A window that shows `sessionId` with its latest `pages` pages loaded. */
+    async function shown(sessionId: string, pages: number) {
+      const threads = await import('./threads')
+      const { flushFrame } = await import('./frame-batch')
+      threads.keepWatched([sessionId])
+      const run = async (work: Promise<unknown> | undefined): Promise<void> => {
+        let done = false
+        void Promise.resolve(work).finally(() => (done = true))
+        while (!done) await vi.advanceTimersByTimeAsync(1)
+      }
+      await run(threads.focusSession(sessionId))
+      for (let page = 1; page < pages; page++) await run(threads.loadOlder(sessionId))
+      const replica = () => threads.useThreadsStore.getState().replicas[sessionId]!
+      return {
+        threads,
+        run,
+        replica,
+        order: () => replica().state!.order,
+        held: () => replica().state!.order.map((id) => replica().state!.byId[id]),
+        /** Applies what the host sent, as one batch, at once. */
+        receive: (from: number, seq: number, patches: Patch[]) => {
+          threads.receiveBatch({ sessionId, from, seq, patches })
+          flushFrame()
+        },
+        reconnect: async (ms = 1000) => {
+          threads.rewatchAll()
+          await vi.advanceTimersByTimeAsync(ms)
+        },
+        /** Reads the gap until it closes, each part showing more, then back to the start. */
+        readAll: async (direction: 'after' | 'before') => {
+          while (replica().gap) {
+            const { length } = replica().state!.order
+            await run(threads.loadGap(sessionId, direction, true))
+            expect(replica().state!.order.length).toBeGreaterThan(length)
+          }
+          while (replica().older !== null) await run(threads.loadOlder(sessionId, true))
+        },
+      }
+    }
+
+    it.each(['desktop', 'web'] as const)(
+      'shows the latest state of a long thread within 30 s of a reconnect at 60 KB/s on the %s client',
+      async (client) => {
+        kettuClient = client
+        const host = farHost()
+        host.add('S-long', texts('e', 0, 899, 4.6 * KB))
+        host.add('S-long', [tool('run', 'in_progress')])
+        const waiting = { id: 'q1', content: [{ type: 'text' as const, text: 'next' }], at: 1 }
+        host.session('S-long', { status: 'running', turnStartedAt: 1, queue: [waiting] })
+        const others = Array.from({ length: 8 }, (_, i) => `S-other${i}`)
+        for (const id of others) host.add(id, texts(id, 0, 200, 2.5 * KB))
+        const threads = await import('./threads')
+        for (const id of others) {
+          const opening = threads.focusSession(id)
+          await vi.advanceTimersByTimeAsync(0)
+          await opening
+        }
+        const view = await shown('S-long', 15)
+        expect(view.order()).toHaveLength(900)
+        expect(JSON.stringify(view.held()).length).toBeGreaterThan(4 * KB * KB)
+
+        // The other computer's app starts again while this one is not connected, over a slow line.
+        host.set('S-long', tool('run', 'completed'))
+        host.add('S-long', texts('new', 0, 3, 4 * KB))
+        host.session('S-long', { status: 'ready', turnStartedAt: null, queue: [] })
+        for (const id of others) host.add(id, texts(`${id}-new`, 0, 1))
+        host.line.bytesPerSecond = 60 * KB
+        host.asked.length = 0
+        host.most.snapshots = 0
+        threads.rewatchAll()
+        // What they missed shows on the first patch of each, which is no reason to ask for them all.
+        for (const id of others) threads.receiveBatch({ sessionId: id, seq: 900, patches: [] })
+        await vi.advanceTimersByTimeAsync(30_000)
+
+        expect(view.replica()).toMatchObject({
+          status: 'ready',
+          error: null,
+          older: null,
+          gap: null,
+        })
+        expect(view.replica().state!.session).toMatchObject({ status: 'ready', queue: [] })
+        expect(view.order()).toEqual(host.ids('S-long'))
+        expect(view.held()).toEqual(host.entries('S-long'))
+        expect(host.asked[0]).toEqual({ method: 'sessions.snapshot', sessionId: 'S-long' })
+
+        // The sessions not on screen follow, one at a time.
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(host.most.snapshots).toBe(1)
+        for (const [id, replica] of Object.entries(threads.useThreadsStore.getState().replicas)) {
+          expect(replica.status).toBe('ready')
+          expect(replica.state!.order.at(-1)).toBe(host.ids(id).at(-1))
+        }
+      },
+    )
+
+    it('keeps what is loaded when a refresh times out, and Retry brings the latest state', async () => {
+      const host = farHost()
+      host.add('S-long', texts('e', 0, 899, 4.6 * KB))
+      const view = await shown('S-long', 15)
+      const before = view.order()
+
+      host.add('S-long', texts('new', 0, 2, 4 * KB))
+      host.line.bytesPerSecond = 1
+      await view.reconnect(30_000)
+      expect(view.replica()).toMatchObject({ status: 'error', error: 'timed out' })
+      expect(view.order()).toEqual(before)
+
+      // Everything loaded would time out here again; the latest page comes in time.
+      host.line.bytesPerSecond = 60 * KB
+      host.line.freeAt = 0
+      void view.threads.focusSession('S-long')
+      expect(view.replica()).toMatchObject({ status: 'loading', error: null })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+      expect(view.order()).toEqual(host.ids('S-long'))
+    })
+
+    it('joins the latest page to the pages read before it', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 400))
+      const view = await shown('S', 4)
+      expect(view.replica().older).toBe(160)
+
+      host.add('S', texts('new', 0, 20))
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'ready', older: 160, gap: null })
+      expect(view.order()).toEqual(host.ids('S').slice(160))
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it.each(['after', 'before'] as const)(
+      'leaves a gap when the thread went further than a page, and closes it going %s',
+      async (direction) => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 150))
+        // An edit took a long turn back earlier, which leaves its positions unused.
+        host.add('S', texts('f', 0, 70), 100)
+        const view = await shown('S', 3)
+        expect(view.replica().older).toBe(40)
+        const loaded = view.order()
+
+        host.add('S', texts('new', 0, 200))
+        await view.reconnect()
+        const latest = host.ids('S').slice(-PAGE)
+        expect(view.replica()).toMatchObject({ status: 'ready', older: 40 })
+        expect(view.replica().gap).toMatchObject({ beforeEntryId: latest[0], failure: null })
+        expect(view.order()).toEqual([...loaded, ...latest])
+
+        await view.readAll(direction)
+        expect(view.held()).toEqual(host.entries('S'))
+      },
+    )
+
+    it('reads again what was still going on in the pages it keeps', async () => {
+      const host = farHost()
+      host.add('S', [...texts('e', 0, 5), tool('run', 'in_progress'), ...texts('f', 0, 60)])
+      const view = await shown('S', 2)
+
+      host.set('S', tool('run', 'completed'))
+      host.add('S', texts('new', 0, 20))
+      await view.reconnect()
+      expect(host.asked.filter(({ method }) => method === 'sessions.entry')).toEqual([
+        { method: 'sessions.entry', sessionId: 'S', entryId: 'run' },
+      ])
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('drops pages the other computer took back while the connection was gone', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 150))
+      const view = await shown('S', 3)
+
+      host.rewind('S', 'e100')
+      host.add('S', texts('new', 0, 90))
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'ready', gap: null })
+      expect(view.order()).toEqual(host.ids('S').slice(-PAGE))
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('asks at once for a session opened while it waits its turn', async () => {
+      const host = farHost()
+      for (const id of ['S-a', 'S-b', 'S-c']) host.add(id, texts(id, 0, 100, 5 * KB))
+      const threads = await import('./threads')
+      for (const id of ['S-a', 'S-b']) {
+        const opening = threads.focusSession(id)
+        await vi.advanceTimersByTimeAsync(0)
+        await opening
+      }
+      const view = await shown('S-c', 1)
+      host.line.bytesPerSecond = 60 * KB
+      host.asked.length = 0
+      await view.reconnect(1000)
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c'])
+      threads.keepWatched(['S-a'])
+      void threads.focusSession('S-a')
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a'])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(host.asked.map(({ sessionId }) => sessionId)).toEqual(['S-c', 'S-a', 'S-b'])
+    })
+
+    it('reads the threads of a host that connected once, and again only when that failed', async () => {
+      const host = farHost()
+      for (const id of ['S', 'S-here']) host.add(id, texts('e', 0, 10))
+      await shown('S-here', 1)
+      const view = await shown('S', 1)
+      sessionHosts.set('S', 'mac')
+      host.asked.length = 0
+      const asked = () => host.asked.splice(0).map(({ sessionId }) => sessionId)
+
+      host.line.bytesPerSecond = 1
+      view.threads.rewatchHost('mac')
+      view.threads.rewatchHost('mac', { failed: true })
+      await vi.advanceTimersByTimeAsync(31_000)
+      expect([asked(), view.replica().status]).toEqual([['S'], 'error'])
+
+      host.line.bytesPerSecond = Infinity
+      host.line.freeAt = 0
+      host.add('S', texts('new', 0, 1))
+      view.threads.rewatchHost('mac', { failed: true })
+      view.threads.rewatchHost('mac')
+      await vi.advanceTimersByTimeAsync(100)
+      expect([asked(), view.replica().status]).toEqual([['S'], 'ready'])
+      expect(view.order().at(-1)).toBe('new0')
+
+      view.threads.rewatchHost('mac', { failed: true })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(asked()).toEqual([])
+    })
+
+    it('takes a message shown as sending for arrived when the gap holds it', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 1)
+      const content = [{ type: 'text' as const, text: 'go on' }]
+      view.threads.showSending('S', content)
+      expect(view.order().at(-1)).toMatch(/^sending-/)
+
+      host.add('S', [{ kind: 'user', id: 'sent', content, at: Date.now() }, ...texts('new', 0, 90)])
+      await view.reconnect()
+      expect(view.order()).toContain('sent')
+      expect(view.order().filter((id) => id.startsWith('sending-'))).toEqual([])
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('keeps the earlier part a reader jumped to', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 600))
+      const view = await shown('S', 1)
+      await view.run(view.threads.loadForJump('S', { pos: 100, entryId: 'e100' }))
+      const jumped = view.order().slice(0, PAGE)
+      expect(jumped).toContain('e100')
+
+      host.add('S', texts('new', 0, 10))
+      await view.reconnect()
+      expect(view.order()).toEqual([...jumped, ...host.ids('S').slice(-PAGE - 10)])
+      host.add('S', texts('later', 0, 200))
+      await view.reconnect()
+      expect(view.order()).toEqual([...jumped, ...host.ids('S').slice(-PAGE)])
+      expect(view.replica().gap).toMatchObject({ from: 100 + PAGE })
+
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    /** What the other computer takes back while the connection is gone, and more than a page after. */
+    async function tookBack() {
+      const host = farHost()
+      host.add('S', texts('e', 0, 150))
+      const view = await shown('S', 3)
+      host.rewind('S', 'e100')
+      host.add('S', texts('new', 0, 90))
+      const settled = async () => {
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      }
+      return { host, view, settled }
+    }
+
+    it('drops what was taken back on Retry after the check of it timed out', async () => {
+      const { host, view, settled } = await tookBack()
+      host.failing.add('sessions.entry')
+      await view.reconnect()
+      expect(view.replica()).toMatchObject({ status: 'error', error: 'timed out' })
+      expect(view.order()).toContain('e149')
+
+      await view.run(view.threads.reloadSession('S'))
+      await vi.advanceTimersByTimeAsync(100)
+      await settled()
+    })
+
+    it('drops what was taken back when the connection goes again during the check', async () => {
+      const { host, view, settled } = await tookBack()
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      while (view.replica().gap === null) await vi.advanceTimersByTimeAsync(1)
+      await view.reconnect(5000)
+      await settled()
+    })
+
+    it('drops what was taken back when a reply streams on faster than the page comes', async () => {
+      const { host, view, settled } = await tookBack()
+      const [entry] = texts('new', 89, 1) as [Extract<ThreadEntry, { kind: 'agent' }>]
+      host.line.bytesPerSecond = 2 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      for (let i = 0; i < 1100; i++) {
+        entry.markdown += '.'
+        host.set('S', { ...entry })
+        const seq = host.seq('S')
+        view.receive(seq, seq, [{ op: 'entry.appendText', id: 'new89', text: '.' }])
+      }
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      await settled()
+    })
+
+    it('keeps the order when a page from below the gap reaches over what is held', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 1)
+      // An edit leaves the positions of what it took back unused, so the gap turns out empty.
+      const rewound = host.seq('S')
+      host.rewind('S', 'e50')
+      host.add('S', texts('f', 0, 10))
+      view.receive(rewound + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'e50' },
+        ...texts('f', 0, 10).map((entry) => ({ op: 'entry.add' as const, entry })),
+      ])
+      expect(view.order()).toEqual(host.ids('S').slice(40))
+
+      host.add('S', texts('new', 0, PAGE))
+      await view.reconnect()
+      expect(view.replica().gap).not.toBeNull()
+      await view.run(view.threads.loadGap('S', 'before', true))
+      expect(view.replica().gap).toBeNull()
+      expect(view.order()).toEqual(host.ids('S').slice(40))
+      await view.readAll('before')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it.each([
+      ['a few entries', 5],
+      ['more than a page', 70],
+    ] as const)(
+      'never closes the gap unread when the entry after it is edited and %s follow',
+      async (_, count) => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 100))
+        const view = await shown('S', 2)
+        host.add('S', texts('new', 0, 177))
+        await view.reconnect()
+        const edited = view.replica().gap!.beforeEntryId
+        expect(edited).toBe('new117')
+
+        const known = host.seq('S')
+        host.rewind('S', edited)
+        const after = texts('after', 0, count)
+        host.add('S', after)
+        // A window in the background applies the edit and what follows it at once.
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: edited },
+          ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+        ])
+        await vi.advanceTimersByTimeAsync(100)
+        expect(view.replica().status).toBe('ready')
+        await view.readAll('before')
+        expect(view.held()).toEqual(host.entries('S'))
+      },
+    )
+
+    it('never closes the gap unread when its edit comes while the page is on its way', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 2)
+      host.add('S', texts('new', 0, 160))
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      const known = host.seq('S')
+      host.rewind('S', 'new100')
+      const after = texts('after', 0, 70)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'new100' },
+        ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+      ])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.replica().status).toBe('ready')
+      await view.readAll('before')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('reads the page again when an edit of an entry not loaded comes while it is on its way', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 100))
+      const view = await shown('S', 2)
+      host.add('S', texts('new', 0, 160))
+      host.line.bytesPerSecond = 10 * KB
+      view.threads.rewatchAll()
+      await vi.advanceTimersByTimeAsync(0)
+      const known = host.seq('S')
+      host.rewind('S', 'new50')
+      const after = texts('after', 0, 1)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'new50' },
+        { op: 'entry.add', entry: after[0]! },
+      ])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('keeps the earlier part a reader jumped to when an edit there takes the gap back', async () => {
+      const host = farHost()
+      host.add('S', texts('e', 0, 600))
+      const view = await shown('S', 1)
+      await view.run(view.threads.loadForJump('S', { pos: 100, entryId: 'e100' }))
+      expect(view.replica().gap).not.toBeNull()
+
+      const known = host.seq('S')
+      host.rewind('S', 'e120')
+      const after = texts('after', 0, 1)
+      host.add('S', after)
+      view.receive(known + 1, host.seq('S'), [
+        { op: 'thread.truncate', id: 'e120' },
+        { op: 'entry.add', entry: after[0]! },
+      ])
+      expect(view.replica().gap).toBeNull()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(view.order()).toContain('e100')
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
+    })
+
+    it('shows the cards that wait for an answer again', async () => {
+      const card = (status: 'answered' | 'waiting', version: number): ThreadEntry => ({
+        kind: 'decision',
+        id: 'card',
+        format: 1,
+        version,
+        title: 'Which one?',
+        context: '',
+        options: [],
+        compare: 'side',
+        blocking: false,
+        status,
+        answer: null,
+        fallbackMarkdown: '',
+        after: null,
+        at: 1,
+      })
+      const form = (status: 'submitted' | 'waiting'): ThreadEntry => ({
+        kind: 'genui',
+        id: 'form',
+        format: 1,
+        mode: 'html',
+        title: 'Settings',
+        interaction: 'blocking',
+        status,
+        state: {},
+        after: null,
+      })
+      const host = farHost()
+      host.add('S', [...texts('e', 0, 5), card('answered', 1), form('submitted')])
+      host.add('S', texts('f', 0, 20))
+      const view = await shown('S', 1)
+
+      host.set('S', card('waiting', 2))
+      host.set('S', form('waiting'))
+      host.add('S', texts('new', 0, 90))
+      await view.reconnect()
+      expect(view.replica().state!.byId).toMatchObject({
+        card: { status: 'waiting', version: 2 },
+        form: { status: 'waiting' },
+      })
+      await view.readAll('after')
+      expect(view.held()).toEqual(host.entries('S'))
     })
   })
 
@@ -15118,6 +15766,418 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             ?.title,
         ).toBe(retriedTitle)
       }
+    })
+
+    // On a slow connection an answer overtakes the updates queued before it.
+    describe('clicks on a Bot over a slow connection (#1113)', () => {
+      const BOT_ID = 'bot-busy-1113'
+      const BOT_KEY = mockBotKey(HOST_B, BOT_ID)
+
+      const chat = (id: string, overrides: Partial<BotChat> = {}): BotChat => ({
+        id,
+        kind: 'user',
+        sessionId: `sess-${id}`,
+        title: `Chat ${id}`,
+        archived: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        ...overrides,
+      })
+      const MAIN = chat('main', { kind: 'main' })
+      const SIDE = chat('side', { updatedAt: 2_000 })
+      const BLANK = chat('blank', {
+        sessionId: null,
+        title: '',
+        createdAt: 5_000,
+        updatedAt: 5_000,
+      })
+
+      /** The Bot as its own computer had it at `at`. */
+      const botAt = (at: number, chats: BotChat[], overrides: Partial<BotView> = {}): BotView =>
+        makeBot({
+          id: BOT_ID,
+          mainSessionId: MAIN.sessionId,
+          defaultChatId: MAIN.id,
+          chats,
+          updatedAt: at,
+          ...overrides,
+        })
+      const listOf = (bot: BotView): BotList => ({ bots: [bot], requests: [], channels: [] })
+      type BotsState = ReturnType<(typeof import('./bots'))['useBotsStore']['getState']>
+
+      const openBotPage = async (chats: BotChat[] = [MAIN, SIDE]) => {
+        const { followBotHosts, useBotsStore } = await import('./bots')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { botChats } = await import('@shared/bots')
+        const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+        followBotHosts((id) => id === HOST_B)
+        const bots = () => useBotsStore.getState()
+        bots().receiveBotList(listOf(botAt(3_000, chats)), HOST_B)
+        const openChats = () => botChats(bots().byId[BOT_KEY]!).filter((item) => !item.archived)
+        // As the Bot's page picks the chat it shows, and the draft its box holds.
+        const shown = () =>
+          openChats().find((item) => item.id === bots().chatShown[BOT_KEY]) ?? openChats()[0]!
+        const draft = () =>
+          resolveBotEmptyComposerTarget({
+            botId: BOT_KEY,
+            chatId: shown().id,
+            isMain: shown().kind === 'main',
+            hostId: HOST_B,
+          }).draft
+        return {
+          bots,
+          shown,
+          draft,
+          openIds: () => openChats().map((item) => item.id),
+          type: (text: string) => {
+            drafts.writeDraft(draft(), text)
+            drafts.flushDraft(draft())
+          },
+          typed: () => drafts.readDraft(draft()),
+          push: (bot: BotView) => bots().receiveBot(bot, HOST_B, { pushed: true }),
+        }
+      }
+
+      it('stays on a new chat while a hundred updates from before the click come in', async () => {
+        const { stashPrompt, stashedPromptsForScope } = await import('./prompt-stash')
+        const page = await openBotPage()
+        hostAtMock.mockResolvedValueOnce({
+          chatId: BLANK.id,
+          bot: botAt(5_000, [MAIN, SIDE, BLANK]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        page.type('Half a sentence')
+        const start = { agentId: 'codex' as const, model: 'picked', effort: null, mode: null }
+        page.bots().setEmptyStart(`${BOT_KEY}:${BLANK.id}`, start)
+        const scopeKey = page.draft()
+        stashPrompt({
+          scopeKey,
+          text: 'Put aside',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          artifacts: [],
+          browserAnnotations: [],
+        })
+
+        for (let i = 1; i <= 100; i++) {
+          // The last twenty were made in the millisecond the chat was.
+          const at = Math.min(3_000 + i * 25, 5_000)
+          page.push(botAt(at, [MAIN, SIDE], { activeCount: i }))
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+          expect(page.typed()).toBe('Half a sentence')
+          // Everything but the chats follows each update as before.
+          expect(page.bots().byId[BOT_KEY]!.activeCount).toBe(i)
+        }
+        expect(page.bots().emptyStart[`${BOT_KEY}:${BLANK.id}`]).toEqual(start)
+        expect(stashedPromptsForScope(scopeKey).map((item) => item.text)).toEqual(['Put aside'])
+      })
+
+      it.each([
+        { order: 'before', echoed: false },
+        { order: 'after', echoed: true },
+      ])(
+        'stays on a new chat when a list asked for earlier comes $order its own update',
+        async ({ echoed }) => {
+          const page = await openBotPage()
+          const asked = deferred<BotList>()
+          hostAtMock.mockReturnValueOnce(asked.promise)
+          const loading = page.bots().load(HOST_B)
+
+          const made = botAt(5_000, [MAIN, SIDE, BLANK])
+          hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+          await page.bots().newChat(BOT_KEY)
+          page.type('Half a sentence')
+          if (echoed) page.push(made)
+          asked.resolve(listOf(botAt(3_000, [MAIN, SIDE], { activeCount: 7 })))
+          await loading
+
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+          expect(page.typed()).toBe('Half a sentence')
+          expect(page.bots().byId[BOT_KEY]!.activeCount).toBe(7)
+        },
+      )
+
+      it('stays on the blank chat its computer reuses for the click', async () => {
+        const page = await openBotPage()
+        // Made on another device, so its update still waits behind the older ones.
+        const reused = { ...BLANK, createdAt: 3_500, updatedAt: 3_500 }
+        const answer = { chatId: BLANK.id, bot: botAt(3_500, [MAIN, SIDE, reused]) }
+        hostAtMock.mockResolvedValue(answer)
+        await page.bots().newChat(BOT_KEY)
+        page.type('Half a sentence')
+        page.push(botAt(3_100, [MAIN, SIDE]))
+        page.push(botAt(3_500, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+
+        // A second click brings the same chat back with the same times.
+        page.bots().showChat(BOT_KEY, MAIN.id)
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(3_200, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+        expect(page.typed()).toBe('Half a sentence')
+
+        page.push(answer.bot)
+        page.push({ ...answer.bot, activeCount: 3 })
+        expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+        expect(page.shown().id).toBe(BLANK.id)
+      })
+
+      const archived = { ...SIDE, archived: true }
+      const changes: Array<{
+        change: string
+        before: BotChat[]
+        after: BotChat[]
+        overrides?: Partial<BotView>
+        run: (bots: BotsState) => Promise<unknown>
+        answer?: (bot: BotView) => unknown
+      }> = [
+        {
+          change: 'a first message',
+          before: [MAIN, SIDE, BLANK],
+          after: [
+            MAIN,
+            SIDE,
+            { ...BLANK, sessionId: 'sess-blank', title: 'Hello', updatedAt: 6_000 },
+          ],
+          run: (bots) => bots.sendChat(BOT_KEY, BLANK.id, 'Hello'),
+          answer: (bot) => ({ sessionId: 'sess-blank', bot }),
+        },
+        {
+          change: 'archiving',
+          before: [MAIN, SIDE],
+          after: [MAIN, { ...archived, updatedAt: 6_000 }],
+          run: (bots) => bots.archiveChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'restoring',
+          before: [MAIN, archived],
+          after: [MAIN, { ...SIDE, updatedAt: 6_000 }],
+          run: (bots) => bots.restoreChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'renaming',
+          before: [MAIN, SIDE],
+          after: [MAIN, { ...SIDE, title: 'Renamed', titleManuallySet: true, updatedAt: 6_000 }],
+          run: (bots) => bots.renameChat(BOT_KEY, SIDE.id, 'Renamed'),
+        },
+        {
+          change: 'deleting',
+          before: [MAIN, SIDE],
+          after: [MAIN],
+          run: (bots) => bots.deleteChat(BOT_KEY, SIDE.id),
+        },
+        {
+          change: 'choosing the default',
+          before: [MAIN, SIDE],
+          after: [MAIN, SIDE],
+          overrides: { defaultChatId: SIDE.id, mainSessionId: SIDE.sessionId },
+          run: (bots) => bots.setDefaultChat(BOT_KEY, SIDE.id),
+        },
+      ]
+      it.each(changes)(
+        'keeps $change through older updates and an older list',
+        async ({ before, after, overrides, run, answer }) => {
+          const page = await openBotPage(before)
+          page.bots().showChat(BOT_KEY, before.at(-1)!.id)
+          const asked = deferred<BotList>()
+          hostAtMock.mockReturnValueOnce(asked.promise)
+          const loading = page.bots().load(HOST_B)
+          const changed = botAt(6_000, after, overrides)
+          hostAtMock.mockResolvedValueOnce(answer ? answer(changed) : changed)
+          await run(page.bots())
+
+          const state = () => {
+            const { chats, mainSessionId, defaultChatId } = page.bots().byId[BOT_KEY]!
+            return { chats, mainSessionId, defaultChatId, shown: page.shown().id }
+          }
+          const settled = state()
+          expect(settled).toMatchObject({
+            chats: after,
+            mainSessionId: changed.mainSessionId,
+            defaultChatId: changed.defaultChatId,
+          })
+          for (const at of [3_000, 6_000, 4_000]) {
+            page.push(botAt(at, before))
+            expect(state()).toEqual(settled)
+          }
+          asked.resolve(listOf(botAt(5_000, before)))
+          await loading
+          expect(state()).toEqual(settled)
+        },
+      )
+
+      it('keeps the newer of two answers that come in the wrong order', async () => {
+        const page = await openBotPage()
+        const renamed = deferred<BotView>()
+        const deleted = deferred<BotView>()
+        hostAtMock.mockReturnValueOnce(renamed.promise).mockReturnValueOnce(deleted.promise)
+        const renaming = page.bots().renameChat(BOT_KEY, MAIN.id, 'Renamed')
+        const deleting = page.bots().deleteChat(BOT_KEY, SIDE.id)
+        const main = { ...MAIN, title: 'Renamed', updatedAt: 6_000 }
+        deleted.resolve(botAt(6_100, [main]))
+        await deleting
+        renamed.resolve(botAt(6_000, [main, SIDE]))
+        await renaming
+        expect(page.bots().byId[BOT_KEY]!.chats).toEqual([main])
+      })
+
+      it.each([
+        { gone: 'deleted', chats: [MAIN, SIDE] },
+        { gone: 'archived', chats: [MAIN, SIDE, { ...BLANK, archived: true, updatedAt: 7_000 }] },
+      ])('leaves a new chat a newer update says was $gone', async ({ chats }) => {
+        const page = await openBotPage()
+        hostAtMock.mockResolvedValueOnce({
+          chatId: BLANK.id,
+          bot: botAt(5_000, [MAIN, SIDE, BLANK]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(4_000, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(BLANK.id)
+        page.push(botAt(7_000, chats))
+        expect(page.shown().id).toBe(MAIN.id)
+        expect(page.openIds()).toEqual(['main', 'side'])
+      })
+
+      it('takes every update as it comes once that of the click has arrived', async () => {
+        const page = await openBotPage()
+        const made = botAt(5_000, [MAIN, SIDE, BLANK])
+        hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+        await page.bots().newChat(BOT_KEY)
+        page.push(botAt(4_000, [MAIN, SIDE]))
+        page.push(made)
+        // Deleted elsewhere within the same millisecond.
+        page.push(botAt(5_000, [MAIN, SIDE]))
+        expect(page.openIds()).toEqual(['main', 'side'])
+        expect(page.shown().id).toBe(MAIN.id)
+        // The clock of the computer was set back.
+        page.push(botAt(1_500, [MAIN]))
+        expect(page.openIds()).toEqual(['main'])
+      })
+
+      it('takes the state of a computer that restarted with its clock set back', async () => {
+        const page = await openBotPage()
+        const made = { ...BLANK, createdAt: 9_000, updatedAt: 9_000 }
+        hostAtMock.mockResolvedValueOnce({
+          chatId: made.id,
+          bot: botAt(9_000, [MAIN, SIDE, made]),
+        })
+        await page.bots().newChat(BOT_KEY)
+        // The connection ended before the update of the click, and the next one reads the list.
+        const later = chat('later', { createdAt: 2_500, updatedAt: 2_500 })
+        hostAtMock.mockResolvedValueOnce(listOf(botAt(2_500, [MAIN, SIDE, later])))
+        await page.bots().load(HOST_B)
+        expect(page.openIds()).toEqual(['main', 'side', 'later'])
+        page.push(botAt(2_600, [MAIN, later]))
+        expect(page.openIds()).toEqual(['main', 'later'])
+      })
+
+      describe('while a new chat is on its way', () => {
+        const OVERVIEW = { kind: 'overview' }
+        const BOT_PAGE = { kind: 'bot', botId: BOT_KEY }
+
+        const openApp = async (chats?: BotChat[]) => {
+          const page = await openBotPage(chats)
+          const { waitsForNewChat } = await import('./bots')
+          const view = await import('./view')
+          const { startNewBotChat } = await import('@renderer/features/bots/start-bot-chat')
+          const made = deferred<{ chatId: string; bot: BotView }>()
+          hostAtMock.mockReturnValue(made.promise)
+          view.openOverview()
+          return {
+            ...page,
+            view,
+            main: () => view.useViewStore.getState().main,
+            waits: () => waitsForNewChat(page.bots(), BOT_KEY),
+            pick: (picked: BotChat) => page.bots().showChat(BOT_KEY, picked.id),
+            click: () => startNewBotChat(BOT_KEY),
+            answer: async () => {
+              made.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+              await vi.advanceTimersByTimeAsync(0)
+            },
+            fail: async () => {
+              made.reject(new Error('Not connected'))
+              await vi.advanceTimersByTimeAsync(0)
+            },
+          }
+        }
+
+        it('waits on the page of the Bot, and makes one chat for several clicks', async () => {
+          const app = await openApp()
+          app.pick(SIDE)
+          app.click()
+          expect(app.main()).toEqual(BOT_PAGE)
+          expect(app.waits()).toBe(true)
+          app.click()
+          app.push(botAt(3_100, [MAIN, SIDE]))
+          expect(app.waits()).toBe(true)
+
+          await app.answer()
+          expect(hostAtMock).toHaveBeenCalledTimes(1)
+          expect(app.waits()).toBe(false)
+          expect(app.shown().id).toBe(BLANK.id)
+        })
+
+        it.each([
+          { from: 'another page', page: OVERVIEW },
+          { from: 'the page of the Bot', page: BOT_PAGE },
+        ])('returns to $from when the chat cannot be made', async ({ page }) => {
+          const app = await openApp()
+          app.pick(SIDE)
+          if (page === BOT_PAGE) app.view.openBot(BOT_KEY)
+          app.click()
+          app.click()
+          await app.fail()
+          expect(toastMock).toHaveBeenCalledTimes(1)
+          expect(toastMock).toHaveBeenCalledWith('Not connected', undefined, { tone: 'warning' })
+          expect(app.main()).toEqual(page)
+          expect(app.waits()).toBe(false)
+          expect(app.shown().id).toBe(SIDE.id)
+        })
+
+        it.each(['answer', 'fail'] as const)(
+          'leaves the user where they went meanwhile (%s)',
+          async (end) => {
+            const away = await openApp()
+            away.pick(SIDE)
+            away.click()
+            away.view.openArtifacts()
+            const page = away.main()
+            await away[end]()
+            expect(away.main()).toEqual(page)
+            expect(away.shown().id).toBe(end === 'answer' ? BLANK.id : SIDE.id)
+          },
+        )
+
+        it.each(['answer', 'fail'] as const)(
+          'leaves the user on the chat they picked meanwhile (%s)',
+          async (end) => {
+            const app = await openApp()
+            app.pick(SIDE)
+            app.click()
+            // The one shown before the click is a choice too.
+            app.pick(SIDE)
+            expect(app.waits()).toBe(false)
+            await app[end]()
+            expect(app.main()).toEqual(BOT_PAGE)
+            expect(app.shown().id).toBe(SIDE.id)
+          },
+        )
+
+        it('keeps a blank chat in view, which its computer gives again', async () => {
+          const app = await openApp([MAIN, SIDE, BLANK])
+          app.pick(BLANK)
+          app.type('Half a sentence')
+          app.click()
+          expect(app.waits()).toBe(false)
+          expect(app.typed()).toBe('Half a sentence')
+          await app.answer()
+          expect(app.shown().id).toBe(BLANK.id)
+          expect(app.typed()).toBe('Half a sentence')
+        })
+      })
     })
   })
 
@@ -26976,6 +28036,131 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('agentInbox list read in pages (#1005)', () => {
+    type Item = import('@shared/agent-inbox').AgentInboxItem
+    type Page = { items: Item[]; nextCursor?: string | null }
+    const REMOTE_HOST = 'e'.repeat(32)
+
+    const message = (id: string, overrides: Partial<Item> = {}): Item => ({
+      id,
+      sessionId: `sess-${id}`,
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: `Message ${id}`,
+      taskTitle: 'Task',
+      status: 'open',
+      unread: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      ...overrides,
+    })
+
+    /** The store as it starts, and the pages asked for, each answered by the test. */
+    const setup = async (known: Item[] = []) => {
+      const { useAgentInboxStore: store } = await import('./agent-inbox')
+      store.setState({
+        byId: Object.fromEntries(known.map((item) => [item.id, item])),
+        hosts: Object.fromEntries(known.map((item) => [item.id, null])),
+        loadedHosts: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+      const asked: { params: unknown; answer: Deferred<Page> }[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method !== 'agentInbox.list') return new Promise(() => {})
+        const answer = deferred<Page>()
+        asked.push({ params, answer })
+        return answer.promise
+      })
+      const answer = async (index: number, page: Page): Promise<void> => {
+        asked[index]!.answer.resolve(page)
+        await flushMicrotasks()
+      }
+      return { store, asked, answer }
+    }
+
+    it('shows the first page at once and reads on, dropping what no page had only at the end', async () => {
+      const gone = message('gone')
+      const elsewhere = message('elsewhere')
+      const { store, asked, answer } = await setup([gone, elsewhere])
+      store.setState((s) => ({ hosts: { ...s.hosts, elsewhere: REMOTE_HOST } }))
+      const load = store.getState().load(null)
+      expect(asked.map((ask) => ask.params)).toEqual([{ status: 'all', cursor: null }])
+
+      await answer(0, { items: [message('a'), message('b')], nextCursor: 'after-b' })
+      expect(store.getState().loaded).toBe(true)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'elsewhere', 'gone'])
+      expect(asked[1]?.params).toEqual({ status: 'all', cursor: 'after-b' })
+
+      await answer(1, { items: [message('c')], nextCursor: null })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(2)
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'b', 'c', 'elsewhere'])
+      expect(store.getState().hosts).toEqual({ a: null, b: null, c: null, elsewhere: REMOTE_HOST })
+    })
+
+    it('takes the whole list of a host from before the pages in one answer', async () => {
+      const { store, asked, answer } = await setup([message('gone')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')] })
+      expect(await load).toEqual({ ok: true })
+      expect(asked).toHaveLength(1)
+      expect(Object.keys(store.getState().byId)).toEqual(['a'])
+    })
+
+    it('keeps what changed since the list was asked for, though a page still has it as it was', async () => {
+      const { store, answer } = await setup([message('answered'), message('renamed')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('first')], nextCursor: 'after-first' })
+
+      // While the second page is on its way: news of messages known here, and of ones that are not.
+      const { archive, receive } = store.getState()
+      void archive('answered')
+      const renamed = message('renamed', { title: 'New title' })
+      receive({ item: renamed }, null)
+      receive({ removedId: 'deleted' }, null)
+      receive({ removedId: 'on-another-host' }, REMOTE_HOST)
+      receive({ allRead: true }, null)
+      const unread = message('unread-again')
+      receive({ item: unread }, null)
+      const posted = message('posted')
+      receive({ item: posted }, null)
+
+      await answer(1, {
+        items: [
+          message('answered'),
+          message('renamed'),
+          message('deleted'),
+          message('on-another-host'),
+          message('unread-again', { unread: false }),
+          message('older'),
+        ],
+        nextCursor: null,
+      })
+      await load
+      const { byId } = store.getState()
+      expect(byId.answered?.status).toBe('done')
+      expect(byId.renamed).toEqual({ ...renamed, unread: false })
+      expect(byId.deleted).toBeUndefined()
+      expect(byId['on-another-host']).toBeDefined()
+      expect(byId['unread-again']).toBe(unread)
+      expect(byId.posted).toBe(posted)
+      expect(byId.first?.unread).toBe(false)
+      expect(byId.older?.unread).toBe(false)
+    })
+
+    it('keeps the pages it has when a later one fails, and drops nothing', async () => {
+      const { store, asked, answer } = await setup([message('known')])
+      const load = store.getState().load(null)
+      await answer(0, { items: [message('a')], nextCursor: 'after-a' })
+      asked[1]!.answer.reject(new Error('Request timed out'))
+      expect(await load).toEqual({ ok: false, error: 'Request timed out' })
+      expect(Object.keys(store.getState().byId).sort()).toEqual(['a', 'known'])
+      expect(store.getState().error).toBe('Request timed out')
+    })
+  })
+
   describe('swarm coordinator action draft preservation (#7175) and stale focus cleanup (#7178)', () => {
     it('appends switch-model instruction while preserving unsent text, comments, attachments, and persisted draft (#7175)', async () => {
       const draftsMod = await import('@renderer/features/session/composer/drafts')
@@ -29901,6 +31086,63 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(draftsMod.readDraft(botDraftKey)).toBe('')
       expect(draftsMod.readDraft(`bot:${remoteBotId}:chat-rem-1`)).toBe('Check remote cluster')
       expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+    })
+
+    it('ends on the new chat of a remote Bot while its older updates come in (#1113)', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const remoteBotId = scopedBotIdForHost(REMOTE_HOST, 'bot-busy')
+      const main = { ...makeBotView('bot-busy').chats![0]!, sessionId: 'sess-main' }
+      const botWith = (at: number, chats: NonNullable<BotView['chats']>) =>
+        makeBotView('bot-busy', { mainSessionId: 'sess-main', chats, updatedAt: at })
+      const older = () => {
+        for (const at of [2_000, 2_500, 3_000]) {
+          botsMod.useBotsStore
+            .getState()
+            .receiveBot(botWith(at, [main]), REMOTE_HOST, { pushed: true })
+        }
+      }
+      botsMod.useBotsStore.getState().receiveBot(botWith(1_500, [main]), REMOTE_HOST)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      viewMod.chooseNewSessionBot(remoteBotId)
+      const draftKey = draftsMod.newSessionDraftId({ botId: remoteBotId })
+      draftsMod.writeDraft(draftKey, 'Look at the build')
+      draftsMod.flushDraft(draftKey)
+
+      const made = {
+        id: 'chat-new',
+        kind: 'user' as const,
+        sessionId: null as string | null,
+        title: '',
+        archived: false,
+        createdAt: 3_000,
+        updatedAt: 3_000,
+      }
+      const shown: Array<string | null> = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'bots.newChat') {
+          return Promise.resolve({ chatId: made.id, bot: botWith(3_000, [main, made]) })
+        }
+        if (method === 'bots.sendChat') {
+          older()
+          shown.push(botsMod.useBotsStore.getState().chatShown[remoteBotId] ?? null)
+          const sent = { ...made, sessionId: 'sess-new', title: 'Look', updatedAt: 3_100 }
+          return Promise.resolve({ sessionId: 'sess-new', bot: botWith(3_100, [main, sent]) })
+        }
+        return Promise.resolve(undefined)
+      })
+      await sendBotMod.startNewSessionBotChat({ botId: remoteBotId, draftKey, paneId: null })
+      older()
+
+      expect(shown).toEqual([made.id])
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+      expect(botsMod.useBotsStore.getState().chatShown[remoteBotId]).toBe(made.id)
+      expect(botsMod.shownBotChatSession(remoteBotId)).toBe('sess-new')
     })
 
     it('keeps the New session draft untouched when bots.newChat fails', async () => {

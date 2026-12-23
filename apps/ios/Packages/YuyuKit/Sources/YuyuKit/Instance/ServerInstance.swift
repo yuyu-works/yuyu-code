@@ -756,7 +756,8 @@ public struct ServerInstance: Codable, Hashable, Sendable, Identifiable {
   }
 
   public var isOfficial: Bool { id == Self.officialId && mode == .hosted }
-  public var isPrivate: Bool { mode == .selfHosted || egress == .internalOnly }
+  /// A server that was added is a company's, whatever it calls itself.
+  public var isPrivate: Bool { !isOfficial || egress == .internalOnly }
   public var originURL: URL { URL(string: origin) ?? AccountService.production }
   public var storageScope: InstanceStorageScope { InstanceStorageScope(instance: self) }
 

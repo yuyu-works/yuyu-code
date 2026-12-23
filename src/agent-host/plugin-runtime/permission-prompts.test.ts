@@ -43,7 +43,7 @@ describe('optional permission prompts', () => {
 
   it('coalesces duplicate requests and accepts only the first local decision', async () => {
     const { prompts, events, ask, id } = setup()
-    expect(await prompts.ask('example', 'sessions.start')).toBe(false)
+    expect(await prompts.ask('example', 'sessions.start')).toBeNull()
     const pending = ask()
     expect(ask()).toBe(pending)
     prompts.answer(id(), true, 'other')
@@ -59,13 +59,13 @@ describe('optional permission prompts', () => {
     const pending = ask()
     record.dir = 'v-two'
     prompts.answer(id(), true, 'local')
-    expect(await pending).toBe(false)
+    expect(await pending).toBeNull()
     const disconnected = ask()
     prompts.portClosed('local')
-    expect(await disconnected).toBe(false)
+    expect(await disconnected).toBeNull()
     const disabled = ask()
     prompts.cancel('example')
-    expect(await disabled).toBe(false)
+    expect(await disabled).toBeNull()
   })
 
   it('rejects a reply after the deadline even before the timeout callback runs', async () => {
@@ -75,7 +75,7 @@ describe('optional permission prompts', () => {
       const pending = ask()
       vi.setSystemTime(Date.now() + 20_000)
       prompts.answer(id(), true, 'local')
-      expect(await pending).toBe(false)
+      expect(await pending).toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -87,7 +87,7 @@ describe('optional permission prompts', () => {
       const { ask } = setup()
       const pending = ask()
       vi.advanceTimersByTime(20_000)
-      expect(await pending).toBe(false)
+      expect(await pending).toBeNull()
     } finally {
       vi.useRealTimers()
     }

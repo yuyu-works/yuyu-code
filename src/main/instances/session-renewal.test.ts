@@ -12,6 +12,7 @@ import {
   type InstanceSignInFailure,
 } from '@shared/instances'
 import { InstanceManager } from './manager'
+import { readRenewalAnswer } from './session-renewal'
 import { instanceSessionFilePath } from './storage'
 import {
   everythingIn,
@@ -279,6 +280,7 @@ describe('a company sign-in that its server renews', () => {
     [400, 'invalid_grant', 'authorization_code_reused', 'signed-out-for-safety'],
     [400, 'invalid_grant', 'signed_out_from_account_page', 'signed-out-elsewhere'],
     [400, 'invalid_grant', 'signed_out_by_admin', 'signed-out-by-admin'],
+    [400, 'invalid_grant', 'constructor', null],
     [403, 'group_not_allowed', undefined, 'no-access'],
     [403, 'account_disabled', 'account_disabled', 'disabled'],
     [400, 'invalid_session_proof', 'signature', null],
@@ -345,6 +347,22 @@ describe('a company sign-in that its server renews', () => {
     server.answer = null
     await start()
     expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+  })
+
+  it.each([
+    ['2.0.0', '2.0.0'],
+    ['2.0.0 or later', null],
+    ['the newest one', null],
+    ['2.0', null],
+    ['', null],
+    [2, null],
+    [undefined, null],
+  ])('is asked for an update with %j, and shows %j as its version', (minimum, shows) => {
+    const body = { error: 'client_upgrade_required', minimumClientVersion: minimum }
+    expect(readRenewalAnswer({ status: 426, headers: new Headers(), body })).toMatchObject({
+      kind: 'trouble',
+      trouble: { failure: 'upgrade-required', minimumClientVersion: shows },
+    })
   })
 
   it.each<[number, string, number]>([

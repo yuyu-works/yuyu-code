@@ -421,6 +421,11 @@
   transition: background-color 100ms ease;
 }
 
+/* One height for all: queue-scroll.ts counts on it to leave out the rows far from the view. */
+.k-ov-q-rows > .k-ov-q-row {
+  height: 51px;
+}
+
 .k-ov-q-row[data-selected],
 .k-ov-q-row[data-checked] {
   background: var(--bg-selected);

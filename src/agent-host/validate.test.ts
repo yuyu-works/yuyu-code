@@ -6606,6 +6606,13 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.list']({ limit: 0 }))
     rejects(() => posix['agentInbox.list']({ limit: 501 }))
     rejects(() => posix['agentInbox.list']({ limit: 1.5 }))
+    expect(posix['agentInbox.list']({ cursor: null })).toEqual({ cursor: null })
+    expect(posix['agentInbox.list']({ cursor: 'open:1000:ibx-1' })).toEqual({
+      cursor: 'open:1000:ibx-1',
+    })
+    rejects(() => posix['agentInbox.list']({ cursor: '' }))
+    rejects(() => posix['agentInbox.list']({ cursor: 1_000 }))
+    rejects(() => posix['agentInbox.list']({ cursor: 'o'.repeat(200) }))
 
     // agentInbox.answer
     expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
@@ -7433,6 +7440,13 @@ describe('static model provider requests', () => {
     rejects(() =>
       posix['plugins.pageMedia']({ pluginId, instance, ref: 'https://example.com/a.png' }),
     )
+    const release = (refs: unknown) =>
+      posix['plugins.pageMediaRelease']({ pluginId, instance, refs, extra: 1 })
+    const refs = Array.from({ length: 50 }, (_, i) => `pm_0123456789abcdef${i}`)
+    expect(release(refs)).toEqual({ pluginId, instance, refs })
+    for (const bad of [undefined, refs[0], [], [...refs, refs[0]], [refs[0], '../a.png'], [1]])
+      rejects(() => release(bad))
+    rejects(() => posix['plugins.pageMediaRelease']({ pluginId, instance: 'bad', refs }))
 
     const job = 'job_0123456789abcdef'
     expect(posix['plugins.pendingJobConsents'](undefined)).toBeUndefined()

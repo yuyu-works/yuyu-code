@@ -143,6 +143,7 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from '@shared/routines'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
@@ -863,6 +864,15 @@ function isAutoFixMaxFailures(value: unknown, path: string): string | null {
     : `"${path}" must be an integer between ${AUTOFIX_FAILURES_MIN} and ${AUTOFIX_FAILURES_MAX}`
 }
 
+function isRoutinePausePercent(value: unknown, path: string): string | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= ROUTINE_PAUSE_PERCENT_MIN &&
+    value <= ROUTINE_PAUSE_PERCENT_MAX
+    ? null
+    : `"${path}" must be an integer between ${ROUTINE_PAUSE_PERCENT_MIN} and ${ROUTINE_PAUSE_PERCENT_MAX}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -879,6 +889,7 @@ const SECTION_FIELDS = {
     sessionTitles: isBoolean,
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
+    routinePausePercent: isRoutinePausePercent,
     autoResumeAfterUpdate: isBoolean,
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
@@ -4045,6 +4056,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,
+    routinePausePercent: settings.general.routinePausePercent,
     sponsoredProviders: settings.general.sponsoredProviders, // yuyu: the host filters its presets
     autoResumeAfterUpdate: settings.general.autoResumeAfterUpdate,
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,

@@ -68,6 +68,12 @@ export interface RoutineRef {
   scheduledFor: number | null // the scheduled time it stands for; null for Run now
 }
 
+/** The computer a routine was synced from, as it was when the copy was made. */
+export interface RoutineSource {
+  deviceId: string | null // the ID cloud sync knows it by; null when the item had none
+  name: string | null // null when the account had no name for it
+}
+
 export interface Routine {
   id: string // 'r-' and 12 hex digits
   name: string // the user's, or the prompt's first line cut to 60 characters
@@ -106,6 +112,8 @@ export interface Routine {
   reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /** Set once, when cloud sync makes the copy. Copies made by earlier versions have none. */
+  syncedFrom?: RoutineSource
   enabled: boolean
   createdAt: number
   updatedAt: number
@@ -126,6 +134,13 @@ export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
 export type KeptRunSessions = (typeof KEPT_RUN_SESSIONS)[number]
 
+/** The use of a plan limit, in percent, that pauses an agent's routines: what the user may set. */
+export const ROUTINE_PAUSE_PERCENT_MIN = 50
+export const ROUTINE_PAUSE_PERCENT_MAX = 100
+
+/** Also what a host without the setting goes by, and a skip recorded before it. */
+export const DEFAULT_ROUTINE_PAUSE_PERCENT = 90
+
 export const PROMPT_CHARS = 100_000
 export const ROUTINE_NAME_CHARS = 120
 export const ROUTINE_NAME_FROM_PROMPT = 60
@@ -134,11 +149,21 @@ export const ROUTINE_OPTION_CHARS = 200
 export const ROUTINE_READ_ROOTS_LIMIT = 20
 export const ROUTINE_PATH_CHARS = 4096
 export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
+const ROUTINE_SOURCE_CHARS = 200
+
+/** Reads a source from a file or a synced item: what is unreadable in it is unknown. */
+export function routineSourceOf(value: unknown): RoutineSource | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { deviceId, name } = value as Record<string, unknown>
+  const text = (part: unknown): string | null =>
+    typeof part === 'string' && part.length > 0 && part.length <= ROUTINE_SOURCE_CHARS ? part : null
+  return { deviceId: text(deviceId), name: text(name) }
+}
 
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
+  'id' | 'syncedFrom' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean
@@ -212,6 +237,7 @@ export interface RoutineRun {
   count: number // scheduled times it stands for: more than 1 for a catch-up or merged skips
   status: RunStatus
   reason: 'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | null // why it was skipped
+  pausePercent?: number // for 'plan_limit', the view's `pausePercent` then; absent on older skips
   sessionId: string | null // null for a skip, and once the session is deleted or removed
   startedAt: number | null
   endedAt: number | null
@@ -252,6 +278,7 @@ export function runDigest(run: RoutineRun): RunDigest {
     count: run.count,
     status: run.status,
     reason: run.reason,
+    ...(run.pausePercent === undefined ? {} : { pausePercent: run.pausePercent }),
     sessionId: run.sessionId,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
@@ -279,6 +306,8 @@ export interface RoutineView extends Routine {
     usedPercent: number | null // null when the window is reached
     resetsAt: number | null // null when the window gives no reset; the pause then lasts an hour
   } | null
+  /** The use of a plan limit, in percent, that pauses its routines; older hosts send none. */
+  pausePercent?: number
   activeRun: RoutineRun | null
   lastRun: RoutineRun | null
   unseen: { failed: number; ended: number } // runs not seen since they ended
@@ -452,6 +481,7 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
       run.reason === 'plan_limit' ||
       run.reason === 'bot_limit' ||
       run.reason === 'bot_unavailable') &&
+    (run.pausePercent === undefined || typeof run.pausePercent === 'number') &&
     (run.sessionId === null || typeof run.sessionId === 'string') &&
     time(run.startedAt) &&
     time(run.endedAt) &&

@@ -18,6 +18,8 @@ export interface TestFixtures {
   profiles?: TestProfile[]
   /** What becomes of each job the script submits, in order. */
   jobs?: TestJob[]
+  /** What becomes of each file picker the script opens, in order. */
+  picks?: TestPick[]
 }
 
 export interface TestProfile {
@@ -47,6 +49,30 @@ export interface TestJob {
   failure?: 'service_error' | 'timeout' | 'connection_failed' | 'parse_failed' | 'too_large'
   /** The service never answers, so the job stays under way until a restart or a cancellation. */
   pending?: boolean
+}
+
+/**
+ * The user's side of `yuyu.files.pick`. No file is read: the app's own checks run on what this says
+ * of each image, and give those they take the references `pm_offline-1`, `pm_offline-2` and so on.
+ */
+export interface TestPick {
+  /** The images the user chooses. */
+  images?: TestImage[]
+  /**
+   * The user closes the picker without a choice, or leaves it open until its time is over. With no
+   * images either, it stays open.
+   */
+  close?: 'cancel' | 'expire'
+  /** Why the app takes none of the chosen images, for a reason this cannot show otherwise. */
+  failure?: 'unsupported_type' | 'too_large' | 'busy' | 'unavailable' | 'failed'
+}
+
+/** One chosen image. What is left out makes it a small PNG of 1024 by 1024 pixels. */
+export interface TestImage {
+  mime?: 'image/png' | 'image/jpeg' | 'image/webp'
+  width?: number
+  height?: number
+  bytes?: number
 }
 
 /** Each entry of tests.json runs in a new sandbox with empty storage. */

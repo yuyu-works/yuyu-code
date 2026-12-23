@@ -1,8 +1,9 @@
 // Multi-host Zustand store for non-blocking Agent inbox messages (`agentInbox.*`).
-// Fetches open + done messages from the local host and every connected remote host,
+// Fetches open + done messages from the local host and every connected remote host in pages,
 // applies live `agentInbox.changed` events, and performs optimistic updates for actions.
 
 import { create } from 'zustand'
+import type { HostResult } from '@shared/agent-host'
 import {
   AGENT_INBOX_DEFAULT_LATER_MS,
   defaultAgentInboxAnswerLabel,
@@ -13,14 +14,17 @@ import {
 import {
   applyAgentInboxArchiveReports,
   applyAgentInboxEvent,
-  applyAgentInboxList,
+  applyAgentInboxListPage,
   applyAgentInboxMarkAllRead,
   createEmptyAgentInboxState,
+  noteAgentInboxListEvent,
   removeAgentInboxHost,
   rollbackAgentInboxArchiveReports,
+  startAgentInboxListRead,
   type AgentInboxArchiveHostFailure,
   type AgentInboxArchiveReportsResult,
   type AgentInboxChangedPayload,
+  type AgentInboxListRead,
   type AgentInboxStoreState,
   type OverviewLoadResult,
 } from '@shared/home-inbox'
@@ -33,8 +37,11 @@ function isUnsupportedRemoteInboxRpc(error: unknown, message: string): boolean {
   return code === 'unknown_method' || code === 'not_implemented' || UNSUPPORTED_RPC_RE.test(message)
 }
 
+/** The lists being read now, which what their hosts say meanwhile is newer than. */
+const listReads = new Set<AgentInboxListRead>()
+
 interface AgentInboxStore extends AgentInboxStoreState {
-  /** Local host completed initial load (even if empty or unsupported). */
+  /** Local host answered the first page of its list (even if empty or unsupported). */
   loaded: boolean
   error: string | null
   /** Last load error per remote host id (cleared on success or host close). */
@@ -63,21 +70,30 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   remoteErrors: {},
 
   async load(hostId = null) {
+    const read = startAgentInboxListRead(get(), hostId)
+    listReads.add(read)
     try {
-      const result = await hostAt(hostId, 'agentInbox.list', { status: 'all' })
-      for (const item of result.items) {
-        learnAgentInboxHost(item.id, hostId)
-      }
-      set((state) => {
-        const next = applyAgentInboxList(state, hostId, result.items)
-        if (hostId === null) {
-          return { ...next, loaded: true, error: null }
+      let cursor: string | null = null
+      do {
+        const page: HostResult<'agentInbox.list'> = await hostAt(hostId, 'agentInbox.list', {
+          status: 'all',
+          cursor,
+        })
+        for (const item of page.items) {
+          learnAgentInboxHost(item.id, hostId)
         }
-        if (!(hostId in state.remoteErrors)) return next
-        const remoteErrors = { ...state.remoteErrors }
-        delete remoteErrors[hostId]
-        return { ...next, remoteErrors }
-      })
+        set((state) => {
+          const next = applyAgentInboxListPage(state, read, page)
+          if (hostId === null) {
+            return { ...next, loaded: true, error: null }
+          }
+          if (!(hostId in state.remoteErrors)) return next
+          const remoteErrors = { ...state.remoteErrors }
+          delete remoteErrors[hostId]
+          return { ...next, remoteErrors }
+        })
+        cursor = page.nextCursor ?? null
+      } while (cursor !== null)
       return { ok: true }
     } catch (caught) {
       const message = errorMessage(caught)
@@ -105,12 +121,17 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         }))
       }
       return { ok: false, error: message }
+    } finally {
+      listReads.delete(read)
     }
   },
 
   receive(event, hostId) {
     if (event.item) {
       learnAgentInboxHost(event.item.id, hostId)
+    }
+    for (const read of listReads) {
+      if (read.hostId === hostId) noteAgentInboxListEvent(read, event)
     }
     set((state) => applyAgentInboxEvent(state, hostId, event))
   },

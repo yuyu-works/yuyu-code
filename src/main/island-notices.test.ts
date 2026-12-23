@@ -89,6 +89,7 @@ function makeHost(
     requests: new Map(),
     tasks: new Map(),
     botNames: new Map(),
+    botRequests: new Set(),
   }
 }
 
@@ -102,6 +103,7 @@ function makeRemoteHost(id: string, agents: AgentStatus[], offline: boolean, nam
     requests: new Map(),
     tasks: new Map(),
     botNames: new Map(),
+    botRequests: new Set(),
   }
 }
 

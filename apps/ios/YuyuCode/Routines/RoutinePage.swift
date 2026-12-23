@@ -281,6 +281,12 @@ struct RoutinePage: View {
     case .waiting: return String(localized: "A run is waiting for you")
     case .running, .starting, .queued: return String(localized: "A run is going")
     case .paused(let pause):
+      // A window that is used up pauses its routines whatever that number is.
+      if let pause, pause.usedPercent != nil, let percent = routine.pausePercent.map(UsageFormat.wholePercent) {
+        return pause.resetsAt.map {
+          String(localized: "Plan use reached \(percent), paused until \(RoutineFormat.resume($0))", table: "Yuyu")
+        } ?? String(localized: "Plan use reached \(percent)", table: "Yuyu")
+      }
       return pause?.resetsAt.map { String(localized: "Near the plan limit until \(RoutineFormat.resume($0))") }
         ?? String(localized: "Near the plan limit")
     case .done: return String(localized: "It ran once and won’t run again")
@@ -754,6 +760,11 @@ private struct RunRow: View {
       } ?? String(localized: "Running")
     case .skipped:
       if run.reason == "plan_limit" {
+        if let percent = run.pausePercent.map(UsageFormat.wholePercent) {
+          return run.count > 1
+            ? String(localized: "Skipped \(run.count) times · Plan use reached \(percent)", table: "Yuyu")
+            : String(localized: "Paused · plan use reached \(percent)", table: "Yuyu")
+        }
         return run.count > 1
           ? String(localized: "Skipped \(run.count) times · Paused near plan limit")
           : String(localized: "Paused near plan limit")

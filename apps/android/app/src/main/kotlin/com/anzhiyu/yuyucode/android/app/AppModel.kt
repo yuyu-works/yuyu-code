@@ -114,8 +114,7 @@ import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.account.RenewalTrouble
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
-import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
-import com.anzhiyu.yuyucode.kit.account.SignInFailure
+import com.anzhiyu.yuyucode.kit.account.SignInBrowser
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
@@ -295,24 +294,6 @@ data class ExternalNavCommand(
     val stack: List<AppRoute>,
     val needsBackfill: Boolean = false,
 )
-
-/** A browser sign-in to a company server: the one under way, or how the last one failed. */
-internal data class CompanySignIn(
-    val instanceKey: String,
-    val phase: Phase = Phase.Waiting(),
-    /** The page the browser was sent to. */
-    val address: String? = null,
-) {
-    sealed interface Phase {
-        /** The server has to answer before the browser opens. */
-        data object Starting : Phase
-
-        /** Without a browser on this device the user has to open the address on their own. */
-        data class Waiting(val hasBrowser: Boolean = true) : Phase
-        data object TimedOut : Phase
-        data class Failed(val failure: SignInFailure) : Phase
-    }
-}
 
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
@@ -504,8 +485,7 @@ class AppModel(val context: Context) {
     private var pendingBackfillSession: Pair<String, String>? = null
 
     /** 等待系统浏览器 OAuth 重定向回调的挂起点。 */
-    private var pendingOAuthCallback: CompletableDeferred<String>? = null
-    private var oauthResumeCancelJob: Job? = null
+    private val signInBrowser = SignInBrowser(scope)
     private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
     // Main-thread ownership only. A provisional channel must never be adopted from hostsFlow.
@@ -1032,7 +1012,7 @@ class AppModel(val context: Context) {
     fun removeCompanyServer(instanceKey: String): Boolean {
         val wasActive = activeScope.instance.key == instanceKey
         val removed = instanceManager.registry.remove(instanceKey) ?: return false
-        if (_companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
+        if (companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
         if (wasActive) {
             // Its data goes once the outgoing scope has let go of the sign-in, before the server is told.
             activateInstance(
@@ -2553,39 +2533,17 @@ class AppModel(val context: Context) {
     suspend fun signInWithBrowser(activityContext: Context): AccountStatus {
         // The sign-in address carries this device's name, so save the one set before the sign-in first.
         ensurePreSignInDeviceNamePreserved()
-        return account.signIn { authUrl -> awaitCallback { openSignInPage(activityContext, authUrl) } }
-    }
-
-    /** Waits for the browser to come back from the page that [open] shows. */
-    private suspend fun awaitCallback(open: () -> Unit): String {
-        oauthResumeCancelJob?.cancel()
-        val deferred = CompletableDeferred<String>()
-        pendingOAuthCallback = deferred
-        try {
-            open()
-            return deferred.await()
-        } finally {
-            // Its page went away: a callback that comes later completes from the kept sign-in.
-            if (pendingOAuthCallback === deferred) pendingOAuthCallback = null
-        }
+        return account.signIn { authUrl -> signInBrowser.await(authUrl) { openSignInPage(activityContext, it) } }
     }
 
     private fun openSignInPage(activityContext: Context, address: String) {
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activityContext, Uri.parse(address))
     }
 
-    private val _companySignIn = MutableStateFlow<CompanySignIn?>(null)
+    private val companySignIns = CompanySignIns(scope, signInBrowser, use = ::useCompanyServer)
 
-    /**
-     * The browser sign-in to a company server that is under way, or how the last one failed, for
-     * whichever page shows that server. It goes on while the browser covers the app.
-     */
-    internal val companySignIn: StateFlow<CompanySignIn?> = _companySignIn.asStateFlow()
-
-    private class CompanySignInAttempt(val account: YuyuAccount)
-
-    /** The sign-in under way. Another one takes its place at once. */
-    private var companySignInAttempt: CompanySignInAttempt? = null
+    /** See [CompanySignIns.latest]. */
+    internal val companySignIn: StateFlow<CompanySignIn?> get() = companySignIns.latest
 
     /**
      * Signs in to the saved company server behind [instanceKey] in the browser. A server that is not in
@@ -2594,85 +2552,38 @@ class AppModel(val context: Context) {
     internal fun startCompanySignIn(activityContext: Context, instanceKey: String) {
         val instance = instanceManager.registry.findByKey(instanceKey)?.takeIf { it.isSelfHosted } ?: return
         cancelCompanySignIn()
-        val target = activeScope.takeIf { it.instance.key == instanceKey } ?: instanceManager.createScope(instance)
-        val attempt = CompanySignInAttempt(target.account)
-        companySignInAttempt = attempt
-        _companySignIn.value = CompanySignIn(instanceKey, CompanySignIn.Phase.Starting)
-        scope.launch {
-            // One that was cancelled a moment ago gives the account up before the next one takes it.
-            target.account.cancelSignIn()
-            var timedOut = false
-            val status = target.account.signIn { address ->
-                if (companySignInAttempt !== attempt) throw SignInCancelledException()
-                withTimeoutOrNull(COMPANY_SIGN_IN_TIMEOUT_MS) {
-                    awaitCallback { showCompanySignInPage(activityContext, CompanySignIn(instanceKey, address = address)) }
-                } ?: run {
-                    timedOut = true
-                    throw SignInCancelledException()
-                }
-            }
-            if (companySignInAttempt === attempt) finishCompanySignIn(target, status, timedOut)
-        }
-    }
-
-    private fun showCompanySignInPage(activityContext: Context, signIn: CompanySignIn) {
-        val opened = runCatching { openSignInPage(activityContext, checkNotNull(signIn.address)) }.isSuccess
-        _companySignIn.value = signIn.copy(phase = CompanySignIn.Phase.Waiting(hasBrowser = opened))
+        companySignIns.start(scopeOf(instance)) { openSignInPage(activityContext, it) }
     }
 
     /** Shows the browser again for the sign-in under way, or starts over after one that failed. */
     internal fun retryCompanySignIn(activityContext: Context) {
-        val signIn = _companySignIn.value ?: return
-        if (signIn.phase is CompanySignIn.Phase.Waiting && signIn.address != null) {
-            oauthResumeCancelJob?.cancel()
-            showCompanySignInPage(activityContext, signIn)
-        } else {
+        val signIn = companySignIn.value ?: return
+        if (!companySignIns.showAgain { openSignInPage(activityContext, it) }) {
             startCompanySignIn(activityContext, signIn.instanceKey)
         }
     }
 
-    /** Ends the sign-in under way without a word, or puts away how the last one failed. */
-    internal fun cancelCompanySignIn() {
-        _companySignIn.value = null
-        val attempt = companySignInAttempt ?: return
-        companySignInAttempt = null
-        cancelPendingOAuth()
-        scope.launch { attempt.account.cancelSignIn() }
-    }
-
-    private suspend fun finishCompanySignIn(target: InstanceScope, status: AccountStatus, timedOut: Boolean = false) {
-        companySignInAttempt = null
-        val key = target.instance.key
-        if (status is AccountStatus.SignedIn) {
-            if (activeScope !== target) {
-                val chosen = instanceManager.registry.select(key)
-                if (chosen == null) {
-                    target.account.signOut()
-                    _companySignIn.value =
-                        CompanySignIn(key, CompanySignIn.Phase.Failed(SignInFailure.POLICY_BLOCKED))
-                    return
-                }
-                activateInstance(chosen, prepared = target)
-            }
-            _companySignIn.value = null
-            if (_state.value.phase == AppPhase.Welcome) finishWelcome()
-            return
-        }
-        val failure = (status as? AccountStatus.SignedOut)?.failure
-        _companySignIn.value = when {
-            timedOut -> CompanySignIn(key, CompanySignIn.Phase.TimedOut)
-            failure != null -> CompanySignIn(key, CompanySignIn.Phase.Failed(failure))
-            else -> null
-        }
-    }
+    internal fun cancelCompanySignIn() = companySignIns.cancel()
 
     /** Ends a sign-in to [instance] whose page is gone, as after Android ended the app behind the browser. */
     private suspend fun resumeCompanySignIn(instance: ServerInstance, callback: String) {
-        val target = activeScope.takeIf { it.instance.key == instance.key } ?: instanceManager.createScope(instance)
-        _companySignIn.value = CompanySignIn(instance.key)
-        if (target !== activeScope && _state.value.phase == AppPhase.Main) navigateTo(AppRoute.AddServer())
-        val status = target.account.completeSignIn(callback)
-        if (status == null) _companySignIn.value = null else finishCompanySignIn(target, status)
+        val target = scopeOf(instance)
+        companySignIns.resume(target, callback) {
+            if (target !== activeScope && _state.value.phase == AppPhase.Main) navigateTo(AppRoute.AddServer())
+        }
+    }
+
+    private fun scopeOf(instance: ServerInstance): InstanceScope =
+        activeScope.takeIf { it.instance.key == instance.key } ?: instanceManager.createScope(instance)
+
+    /** Makes the server that [signedIn] belongs to the one in use. False when this device may not use it. */
+    private fun useCompanyServer(signedIn: InstanceScope): Boolean {
+        if (activeScope !== signedIn) {
+            val chosen = instanceManager.registry.select(signedIn.instance.key) ?: return false
+            activateInstance(chosen, prepared = signedIn)
+        }
+        if (_state.value.phase == AppPhase.Welcome) finishWelcome()
+        return true
     }
 
     private val _resumedSignIn = MutableStateFlow<AccountStatus?>(null)
@@ -2795,10 +2706,7 @@ class AppModel(val context: Context) {
     }
 
     private fun completeOAuthCallbackUri(rawUri: String) {
-        oauthResumeCancelJob?.cancel()
-        val waiting = pendingOAuthCallback
-        pendingOAuthCallback = null
-        if (waiting == null || !waiting.complete(rawUri)) {
+        if (!signInBrowser.take(rawUri)) {
             scope.launch {
                 val companyServer = withContext(Dispatchers.IO) { instanceManager.instanceAwaitingCallback(rawUri) }
                 if (companyServer != null) {
@@ -2932,16 +2840,9 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
         apkInstaller.onActivityResumed()
-        val pending = pendingOAuthCallback ?: return
         // Without a browser of its own the user goes back and forth to open the address elsewhere.
-        if ((_companySignIn.value?.phase as? CompanySignIn.Phase.Waiting)?.hasBrowser == false) return
-        oauthResumeCancelJob?.cancel()
-        oauthResumeCancelJob = scope.launch {
-            delay(600L)
-            if (pendingOAuthCallback === pending && !pending.isCompleted) {
-                cancelPendingOAuth()
-            }
-        }
+        if ((companySignIn.value?.phase as? CompanySignIn.Phase.Waiting)?.hasBrowser == false) return
+        signInBrowser.onReturn()
     }
 
     /** Handles taps on in-app update progress or completion notifications. */
@@ -2965,11 +2866,7 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
 
-    fun cancelPendingOAuth() {
-        oauthResumeCancelJob?.cancel()
-        pendingOAuthCallback?.completeExceptionally(SignInCancelledException())
-        pendingOAuthCallback = null
-    }
+    fun cancelPendingOAuth() = signInBrowser.cancel()
 
     /** 为未登录 daemon 代签发并挂载账号凭证的执行结果。 */
     internal sealed class DaemonAttachOutcome {
@@ -4187,7 +4084,6 @@ class AppModel(val context: Context) {
         private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
-        private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L
     }
 }
 

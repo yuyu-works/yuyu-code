@@ -1,5 +1,7 @@
 import type { PageValues } from '@shared/plugin-pages'
 
+type Value = PageValues[string]
+
 interface ActionFields {
   fields?: readonly string[]
   values?: PageValues
@@ -8,6 +10,8 @@ interface ActionFields {
 /** A submitted edit may be replaced by the next read, but a later edit is still local. */
 export class PageDraft {
   private readonly dirty = new Map<string, symbol>()
+  /** What the page gave each field when it was last read. */
+  private given: PageValues = {}
 
   edit(id: string): void {
     this.dirty.set(id, Symbol())
@@ -22,10 +26,25 @@ export class PageDraft {
     const out = { ...fresh }
     for (const id of this.dirty.keys()) {
       const shown = Object.hasOwn(fresh, id) || prompts?.has(id)
-      if (shown && Object.hasOwn(current, id)) out[id] = current[id]!
+      if (shown && Object.hasOwn(current, id)) out[id] = this.kept(id, current[id]!, fresh[id])
       else this.dirty.delete(id)
     }
+    this.given = fresh
     return out
+  }
+
+  /**
+   * An edited list of images keeps the order the user gave it and stays without those they took off.
+   * It loses the ones the page has no more, and those that came since go to its end.
+   */
+  private kept(id: string, value: Value, fresh: Value | undefined): Value {
+    if (!Array.isArray(value) || !Array.isArray(fresh)) return value
+    const before = this.given[id]
+    const known = new Set([...value, ...(Array.isArray(before) ? before : [])])
+    return [
+      ...value.filter((ref) => fresh.includes(ref)),
+      ...fresh.filter((ref) => !known.has(ref)),
+    ]
   }
 
   send(current: PageValues, scope: ActionFields) {

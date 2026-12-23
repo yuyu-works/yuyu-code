@@ -18,10 +18,11 @@ const keyOf = (item: PlanItem, index: number) => `${index}:${item.content}`
 // The store changes on every streamed chunk, so the thread is read no further back than this.
 const LOOKBACK = 256
 
-function latestPlan(state: ThreadState): PlanItem[] | null {
+function latestPlan(state: ThreadState, gapBefore?: string): PlanItem[] | null {
   for (let i = state.order.length - 1; i >= Math.max(0, state.order.length - LOOKBACK); i--) {
     const entry = state.byId[state.order[i]!]
     if (entry?.kind === 'plan') return entry.items
+    if (entry && entry.id === gapBefore) break
   }
   return null
 }
@@ -61,7 +62,9 @@ useThreadsStore.subscribe((s, prev) => {
   for (const [sessionId, replica] of Object.entries(s.replicas)) {
     const before = prev.replicas[sessionId]
     if (before && before.state === replica.state && before.plan === replica.plan) continue
-    const items = replica.state ? (latestPlan(replica.state) ?? replica.plan?.items) : null
+    const items = replica.state
+      ? (latestPlan(replica.state, replica.gap?.beforeEntryId) ?? replica.plan?.items)
+      : null
     if (items) observe(sessionId, items)
   }
 })

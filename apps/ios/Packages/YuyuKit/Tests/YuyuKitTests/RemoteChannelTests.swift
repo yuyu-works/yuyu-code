@@ -96,6 +96,8 @@ actor TestHost {
   private(set) var unheard: [JSONValue] = []
   /// The `relay.prefer` messages a device sent.
   private(set) var prefers: [JSONValue] = []
+  /// The `relay.prefer-sponsor` messages a device sent.
+  private(set) var sponsorPrefers: [JSONValue] = []
   /// The pings and pongs a device sent.
   private(set) var pings = 0
   private(set) var pongs = 0
@@ -479,6 +481,9 @@ actor TestHost {
       return
     case "relay.prefer":
       prefers.append(value)
+      return
+    case "relay.prefer-sponsor":
+      sponsorPrefers.append(value)
       return
     case "standby.promote":
       // The standby, or the session's own connection after a move that failed, takes it over.

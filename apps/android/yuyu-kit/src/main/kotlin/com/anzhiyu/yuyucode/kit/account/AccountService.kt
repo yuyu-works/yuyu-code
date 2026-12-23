@@ -74,7 +74,8 @@ class AccountService(
     private val endpoints: InstanceEndpoints? = null,
     private val oidcStartPath: String? = null,
 ) {
-    private val normalizedBase: String = baseUrl.trimEnd('/')
+    /** The address of the server, which every request goes to. */
+    internal val normalizedBase: String = baseUrl.trimEnd('/')
     val isSelfHosted: Boolean get() = instanceMode == InstanceMode.SELF_HOSTED
     private val tokenPath: String get() = endpoints?.token ?: "/api/oauth/token"
     private val revokePath: String get() = endpoints?.revoke ?: "/api/oauth/revoke"

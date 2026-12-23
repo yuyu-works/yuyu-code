@@ -101,6 +101,11 @@ const HARMONY_OWN_TEXT = new Map([
     '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过鱼鱼 Code 官方中继也只是密文转发。',
     '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过官方中继也只是密文转发。',
   ],
+  ['模型供应商与智能体之间是什么关系？', '模型服务商与智能体之间是什么关系？'],
+  [
+    '模型供应商只统一管理端点、密钥与模型列表；每个智能体会在各自的详情设置中主动选择 1 个或多个模型供应商。',
+    '模型服务商只统一管理端点、密钥与模型列表；每个智能体会在各自的详情设置中主动选择 1 个或多个模型服务商。',
+  ],
 ])
 
 // Keyed overrides for terms where Yuyu Code uses its own wording in both languages or in Chinese.
@@ -253,6 +258,37 @@ for (const [table, key, en, zh] of [
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:en:${key}`, en)
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
+}
+// Model provider, worded as on the desktop.
+for (const [key, zh] of [
+  ['providersTitle', '模型服务商'],
+  ['providersEmptyTitle', '尚未添加模型服务商'],
+  ['providersEmptyBody', '先在这台电脑上添加模型服务商，再前往各智能体设置中选择要使用的服务商。'],
+  ['providersImported', '已导入模型服务商'],
+  [
+    'providersCodexResponsesHint',
+    'Codex 使用自定义模型服务商时需要配置 OpenAI Responses 接口地址。',
+  ],
+  [
+    'providersUsedInFooter',
+    '模型服务商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的服务商。',
+  ],
+  ['providersRemoveConfirmTitle', '移除模型服务商？'],
+  ['providersWizardTitle', '添加模型服务商'],
+  ['providersAdd', '添加服务商'],
+  ['providersUsedInSection', '正在使用此服务商的智能体'],
+  ['providersUsedInNone', '当前没有智能体选择此服务商。'],
+  ['providersFinish', '创建服务商'],
+  ['providersNamePlaceholder', '服务商名称'],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:${key}`, zh)
+}
+for (const [key, zh] of [
+  ['hostManageAgents', '智能体与服务商'],
+  ['agentsTitle', '智能体与服务商'],
+  ['agentProvidersSection', '服务商'],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/HostAdminStrings.ets:zh:${key}`, zh)
 }
 OWN_BY_KEY.set(
   'entry/src/main/ets/theme/TerminalDevicesStrings.ets:zh:computerOwnerFootnote',
@@ -461,6 +497,20 @@ function scanBlock(block, declName, mode, onString) {
   return out
 }
 
+// Names upstream writes in a function, outside the tables that OWN_BY_KEY reaches.
+const PROVIDERS_LABEL = [
+  "case 'providers': return zh ? '模型供应商'",
+  "case 'providers': return zh ? '模型服务商'",
+]
+
+function patchCode(source, path) {
+  if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)
+  const [theirs, ours] = PROVIDERS_LABEL
+  if (source.includes(ours)) return { text: source, changed: 0 }
+  if (!source.includes(theirs)) throw new Error('Missing the providers label in ' + path)
+  return { text: source.replace(theirs, ours), changed: 1 }
+}
+
 function patchBotStrings(source, path) {
   // Sync restores this entire table, including the upstream preset label function.
   if (!path.endsWith('/BotStrings.ets') || source.includes('return yuyuMonsterLabel(')) {
@@ -506,12 +556,12 @@ function brandTableFile(source, path, ownByKey = OWN_BY_KEY, harmonyOwnText = HA
     DECL.lastIndex = endIdx
   }
   out += source.slice(cursor)
-  const patched = patchBotStrings(out, path)
+  const patched = patchCode(out, path)
   return { text: patched.text, changed: changed + patched.changed }
 }
 
 function inspectTableFile(source, path, { applyPatches = false } = {}) {
-  const text = applyPatches ? patchBotStrings(source, path).text : source
+  const text = applyPatches ? patchCode(source, path).text : source
   let skeleton = ''
   let cursor = 0
   /** @type {Array<{ slot: string; lang: string; key: string; chinese: boolean; value: string }>} */

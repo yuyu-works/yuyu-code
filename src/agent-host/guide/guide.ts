@@ -332,7 +332,8 @@ export function guidePrompt(
             : ''
     return `Only some of Kettu's tools are in your function list: call any other${sample} with ${GATEWAY_TOOL}, its name as tool and its arguments as arguments.`
   }
-  const reach = !hasGatewayTools ? '' : listing === 'core' ? coreReach() : tieredText
+  const core = listing === 'core' || listing === 'lean' // yuyu
+  const reach = !hasGatewayTools ? '' : core ? coreReach() : tieredText
   const skillsHint = hasSkillsTool
     ? ` ${LIST_SKILLS} lists the skills the user installed for you.`
     : ''

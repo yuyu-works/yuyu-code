@@ -52,6 +52,7 @@ export type TeamErrorCode =
   | 'storage_full'
   | 'team_limit'
   | 'project_limit'
+  | 'new_owner_limit'
   | 'validation'
   | 'needs_server'
   | 'needs_sign_in'

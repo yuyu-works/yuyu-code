@@ -48,7 +48,12 @@ emulator after the interrupted test.
 A sign-in to a company server is renewed without the browser where the server offers it (`session` in
 `GET /api/v1/instance`, read again before each sign-in). `CompanySession` in `yuyu-kit` does the
 renewals: the app has one for each server's encrypted store, however many parts of it use that server.
-`SessionKey` signs the requests with a key made for that one sign-in.
+`SessionKey` signs the requests with a key made for that one sign-in. A company server has to say that its
+`mode` is `self-hosted`. Any other answer counts as one that cannot be read, and nothing of it is saved.
+
+Every sign-in checks which server answered: `iss` in the callback has to be the address the sign-in began
+at, which is kept with its `state`. Only the app's own account service may leave it out. A callback with
+another `state` is the answer to another sign-in: it is passed over, and this one goes on waiting.
 
 `CompanySessionTest` runs the kit against `FakeCompanyServer`, which keeps the real server's rules and
 answers. `SessionKeyTest` compares the signatures with `session-proof.json`, the vectors the server and

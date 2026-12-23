@@ -547,7 +547,7 @@
         "description": "Capture displays and inject mouse, scroll, and keyboard input on this computer when remote desktop is explicitly enabled."
       },
       "providersRead": {
-        "name": "See configured Model APIs",
+        "name": "See configured model providers",
         "description": "Read sanitized summaries of your Model Providers (name, endpoints and enabled models), never API keys or custom headers."
       },
       "usageRead": {

@@ -788,7 +788,8 @@ class MobileContentParityTest {
                   "inboxKind": "question",
                   "title": "Deploy target",
                   "label": "Staging",
-                  "note": "Ship tonight"
+                  "note": "Ship tonight",
+                  "answeredAt": 1734000000000
                 },
                 "handoff": {
                   "id": "ho_1",
@@ -814,6 +815,7 @@ class MobileContentParityTest {
         val ev = userEntry.entry.kettuEvent as FromYuyuEvent.InboxAnswer
         assertEquals("Staging", ev.label)
         assertEquals("Ship tonight", ev.note)
+        assertEquals(1734000000000.0, ev.answeredAt)
         assertEquals("Linux Box", userEntry.entry.from?.hostName)
         assertEquals("OpsBot", userEntry.entry.from?.bot?.name)
         assertEquals("completed", userEntry.entry.from?.handoff?.status)

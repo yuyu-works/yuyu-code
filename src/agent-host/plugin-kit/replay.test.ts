@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -296,6 +296,68 @@ describe('plugin kit replay', () => {
         },
       ],
       jobPlatform,
+    )
+    await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
+  })
+
+  it.each([false, true])('plays the sample that asks for images (host %s)', async (validate) => {
+    const dir = await mkdtemp(join(tmpdir(), 'plugin-replay-'))
+    dirs.push(dir)
+    await cp(join(api, 'compat/trial/reference-images'), dir, { recursive: true })
+    await writeFile(join(dir, 'LICENSE'), 'MIT')
+    const prepared = await prepare(dir, api)
+    await expect(replay(dir, prepared, await wasmPromise, validate)).resolves.toBeUndefined()
+  })
+
+  it('gives the reasons the app does for images it does not take', async () => {
+    const wasm = await wasmPromise
+    const pick = {
+      event: 'yuyu.page.action',
+      payload: { page: 'studio', action: 'add' },
+      keys: [],
+      expect: {},
+    }
+    const { dir, prepared } = await makeProject(
+      `
+        const reasons: string[] = []
+        kettu.on('yuyu.page.action', async () => {
+          await kettu.call('yuyu.files.pick', { accept: ['image/png'] })
+          return {}
+        })
+        kettu.on('yuyu.page.result', (result) => {
+          reasons.push(result.outcome === 'failed' ? result.failureCode : result.outcome)
+        })
+        kettu.on('yuyu.page.data', () => ({ body: [{ type: 'text', text: reasons.join() }] }))
+      `,
+      [
+        {
+          fixtures: {
+            picks: [
+              { images: [{ width: 8064, height: 6048 }] },
+              { images: [{ bytes: 21 * 1024 * 1024 }] },
+              { images: [{ mime: 'image/webp' }] },
+            ],
+          },
+          steps: [
+            pick,
+            pick,
+            pick,
+            {
+              event: 'yuyu.page.data',
+              payload: { page: 'studio' },
+              keys: ['body'],
+              expect: { body: [{ type: 'text', text: 'too_large,too_large,unsupported_type' }] },
+            },
+          ],
+          posts: 0,
+          requests: 0,
+        },
+      ],
+      {
+        requires: ['yuyu.pages@1', 'yuyu.files@1'],
+        permissions: ['yuyu.pages', 'yuyu.files.pick'],
+        pages: [{ id: 'studio', title: 'Studio' }],
+      },
     )
     await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
   })

@@ -409,6 +409,7 @@ import {
   pageCloseParams,
   pageDataParams,
   pageMediaParams,
+  pageMediaReleaseParams,
   pluginJobImageParams,
   pluginJobParams,
   pluginJobRetryDownloadParams,
@@ -4443,6 +4444,11 @@ export function createValidators(
         }
         result.limit = o.limit
       }
+      if (o.cursor !== undefined) {
+        // An item's status, its time and its id.
+        result.cursor =
+          o.cursor === null ? null : string(o, 'cursor', AGENT_INBOX_LIMITS.maxIdChars + 32)
+      }
       return result
     },
     'agentInbox.answer': (params) => {
@@ -7275,6 +7281,7 @@ export function createValidators(
     'plugins.pageAction': pageActionParams,
     'plugins.pageClose': pageCloseParams,
     'plugins.pageMedia': pageMediaParams,
+    'plugins.pageMediaRelease': pageMediaReleaseParams,
     'plugins.pendingJobConsents': none,
     'plugins.answerJobConsent': jobConsentAnswerParams,
     'plugins.jobGet': pluginJobParams,

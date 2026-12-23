@@ -16,11 +16,12 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
   socket.binaryType = 'arraybuffer'
   let open = true
   let closed = false
+  let closeCode: number | undefined
   let paused = false
   let listener: ((message: Uint8Array) => void) | null = null
   const waiting: Uint8Array[] = []
   let waitingHead = 0
-  const closeListeners: (() => void)[] = []
+  const closeListeners: ((code?: number) => void)[] = []
 
   const clearWaiting = (): void => {
     waiting.length = 0
@@ -54,12 +55,14 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
     waiting.push(new Uint8Array(data))
     deliver()
   })
-  socket.addEventListener('close', () => {
+  socket.addEventListener('close', (event) => {
+    // The code only echoes this end's own close when this end closed first.
+    if (open) closeCode = event.code
     open = false
     closed = true
     listener = null
     clearWaiting()
-    for (const notify of closeListeners.splice(0)) notify()
+    for (const notify of closeListeners.splice(0)) notify(closeCode)
   })
 
   const transport: Transport = {
@@ -73,7 +76,7 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
       deliver()
     },
     onClose: (next) => {
-      if (closed) queueMicrotask(next)
+      if (closed) queueMicrotask(() => next(closeCode))
       else closeListeners.push(next)
     },
     close: end,

@@ -680,6 +680,10 @@ describe('multi-repository task-folder worktrees', () => {
     git(repoB, 'branch', '-q', '-D', 'fix/in-b')
     const detached = await worktrees.inspect(wsReal, record)
     expect(detached).toMatchObject({ unpushed: 1, merged: false })
+    expect(detached.repositories!.map((entry) => entry.loose)).toEqual([
+      undefined,
+      { count: 1, head: work },
+    ])
     await expect(
       worktrees.remove(wsReal, record, { branch: 'keep', expected: detached }),
     ).rejects.toMatchObject({ code: 'restricted' })

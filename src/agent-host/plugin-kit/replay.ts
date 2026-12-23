@@ -80,6 +80,8 @@ async function answer(
 ) {
   if (tool === undefined) {
     const { answers, errors } = await host.hook(event, payload)
+    // Told only: the app reads nothing of what its listeners return.
+    if (event === 'yuyu.page.closed' && answers.length && !errors.length) return {}
     const picked = pickHookAnswer(event, answers)
     if (errors.length || !picked.ok) throw new KitError('Unexpected result fields.')
     return picked.value ?? {}

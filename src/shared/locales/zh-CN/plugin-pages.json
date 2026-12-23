@@ -53,6 +53,7 @@
   },
   "media": {
     "add": "添加参考图",
+    "adding_other": "正在添加 {{count}} 张图片",
     "list_other": "已选 {{count}} 张参考图",
     "item": "第 {{place}} 张参考图，共 {{count}} 张",
     "remove": "移除第 {{place}} 张",
@@ -60,6 +61,15 @@
     "later": "将第 {{place}} 张后移",
     "over_other": "当前服务最多支持 {{max}} 张参考图（超出 {{count}} 张）。",
     "removeExtra_other": "移掉多的 {{count}} 张"
+  },
+  "pick": {
+    "none": "没有添加图片",
+    "unsupported_type": "其中有动图，或者不是这个页面能用的图片格式。",
+    "too_large": "张数太多，或有图片太大。单张最多 {{each}} MiB、每边最多 {{edge}} 像素、总像素最多 {{pixels, number(notation: compact)}}，所有图片合计最多 {{total}} MiB。",
+    "busy": "页面上的图片已经放满，或者还有图片正在添加。移除几张，或稍后再试。",
+    "unavailable": "图片读取失败，请重新选择。",
+    "failed": "图片读取失败，请重新选择。",
+    "expired": "选图窗口开得太久，已经失效。请重新添加。"
   },
   "ideas": {
     "title": "不知道写什么？点一张，用它的提示词开始",

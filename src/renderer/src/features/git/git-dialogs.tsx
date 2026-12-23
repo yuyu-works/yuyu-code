@@ -775,7 +775,13 @@ function RemoteLabel({ remote }: { remote: GitRemote }) {
   )
 }
 
-export function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
+export function NewBranchForm({
+  status,
+  onClose,
+}: {
+  status: Pick<GitStatus, 'projectPath' | 'head'>
+  onClose: () => void
+}) {
   const { t } = useTranslation(['git', 'common'])
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)

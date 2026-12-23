@@ -349,7 +349,8 @@ export default function PluginPage({
     leaveToReturn(returnTo, true)
   }, [leaveToReturn, returnTo])
 
-  const { setValue, discard, values, run, busy, mediaUrl, state, refreshing, reload } = page
+  const { setValue, discard, values, run, busy, picking, mediaUrl, release } = page
+  const { state, refreshing, reload } = page
 
   const fill = useCallback(
     (field: string, text: string) => {
@@ -385,9 +386,11 @@ export default function PluginPage({
             discard,
             run,
             busy,
+            picking,
             frozen,
             widthClass,
             mediaUrl,
+            release,
             fill,
             manage,
             back: returnTo ? goBack : undefined,
@@ -401,9 +404,11 @@ export default function PluginPage({
       discard,
       run,
       busy,
+      picking,
       frozen,
       widthClass,
       mediaUrl,
+      release,
       fill,
       manage,
       returnTo,

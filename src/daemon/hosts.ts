@@ -68,7 +68,7 @@ import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { isDirectStatus, isPort } from '@shared/remote/address'
-import { deviceId, otherAccount, type NewDevice } from '@shared/remote/device'
+import { deviceId, hostOfDevice, otherAccount, type NewDevice } from '@shared/remote/device'
 import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
@@ -2412,6 +2412,7 @@ export class Hosts {
         }
       },
       callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+      hostOfDevice: (id) => hostOfDevice(this.remoteStatus?.devices ?? [], id),
     })
   }
 
@@ -3077,6 +3078,14 @@ export class Hosts {
         break
       case 'host:plugin-media-parse':
         this.agent.post({ type: 'plugin-media-result', id: message.id, image: null })
+        break
+      case 'host:plugin-files-pick':
+        // No window to open a picker over.
+        this.agent.post({
+          type: 'plugin-files-result',
+          id: message.id,
+          answer: { state: 'refused', code: 'unavailable' },
+        })
         break
       case 'host:plugin-media-cancel':
       case 'host:focus-window':

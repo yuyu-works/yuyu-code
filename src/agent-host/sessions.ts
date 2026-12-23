@@ -273,6 +273,7 @@ import {
   checkBotExtraFolderSafety,
   extractBotMentionHandles,
   isBotPathEqualOrInside,
+  isLeftBotChat,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   resolveArchivedBotWorkRetentionDays,
@@ -540,7 +541,12 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
 } from './attention'
-import type { AgentInboxKind } from '@shared/agent-inbox'
+import {
+  formatAgentInboxAnswerNote,
+  type AgentInboxCardRef,
+  type AgentInboxKind,
+  withAgentInboxAnswerNote,
+} from '@shared/agent-inbox'
 import {
   buildAutoTurnFailure,
   isUnattendedInboxSession,
@@ -1065,6 +1071,7 @@ import {
   isBotWorkSearchExcluded,
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
+import { listStatus, sessionSentRefs } from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
@@ -1701,6 +1708,8 @@ export interface SessionManagerDeps {
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
   onBotChatArchived?(sessionId: string): Promise<boolean | void>
+  /** A chat a Bot left here when it moved to another computer is gone from the archive. */
+  onLeftBotChatRemoved?(botId: string): void
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
   botMainContext?(
     botId: string,
@@ -1808,6 +1817,7 @@ export interface SessionManagerDeps {
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
+    postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
     removeForSessions(sessionIds: readonly string[]): void
   }
@@ -2275,7 +2285,10 @@ interface Live {
   cutNoticeId: string | null
   /** A replay failed partway, so the thread is not stored until one completes. */
   partial: boolean
-  /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
+  /**
+   * A replay resolved with zero entries, or nothing stored of a Bot's chat could be read, so an
+   * empty snapshot is not cached until entries arrive.
+   */
   emptyReplay: boolean
   /** Bytes of sent attachments for the next checkpoint, by hash. */
   blobs: Map<string, StoredBlob>
@@ -3938,6 +3951,33 @@ interface ResolvedImport {
   remoteResumeId: string
 }
 
+type CreateParams = Parameters<SessionManager['create']>[0]
+
+/** What of a create a prepared session can take: what it was opened with, or `adopt` applies. */
+const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
+  'agentId',
+  'projectPath',
+  'parentId',
+  'provider',
+  'options',
+  'preparedId',
+  'prompt',
+  'title',
+  'language',
+  'device',
+])
+
+/**
+ * Whether a prepared session can stand in for the one a create asks for. Anything else the create
+ * gives, such as who started it or the permissions it is held to, takes a session of its own: a
+ * prepared one would drop it, and may be in a wider mode the user picked in New session.
+ */
+function fitsPreparedSession(params: CreateParams): boolean {
+  return Object.entries(params).every(
+    ([name, value]) => PREPARED_CREATE_PARAMS.has(name) || value === undefined || value === null,
+  )
+}
+
 export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
@@ -4316,6 +4356,22 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          status: listStatus(deps.file.status, deps.returned.status),
+          records: this.records,
+          live: this.live,
+          kept: [
+            this.returned,
+            [...this.unqueuedUndo.values()].map((held) => held.item),
+            [...this.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -8649,6 +8705,40 @@ export class SessionManager {
     }
   }
 
+  /**
+   * An inbox answer as it goes out: with a note of when the user gave it, how long it waited and
+   * what the session posted since. An answer queued by an older version has no time of its own, so
+   * the time it was queued stands in. Any other prompt is returned as it is.
+   */
+  private withAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
+    sessionId: string,
+    item: T,
+  ): T {
+    const event = item.from?.event
+    if (!item.from || event?.kind !== 'inbox_answer') return item
+    const answeredAt = event.answeredAt ?? item.at
+    const note = formatAgentInboxAnswerNote({
+      answeredAt,
+      deliveredAt: this.now(),
+      newer: this.deps.agentInbox?.postedAfter?.(sessionId, answeredAt) ?? [],
+    })
+    // In the answer's own text part: agents join the text parts of a message when they replay it, and
+    // its origin is found again only by the same text.
+    const last = item.content.at(-1)
+    const content: UserContent[] =
+      last?.type === 'text'
+        ? [
+            ...item.content.slice(0, -1),
+            { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+          ]
+        : [...item.content, { type: 'text', text: note }]
+    return {
+      ...item,
+      content,
+      from: { ...item.from, event: { ...event, answeredAt } },
+    }
+  }
+
   private maybeEmitAutoTurnEndInbox(live: Live, turn: Turn, stopReason: StopReason): void {
     const inbox = this.deps.agentInbox
     if (!inbox) return
@@ -12620,15 +12710,7 @@ export class SessionManager {
       }
       return false
     }
-    // Fallback for persisted records created before `hasMessages` was recorded.
-    return (
-      record.lastTurn !== undefined ||
-      record.cache !== undefined ||
-      (record.queue?.length ?? 0) > 0 ||
-      (record.pendingInterSession?.length ?? 0) > 0 ||
-      record.customTitle !== undefined ||
-      record.titleSource === 'agent'
-    )
+    return hasTraceOfMessage(record)
   }
 
   /** Returns whether a local `bot_main` session (by ID) has real conversation content. */
@@ -12726,11 +12808,12 @@ export class SessionManager {
   }
 
   /**
-   * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
-   * are permanently removed (never converted into regular sessions), while `bot_work` sessions
-   * remain owned by the Bot with their `homeHostId` pointed at the new home computer.
+   * Settles local sessions after a Bot moves to another home computer. Its chats (`bot_main`) stay
+   * on this one: a chat with a message is kept in the archive, to read and not to go on with, and
+   * only one known to be empty is deleted. `bot_work` sessions remain owned by the Bot with their
+   * `homeHostId` pointed at the new home computer. Returns the ids of the deleted chats.
    */
-  async rebindBotSessionsHome(botId: string, hostId: string): Promise<string[]> {
+  async rebindBotSessionsHome(botId: string, hostId: string, hostName: string): Promise<string[]> {
     await this.dropPreparedForBot(botId)
     const deleted: string[] = []
     let workUpdated = false
@@ -12747,6 +12830,10 @@ export class SessionManager {
           this.touch(record.id)
         }
       } else if (record.origin === 'bot_main') {
+        if (!(await this.isKnownEmptyBotMain(record))) {
+          await this.keepMovedBotChat(record, hostId, hostName)
+          continue
+        }
         try {
           await this.delete(record.id)
           deleted.push(record.id)
@@ -12757,6 +12844,72 @@ export class SessionManager {
     }
     if (workUpdated) this.saveIndex()
     return deleted
+  }
+
+  /**
+   * Whether a Bot's chat is known to hold no message. A record can miss one that its thread has,
+   * and so can an open chat whose thread was not read or whose agent did not send it again. So the
+   * stored thread is always asked, and one that cannot be read is not an empty one.
+   */
+  private async isKnownEmptyBotMain(record: SessionRecord): Promise<boolean> {
+    if (this.isNonEmptyBotMain(record) || hasTraceOfMessage(record)) return false
+    const live = this.live.get(record.id)
+    // Until its agent answers its start, a new chat is stored nowhere, and memory holds all of it.
+    if (live && !live.saved) return true
+    try {
+      // One made a moment ago may still wait to be stored, and would read like a lost one.
+      if (live) await this.flushed(live)
+      const thread = await this.deps.threads?.load(record.id)
+      if (!thread || thread.setAside.length > 0) return false
+      if (!thread.entries.every(({ entry }) => leavesChatEmpty(entry))) return false
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the thread of Bot chat ${record.id}: ${logText(error)}`,
+      )
+      return false
+    }
+    return !this.isNonEmptyBotMain(record)
+  }
+
+  /** Puts a chat of a Bot that moved away in the archive, marked with the Bot's new computer. */
+  private async keepMovedBotChat(
+    record: SessionRecord,
+    hostId: string,
+    hostName: string,
+  ): Promise<void> {
+    if (!record.bot) return
+    const bot: BotSessionRef = { ...record.bot, homeHostId: hostId, homeHostName: hostName }
+    record.bot = bot
+    // The archive lists only chats with a message, and one that cannot be read may hold some.
+    record.hasMessages = true
+    const live = this.live.get(record.id)
+    if (live) this.update(live, { bot })
+    this.saveRecord(record.id)
+    try {
+      await this.archive(record.id, false, { withoutAgent: true })
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not close Bot chat ${record.id} for the archive: ${logText(error)}`,
+      )
+      // With its Bot gone, only the archive still shows it.
+      record.archivedAt ??= this.now()
+      this.saveRecord(record.id)
+    }
+  }
+
+  /** Makes the chats a Bot left here when it moved away its own again, once it is back. */
+  botCameHome(botId: string): void {
+    const left: SessionRecord[] = this.botRecords(botId).filter((record) => isLeftBotChat(record))
+    for (const record of left) {
+      const bot: BotSessionRef = { ...record.bot!, homeHostId: null }
+      delete bot.homeHostName
+      record.bot = bot
+      const live = this.live.get(record.id)
+      if (live) this.update(live, { bot })
+      this.saveRecord(record.id)
+    }
   }
 
   /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
@@ -12941,6 +13094,21 @@ export class SessionManager {
     if (this.isBotWorkReadOnly(sessionId)) {
       throw restrictedSession('session.botWork.readOnly')
     }
+    this.assertBotChatHome(sessionId)
+  }
+
+  /** Refuses to go on with a chat a Bot left here when it moved to another computer. */
+  private assertBotChatHome(sessionId: string): void {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!isLeftBotChat(record)) return
+    const { botName, botHandle, botId, homeHostName, homeHostId } = record.bot
+    throw new HostError(
+      'restricted',
+      t('session.botMovedAway', {
+        bot: botName || botHandle || botId,
+        host: homeHostName || homeHostId,
+      }),
+    )
   }
 
   /**
@@ -22120,6 +22288,21 @@ export class SessionManager {
   }
 
   /**
+   * The attachments, by their records' ids, of messages that still wait here at a start: queued
+   * ones, the draft an edit put by and those given back. Null when the lists could not be read.
+   */
+  waitingAttachments(): Set<string> | null {
+    const status = listStatus(this.deps.file.status, this.deps.returned.status)
+    if (status !== 'ok' && status !== 'migrated') return null
+    const waiting = [...this.records.values()].flatMap((record) => [
+      ...(record.queue ?? []),
+      ...(record.pendingInterSession ?? []),
+      ...(record.rewound ? [{ content: record.rewound.draft }] : []),
+    ])
+    return new Set([...waiting, ...this.returned].flatMap(promptAttachmentIds))
+  }
+
+  /**
    * Removes and returns the messages kept for a session, or for every one when `sessionId` is
    * undefined, oldest first, but those held for another port; a taken one is gone.
    */
@@ -23562,35 +23745,13 @@ export class SessionManager {
    * and parent when the first send races ahead of `sessions.prepare`'s response.
    */
   private preparedCandidateForCreate(
-    params: {
-      agentId: AgentId
-      projectPath: string | null
-      parentId?: string
-      provider?: SessionProviderView | null
-      options?: Record<string, string | boolean>
-      preparedId?: string
-      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
-      existingWorktree?: WorktreeRecord
-      startedBy?: string
-      from?: FromSession
-      scope?: PermissionScope
-      bot?: BotSessionRef
-      allowedPaths?: string[]
-      authorizedRoots?: string[]
-    },
+    params: CreateParams,
     portId?: string,
   ):
     | { preparedId: string; explicit: true }
     | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
     | null {
-    if (
-      params.worktree !== undefined ||
-      params.existingWorktree !== undefined ||
-      (params.allowedPaths && params.allowedPaths.length > 0) ||
-      params.authorizedRoots !== undefined
-    ) {
-      return null
-    }
+    if (!fitsPreparedSession(params)) return null
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
       const held = this.live.get(params.preparedId)
@@ -23610,15 +23771,7 @@ export class SessionManager {
       }
       return { preparedId: params.preparedId, explicit: true }
     }
-    if (
-      portId === undefined ||
-      params.bot !== undefined ||
-      params.scope !== undefined ||
-      params.startedBy !== undefined ||
-      params.from !== undefined
-    ) {
-      return null
-    }
+    if (portId === undefined) return null
     const slot = this.preparedSlots.get(portId)
     if (!slot) return null
     const key = preparedKey({
@@ -25403,6 +25556,7 @@ export class SessionManager {
       return this.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.makeLive(record, true, 'starting')
+    live.emptyReplay = !page && record.origin === 'bot_main'
     if (page && page.session.config.length > 0) {
       live.thread.session.config = this.deps.agents.restoreConfig(
         record.agentId,
@@ -29147,6 +29301,7 @@ export class SessionManager {
         record.worktree?.removed === 'branch'
       ) {
         const live = this.makeLive(record, true, 'closed')
+        live.emptyReplay = !stored && record.origin === 'bot_main'
         if (stored && stored.session.config.length > 0) {
           live.thread.session.config = this.deps.agents.restoreConfig(
             record.agentId,
@@ -29166,6 +29321,7 @@ export class SessionManager {
       }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
+      live.emptyReplay = !stored && record.origin === 'bot_main'
       if (stored && stored.session.config.length > 0) {
         live.thread.session.config = this.deps.agents.restoreConfig(
           record.agentId,
@@ -34203,6 +34359,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -34531,10 +34688,11 @@ export class SessionManager {
           : queue.length === 0 || queuePaused)
       ) {
         // At once: another prompt waiting on the same revive must see this turn running.
+        const sent = this.withAnswerNote(sessionId, { content, from, at: this.now() })
         this.sendPrompt(
           live,
-          content,
-          from,
+          sent.content,
+          sent.from,
           portId,
           device,
           undefined,
@@ -34680,7 +34838,8 @@ export class SessionManager {
     }
     live.autoSteering = true
     try {
-      const resolved = await this.resolveAttachments(live, item.content)
+      const sent = this.withAnswerNote(live.id, item)
+      const resolved = await this.resolveAttachments(live, sent.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
       const mentionHandles = opensWithSlash(resolved.wire)
         ? null
@@ -34723,7 +34882,7 @@ export class SessionManager {
         id: this.nextId(live),
         content: resolved.shown,
         at: now,
-        ...(item.from ? { from: item.from } : {}),
+        ...(sent.from ? { from: sent.from } : {}),
         ...(item.device ? { device: item.device } : {}),
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35233,7 +35392,8 @@ export class SessionManager {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.resolveAttachments(live, item.content)
+        const sent = this.withAnswerNote(live.id, item)
+        const resolved = await this.resolveAttachments(live, sent.content)
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -35319,7 +35479,7 @@ export class SessionManager {
           content: resolved.shown,
           at: now,
           ...(fromWaiting ? {} : { steered: true as const }),
-          ...(item.from ? { from: item.from } : {}),
+          ...(sent.from ? { from: sent.from } : {}),
           ...(item.device ? { device: item.device } : {}),
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35610,10 +35770,11 @@ export class SessionManager {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
+    const sent = this.withAnswerNote(live.id, next)
     this.sendPrompt(
       live,
-      next.content,
-      next.from,
+      sent.content,
+      sent.from,
       queuedBy,
       next.device,
       next.approval,
@@ -48257,9 +48418,14 @@ export class SessionManager {
   /**
    * Takes a session off the list, closed, with its sub-sessions; the index keeps them.
    * Without them, its subagents still go with it, and the sub-sessions in the list move up to its
-   * parent (or top level) to stay there until it is restored.
+   * parent (or top level) to stay there until it is restored. With `withoutAgent`, an agent that
+   * does not archive its own copy of the session does not stop it.
    */
-  async archive(sessionId: string, subSessions = true): Promise<void> {
+  async archive(
+    sessionId: string,
+    subSessions = true,
+    { withoutAgent = false }: { withoutAgent?: boolean } = {},
+  ): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.archivedWithParent'))
@@ -48287,7 +48453,11 @@ export class SessionManager {
         await this.withdrawSessionDecisions(item.id)
       }
       await this.closeAll(all, true)
-      await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      try {
+        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      } catch (error) {
+        if (!withoutAgent) throw error
+      }
       let clearedAnyInterrupted = false
       const clearedPrefixIds: string[] = []
       for (const item of all) {
@@ -53620,6 +53790,7 @@ export class SessionManager {
     if (this.isTeardownPending(record.id)) {
       throw new HostError('conflict', 'Session is currently being removed')
     }
+    this.assertBotChatHome(record.id)
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
@@ -54284,13 +54455,18 @@ export class SessionManager {
         }[]
       >()
       const deletingAgents = new Set<AgentId>()
+      // The agents' own sessions for these that are left, by which one can be imported again.
+      let importable = 0
       for (const item of all) {
         if (item.origin === 'subagent') continue
         // Every agent that had the session keeps a session of its own for it.
-        const owned = [
+        const owners = [
           { agentId: item.agentId, acpSessionId: item.acpSessionId },
           ...(item.earlier ?? []),
-        ].filter((owner) => owner.acpSessionId !== '')
+        ]
+        // One whose id is not known any more stays, as does the one a fork was imported from.
+        importable += owners.length + (item.importInfo?.forked ? 1 : 0)
+        const owned = owners.filter((owner) => owner.acpSessionId !== '')
         for (const { agentId, acpSessionId } of owned) {
           if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
           try {
@@ -54315,8 +54491,12 @@ export class SessionManager {
         for (const { agentId, acpSessionId, runtime } of entries) {
           try {
             await runtime.connection.deleteSession(acpSessionId)
+            importable--
           } catch (error) {
-            if (error instanceof AgentRequestError && unknownSession(error)) continue
+            if (error instanceof AgentRequestError && unknownSession(error)) {
+              importable--
+              continue
+            }
             this.deleteFailed(item, error)
             if (harnessOf(agentId) === 'codex') {
               itemFailed = error
@@ -54362,7 +54542,7 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
-      this.removeThreads(deletedIds)
+      this.removeThreads(deletedIds, importable === 0 && record.origin !== 'bot_main')
     } finally {
       leaveTeardown()
     }
@@ -54375,15 +54555,26 @@ export class SessionManager {
     )
   }
 
-  private removeThreads(sessionIds: string[]): void {
+  /**
+   * Drops the stored threads of removed sessions and, when those are gone for good (`files`), the
+   * files only they had sent. One whose agent still has the conversation can be imported again,
+   * and a Bot's chats are deleted too when it moves to another computer, so the files of these
+   * wait for the clean-up of a later start.
+   */
+  private removeThreads(sessionIds: string[], files = false): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => {
+        if (files) return this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? [])
+      })
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
   }
 
   /**
@@ -54593,6 +54784,9 @@ export class SessionManager {
     }
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
+    if (isLeftBotChat(record)) {
+      this.deps.onLeftBotChatRemoved?.(record.bot.botId)
+    }
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
     if (known && !portIds && this.isListedOrigin(record?.origin)) {
@@ -55576,7 +55770,12 @@ export class SessionManager {
           changed = true
         }
       }
-      if (existing.archivedAt !== undefined && existing.parentId === null) {
+      // A chat a Bot left behind when it moved away is only in the archive, so it stays there.
+      if (
+        existing.archivedAt !== undefined &&
+        existing.parentId === null &&
+        !isLeftBotChat(existing)
+      ) {
         await this.syncUpstreamArchive([existing], false)
         delete existing.archivedAt
         this.syncRecordWaitingDecision(existing)
@@ -58493,6 +58692,27 @@ export function turnRoundOf(
     if (id === entryId) return round > 0 ? round : undefined
   }
   return undefined
+}
+
+/** Whether a record tells of a message, for those saved before `hasMessages` was recorded. */
+function hasTraceOfMessage(record: SessionRecord): boolean {
+  return (
+    record.lastTurn !== undefined ||
+    record.cache !== undefined ||
+    (record.queue?.length ?? 0) > 0 ||
+    (record.pendingInterSession?.length ?? 0) > 0 ||
+    record.customTitle !== undefined ||
+    record.titleSource === 'agent'
+  )
+}
+
+/**
+ * Whether a chat can hold an entry without ever having had a message: a notice, but neither the one
+ * that says its earlier messages are not shown nor an old one that does not name its kind.
+ */
+function leavesChatEmpty(entry: ThreadEntry): boolean {
+  if (entry.kind !== 'notice' || !entry.noticeCopy) return false
+  return entry.noticeCopy.kind !== 'history_unavailable'
 }
 
 /** Whether a thread entry represents real conversation content (message or dispatch card). */

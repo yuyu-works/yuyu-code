@@ -1265,6 +1265,31 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     }
   })
 
+  it('tells a list that is not set from lists that have nothing in common', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'ffffffff-7777-4777-8777-ffffffffffff',
+      name: 'Lists Corp',
+      accountId: 'acct-lists',
+      policy: { policyVersion: 1, allowedGitHosts: ['git.corp.example'] },
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-lists-'))
+    const managed: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      allowedGitHosts: ['code.corp.example'],
+    }
+    writeFileSync(join(userDataPath, 'no-managed.json'), JSON.stringify(managed))
+    const manager = await signedInTo(server, userDataPath)
+    try {
+      const transport = await manager.resolveTeamTransport(server.instanceId)
+      expect(transport).toMatchObject({ allowedGitHosts: [] })
+      expect(transport).not.toHaveProperty('allowedModelEndpoints')
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
   it('takes over the receipt keys that a server names now, and nothing else it says', async () => {
     const server = await createMockCompanyServer({
       instanceId: 'ffffffff-6666-4666-8666-ffffffffffff',

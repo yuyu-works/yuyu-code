@@ -2227,6 +2227,11 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     drop = { path: /\/envelopes\/from\//, how: 'network' }
     // Without the old keys the new owner's recovery code would open none of the team's past.
     expect(await owner.executeOwnerTransfer(transfer)).toMatchObject({ ok: false, code: 'network' })
+    drop = { path: /\/transfer$/, how: { status: 409, body: '{"error":"quota_exceeded"}' } }
+    expect(await owner.executeOwnerTransfer(transfer)).toEqual({
+      ok: false,
+      code: 'new_owner_limit',
+    })
     drop = null
     expect((await owner.executeOwnerTransfer(transfer)).ok).toBe(true)
     await member.syncTeam(server.instanceId, teamId)
@@ -4677,13 +4682,23 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
 
   it('says that the member is no longer in a project once their own list was read without it', async () => {
     const owner = makeManager(ownerDir, ownerId)
-    const { teamId, projectId } = await teamWithContent(owner)
+    const { teamId, projectId, resourceId } = await teamWithContent(owner)
+    const stopped = await owner.withdrawResourceVersion({
+      ...{ teamId, projectId, resourceId, version: 1 },
+      ...{ scope: 'project', resourceScope: 'team', reason: 'superseded', mode: 'block-new' },
+    })
+    expect(stopped.ok).toBe(true)
     await addMember(owner, teamId, memberDir, memberId)
     const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
     expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
     const leftProject = vi.fn()
     await makeManager(memberDir, memberId, { leftProject }).syncAllTeams()
     expect(leftProject).not.toHaveBeenCalled()
+    const listsKept = async () => {
+      const cache = (await secretsOf(memberDir, memberId, teamId))!.offlineCache!
+      return [cache.activations, cache.withdrawals].map((lists) => projectId in lists)
+    }
+    expect(await listsKept()).toEqual([true, true])
 
     // The app is closed meanwhile.
     expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
@@ -4702,11 +4717,13 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncAllTeams()
     expect(leftProject).not.toHaveBeenCalled()
     expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(projectId)
+    expect(await listsKept()).toEqual([true, true])
     team.restoreReplayMode = false
     await member.syncAllTeams()
     const dir = teamDir(memberDir, memberId, teamId)
     expect(leftProject).toHaveBeenCalledExactlyOnceWith(teamId, projectId, dir)
     expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toEqual({})
+    expect(await listsKept()).toEqual([false, false])
 
     // Nothing is deleted at the word of a server whose record of the team did not check out.
     const newest = team.commits.at(-1)!
@@ -4726,7 +4743,9 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const leftProject = vi.fn()
     await makeManager(ownerDir, ownerId, { leftProject }).syncAllTeams()
     expect(leftProject).toHaveBeenCalled()
-    expect((await secretsOf(ownerDir, ownerId, teamId))!.projectKeys).toHaveProperty(projectId)
+    const kept = (await secretsOf(ownerDir, ownerId, teamId))!
+    expect(kept.projectKeys).toHaveProperty(projectId)
+    expect(kept.offlineCache!.activations).toHaveProperty(projectId)
     server.teams.get(teamId)!.projects.set(projectId, project)
   })
 
@@ -4760,6 +4779,52 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await owner.syncTeam(server.instanceId, teamId)
     expect(summaryOf(owner, teamId)?.connection).toBe('online')
     expect(summaryOf(owner, teamId)?.deviceNotAllowed).toBeUndefined()
+  })
+
+  it('asks about a team that shut this computer out when it is opened, and not by the clock', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId: shut } = await bootstrapTeam(owner, 'Shut')
+    const { teamId: busy } = await bootstrapTeam(owner, 'Busy')
+    let isBusy = true
+    between = async (path, forward) => {
+      const { status, body } = refusedAs('device_not_allowed')
+      if (path.includes(shut)) return new Response(body, { status })
+      return isBusy && path.endsWith('/members') ? new Response('', { status: 503 }) : forward()
+    }
+    const asked = (teamId: string) => sent.filter((request) => request.includes(teamId)).length
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, shut)?.deviceNotAllowed).toBe(true)
+      expect(summaryOf(owner, busy)?.connection).toBe('partial')
+      const passes = vi.spyOn(owner, 'syncTeam')
+      for (const minute of [1, 2, 3]) {
+        sent.length = 0
+        isBusy = minute < 3
+        vi.advanceTimersByTime(60_000)
+        await vi.waitFor(() => expect(passes).toHaveBeenCalledTimes(minute))
+        await passes.mock.results.at(-1)!.value
+        // The sync shows what it read before its turn ends.
+        await owner.act(busy, async () => ({ ok: true, data: undefined }))
+        expect(asked(busy)).toBeGreaterThan(0)
+        expect(asked(shut)).toBe(0)
+      }
+      expect(summaryOf(owner, busy)?.connection).toBe('online')
+      expect(vi.getTimerCount()).toBe(0)
+
+      owner.setActiveTeam(busy)
+      expect(passes).toHaveBeenCalledTimes(3)
+      owner.setActiveTeam(shut)
+      await vi.waitFor(() => expect(passes).toHaveBeenCalledTimes(4))
+      await passes.mock.results.at(-1)!.value
+      expect(asked(shut)).toBeGreaterThan(0)
+      expect(vi.getTimerCount()).toBe(0)
+      between = null
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, shut)).toMatchObject({ connection: 'online' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sends an invite once more after a second when the server was only busy', async () => {
