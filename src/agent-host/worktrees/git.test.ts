@@ -710,6 +710,14 @@ describe('createWorktreeGit', () => {
       git(repo, 'push', '-q', 'origin', 'HEAD:dev')
       git(repo, 'switch', '-q', 'main')
     }
+    /** Adds a commit to a branch of the remote, as when its pull request is brought up to date. */
+    const goOn = (repo: string, branch: string): string => {
+      git(repo, 'switch', '-q', '--detach', `origin/${branch}`)
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'other work')
+      git(repo, 'push', '-q', 'origin', `HEAD:${branch}`)
+      git(repo, 'switch', '-q', 'main')
+      return branch
+    }
 
     it.each([
       ['merge', 'dev'],
@@ -735,14 +743,14 @@ describe('createWorktreeGit', () => {
     })
 
     it.each<[string, (repo: string, record: WorktreeRecord) => string]>([
-      ['its own branch', (_repo, { branch }) => branch],
+      ['its own branch', (repo, { branch }) => goOn(repo, branch)],
       ['a commit of its own branch', (_repo, { branch }) => `${branch}~0`],
       [
         'the branch it went on with',
-        (_repo, record) => {
+        (repo, record) => {
           git(record.path, 'switch', '-q', '-c', 'fix/1')
           git(record.path, 'push', '-q', 'origin', 'fix/1')
-          return 'fix/1'
+          return goOn(repo, 'fix/1')
         },
       ],
       [
@@ -777,9 +785,7 @@ describe('createWorktreeGit', () => {
       const record = await makeWork(repo)
       git(record.path, 'push', '-q', 'origin', 'HEAD:dev')
       expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBe('unpushed')
-      git(repo, 'switch', '-q', '--detach', 'origin/dev')
-      git(repo, 'commit', '-q', '--allow-empty', '-m', 'other work')
-      git(repo, 'push', '-q', 'origin', 'HEAD:dev')
+      goOn(repo, 'dev')
       expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBeNull()
     })
 
