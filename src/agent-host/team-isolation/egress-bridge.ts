@@ -233,6 +233,23 @@ function isPrivateInternalIp(ip: ParsedIp): boolean {
   return false
 }
 
+/** Unspecified, link-local with cloud metadata, multicast, and reserved with broadcast. */
+function isProhibitedIpv4(v4: number): boolean {
+  const first = (v4 >>> 24) & 0xff
+  const second = (v4 >>> 16) & 0xff
+  return first === 0 || (first === 169 && second === 254) || first >= 224
+}
+
+/** The IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address. */
+function embeddedIpv4(v6: bigint): ParsedIp | null {
+  let bits: bigint
+  if (v6 >> 32n === 0x0064_ff9b_0000_0000_0000_0000n) bits = v6
+  else if (v6 >> 112n === 0x2002n) bits = v6 >> 80n
+  else return null
+  const v4 = Number(bits & 0xffffffffn)
+  return { family: 4, canonical: uint32ToIpv4(v4), v4 }
+}
+
 /**
  * Default fail-closed IP check for resolved egress addresses:
  * - Unconditionally blocks unspecified, cloud metadata / IPv4 link-local (169.254.0.0/16),
@@ -243,6 +260,8 @@ function isPrivateInternalIp(ip: ParsedIp): boolean {
  * - Blocks private IPv4 (RFC 1918, CGNAT, benchmarking) and IPv6 ULA/site-local by default when
  *   `allowedCidrs` is omitted or empty; teams with intranet endpoints must explicitly authorize
  *   the target CIDR(s) via `allowedCidrs`.
+ * - Judges NAT64 and 6to4 addresses by the IPv4 address inside as well. A private one needs a CIDR
+ *   for itself besides one for the IPv6 address, and a loopback one is never allowed.
  */
 export function isAllowedResolvedEgressIp(
   rawIp: string,
@@ -256,14 +275,7 @@ export function isAllowedResolvedEgressIp(
   if (!ip) return false
 
   if (ip.family === 4) {
-    const first = (ip.v4! >>> 24) & 0xff
-    const second = (ip.v4! >>> 16) & 0xff
-    // 0.0.0.0/8 unspecified
-    if (first === 0) return false
-    // 169.254.0.0/16 link-local & cloud metadata (169.254.169.254)
-    if (first === 169 && second === 254) return false
-    // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
-    if (first >= 224) return false
+    if (isProhibitedIpv4(ip.v4!)) return false
   } else {
     const v6 = ip.v6!
     // ::/128 unspecified
@@ -278,6 +290,12 @@ export function isAllowedResolvedEgressIp(
     if (v6 >> 120n === 0xffn) return false
     // 100::/64 discard-only
     if (v6 >> 64n === 0x0100_0000_0000_0000n) return false
+    const inner = embeddedIpv4(v6)
+    if (inner) {
+      if (isProhibitedIpv4(inner.v4!) || isLoopbackIp(inner)) return false
+      const isListed = options.allowedCidrs?.some((cidr) => ipMatchesCidr(inner.canonical, cidr))
+      if (isPrivateInternalIp(inner) && !isListed) return false
+    }
   }
 
   if (isLoopbackIp(ip)) {
