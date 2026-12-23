@@ -12864,6 +12864,21 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     })
   })
 
+  it('leaves a chat a Bot left here in the archive when its session is imported again', async () => {
+    const chat = seedRecord({ id: 'chat', hasMessages: true, archivedAt: 2_000 })
+    chat.bot = { ...chat.bot!, homeHostId: 'devbox', homeHostName: 'DevBox' }
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [chat] })
+    await file.flush()
+    const { sessions } = manager()
+    await sessions.load()
+
+    const { agentId, projectPath, acpSessionId } = chat
+    const imported = await sessions.importSession({ agentId, projectPath, acpSessionId })
+    expect(imported).toMatchObject({ id: 'chat', archivedAt: 2_000 })
+    expect(sessions.listArchived().items.map((item) => item.summary.id)).toEqual(['chat'])
+  })
+
   it('archives the chats of a Bot that moved away even when their agent refuses to', async () => {
     const file = sessionsFile(dir, log)
     file.save({ version: 1, sessions: [seedRecord({ id: 'chat', hasMessages: true })] })

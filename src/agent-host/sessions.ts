@@ -55676,7 +55676,12 @@ export class SessionManager {
           changed = true
         }
       }
-      if (existing.archivedAt !== undefined && existing.parentId === null) {
+      // A chat a Bot left behind when it moved away is only in the archive, so it stays there.
+      if (
+        existing.archivedAt !== undefined &&
+        existing.parentId === null &&
+        !isLeftBotChat(existing)
+      ) {
         await this.syncUpstreamArchive([existing], false)
         delete existing.archivedAt
         this.syncRecordWaitingDecision(existing)
