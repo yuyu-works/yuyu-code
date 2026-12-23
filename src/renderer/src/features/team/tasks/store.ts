@@ -9,6 +9,7 @@ import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import {
   TEAM_TASK_STATUSES,
   type TeamProjectSummary,
+  type TeamSummary,
   type TeamTaskCommandInput,
   type TeamTaskDetail,
   type TeamTaskErrorCode,
@@ -29,7 +30,7 @@ import {
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { ask, taskClient } from './client'
-import { isClosed, isMine, lastDecline, turnOf, type TaskFilter } from './model'
+import { isClosed, isMine, lastDecline, turnOf, type ReadWith, type TaskFilter } from './model'
 
 /** Neither data nor an error: not read yet. Data with an error: the last known, as reading failed. */
 export interface Reading<T> {
@@ -169,8 +170,9 @@ async function readPages(
 export async function readOpenTasks(teamId: string, projectId: string): Promise<void> {
   await read('open', projectId, () => readPages({ teamId, projectId, statuses: OPEN }))
   const list = useTaskStore.getState().open[projectId]?.data
-  for (const task of (list?.tasks ?? []).filter(needsDetail).slice(0, MOST_DETAILS)) {
-    readOnce(task, task.revision, list?.connection === 'online')
+  if (!list) return
+  for (const task of list.tasks.filter(needsDetail).slice(0, MOST_DETAILS)) {
+    readOnce(task, task.revision, list)
   }
 }
 
@@ -205,8 +207,15 @@ function listsWith({ open }: TaskStore, task: TeamTaskSummary): TaskStore['open'
 
 const MOST_DETAILS = 24
 const MOST_MISSES = 3
-/** What each task was at when its detail was last asked for, and how often in a row that failed. */
-const asked = new Map<string, { at: number; misses: number; isOver: boolean }>()
+interface Asked extends Partial<ReadWith> {
+  at: number
+  /** How often in a row it did not come from the server. */
+  misses: number
+  isOver: boolean
+}
+
+/** How `readOnce` last asked for each task's detail. */
+const asked = new Map<string, Asked>()
 
 /** Whether a task's detail came from the server, not from what is kept here while that is away. */
 function isFromServer(taskId: string): boolean {
@@ -215,22 +224,24 @@ function isFromServer(taskId: string): boolean {
 }
 
 /**
- * `at`: its revision, or when it last changed where only that is known. What did not come from the
- * server is read again when the list next does, since a row can hide that somebody declined and
- * offers nothing of what was read offline, but a read that fails is not tried for ever.
+ * Reads what a list does not say of a task in it: whether somebody declined, and what the member
+ * may do. `at` is the task's revision, or when it last changed where only that is known. `access`
+ * and `connection` are the list's, as less is allowed while the project's keys are being changed,
+ * and nothing while its server is away. The task is read again once the list comes from the server
+ * otherwise than it did, without waiting for a read that still goes on, and after one that missed
+ * the server, but not for ever.
  */
-function readOnce(ref: TeamTaskRef, at: number, isOnline: boolean): void {
+function readOnce(ref: TeamTaskRef, at: number, { access, connection }: Partial<ReadWith>): void {
   const { taskId } = ref
   const last = asked.get(taskId)
-  const misses = last?.at === at ? last.misses : 0
-  const isDue = last?.isOver && isOnline && misses < MOST_MISSES && !isFromServer(taskId)
-  if (last?.at === at && !isDue) return
-  const one = { at, misses, isOver: false }
+  const isAsBefore = last?.at === at && last.access === access && last.connection === connection
+  const isMissing = last?.isOver && last.misses < MOST_MISSES && !isFromServer(taskId)
+  if (last?.at === at && (connection !== 'online' || (isAsBefore && !isMissing))) return
+  const one = { at, access, connection, misses: isAsBefore ? last.misses : 0, isOver: false }
   asked.set(taskId, one)
   void readTask(ref).then(() => {
     one.isOver = true
-    if (isFromServer(taskId)) one.misses = 0
-    else if (isOnline) one.misses += 1
+    one.misses = isFromServer(taskId) ? 0 : one.misses + 1
   })
 }
 
@@ -288,7 +299,7 @@ async function readInbox(teamId: string): Promise<void> {
   )
   for (const one of alerts.slice(0, MOST_DETAILS)) {
     const server = servers.find(({ instanceId }) => instanceId === one.instanceId)
-    readOnce(one, one.updatedAt, server?.connection === 'online')
+    readOnce(one, one.updatedAt, { connection: server?.connection })
   }
 }
 
@@ -309,8 +320,6 @@ function listen(): void {
   if (listening || !client) return
   listening = true
   client.onChanged((change) => {
-    // The project as a whole: what can be done with a task may differ at the revision it had.
-    if (!change.taskIds) asked.clear()
     for (const one of watched.values()) if (one.concerns(change)) one.read(change)
   })
   client.onRunChanged(putRun)
@@ -318,8 +327,13 @@ function listen(): void {
   useTeamsStore.subscribe(noteTeams)
 }
 
-/** Each team as it last was: whose account reads it, and what else decides what can be done. */
-const known = new Map<string, { myAccountId: string; standing: string }>()
+interface KnownTeam extends Pick<TeamSummary, 'myAccountId' | 'connection'> {
+  /** How far the records of who is in the team and in its projects went. */
+  records: string
+}
+
+/** Each team as it last was. */
+const known = new Map<string, KnownTeam>()
 
 function accountOf(teamId: string): string | undefined {
   return known.get(teamId)?.myAccountId
@@ -328,31 +342,33 @@ function accountOf(teamId: string): string | undefined {
 /**
  * Somebody else who signs in to the same server finds nothing that was read or typed here before.
  * When a server goes or is back, all that shows is read again at once: the main process asks it
- * less often the longer it is away, and may only tell of it a minute later. So it is when the
- * signed records of the team or a project grow, as somebody may have another role by them: that
- * changes no task, but what can be done with it.
+ * less often the longer it is away, and may only tell of it a minute later. So it is when a team's
+ * records go on, since a new role changes what can be done with a task, but not the task.
  */
 function noteTeams(): void {
   let isOther = false
   let isTurned = false
+  let hasNewRecords = false
   const { teams = [], byTeamId = {} } = useTeamsStore.getState().snapshot ?? {}
   for (const { teamId, myAccountId, connection, chainSeq } of teams) {
-    const projects = (byTeamId[teamId]?.projects ?? []).map((p) => `${p.projectId}:${p.chainSeq}`)
-    const standing = [connection, chainSeq, ...projects].join()
+    const projects = byTeamId[teamId]?.projects ?? []
+    const records = [chainSeq, ...projects.map((p) => `${p.projectId}:${p.chainSeq}`)].join()
     const last = known.get(teamId)
-    if (last && last.myAccountId !== myAccountId) isOther = true
-    if (last && last.standing !== standing) isTurned = true
-    known.set(teamId, { myAccountId, standing })
+    known.set(teamId, { myAccountId, connection, records })
+    if (!last) continue
+    if (last.myAccountId !== myAccountId) isOther = true
+    if (last.connection !== connection) isTurned = true
+    if (last.records !== records) hasNewRecords = true
   }
   if (isOther) forget()
-  if (!isOther && !isTurned) return
-  asked.clear()
-  for (const one of watched.values()) one.read()
+  if (hasNewRecords) asked.clear()
+  if (isOther || isTurned || hasNewRecords) for (const one of watched.values()) one.read()
 }
 
 function forget(): void {
   // An answer that is still on its way counts as overtaken.
   for (const key of turns.keys()) takeTurn(key)
+  asked.clear()
   questions.clear()
   requestIds.clear()
   useTaskStore.setState(NOTHING)
@@ -529,9 +545,9 @@ export function useWaiting(
 
 /** Shows a task as a command left it, without waiting for it to be read again. */
 function putTask(detail: TeamTaskDetail): void {
-  const { task } = detail
+  const { task, access, connection } = detail
   takeTurn(`details:${task.taskId}`)
-  asked.set(task.taskId, { at: task.revision, misses: 0, isOver: true })
+  asked.set(task.taskId, { at: task.revision, access, connection, misses: 0, isOver: true })
   useTaskStore.setState((s) => ({
     details: { ...s.details, [task.taskId]: { data: detail, error: null } },
     open: listsWith(s, task),

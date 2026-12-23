@@ -150,7 +150,7 @@ export function taskProjects(projects: readonly TeamProjectSummary[]): TeamProje
 }
 
 /** What a list or a task was read with. */
-type ReadWith = Pick<TeamTaskList, 'access' | 'connection'>
+export type ReadWith = Pick<TeamTaskList, 'access' | 'connection'>
 
 /** What a page read itself says more than the team, which is read at other times. */
 export function isAway(team: Pick<TeamSummary, 'connection'>, read?: ReadWith | null): boolean {

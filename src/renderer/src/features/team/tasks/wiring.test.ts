@@ -315,23 +315,58 @@ describe('what a row of the list offers', () => {
   })
 
   it('is there again once the server is, though nobody changed the task', async () => {
-    const task = { taskId: 'row', revision: 5 }
+    const task = { taskId: 'away', revision: 5 }
     await row({ connection: 'offline', allowed: [], task })
     expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
   })
 
-  it.each([
-    ['its project may be worked on again', () => change({ ...ids, taskIds: null })],
-    ['somebody has another role there', () => showsTeam({}, { chainSeq: 2 })],
-  ])('is what is allowed now that %s, though nobody changed the task', async (_, tell) => {
-    // No page shows this task, so only the list can have it read again.
-    const task = { taskId: 'row', revision: 6 }
+  it('is there again even while a read from before still waits for the server', async () => {
+    const task = { taskId: 'waiting', revision: 5 }
+    tasks.task = detailOf({ connection: 'offline', allowed: [], task })
+    vi.spyOn(tasks.api, 'get').mockReturnValueOnce(new Promise(() => {}))
+    await readOpenTasks('team', 'project')
+    expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
+  })
+
+  it('is there with the next read when only its task could not be reached', async () => {
+    const task = { taskId: 'missed', revision: 5 }
+    const kept = detailOf({ connection: 'offline', allowed: [], task })
+    tasks.task = detailOf({ allowed: ['claim'], task })
+    vi.spyOn(tasks.api, 'get').mockResolvedValueOnce({ ok: true, data: kept })
+    await readOpenTasks('team', 'project')
+    await vi.waitFor(() => expect(useTaskStore.getState().details.missed?.data).toBe(kept))
+    expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
+  })
+
+  it('is what is allowed once the keys of the project have been changed', async () => {
+    const task = { taskId: 'keys', revision: 5 }
+    await row({ access: 'rekey_pending', allowed: [], task })
+    tasks.task = detailOf({ allowed: ['claim'], task })
+    change({ ...ids, taskIds: null })
+    await readsRow()
+    expect(buttons(draw('board'))).toMatchObject({ 'row.claim': true })
+  })
+
+  it('is what is allowed once the member has another role, which changes no task', async () => {
+    const task = { taskId: 'role', revision: 5 }
     showsTeam({}, { chainSeq: 1 })
     expect(await row({ allowed: ['claim'], task })).toMatchObject({ 'row.claim': true })
     tasks.task = detailOf({ allowed: ['assign', 'claim'], task })
-    tell()
+    showsTeam({}, { chainSeq: 2 })
     await readsRow()
     expect(buttons(draw('board'))).toMatchObject({ 'row.assign': true })
+  })
+
+  it('is not read again while all is as it was, nor while the server is away', async () => {
+    const task = { taskId: 'same', revision: 5 }
+    await row({ allowed: ['claim'], task })
+    const get = vi.spyOn(tasks.api, 'get')
+    await readOpenTasks('team', 'project')
+    tasks.task = detailOf({ connection: 'offline', task })
+    await readOpenTasks('team', 'project')
+    tasks.task = detailOf({ allowed: ['claim'], task })
+    await readOpenTasks('team', 'project')
+    expect(get).not.toHaveBeenCalled()
   })
 })
 
