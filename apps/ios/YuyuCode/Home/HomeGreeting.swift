@@ -21,12 +21,25 @@ struct HomeGreeting: View {
   /// The computer Home is filtered to, which the title names instead of the greeting.
   var chosen: HostModel?
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     TabHello(title: title) {
-      HStack(spacing: 5) { second }
-        .frame(minHeight: 22)
-        .accessibilityElement(children: .combine)
+      Group {
+        if typeSize > .large {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { second(wraps: false) }
+            // Large text would cut every count short on one line.
+            WrapLayout(spacing: 14, lineSpacing: 4) { second(wraps: true) }
+              .lineLimit(nil)
+              .multilineTextAlignment(.leading)
+          }
+        } else {
+          HStack(spacing: 5) { second(wraps: false) }
+        }
+      }
+      .frame(minHeight: 22)
+      .accessibilityElement(children: .combine)
     }
     .padding(.top, 6)
   }
@@ -37,22 +50,26 @@ struct HomeGreeting: View {
     return Text(verbatim: Greeting.hello(at: .now, name: name))
   }
 
-  @ViewBuilder private var second: some View {
+  /// What the line holds, with a dot between its parts; when it wraps, each part stays together and
+  /// the space between them takes the dots' place.
+  @ViewBuilder private func second(wraps: Bool) -> some View {
     switch line {
     case .empty:
       Text("No sessions yet")
     case .reaching(let hosts):
-      ConnectionMark(signal: hosts.first?.signal ?? .connecting, size: 9).frame(width: 14)
-      if hosts.count == 1, let host = hosts.first {
-        if host.signal.isBusy {
-          Text("Connecting to \(host.displayName)…").foregroundStyle(Palette.ink2)
+      part(wraps) {
+        ConnectionMark(signal: hosts.first?.signal ?? .connecting, size: 9).frame(width: 14)
+        if hosts.count == 1, let host = hosts.first {
+          if host.signal.isBusy {
+            Text("Connecting to \(host.displayName)…").foregroundStyle(Palette.ink2)
+          } else {
+            Text(verbatim: "\(host.displayName) · \(host.pickerConnection())").foregroundStyle(Palette.ink2)
+          }
+        } else if hosts.contains(where: { !$0.signal.isBusy }) {
+          Text("None of your computers is connected").foregroundStyle(Palette.ink2)
         } else {
-          Text(verbatim: "\(host.displayName) · \(host.pickerConnection())").foregroundStyle(Palette.ink2)
+          Text("Connecting to \(hosts.count) computers…").foregroundStyle(Palette.ink2)
         }
-      } else if hosts.contains(where: { !$0.signal.isBusy }) {
-        Text("None of your computers is connected").foregroundStyle(Palette.ink2)
-      } else {
-        Text("Connecting to \(hosts.count) computers…").foregroundStyle(Palette.ink2)
       }
     case .status(let requests, let requestAgents, let running, let runningAgents, let ready, let host):
       let counts = requests > 0 || running > 0 || ready > 0
@@ -60,33 +77,43 @@ struct HomeGreeting: View {
         Text("Nothing needs you here")
       }
       if requests > 0 {
-        marks(requestAgents)
-        Text("\(requests) need you").foregroundStyle(Palette.ink).fontWeight(.medium)
+        part(wraps) {
+          marks(requestAgents)
+          Text("\(requests) need you").foregroundStyle(Palette.ink).fontWeight(.medium)
+        }
       }
       if running > 0 {
-        if requests > 0 { dot }
-        marks(runningAgents)
-        Text("\(running) running").foregroundStyle(Palette.ink).fontWeight(.medium)
-          .contentTransition(.numericText())
+        if requests > 0, !wraps { dot }
+        part(wraps) {
+          marks(runningAgents)
+          Text("\(running) running").foregroundStyle(Palette.ink).fontWeight(.medium)
+            .contentTransition(.numericText())
+        }
       }
       if ready > 0 {
-        if requests > 0 || running > 0 { dot }
+        if requests > 0 || running > 0, !wraps { dot }
         Text("\(ready) ready")
       }
       if let host {
-        if counts { dot }
-        ComputerDot(host: host, size: 9).frame(width: 14)
-        if host.signal == .reconnecting {
-          TimelineView(.periodic(from: .now, by: 30)) { context in
-            Text(verbatim: host.pickerConnection(at: context.date))
-              .foregroundStyle(Palette.ink2)
+        if counts, !wraps { dot }
+        part(wraps) {
+          ComputerDot(host: host, size: 9).frame(width: 14)
+          if host.signal == .reconnecting {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+              Text(verbatim: host.pickerConnection(at: context.date))
+                .foregroundStyle(Palette.ink2)
+            }
+          } else {
+            Text(verbatim: host.pickerConnection())
+              .foregroundStyle(host.needsKettuUpdate ? Palette.warning : Palette.ink2)
           }
-        } else {
-          Text(verbatim: host.pickerConnection())
-            .foregroundStyle(host.needsKettuUpdate ? Palette.warning : Palette.ink2)
         }
       }
     }
+  }
+
+  @ViewBuilder private func part<Content: View>(_ wraps: Bool, @ViewBuilder content: () -> Content) -> some View {
+    if wraps { HStack(spacing: 5, content: content) } else { content() }
   }
 
   private var dot: some View { Text(verbatim: "·").foregroundStyle(Palette.ink3) }

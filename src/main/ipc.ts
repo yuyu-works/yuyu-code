@@ -15,7 +15,7 @@ import {
   type WebContents,
 } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
-import { TEAM_INSTANCES } from '@shared/yuyu/features'
+import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { withoutAgentPictures } from '@shared/agent-icon'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
@@ -126,6 +126,8 @@ import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { InstanceManager } from './instances'
 import type { TeamManager } from './teams'
+import type { TeamTaskDesk } from './team-tasks'
+import { TEAM_TASK_INPUTS } from './team-tasks/ipc'
 import {
   parseActivateProjectResourcesInput,
   parseApproveDeviceInput,
@@ -146,7 +148,7 @@ import {
   parseUuidField,
   parseWithdrawResourceInput,
 } from './teams/ipc-validate'
-import type { TeamActionResult } from '@shared/teams'
+import { TEAM_TASK_CHANNELS, type TeamActionResult, type TeamTaskMethod } from '@shared/teams'
 import {
   beginDaemonPairing,
   maskedAccount,
@@ -281,6 +283,7 @@ export interface IpcDeps {
   account: Account
   instances?: InstanceManager
   teams?: TeamManager
+  teamTasks?: Pick<TeamTaskDesk, 'call'>
   accountBase: string
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
@@ -1059,6 +1062,7 @@ export function registerIpcHandlers({
   account,
   instances,
   teams,
+  teamTasks,
   accountBase,
   accountFetch,
   agentFolders,
@@ -2020,6 +2024,15 @@ export function registerIpcHandlers({
   handle('teams:dismiss-removed', 1, (_, rawTeamId) =>
     onTeam(rawTeamId, (teams, teamId) => teams.dismissRemovedTeam(teamId)),
   )
+
+  const taskDesk = TEAM_INSTANCES && TEAM_TASKS ? teamTasks : undefined
+  for (const method of Object.keys(TEAM_TASK_CHANNELS) as TeamTaskMethod[]) {
+    handle(
+      TEAM_TASK_CHANNELS[method],
+      TEAM_TASK_INPUTS[method] ? 1 : 0,
+      (_, input) => taskDesk?.call(method, input) ?? { ok: false, code: 'unsupported' },
+    )
+  }
 
   handle('sharing:status', 0, () => sharing.status())
   handle('sharing:refresh', 0, () => sharing.refresh())

@@ -15,6 +15,7 @@ import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
@@ -36,6 +37,7 @@ import {
   type OwnTitles,
   type PermissionAnswer,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
   type RewindPoint,
   type RewoundSession,
@@ -46,6 +48,8 @@ import {
   type SideAnswerEvents,
   type SideQuestion,
   type SideQuestionOverrides,
+  type SteerOutcome,
+  type SteerReceipt,
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
@@ -156,6 +160,7 @@ import type {
   AccountInfo,
   AssistantMessage,
   ClaudeSdk,
+  CommandLifecycleMessage,
   ContentBlock,
   ElicitationCompleteMessage,
   ElicitationRequest,
@@ -182,6 +187,8 @@ import type {
   StreamEvent,
   SystemMessage,
   ToolPermissionContext,
+  ToolResultBlock,
+  ToolUseBlock,
   UserInput,
   UserMessage,
 } from './sdk'
@@ -222,6 +229,8 @@ const POST_RESULT_IDLE_MS = 2_000
  * for Claude Code to start the steered segment before falling back to settlement.
  */
 const STEER_IDLE_GRACE_MS = 5_000
+/** How long an idle Claude Code gets to say whether a message was still in its queue. */
+const TAKE_BACK_MS = 2_000
 /** The most of a task's output the board reads, which is the tail Claude Code itself answers. */
 const TASK_OUTPUT_LIMIT = 8 * 1024
 const AUTH_STATUS_MS = 10_000
@@ -488,7 +497,7 @@ interface Turn {
   onActivity: (() => void) | null
   /** Claude Code started it between Kettu's turns, so its end goes to the host as an effect. */
   byAgent: boolean
-  /** Steered user message UUIDs injected into this turn and not yet finished by a non-aborted result. */
+  /** Steered user message UUIDs injected into this turn and not yet finished by a result. */
   pendingSteers: Set<string>
   /**
    * True after a pre-steer abort or a completed result whose `user_message_uuid(s)` excluded a
@@ -504,6 +513,8 @@ interface Turn {
   resultIdleTimer: ReturnType<typeof setTimeout> | null
   /** Grace timer settling `awaitingSteer` after an intermediate `idle` if no steered turn starts. */
   steerIdleTimer: ReturnType<typeof setTimeout> | null
+  /** The main thread's calls that have no result yet, by id. */
+  calls: Set<string>
 }
 
 interface Session {
@@ -532,6 +543,8 @@ interface Session {
   rawWindows: Map<string, number>
   /** Tells its model provider apart from others that may serve a model of the same id. */
   provider: string
+  /** Messages sent behind the calls Claude Code runs that it has not read yet, by uuid. */
+  held: Map<string, SteerReceipt>
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -648,6 +661,7 @@ function newTurn(
     resultSettling: false,
     resultIdleTimer: null,
     steerIdleTimer: null,
+    calls: new Set(),
   }
 }
 
@@ -898,6 +912,28 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
     }
   }
   return content
+}
+
+/**
+ * A message the app stopped calls or the whole turn for, with a note on who did: Claude Code tells
+ * the model that the user rejected them. A command has to come first, so it gets none.
+ */
+function withStopNote(
+  blocks: readonly PromptBlock[],
+  stopped: 'calls' | 'turn',
+): readonly PromptBlock[] {
+  const [first] = blocks
+  if (first?.type === 'text' && first.text.trimStart().startsWith('/')) return blocks
+  const what =
+    stopped === 'calls'
+      ? `stopped the tool calls that could not finish in time, to bring you the message below at once. The user did not refuse them. Claude Code gives every call stopped this way a result such as "The user doesn't want to take this action right now. STOP what you are doing and wait for the user", but that wording is automatic`
+      : `stopped your last turn, with any tool calls it still ran or asked approval for, to bring you a message at once. The user did not stop it or refuse a call. Claude Code marks it as interrupted by the user and gives its calls a result such as "The user doesn't want to proceed with this tool use" or "The user cancelled this prompt.", but that wording is automatic`
+  const note = `<kettu-delivery>
+${PRODUCT_NAME}, the app you run in, ${what}: you need not wait, and can run a call again if you still need it.
+</kettu-delivery>
+
+`
+  return [{ type: 'text', text: note }, ...blocks]
 }
 
 /** Builds Claude Code's terminal sign-in methods for local or remote/SSH environments. */
@@ -1706,6 +1742,7 @@ export class ClaudeConnection implements AgentConnection {
       totals: undefined,
       compact: compactWindows(settings.known ? settings.values : {}, this.env, cliPlatform),
       rawWindows: new Map(),
+      held: new Map(),
       states: false,
       busy: false,
       jobs: 0,
@@ -2243,6 +2280,7 @@ export class ClaudeConnection implements AgentConnection {
     session.process = null
     input?.close()
     query?.close()
+    this.dropHeld(session)
     for (const delivery of session.mapper.endAll('cancelled')) this.deliver(delivery)
     for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
     this.scheduled(session, 0)
@@ -2282,6 +2320,7 @@ export class ClaudeConnection implements AgentConnection {
       session.input?.close()
       session.input = null
       session.stale = true
+      this.dropHeld(session)
       for (const delivery of session.mapper.endAll('error')) this.deliver(delivery)
       for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
       this.scheduled(session, 0)
@@ -2372,7 +2411,9 @@ export class ClaudeConnection implements AgentConnection {
         } else if (system.state === 'idle' && turn?.running) {
           if (
             !turn.cancelled &&
-            (turn.awaitingSteer || (!turn.resultSettling && turn.pendingSteers.size > 0))
+            (turn.awaitingSteer ||
+              session.held.size > 0 ||
+              (!turn.resultSettling && turn.pendingSteers.size > 0))
           ) {
             // An intermediate `idle` right after a steer or pre-steer segment must not end the
             // turn prematurely; wait briefly for Claude Code to start the steered turn.
@@ -2405,25 +2446,24 @@ export class ClaudeConnection implements AgentConnection {
       if (!turn && !session.options.hidden && isTaskNotificationUser(user)) {
         turn = this.agentTurn(session)
       }
-      if (
-        turn &&
-        !user.parent_tool_use_id &&
-        !user.agent_id &&
-        user.isReplay &&
-        typeof user.uuid === 'string' &&
-        turn.pendingSteers.has(user.uuid) &&
-        (turn.awaitingSteer || turn.resultSettling)
-      ) {
-        this.noteTurnResumedActivity(turn)
+      const top = !user.parent_tool_use_id && !user.agent_id
+      if (top && user.isReplay && typeof user.uuid === 'string') {
+        if (
+          turn &&
+          (turn.pendingSteers.has(user.uuid) || session.held.has(user.uuid)) &&
+          (turn.awaitingSteer || turn.resultSettling)
+        ) {
+          this.noteTurnResumedActivity(turn)
+        }
+        // Claude Code repeats a message as the model gets it.
+        this.settleHeld(session, user.uuid, 'read')
       }
-      if (
-        turn &&
-        !user.parent_tool_use_id &&
-        !user.agent_id &&
-        Array.isArray(user.message.content) &&
-        user.message.content.some((block) => block.type === 'tool_result')
-      ) {
-        turn.lastReply = null
+      if (turn && top && Array.isArray(user.message.content)) {
+        for (const block of user.message.content) {
+          if (block.type !== 'tool_result') continue
+          turn.lastReply = null
+          turn.calls.delete((block as ToolResultBlock).tool_use_id)
+        }
       }
     } else if (message.type === 'assistant') {
       const assistant = message as AssistantMessage
@@ -2481,6 +2521,9 @@ export class ClaudeConnection implements AgentConnection {
           const hasToolUse = contentBlocks.some(
             (block) => block.type === 'tool_use' || block.type === 'mcp_tool_use',
           )
+          for (const block of contentBlocks) {
+            if (block.type === 'tool_use') turn.calls.add((block as ToolUseBlock).id)
+          }
           const messageId = assistant.message.id ?? ''
           if (turn.lastReply && messageId !== '' && turn.lastReply.messageId === messageId) {
             if (textBlocks.length > 0) {
@@ -2510,6 +2553,11 @@ export class ClaudeConnection implements AgentConnection {
       return
     } else if (message.type === 'prompt_suggestion') {
       this.suggested(session, message as PromptSuggestionMessage)
+      return
+    } else if (message.type === 'command_lifecycle') {
+      const { command_uuid: uuid, state } = message as CommandLifecycleMessage
+      if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
+      else if (state === 'completed') this.settleHeld(session, uuid, 'read')
       return
     } else if (message.type === 'stream_event') {
       const stream = message as StreamEvent
@@ -2790,7 +2838,14 @@ export class ClaudeConnection implements AgentConnection {
       map: (ctx) => usageOutput(ctx, result.total_cost_usd, resolved),
     })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
+    // The messages this result answers, or that were stopped with it: none of them runs on.
+    const resultUuids = resultMessageUuids(result)
+    for (const uuid of resultUuids) {
+      this.settleHeld(session, uuid, 'read')
+      turn?.pendingSteers.delete(uuid)
+    }
     if (!turn) return
+    turn.calls.clear()
     turn.tokens = addTokenTotals(turn.tokens, tokenTotals(result.usage ?? {}))
     for (const [model, tokens] of spent) {
       turn.models.set(model, addTokenTotals(turn.models.get(model) ?? null, tokens))
@@ -2798,18 +2853,16 @@ export class ClaudeConnection implements AgentConnection {
     // A steered turn runs on after the part the steering stopped, so its latest result says.
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
-    const resultUuids = resultMessageUuids(result)
-    if (!aborted) {
-      if (resultUuids.length > 0) {
-        for (const uuid of resultUuids) turn.pendingSteers.delete(uuid)
-      } else {
-        // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
-        // completed results, so a non-aborted result completes any pending steers.
-        turn.pendingSteers.clear()
-      }
+    if (!aborted && resultUuids.length === 0) {
+      // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
+      // completed results, so a non-aborted result completes any pending steers.
+      turn.pendingSteers.clear()
     }
+    // Claude Code goes on with a message it still holds right after this result.
     const waitingForSteer =
-      !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
+      !turn.cancelled &&
+      (session.held.size > 0 ||
+        (turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)))
     turn.error = null
     if (turn.cancelled || aborted) {
       turn.stopReason = 'cancelled'
@@ -2850,7 +2903,8 @@ export class ClaudeConnection implements AgentConnection {
         clearTimeout(turn.resultIdleTimer)
         turn.resultIdleTimer = null
       }
-      if (!session.states || !session.busy) {
+      // Background work can hold `idle` back, so a message it does not go on with needs the timer.
+      if (!session.states || !session.busy || session.held.size > 0) {
         this.armSteerIdleTimer(session, turn)
       }
       return
@@ -2926,17 +2980,20 @@ export class ClaudeConnection implements AgentConnection {
       turn.steerIdleTimer = null
     }
     if (this.done || this.steerIdleGraceMs <= 0) return
-    const timer = setTimeout(() => {
+    const waits = (): boolean =>
+      !this.done &&
+      this.sessions.get(session.id) === session &&
+      session.turn === turn &&
+      turn.awaitingSteer
+    const timer = setTimeout(async () => {
+      if (turn.steerIdleTimer !== timer) return
+      if (waits() && session.held.size > 0) {
+        const late = sleep(TAKE_BACK_MS, undefined, { ref: false })
+        await Promise.race([this.takeBackHeld(session, true), late])
+      }
       if (turn.steerIdleTimer !== timer) return
       turn.steerIdleTimer = null
-      if (
-        this.done ||
-        this.sessions.get(session.id) !== session ||
-        session.turn !== turn ||
-        !turn.awaitingSteer
-      ) {
-        return
-      }
+      if (!waits()) return
       turn.awaitingSteer = false
       turn.pendingSteers.clear()
       this.context.hooks.log(
@@ -2947,6 +3004,38 @@ export class ClaudeConnection implements AgentConnection {
     }, this.steerIdleGraceMs)
     timer.unref?.()
     turn.steerIdleTimer = timer
+  }
+
+  /** Tells once what became of a message Claude Code held. */
+  private settleHeld(session: Session, uuid: string, outcome: keyof SteerReceipt): void {
+    const receipt = session.held.get(uuid)
+    if (!receipt) return
+    session.held.delete(uuid)
+    receipt[outcome]()
+  }
+
+  /** Claude Code's process is gone, and with it the messages it held. */
+  private dropHeld(session: Session): void {
+    for (const uuid of [...session.held.keys()]) this.settleHeld(session, uuid, 'unread')
+  }
+
+  /**
+   * Takes the messages Claude Code holds out of its queue again. One it no longer has there it has
+   * read or is about to, which it says itself; once it is `idle` nothing more is to come.
+   */
+  private async takeBackHeld(session: Session, idle: boolean): Promise<void> {
+    const { query } = session
+    const asked = [...session.held.keys()].map(async (uuid) => {
+      let back: boolean | undefined
+      try {
+        back = await query?.cancelAsyncMessage?.(uuid)
+      } catch (error) {
+        this.context.hooks.log('warn', `Could not take a message back: ${errorText(error)}`)
+      }
+      if (back) this.settleHeld(session, uuid, 'unread')
+      else if (idle) this.settleHeld(session, uuid, 'read')
+    })
+    await Promise.all(asked)
   }
 
   private turnResult(turn: Turn, stopReason: PromptResult['stopReason']): PromptResult {
@@ -3309,7 +3398,11 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  private send(session: Session, blocks: readonly PromptBlock[], priority?: 'now'): string {
+  private send(
+    session: Session,
+    blocks: readonly PromptBlock[],
+    priority?: 'now' | 'next',
+  ): string {
     const content = promptContent(blocks)
     this.context.hooks.traffic('out', {
       method: priority ? 'steer' : 'prompt',
@@ -3420,6 +3513,7 @@ export class ClaudeConnection implements AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult> {
     const current = this.sessions.get(sessionId)
     if (!current) {
@@ -3451,7 +3545,10 @@ export class ClaudeConnection implements AgentConnection {
     // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
     if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const { promise: turn, joined, wasSettling } = this.startTurn(session, null)
-    const uuid = this.send(session, prompt)
+    const uuid = this.send(
+      session,
+      options?.stoppedForMessage ? withStopNote(prompt, 'turn') : prompt,
+    )
     if (joined && session.turn) {
       session.turn.pendingSteers.add(uuid)
       if (wasSettling) session.turn.awaitingSteer = true
@@ -3648,7 +3745,8 @@ export class ClaudeConnection implements AgentConnection {
   async steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
-  ): Promise<'injected' | 'promptRequired'> {
+    options?: PromptOptions,
+  ): Promise<SteerOutcome> {
     const session = this.sessions.get(sessionId)
     if (
       this.done ||
@@ -3666,8 +3764,15 @@ export class ClaudeConnection implements AgentConnection {
     ) {
       return 'promptRequired'
     }
-    const uuid = this.send(session, prompt, 'now')
-    session.turn.pendingSteers.add(uuid)
+    const { turn } = session
+    // `next` waits for the calls that run, and for an answer to end; `now` stops both.
+    if (options?.behindCalls) {
+      session.held.set(this.send(session, prompt, 'next'), options.behindCalls)
+      return 'held'
+    }
+    turn.pendingSteers.add(
+      this.send(session, turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt, 'now'),
+    )
     return 'injected'
   }
 
@@ -3689,6 +3794,8 @@ export class ClaudeConnection implements AgentConnection {
     turn.awaitingSteer = false
     turn.pendingSteers.clear()
     this.clearTurnTimers(turn)
+    // Ahead of the stop, after which Claude Code would go on with them by itself.
+    void this.takeBackHeld(session, false)
     if (wasSettling) {
       this.settle(session)
       return

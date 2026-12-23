@@ -25,6 +25,7 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
+  type SteerOutcome,
   type SignInClient,
 } from '../connection'
 import type { AgentTransport } from '../driver'
@@ -746,7 +747,7 @@ export class DualAcpConnection implements AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     options?: PromptOptions,
-  ): Promise<'injected' | 'promptRequired'> {
+  ): Promise<SteerOutcome> {
     return this.requireDelegate().steer(sessionId, prompt, options)
   }
 

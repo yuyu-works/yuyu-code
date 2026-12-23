@@ -176,6 +176,135 @@ class PathTimesTest {
         assertEquals(listOf<Long>(), path.slow)
     }
 
+    @Test
+    fun `finds the path slow once it has risen from where the session settled`() = runTest {
+        val path = Pinging(this, 150.0)
+        path.pings.begin()
+        path.answeredIn(150)
+        // Less than half as long again is no rise, and neither one ping nor two show one.
+        for (ms in listOf(220L, 220L, 220L, 220L, 220L, 290L, 290L)) path.ping(ms)
+        assertEquals(listOf<Long>(), path.slow)
+        val since = path.ping(290)
+        assertEquals(listOf(since), path.slow)
+
+        // It has until a comparison leaves the session there, and may rise again from then on.
+        path.ping(290)
+        assertEquals(2, path.slow.size)
+        path.times.settled(KEY)
+        for (ms in listOf(290L, 290L, 290L, 430L, 430L, 430L)) path.ping(ms)
+        assertEquals(2, path.slow.size)
+        for (ms in listOf(440L, 440L, 440L)) path.ping(ms)
+        assertEquals(3, path.slow.size)
+    }
+
+    @Test
+    fun `rises from where a comparison left it, however low its median gets by chance`() {
+        val times = PathTimes(nowMs = { 0L })
+        fun samples(ms: Double, count: Int) = repeat(count) { times.sample(KEY, ms) }
+        samples(100.0, 5)
+        times.began(KEY)
+        samples(160.0, 3)
+        assertTrue(times.hasRisen(KEY))
+        times.settled(KEY)
+        assertFalse(times.hasRisen(KEY))
+
+        // Three quick ones are chance, so 160 ms is no rise after them either.
+        samples(100.0, 3)
+        times.settled(KEY)
+        samples(160.0, 3)
+        assertFalse(times.hasRisen(KEY))
+
+        // Five are not: the path is as fast as it was.
+        samples(100.0, 5)
+        times.settled(KEY)
+        samples(160.0, 3)
+        assertTrue(times.hasRisen(KEY))
+
+        // Nor is what it took on another session's time anything to go by.
+        times.began(KEY)
+        samples(100.0, 3)
+        times.began(KEY)
+        samples(160.0, 3)
+        assertTrue(times.hasRisen(KEY))
+    }
+
+    @Test
+    fun `takes no jitter of a near path for a rise`() = runTest {
+        val path = Pinging(this, 20.0)
+        path.pings.begin()
+        path.answeredIn(20)
+        for (ms in listOf(38L, 38L, 38L, 55L, 55L, 55L, 55L)) path.ping(ms)
+        assertEquals(55.0, path.times.rtt(KEY))
+        assertEquals(listOf<Long>(), path.slow)
+    }
+
+    @Test
+    fun `learns nothing from an answer that waited behind something long`() = runTest {
+        val path = Pinging(this, 40.0, 40.0, 40.0)
+        // It came while the ping was out, or shortly before.
+        path.pings.ping()
+        path.pings.hold()
+        path.answeredIn(500)
+        path.pings.hold()
+        path.pass(PathPings.HOLD_MS - 1)
+        path.ping(500)
+        assertEquals(2, path.sent)
+
+        // Or while a slow one was checked, whose own answer may have waited just as well.
+        path.pass(PathPings.HOLD_MS)
+        path.ping(500)
+        assertEquals(4, path.sent)
+        path.pings.hold()
+        path.answeredIn(400)
+        assertEquals(40.0, path.times.rtt(KEY))
+        assertEquals(0.0, path.times.jitterPenalty(KEY))
+        assertEquals(listOf<Long>(), path.slow)
+
+        // Once that is over, two slow ones are the path's again.
+        path.pass(PathPings.HOLD_MS)
+        path.ping(500)
+        path.answeredIn(400)
+        assertEquals(1, path.slow.size)
+    }
+
+    @Test
+    fun `goes by the handshake of a new path when the check of it is held up`() = runTest {
+        val fresh = Pinging(this, 90.0)
+        fresh.pings.begin()
+        fresh.pings.hold()
+        fresh.pass(90)
+        assertEquals(90.0, fresh.times.rtt(KEY))
+
+        // One that was held up itself is found out all the same.
+        val stalled = Pinging(this, 900.0)
+        stalled.pings.begin()
+        stalled.pings.hold()
+        stalled.answeredIn(110)
+        assertEquals(110.0, stalled.times.rtt(KEY))
+
+        // A path known to be faster is not taken for slow.
+        val known = Pinging(this, 40.0, 40.0, 40.0, 900.0)
+        known.pings.begin()
+        known.pings.hold()
+        known.answeredIn(400)
+        assertEquals(0.0, known.times.jitterPenalty(KEY))
+        assertEquals(listOf<Long>(), fresh.slow + stalled.slow + known.slow)
+    }
+
+    @Test
+    fun `tells which relays are worth moving to by what they were measured to take`() {
+        val times = PathTimes(nowMs = { 0L })
+        times.sample(current.key, 120.0)
+        val score = times.score(current)!!
+        // Scores of 42, 21 and 14: only the last is better by 25.
+        assertFalse(times.isWorthMoving(near, 60.0, score))
+        assertTrue(times.isWorthMoving(near, 40.0, score))
+        assertFalse(times.isWorthMoving(near.copy(penaltyMs = 5), 40.0, score))
+        // What the session knows of the relay itself counts as well.
+        times.failed(near.key)
+        assertFalse(times.isWorthMoving(near, 40.0, score))
+    }
+
     /** [current] 200 ms away, and [path] with the [samples] given. */
     private fun timed(path: PathRef, samples: List<Double>): PathTimes {
         val times = PathTimes(nowMs = { 0L })
@@ -223,6 +352,14 @@ class PathTimesTest {
         fun answeredIn(ms: Long) {
             pass(ms)
             pings.pong()
+        }
+
+        /** A ping goes now, whose answer comes after [ms]. Returns when it went. */
+        fun ping(ms: Long): Long {
+            val sentAtMs = scope.testScheduler.currentTime
+            pings.ping()
+            answeredIn(ms)
+            return sentAtMs
         }
     }
 

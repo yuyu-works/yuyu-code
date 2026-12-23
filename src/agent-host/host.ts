@@ -335,8 +335,13 @@ import { FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
-import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import {
+  probePiBinaryVersion,
+  TeamIsolationExecutor,
+  type TeamAdapterLaunchOverride,
+} from './team-isolation/executor'
 import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
+import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -816,6 +821,8 @@ export interface HostOptions {
   /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
   git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
   launcher?: AgentLauncher
+  /** What runs in the sandbox of a team task instead of Pi, as a test's own. */
+  teamAdapter?: TeamAdapterLaunchOverride
   resolveEnv?: EnvironmentServiceDeps['resolve']
   probeNode?: EnvironmentServiceDeps['probe']
   detect?: AgentManagerDeps['detect']
@@ -2001,8 +2008,6 @@ export class AgentHost {
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
       post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
     })
-    const localWindows = (): string[] =>
-      this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id))
     const hostHomeDir = options.homeDir ?? os.homedir()
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
@@ -2027,11 +2032,13 @@ export class AgentHost {
       resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
       resolveSystemNode: () =>
         options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
-      onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
+      adapterOverride: options.teamAdapter,
+      onRunChanged: (run) =>
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run }),
       onConfirmationAsked: (request) =>
-        this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.confirmationAsked', request }),
       onConfirmationSettled: (runId, requestId, outcome) =>
-        this.hub.send(localWindows(), {
+        this.hub.send(this.hub.localPorts(), {
           type: 'teamIsolation.confirmationSettled',
           runId,
           requestId,
@@ -14217,7 +14224,7 @@ export class AgentHost {
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.startRun(params)
+        return this.teamIsolation.startRun(withLocalProvider(params, this.providers))
       },
       'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
         if (device) {
@@ -14256,6 +14263,15 @@ export class AgentHost {
         }
         return this.teamIsolation.answerToolConfirmation(runId, requestId, decision)
       },
+      'teamIsolation.hold': ({ runId, hold }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.hold(runId, hold)
+      },
       'teamIsolation.emergencyStop': ({ runId, reason }, { device }) => {
         if (device) {
           throw new HostError(
@@ -14283,6 +14299,18 @@ export class AgentHost {
         }
         return this.teamIsolation.inspectWorktree(runId)
       },
+      'teamIsolation.openWorktree': async ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        const folder = await this.teamIsolation.worktreeFolder(runId)
+        if (!(await this.revealPath(folder, true))) {
+          throw new HostError('unavailable', 'The folder could not be opened.')
+        }
+      },
       'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
         if (device) {
           throw new HostError(
@@ -14291,6 +14319,15 @@ export class AgentHost {
           )
         }
         return this.teamIsolation.cleanupWorktree(runId, confirmed)
+      },
+      'teamIsolation.lockWorktree': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.lockWorktree(runId)
       },
       'migration.detect': () => this.migration.detect(),
       'migration.cacheStatus': () => this.migration.cacheStatus(),

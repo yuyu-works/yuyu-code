@@ -177,7 +177,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
                   id: 'company-sign-in',
                   label: ty('teamInstances.account.signIn'),
                   button: 'primary',
-                  onSelect: then(() => void signInInstance(activeCompany.id)),
+                  onSelect: then(() => void signInInstance(activeCompany.id, { toast: true })),
                 },
           ]
     return (

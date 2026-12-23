@@ -263,10 +263,9 @@ internal suspend fun dialRdRelay(
     fun lost(reason: RelayResult) {
         if (reported.compareAndSet(false, true)) runCatching { request.lost(failure(reason)) }
     }
-    val prepared = AtomicBoolean(false)
     fun release() {
         lifetime.cancel()
-        if (prepared.getAndSet(false)) via.cancelRdRelay(binding)
+        via.cancelRdRelay(binding)
     }
     var handedOff = false
     try {
@@ -291,6 +290,7 @@ internal suspend fun dialRdRelay(
                 }
             }
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
+            via.openRdRelay(binding, session)
             val accepted = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
                 ?: throw failure(RelayResult.APPROVAL_TIMEOUT)
             if (!accepted) throw failure(RelayResult.DECLINED)
@@ -299,7 +299,7 @@ internal suspend fun dialRdRelay(
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             onStage?.invoke(ClientDataLane.DialStage.DIALING_RELAY)
             when (val reply = via.prepareRdRelay(binding, session, ::revoked)) {
-                null -> prepared.set(true)
+                null -> Unit
                 "unavailable" -> return@coroutineScope null
                 else -> throw failure(rdPreparedRefusal(reply))
             }

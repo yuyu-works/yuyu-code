@@ -428,6 +428,14 @@ export interface PromptSuggestionMessage {
   session_id: string
 }
 
+/** Where a message sent to Claude Code stands: `queued`, `started`, `completed` or `cancelled`. */
+export interface CommandLifecycleMessage {
+  type: 'command_lifecycle'
+  command_uuid: string
+  state: string
+  session_id: string
+}
+
 export type SdkMessage =
   | AssistantMessage
   | UserMessage
@@ -437,6 +445,7 @@ export type SdkMessage =
   | RateLimitEvent
   | ToolUseSummaryMessage
   | PromptSuggestionMessage
+  | CommandLifecycleMessage
   | { type: string; subtype?: string; session_id?: string }
 
 export interface ModelInfo {
@@ -513,6 +522,11 @@ export interface SideQuestionAnswer {
 
 export interface Query extends AsyncIterable<SdkMessage> {
   interrupt(): Promise<void>
+  /**
+   * Takes back a message still in Claude Code's queue; false when it is no longer there. Present in
+   * the SDK Kettu pins, though not in its published types.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>
   setPermissionMode(mode: PermissionMode): Promise<void>
   setModel(model?: string): Promise<void>
   applyFlagSettings(settings: FlagSettings): Promise<void>

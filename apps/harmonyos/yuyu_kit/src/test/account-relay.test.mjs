@@ -55,6 +55,7 @@ import {
   RELAY_REGIONS_FEATURE,
   RelayDialCancelledError,
   relayPreferenceRaw,
+  relayRoundTrip,
   serializeRegionCache,
   SPONSOR_HANDICAP_MS,
   SPONSOR_LIST_CONTEXT,
@@ -2443,10 +2444,14 @@ test('rankRegions, fastestRegions, and rankedEndpoints go by speed, ordinary spo
     assert.deepEqual(order(50, true), [sPrem.origin, sOrd.origin, MAIN]);
   }
   const baseInput = inputFor(30, true);
-  assert.deepEqual(
-    rankedEndpoints({ ...baseInput, isDrained: (o) => o === sPrem.origin }),
-    [sOrd.origin, MAIN, sPrem.origin],
-  );
+  const draining = { ...baseInput, isDrained: (o) => o === sPrem.origin };
+  assert.deepEqual(rankedEndpoints(draining), [sOrd.origin, MAIN, sPrem.origin]);
+  // What each takes to the host, without the 30 ms. Nobody is to move to a node that goes out of
+  // service, however near it is.
+  const roundTrips = (input) => rankedEndpoints(input).map((origin) => relayRoundTrip(input, origin, false));
+  assert.deepEqual(roundTrips(baseInput), [60, 40, 110]);
+  assert.deepEqual(roundTrips(draining), [40, 110, null]);
+  assert.deepEqual(roundTrips({ ...baseInput, hostRegions: null }), [null]);
   assert.deepEqual(
     rankedEndpoints({ ...baseInput, preference: { kind: 'official', id: 's-ord' } }),
     [sOrd.origin, sPrem.origin, MAIN],
@@ -2580,4 +2585,26 @@ test('dialRelays priority mode asks a picked node first, then all others of the 
   assert.ok(startTimes.get('https://203.0.113.11:7443') < 60, 'premium sponsor starts immediately');
   assert.ok(startTimes.get(MAIN) < 60, 'official node starts immediately');
   assert.ok(startTimes.get('https://203.0.113.10:7443') >= 90, 'non-premium sponsor waits for start delay');
+});
+
+test('a relay worth moving to is asked before the rest of its tier, even while it cools down', async () => {
+  const relay = (name, tier, rest) => ({ origin: `https://${name}.example.com`, pin: null, sendsToken: true, tier, ...rest });
+  for (const coolingDown of [false, true]) {
+    const asked = [];
+    await dialRelays({
+      endpoints: [
+        relay('jp-1', 0),
+        relay('s-1', 0, { isSponsor: true, isWorthMoving: true, coolingDown }),
+        relay('picked', 0, { isPicked: true }),
+        relay('own', 1, { isWorthMoving: true, coolingDown }),
+      ],
+      mode: 'priority',
+      timeoutMs: 2000,
+      open: async ({ origin }) => {
+        asked.push(new URL(origin).hostname.split('.')[0]);
+        throw new HostClosedError('offline');
+      },
+    });
+    assert.deepEqual(asked, ['picked', 's-1', 'jp-1', 'own']);
+  }
 });

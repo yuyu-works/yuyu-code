@@ -44,10 +44,12 @@ export const WORKBENCH_MIGRATION: boolean = false
 
 /** Company servers, certificate verification, and team invites; kept off until backend release. */
 export const TEAM_INSTANCES: boolean = false
+/** Tasks in a team's projects. They need TEAM_INSTANCES too. */
+export const TEAM_TASKS: boolean = false
 
 /**
- * Personal Agent Phase 1 (`personal-agent-v1`): single host/client dark-launch gate.
- * Defaults to false across local AgentHost, RemoteServer welcome features, main's HostsStatus.self,
- * and clients; flip this constant to enable Phase 1 uniformly.
+ * Personal Agent Phase 1 (`personal-agent-v1`): one switch for the local AgentHost, RemoteServer's
+ * welcome features, main's HostsStatus.self and clients. Off, a host refuses its requests and names
+ * no such feature, so every client, phones included, shows Bots as before.
  */
-export const PERSONAL_AGENT_V1: boolean = false
+export const PERSONAL_AGENT_V1: boolean = true

@@ -513,6 +513,7 @@ import type {
   TeamIsolatedRunSnapshot,
   TeamPreviewManifestParams,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamStartRunParams,
   TeamToolConfirmationDecision,
   TeamToolConfirmationRequest,
@@ -545,6 +546,7 @@ export type {
   TeamProjectRole,
   TeamRepoInstructionEntry,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamSandboxBackend,
   TeamStartRunParams,
   TeamTaskScope,
@@ -5380,6 +5382,10 @@ export interface HostContract {
     params: { runId: string; requestId: string; decision: TeamToolConfirmationDecision }
     result: TeamIsolatedRunSnapshot
   }
+  'teamIsolation.hold': {
+    params: { runId: string; hold: TeamRunHold }
+    result: TeamIsolatedRunSnapshot
+  }
   'teamIsolation.emergencyStop': {
     params: { runId: string; reason?: string }
     result: TeamIsolatedRunSnapshot
@@ -5392,10 +5398,14 @@ export interface HostContract {
     params: { runId: string }
     result: TeamWorktreeInspection
   }
+  /** Shows a worktree in this computer's file manager. */
+  'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
     params: { runId: string; confirmed: boolean }
     result: { removed: boolean }
   }
+  /** Makes a worktree read-only, once its member may no longer work on the task. */
+  'teamIsolation.lockWorktree': { params: { runId: string }; result: void }
   // External workbench migration (#3451): millisecond directory check, on-demand verified migrator,
   // offline bundle inspection, idempotent apply, and cache management.
   'migration.detect': { params: void; result: MigrationDetectResult }
@@ -6163,10 +6173,13 @@ export const HOST_METHODS = [
   'teamIsolation.getRun',
   'teamIsolation.listRuns',
   'teamIsolation.answerToolConfirmation',
+  'teamIsolation.hold',
   'teamIsolation.emergencyStop',
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
+  'teamIsolation.openWorktree',
   'teamIsolation.cleanupWorktree',
+  'teamIsolation.lockWorktree',
   'migration.detect',
   'migration.cacheStatus',
   'migration.clearCache',

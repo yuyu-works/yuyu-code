@@ -309,8 +309,15 @@ class YuyuNodesTest {
         }
     }
 
+    /** The host says that the main relay and both sponsor nodes are 10 ms from it. */
+    internal suspend fun tellDistances(catalog: RdTestCatalog, hostId: String) {
+        catalog.service.hostRegions(hostId, message("relay.regions", catalog.response(), listOf("main")))
+        val ids = listOf(catalog.id, catalog.secondId)
+        catalog.service.hostSponsors(hostId, message("relay.sponsors", catalog.sponsors().toJson(), ids))
+    }
+
     /** The main relay 100 ms away and two sponsor nodes, a premium one 50 ms and an ordinary one [ordinaryMs]. */
-    private fun withProNodes(
+    internal fun withProNodes(
         pro: Boolean = true,
         ordinaryMs: Int = 30,
         test: suspend (RdTestCatalog, HostRelay) -> Unit,
@@ -339,9 +346,7 @@ class YuyuNodesTest {
                 // measureAll() skips those regions; wait until all visible RTTs are recorded.
                 awaitAllMeasured(service)
             }
-            service.hostRegions(HOST, message("relay.regions", fixture.response(), listOf("main")))
-            val ids = listOf(fixture.id, fixture.secondId)
-            service.hostSponsors(HOST, message("relay.sponsors", fixture.sponsors().toJson(), ids))
+            tellDistances(fixture, HOST)
             test(fixture, HostRelay(id = "a".repeat(26), urls = listOf(fixture.main)))
         } finally {
             service.close()
@@ -352,8 +357,13 @@ class YuyuNodesTest {
     fun `nodes go by speed for Pro too, ordinary sponsors alone counting 30 ms slower`() {
         fun check(pro: Boolean, ordinaryMs: Int, vararg expected: String) = withProNodes(pro, ordinaryMs) { f, host ->
             val names = mapOf(f.ordinary to "premium", f.secondOrdinary to "ordinary", f.main to "main")
-            suspend fun order(relay: HostRelay) =
-                f.service.rankedEndpoints(HOST, relay, includeOfficial = true).map { names[it.origin] }
+            // What each takes to the host, without the 30 ms.
+            val rtts = mapOf("premium" to 60, "ordinary" to ordinaryMs + 10, "main" to 110)
+            suspend fun order(relay: HostRelay): List<String?> {
+                val ranked = f.service.rankedEndpoints(HOST, relay, includeOfficial = true)
+                assertEquals(ranked.map { rtts[names[it.origin]] }, ranked.map { it.rttMs })
+                return ranked.map { names[it.origin] }
+            }
             assertEquals(expected.toList(), f.service.ranked(HOST)!!.map { names[it.origin] })
             assertEquals(expected.toList(), order(host))
             // The main relay goes last within a tier.
@@ -439,6 +449,9 @@ class YuyuNodesTest {
         service.setPreference(RelayPreference.Automatic)
         service.drained(f.ordinary)
         assertEquals(listOf(f.secondOrdinary, f.main, f.ordinary), sessions())
+        // Nobody is to move to a node that goes out of service, however near it is.
+        val left = service.rankedEndpoints(HOST, host, includeOfficial = true)
+        assertEquals(listOf(40, 110, null), left.map { it.rttMs })
         service.setOfficialOnly(true)
         assertEquals(listOf(f.main), sessions())
     }
@@ -513,6 +526,29 @@ class YuyuNodesTest {
             },
         )
         assertEquals(listOf("jp-1", "s-1"), opened.toList())
+    }
+
+    @Test
+    fun `a node worth moving to is asked before the rest of its tier, even while it cools down`() = runBlocking {
+        for (coolingDown in listOf(false, true)) {
+            val opened = CopyOnWriteArrayList<String>()
+            val near = RelayEndpoint(origin = "https://s-1.example.com", tier = 0, isSponsor = true, coolingDown = coolingDown)
+            RelayDial.dial(
+                relays = listOf(
+                    RelayEndpoint(origin = "https://jp-1.example.com", tier = 0),
+                    near.copy(isWorthMoving = true),
+                ),
+                id = "a".repeat(26),
+                token = "kr1.account",
+                timeoutMs = 2_000,
+                mode = RelayRoutingMode.PRIORITY,
+                open = { url, _ ->
+                    opened.add(url.substringAfter("//").substringBefore("."))
+                    RefusingSocket(4404, CopyOnWriteArrayList())
+                },
+            )
+            assertEquals(listOf("s-1", "jp-1"), opened.toList())
+        }
     }
 
     @Test

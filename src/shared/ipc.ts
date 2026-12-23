@@ -6,11 +6,18 @@ import type {
   InviteDeclineResult,
   InvitePreviewResult,
   ServerProbeResult,
+  StartSignInResult,
   SwitchInstanceResult,
   TrustServerInput,
   TrustServerResult,
 } from './instances'
-import type { TeamsApi, TeamsSnapshot } from './teams'
+import type {
+  TeamsApi,
+  TeamsSnapshot,
+  TeamTaskEventContract,
+  TeamTaskInvokeContract,
+  TeamTasksApi,
+} from './teams'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
@@ -458,7 +465,7 @@ export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
-export interface IpcInvokeContract {
+export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
   'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
   'plugin-profiles:save': {
@@ -747,7 +754,7 @@ export interface IpcInvokeContract {
     args: [instanceId: string]
     result: { ok: boolean; snapshot: InstancesSnapshot }
   }
-  'instances:sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:sign-in': { args: [instanceId: string]; result: StartSignInResult }
   'instances:cancel-sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
   'instances:sign-out': { args: [instanceId: string]; result: InstancesSnapshot }
   'instances:check-session': { args: [instanceId: string]; result: InstancesSnapshot }
@@ -1410,7 +1417,7 @@ export type IpcInvokeArgs<C extends IpcInvokeChannel> = IpcInvokeContract[C]['ar
 export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['result']
 
 /** Events main sends to the renderer, keyed by channel name. */
-export interface IpcEventContract {
+export interface IpcEventContract extends TeamTaskEventContract {
   'plugin-profiles:manage': ProfilePrompt
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
@@ -2534,7 +2541,7 @@ export interface YuyuApi {
     trustAndAdd(input: TrustServerInput): Promise<TrustServerResult>
     switchInstance(targetId: string): Promise<SwitchInstanceResult>
     removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }>
-    signIn(instanceId: string): Promise<InstancesSnapshot>
+    signIn(instanceId: string): Promise<StartSignInResult>
     cancelSignIn(instanceId: string): Promise<InstancesSnapshot>
     signOut(instanceId: string): Promise<InstancesSnapshot>
     checkSession(instanceId: string): Promise<InstancesSnapshot>
@@ -2545,4 +2552,6 @@ export interface YuyuApi {
   }
   /** Team workspaces, device approvals, key handoff, recovery, repo binding, and plain-text resources. */
   teams?: TeamsApi
+  /** Tasks of a team, and their runs on this computer. */
+  teamTasks?: TeamTasksApi
 }

@@ -35,6 +35,7 @@ import {
   type TeamRepoInstructionEntry,
   type TeamWorktreeInspection,
 } from '@shared/team-isolation'
+import { compareGitRemoteToLocator } from '@shared/teams/git-url'
 
 const COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
@@ -94,6 +95,26 @@ export const ISOLATED_GIT_CONFIG_CONTENT = [
   '\thelper =',
   '',
 ].join('\n')
+
+/** The config with the team's repository as `origin`, for the member to push to. */
+function isolatedGitConfig(originUrl: string | null | undefined): string {
+  if (!originUrl) return ISOLATED_GIT_CONFIG_CONTENT
+  const url = originUrl.replace(/["\\]/g, '\\$&')
+  const fetch = '+refs/heads/*:refs/remotes/origin/*'
+  return `${ISOLATED_GIT_CONFIG_CONTENT}[remote "origin"]\n\turl = "${url}"\n\tfetch = ${fetch}\n`
+}
+
+/**
+ * A line of what Git and editors add at the end of a config about branches, such as where
+ * `git push -u` sent one. Nothing said of a branch makes an inspection run or reach anything.
+ */
+const BRANCH_NOTE_RE = /^(?:\[branch "[^"\\]*"\]|\t[A-Za-z][A-Za-z0-9-]* = [^\\]*)?$/
+
+function withoutBranchNotes(config: string): string {
+  const at = config.indexOf('\n[branch "') + 1
+  const notes = config.slice(at).split('\n')
+  return at > 0 && notes.every((line) => BRANCH_NOTE_RE.test(line)) ? config.slice(0, at) : config
+}
 
 interface GitExecResult {
   code: number
@@ -269,10 +290,29 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
   return host && repoPath ? `${host}${port}/${repoPath}` : null
 }
 
+/**
+ * A remote's address as Git takes it, for the worktree's config, which the agent can read. Leaves
+ * out all that may be a secret: whatever is before the host, but for the login name of SSH, and
+ * whatever follows the path. Null for anything but HTTP and SSH.
+ */
+export function publicRemoteUrl(raw: string): string | null {
+  const address = raw.trim()
+  if (/^(?:[\w.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*:(?!\/\/)[^:@\s][^@\s]*$/.test(address))
+    return address
+  if (/\s/.test(address) || !URL.canParse(address)) return null
+  const url = new URL(address)
+  if (!['https:', 'http:', 'ssh:'].includes(url.protocol)) return null
+  if (url.protocol !== 'ssh:') url.username = ''
+  url.password = url.search = url.hash = ''
+  return url.href
+}
+
 export interface VerifiedSourceRepo {
   canonicalRepoRoot: string
   resolvedCommit: string
   remoteUrl: string | null
+  /** The same remote for the worktree's config. */
+  originUrl: string | null
   repoInstructions: TeamRepoInstructionEntry[]
 }
 
@@ -280,13 +320,15 @@ export interface VerifiedSourceRepo {
  * Performs read-only metadata verification on a bound local Git repository and baseline commit:
  * - Resolves the canonical repository root via `realpath`.
  * - Verifies `baseCommit` is a full commit SHA present in the repository.
- * - Optionally verifies the `origin` remote matches `expectedRemoteUrl` (credential-stripped).
+ * - Optionally verifies the remote `remoteName` matches `expectedRemoteUrl` (credential-stripped).
  * - Reads repository-committed instruction files directly from `baseCommit` (never working tree).
  */
 export async function verifySourceRepository(input: {
   sourceRepoPath: string
   baseCommit: string
   expectedRemoteUrl?: string | null
+  /** `origin` unless given. */
+  remoteName?: string
 }): Promise<VerifiedSourceRepo> {
   const baseCommit = input.baseCommit.trim()
   if (!COMMIT_OID_RE.test(baseCommit)) {
@@ -318,14 +360,12 @@ export async function verifySourceRepository(input: {
     throw new Error('Resolved commit SHA does not match requested baseline commit.')
   }
 
-  let remoteUrl: string | null = null
-  const originRes = await runGit(['-C', canonicalRepoRoot, 'remote', 'get-url', 'origin'])
-  if (originRes.code === 0) {
-    remoteUrl = normalizeGitRemoteUrl(originRes.stdout.trim())
-  }
+  const remoteName = input.remoteName ?? 'origin'
+  const remoteRes = await runGit(['-C', canonicalRepoRoot, 'remote', 'get-url', '--', remoteName])
+  const remote = remoteRes.code === 0 ? remoteRes.stdout.trim() : ''
   if (input.expectedRemoteUrl) {
-    const want = normalizeGitRemoteUrl(input.expectedRemoteUrl)
-    if (!want || !remoteUrl || want !== remoteUrl) {
+    const locator = { canonicalUrl: input.expectedRemoteUrl }
+    if (compareGitRemoteToLocator(remote, locator) !== 'match') {
       throw new Error(
         'Bound local repository remote URL does not match the expected team repository.',
       )
@@ -348,7 +388,8 @@ export async function verifySourceRepository(input: {
   return {
     canonicalRepoRoot,
     resolvedCommit,
-    remoteUrl,
+    remoteUrl: normalizeGitRemoteUrl(remote),
+    originUrl: publicRemoteUrl(remote),
     repoInstructions,
   }
 }
@@ -568,6 +609,22 @@ export async function removeIsolatedDirectory(targetPath: string): Promise<void>
 }
 
 /**
+ * Takes the right to write from a folder and all that is in it. Follows no symlink. One that is not
+ * there needs nothing.
+ */
+export async function makeReadOnly(targetPath: string): Promise<void> {
+  const info = await lstat(targetPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!info || !(info.isDirectory() || info.isFile())) return
+  if (info.isDirectory()) {
+    for (const name of await readdir(targetPath)) await makeReadOnly(path.join(targetPath, name))
+  }
+  await chmod(targetPath, info.mode & 0o555)
+}
+
+/**
  * Creates a standalone isolated Git repository at `workspacePath` checked out to `baseCommit` on
  * a unique attempt branch (`team/<task>/attempt-<attempt>`).
  *
@@ -585,6 +642,8 @@ export async function createIsolatedTeamWorktree(input: {
   workspacePath: string
   taskId: string
   attempt: number
+  /** What `origin` is in the worktree, see `publicRemoteUrl`. None without it. */
+  originUrl?: string | null
   /** Rejects escaping, absolute, and dangling symlinks (default true). */
   rejectEscapingSymlinks?: boolean
 }): Promise<PreparedIsolatedWorktree> {
@@ -622,7 +681,8 @@ export async function createIsolatedTeamWorktree(input: {
     await mkdir(infoDir, { recursive: true, mode: 0o555 })
     await chmod(infoDir, 0o555)
 
-    await writeFile(configPath, ISOLATED_GIT_CONFIG_CONTENT, { encoding: 'utf8', mode: 0o444 })
+    const config = isolatedGitConfig(input.originUrl)
+    await writeFile(configPath, config, { encoding: 'utf8', mode: 0o444 })
     await chmod(configPath, 0o444)
 
     // Transfer ONLY objects reachable from baseCommit (no sibling branches, tags, or stashes).
@@ -681,7 +741,7 @@ export async function createIsolatedTeamWorktree(input: {
       workspacePath: input.workspacePath,
       branch,
       baseCommit: input.baseCommit,
-      gitConfigSha256: ISOLATED_GIT_CONFIG_SHA256,
+      gitConfigSha256: sha256Hex(config),
     }
   } catch (error) {
     await removeIsolatedDirectory(input.workspacePath).catch(() => {})
@@ -710,8 +770,8 @@ export async function verifyIsolatedWorktreeGitIntegrity(
       'Isolated worktree .git integrity check failed: .git/config is missing or replaced.',
     )
   }
-  const configBytes = await readFile(configPath)
-  const actualSha = sha256Hex(configBytes)
+  const config = await readFile(configPath, 'utf8')
+  const actualSha = sha256Hex(withoutBranchNotes(config))
   if (actualSha !== expectedConfigSha256) {
     throw new Error(
       'Isolated worktree .git integrity check failed: .git/config digest does not match expected locked config.',
@@ -764,6 +824,7 @@ export async function inspectIsolatedWorktree(input: {
       exists: false,
       dirtyFiles: [],
       aheadCommits: 0,
+      headCommit: null,
     }
   }
 
@@ -779,6 +840,8 @@ export async function inspectIsolatedWorktree(input: {
     'status',
     '--porcelain=v1',
     '-uall',
+    // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
+    '--ignore-submodules=all',
   ])
   if (statusRes.code !== 0) {
     throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
@@ -799,6 +862,17 @@ export async function inspectIsolatedWorktree(input: {
     throw new Error(`Failed to inspect isolated worktree commits: ${aheadRes.stderr.trim()}`)
   }
   const aheadCommits = Number.parseInt(aheadRes.stdout.trim(), 10) || 0
+  const headRes = await runGit([
+    ...safeDirArgs,
+    '-C',
+    canonicalWorkspace,
+    'rev-parse',
+    '--verify',
+    'HEAD^{commit}',
+  ])
+  if (headRes.code !== 0) {
+    throw new Error(`Failed to inspect isolated worktree HEAD: ${headRes.stderr.trim()}`)
+  }
   return {
     runId: input.runId,
     branch: input.branch,
@@ -806,5 +880,6 @@ export async function inspectIsolatedWorktree(input: {
     exists: true,
     dirtyFiles,
     aheadCommits,
+    headCommit: headRes.stdout.trim(),
   }
 }

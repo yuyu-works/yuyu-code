@@ -140,6 +140,13 @@ data class RelayEndpoint(
     /** Optional cloud relay group (`official` or `community`), null for main or self-hosted relays. */
     val group: RelayGroup? = null,
     val proPool: ProSponsorPool? = null,
+    /**
+     * What a round trip through it to the host takes in milliseconds; null before both legs are known,
+     * and for a relay being drained.
+     */
+    val rttMs: Int? = null,
+    /** Whether the session would leave its path for this one, going by [rttMs]: it is dialed first. */
+    val isWorthMoving: Boolean = false,
 ) {
     internal val startsLate: Boolean get() = isSponsor && proPool != ProSponsorPool.PREMIUM
 }

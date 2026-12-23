@@ -2621,7 +2621,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
       expect((await sessions.open(childId)).session.queue).toEqual([])
       activeQuery.running()
 
-      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: false), and
+      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: true), and
       //    Claude emits aborted_streaming + transient idle before resuming with the steered answer.
       //    The sub-session must NOT settle as cancelled or pause queued user messages, and must
       //    report completion back to the Codex parent once the steered reply finishes.
@@ -2632,7 +2632,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
         childId,
         'Parent instruction mid-turn',
         { sessionId: parent.id, title: 'Codex Parent' },
-        false,
+        true,
       )
       expect(parentDelivery).toEqual({ delivered: 'steered' })
       await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(3))

@@ -1500,37 +1500,64 @@ private struct MoveSetup: Sendable {
     pace(mainRelay, .milliseconds(60))
     var timing = timing
     timing.quiet = .milliseconds(400)
-    timing.answer = .milliseconds(300)
+    timing.answer = .seconds(3)
+    timing.slowCompareGap = .milliseconds(100)
     let (channel, recorder) = try await connect(timing)
     let sending = keepSending()
     defer { sending.cancel() }
-    try await Task.sleep(for: .milliseconds(1000))
+    pace(regionRelay, .seconds(1))
+    try await recorder.until(within: .seconds(10)) { $0.reaches.last == Self.there }
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func triesAnotherRelayOnceWhenItsOwnGotSlowerForGood() async throws {
+    pace(regionRelay, .milliseconds(40))
+    pace(mainRelay, .seconds(1))
+    var timing = timing
+    timing.quiet = .milliseconds(400)
+    timing.answer = .seconds(2)
+    timing.slowCompareGap = .seconds(1)
+    let (channel, recorder) = try await connect(timing)
+    let sending = keepSending()
+    defer { sending.cancel() }
+    let initialPings = await setup.base.host.pings
+    try await waitFor(within: .seconds(5)) {
+      await setup.base.host.pings >= initialPings + 2
+    }
     #expect(tries == 0)
 
-    pace(regionRelay, .milliseconds(200))
-    try await recorder.until { $0.reaches.last == Self.there }
-    #expect(recorder.states == [.connecting, .connected])
+    pace(regionRelay, .seconds(1))
+    try await waitFor(within: .seconds(8)) { tries == 1 }
+    let pingsAfterComparison = await setup.base.host.pings
+    try await waitFor(within: .seconds(8)) {
+      await setup.base.host.pings >= pingsAfterComparison + 3
+    }
+    #expect(tries == 1)
+    #expect(recorder.reaches == [Self.here])
     await channel.stop()
   }
 
   @Test func pingsAHostThatKeepsSendingAboutAsOftenAsAnIdleOne() async throws {
     pace(regionRelay, .milliseconds(40))
     var timing = timing
-    timing.quiet = .milliseconds(200)
-    timing.answer = .milliseconds(150)
+    timing.quiet = .milliseconds(400)
+    timing.answer = .seconds(1)
     let (channel, recorder) = try await connect(timing)
     let pings = { () async throws -> Int in
       let before = await setup.base.host.pings
-      try await Task.sleep(for: .milliseconds(1100))
+      try await waitFor(within: .seconds(5)) {
+        await setup.base.host.pings >= before + 3
+      }
       return await setup.base.host.pings - before
     }
     let idle = try await pings()
     let sending = keepSending()
     defer { sending.cancel() }
     let busy = try await pings()
-    // One every 240 ms, and as many again when each is so late that another checks it.
-    #expect((2...10).contains(idle))
-    #expect((2...10).contains(busy))
+    #expect(idle >= 3)
+    #expect(busy >= 3)
+    #expect(abs(idle - busy) <= 1)
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -1695,6 +1722,11 @@ extension RemoteChannel {
     case .networkChange:
       await setup.base.host.silence()
       await channel.networkChanged()
+      // However often it is asked to compare meanwhile.
+      while recorder.reaches.last == Self.here {
+        await channel.comparePaths()
+        try await Task.sleep(for: .milliseconds(100))
+      }
     }
     try await recorder.until { $0.reaches.last == Self.there }
     #expect(socket.isClosed)
