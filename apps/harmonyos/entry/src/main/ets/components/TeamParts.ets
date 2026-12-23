@@ -116,6 +116,22 @@ export struct TeamRow {
   @Prop textSizeIndex: number = 2;
   onOpen: () => void = () => {};
 
+  /** Beside large words there is no room for it on a narrow screen. */
+  private hasBadgeBelow(): boolean {
+    return this.textSizeIndex > 4;
+  }
+
+  @Builder
+  private Badge() {
+    Text(this.badge)
+      .fontSize(scaledFont(12, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.isGoodBadge ? this.palette.success : this.palette.ink2)
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      .borderRadius(7)
+      .backgroundColor(this.isGoodBadge ? this.palette.successTint : this.palette.subtle);
+  }
+
   @Builder
   private Line() {
     Column() {
@@ -146,17 +162,14 @@ export struct TeamRow {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .accessibilityLevel('no');
           }
+          if (this.badge.length > 0 && this.hasBadgeBelow()) {
+            this.Badge();
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
-        if (this.badge.length > 0) {
-          Text(this.badge)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.isGoodBadge ? this.palette.success : this.palette.ink2)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .borderRadius(7)
-            .backgroundColor(this.isGoodBadge ? this.palette.successTint : this.palette.subtle);
+        if (this.badge.length > 0 && !this.hasBadgeBelow()) {
+          this.Badge();
         }
         if (this.opens) {
           YuyuIcon({
@@ -384,6 +397,7 @@ export struct TeamFullNote {
   onAction: () => void = () => {};
   onSecond: () => void = () => {};
   onThird: () => void = () => {};
+  @State private isLow: boolean = false;
 
   build() {
     Column() {
@@ -410,7 +424,7 @@ export struct TeamFullNote {
             .textAlign(TextAlign.Center);
         }
         .width('100%')
-        .padding({ left: 28, right: 28, top: this.topSpace + 88, bottom: 24 });
+        .padding({ left: 28, right: 28, top: this.topSpace + (this.isLow ? 16 : 88), bottom: 24 });
       }
       .layoutWeight(1)
       .width('100%')
@@ -441,6 +455,9 @@ export struct TeamFullNote {
     }
     .width('100%')
     .height('100%')
-    .constraintSize({ maxWidth: 480 });
+    .constraintSize({ maxWidth: 480 })
+    .onAreaChange((_old: Area, now: Area): void => {
+      this.isLow = typeof now.height === 'number' && now.height < 640;
+    });
   }
 }

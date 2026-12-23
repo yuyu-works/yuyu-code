@@ -260,6 +260,11 @@ export struct TeamHomePage {
     void teamDesk()?.remove(this.team()?.teamId ?? '');
   }
 
+  /** What is kept free at the bottom, where the bar with what the computers ask for lies. */
+  private footSpace(): number {
+    return this.bottomSpace + this.store.requestBarHeight;
+  }
+
   private isGoneFromServer(): boolean {
     return this.team()?.pauses.get('')?.reason === 'team_missing';
   }
@@ -520,7 +525,7 @@ export struct TeamHomePage {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 18, right: 18, top: this.topSpace + 8, bottom: 4 });
+          .padding({ left: 18, right: 18, top: this.topSpace + 8, bottom: this.sentence().length > 0 ? 4 : 12 });
         }
         this.Notes();
         this.Waiting();
@@ -531,7 +536,7 @@ export struct TeamHomePage {
           this.Pages();
         }
         ListItem() {
-          Column().width('100%').height(this.bottomSpace + this.store.requestBarHeight + 16);
+          Column().width('100%').height(this.footSpace() + 16);
         }
       }
       .width('100%')
@@ -567,7 +572,7 @@ export struct TeamHomePage {
           action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           second: this.words().removeFromList,
           topSpace: this.topSpace,
-          bottomInset: this.bottomSpace,
+          bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => { backToMyComputers(); },
@@ -580,7 +585,7 @@ export struct TeamHomePage {
           message: this.words().suspendedBody,
           action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           topSpace: this.topSpace,
-          bottomInset: this.bottomSpace,
+          bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => { backToMyComputers(); },
@@ -592,7 +597,7 @@ export struct TeamHomePage {
           message: this.words().revokedBody,
           action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           topSpace: this.topSpace,
-          bottomInset: this.bottomSpace,
+          bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => { backToMyComputers(); },
@@ -606,7 +611,7 @@ export struct TeamHomePage {
           second: this.words().viewSaved,
           third: this.isGoneFromServer() ? this.words().removeFromList : '',
           topSpace: this.topSpace,
-          bottomInset: this.bottomSpace,
+          bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => this.copyStop(),

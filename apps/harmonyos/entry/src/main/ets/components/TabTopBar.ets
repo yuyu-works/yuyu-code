@@ -52,9 +52,23 @@ export struct TabTopBar {
   onRefreshUsage: () => void = () => {};
   onToggleSidebar: () => void = () => {};
   onNewSession: () => void = () => {};
+  @State private barWidth: number = 0;
 
   private buttonSize(): number {
     return this.compact ? 32 : 36;
+  }
+
+  private sideSpace(): number {
+    return this.compact ? 12 : 16;
+  }
+
+  private gap(): number {
+    return this.compact ? 8 : 11;
+  }
+
+  /** What the face and the button leave for the name of a team. */
+  private scopeRoom(): number {
+    return Math.max(0, this.barWidth - 2 * (this.sideSpace() + this.buttonSize() + this.gap()));
   }
 
   private glassBorder(): string {
@@ -207,6 +221,7 @@ export struct TabTopBar {
       lang: this.lang,
       textSizeIndex: this.textSizeIndex,
       isDark: this.isDark,
+      room: this.scopeRoom(),
       onOpenSheet: (): void => this.onOpenComputerSheet(),
       onPickHost: (id: string | null): void => this.onPickHost(id),
       onAddComputer: (): void => this.onAddComputer(),
@@ -215,7 +230,7 @@ export struct TabTopBar {
   }
 
   build() {
-    Row({ space: this.compact ? 8 : 11 }) {
+    Row({ space: this.gap() }) {
       if (this.showSidebarToggle) {
         this.RoundGlassButton(
           'sidebar',
@@ -251,15 +266,7 @@ export struct TabTopBar {
       .onClick((): void => this.onOpenSettings());
 
       // Computer Scope Capsule beside Account avatar
-      if (this.isInTeam) {
-        // The name of a team may be long, and makes way for the button.
-        Row() {
-          this.Scope();
-        }
-        .flexShrink(1);
-      } else {
-        this.Scope();
-      }
+      this.Scope();
 
       Blank();
 
@@ -327,12 +334,15 @@ export struct TabTopBar {
     }
     .width('100%')
     .padding({
-      left: this.compact ? 12 : 16,
-      right: this.compact ? 12 : 16,
+      left: this.sideSpace(),
+      right: this.sideSpace(),
       top: Math.max(0, this.topInset) + (this.compact ? 6 : 8),
       bottom: this.compact ? 8 : 10,
     })
     .alignItems(VerticalAlign.Center)
+    .onAreaChange((_old: Area, now: Area): void => {
+      this.barWidth = typeof now.width === 'number' ? now.width : 0;
+    })
     .backgroundBlurStyle(this.scrolled ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.NONE, {
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
       colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
