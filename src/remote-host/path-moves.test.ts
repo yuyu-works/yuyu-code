@@ -8,6 +8,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { logLevel, setLogLevel } from '@shared/log/process-log'
+import type { PortChannel } from '@shared/port-channel'
 import { setCompression } from '@shared/remote/channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
@@ -42,6 +44,7 @@ import { nodeCompression } from './node-channel'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
+import { shaped, ShapedLinkState } from './testing/shaped'
 
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
@@ -222,6 +225,27 @@ function heldUpLine() {
   return line
 }
 
+/**
+ * A connection far away by a running clock, which carries `bytesPerSec` of what the host sends. The
+ * share `loss` of the messages is lost either way and sent again, the ones after it waiting.
+ */
+function farLine(line: { ms: number; bytesPerSec: number; loss?: number }) {
+  const { ms, bytesPerSec, loss = 0 } = line
+  const link = new ShapedLinkState()
+  const resendMs = ms + 200
+  return (transport: Transport): Transport => {
+    let free = 0
+    return {
+      ...shaped(transport, { delayMs: ms / 2, bytesPerSec, loss, resendMs }, link),
+      onMessage: (listener) =>
+        transport.onMessage((message) => {
+          free = Math.max(free, Date.now()) + (link.random() < loss ? resendMs : 0)
+          setTimeout(() => listener(message), free + ms / 2 - Date.now())
+        }),
+    }
+  }
+}
+
 /** A ping every 300 ms, which is longer than a slow one takes. */
 const PINGS: KeepaliveTimings = { quietMs: 0, answerMs: 300 }
 
@@ -249,6 +273,21 @@ function sendLong(server: RemoteServer): void {
   server.adminEvent({ type: 'test', text } as unknown as HostAdminEvent, null)
 }
 
+/** Has the host's agents say `bytesPerSec` from now on, 6 KB at a time that compress no further. */
+function keepSaying(agents: readonly PortChannel[], bytesPerSec: number) {
+  const text = randomBytes(4_500).toString('base64')
+  const talk = { said: 0, stop: () => clearInterval(saying) }
+  const saying = setInterval(
+    () => {
+      const event = { type: 'test.said', n: ++talk.said, text }
+      for (const agent of agents) agent.send({ type: 'event', event })
+    },
+    (text.length * 1000) / bytesPerSec,
+  )
+  cleanups.push(talk.stop)
+  return talk
+}
+
 /** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
 const SECOND_LOOK = 30
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10 * SECOND_LOOK))
@@ -258,6 +297,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
  * late unless `main` says how, and with `regions` also on HK, which it hears at once unless
  * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. It is
  * on those of `more` as well, which it hears through that many ms late and the device ranks last.
+ * What `lines` has for a relay goes before all that; with one for `lan`, the device begins there.
  */
 async function setup({
   regions = false,
@@ -265,6 +305,7 @@ async function setup({
   main: mainThrough = (transport) => late(transport, 250, sendsLate),
   hkTakes = () => 0,
   more = {},
+  lines = {},
   keepalive,
 }: {
   regions?: boolean
@@ -272,6 +313,7 @@ async function setup({
   main?: (transport: Transport) => Transport
   hkTakes?: (n: number) => number
   more?: Record<string, number>
+  lines?: Record<string, (transport: Transport) => Transport>
   keepalive?: KeepaliveTimings
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
@@ -292,6 +334,7 @@ async function setup({
     platform: 'darwin',
     model: '',
   })
+  const agents: PortChannel[] = []
   const server: RemoteServer = new RemoteServer({
     staticKey: hostKey,
     devices,
@@ -300,7 +343,11 @@ async function setup({
     discovery: new DiscoveryRequests({ send: () => {} }),
     host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
     uploads: path.join(hostDir, 'uploads'),
-    openAgentPort: async () => memoryPorts()[0],
+    openAgentPort: async () => {
+      const [port, agent] = memoryPorts()
+      agents.push(agent)
+      return port
+    },
     relay: () => ({ id: relayId, urls: [MAIN] }),
     changed: () => {},
     log,
@@ -316,6 +363,8 @@ async function setup({
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => {
+        const line = lines[new URL(socket.url).origin.replace('wss', 'https')]
+        if (line) return server.accept(line(transport), 'official-relay')
         for (const [url, ms] of Object.entries(more)) {
           if (!socket.url.startsWith(url.replace('https', 'wss'))) continue
           return server.accept(takes(transport, ms), 'official-relay')
@@ -347,14 +396,14 @@ async function setup({
 
   // The host's address on the network this computer may join, and its connections there.
   // With `cut`, the direct path goes as soon as the session is on it, before the standby notice.
-  const lan = { up: false, cut: false, cuts: 0, ends: [] as Transport[] }
+  const lan = { up: 'lan' in lines, cut: false, cuts: 0, ends: [] as Transport[] }
   const hosts = await HostStore.load(tempDir(), log)
   const host = (await hosts.add({
     publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
     name: 'Studio',
     platform: 'darwin',
     version: '0.0.0-test',
-    addresses: [],
+    addresses: lan.up ? [LAN] : [],
     deviceName: 'Laptop',
     relay: { id: relayId, urls: [MAIN] },
   }))!
@@ -387,7 +436,7 @@ async function setup({
       if (!lan.up || address.host !== LAN.host) throw new Error('No route to the host')
       const [deviceEnd, hostEnd] = memoryTransports()
       lan.ends.push(hostEnd)
-      server.accept(hostEnd)
+      server.accept(lines.lan ? lines.lan(hostEnd) : hostEnd)
       return deviceEnd
     },
     relay: {
@@ -422,7 +471,20 @@ async function setup({
       .filter((message) => (message as { type?: unknown }).type === 'event')
       .map((message) => (message as { event: { n: number } }).event.n)
   const keys = { hostKey: hostKey.publicKey, key: laptopKey }
-  return { relays, server, client, keys, opened, over, lan, via, connection, events, states }
+  return {
+    relays,
+    server,
+    agents,
+    client,
+    keys,
+    opened,
+    over,
+    lan,
+    via,
+    connection,
+    events,
+    states,
+  }
 }
 
 /** The device's regions: the host's in the plan's order, by their round trips unknown. */
@@ -1146,6 +1208,117 @@ describe('a device moving its session between paths', () => {
       expect(states).toEqual(['online'])
     },
   )
+})
+
+describe('a session whose host has more to say than its path carries', () => {
+  const KB = 1024
+  const direct = { ms: 230, bytesPerSec: 18 * KB, loss: 0.15 }
+  const main = { ms: 250, bytesPerSec: 30 * KB, loss: 0.17 }
+  const far = { ms: 450, bytesPerSec: 286 * KB, loss: 0.03 }
+  const MINUTE = 60_000
+
+  /** Has the clock go by the test, and the host keep to itself how long each message waited. */
+  function begin(): void {
+    runClock()
+    const level = logLevel()
+    setLogLevel('error')
+    cleanups.push(() => setLogLevel(level))
+  }
+
+  /** Each path `now` names from now on, as the session gets there. */
+  function trailOf(now: () => string): string[] {
+    const trail = [now()]
+    const watching = setInterval(() => {
+      if (now() !== trail.at(-1)) trail.push(now())
+    }, 1_000)
+    cleanups.push(() => clearInterval(watching))
+    return trail
+  }
+
+  /** A session on the direct path to a host on `relays`, the main one of which is its standby. */
+  async function onDirect(relays: Record<string, (transport: Transport) => Transport>) {
+    begin()
+    const t = await setup({ regions: HK in relays, lines: { lan: farLine(direct), ...relays } })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('direct'))
+    const trail = trailOf(() => {
+      const connection = t.connection()
+      return ('relay' in connection && connection.relay) || t.via()
+    })
+    return { ...t, trail }
+  }
+
+  it('moves no more than thrice an hour between two bad lines', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main) })
+    keepSaying(t.agents, 20 * KB)
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(t.trail.length - 1).toBeLessThanOrEqual(3)
+  })
+
+  it('moves to the path that gets it through, and stays', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    // What had waited is through, and what comes now waits for nothing.
+    expect(t.events().length).toBeGreaterThan(talk.said - 10)
+    // Half an hour later it looks again, and the direct path would still be too slow for it.
+    await vi.advanceTimersByTimeAsync(35 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    expect(t.events().length).toBeGreaterThan(talk.said - 10)
+  })
+
+  it('goes back to the path that answers soonest later on', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    talk.stop()
+    await vi.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    await vi.advanceTimersByTimeAsync(50 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK, 'direct'])
+  })
+
+  it('has the web client move there too', { timeout: 60_000 }, async () => {
+    begin()
+    const t = await setup()
+    const route = (name: string, line: (transport: Transport) => Transport): LinkRoute => ({
+      key: `relay ${name}`,
+      relay: true,
+      dial: async () => {
+        const [deviceEnd, hostEnd] = memoryTransports()
+        t.server.accept(line(hostEnd), 'official-relay')
+        return deviceEnd
+      },
+    })
+    const routes = [route('near', farLine(direct)), route('far', farLine(far))]
+    const trail: string[] = []
+    const link = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => routes,
+      onRoute: (route) => {
+        if (route) trail.push(route.key)
+      },
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    expect(trail).toEqual(['relay near', 'relay far'])
+    talk.stop()
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
+  })
+
+  it('stays on the path that answers soonest without that', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    keepSaying(t.agents, 1 * KB)
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(t.trail).toEqual(['direct'])
+  })
 })
 
 describe("the web client's link moving between relay regions", () => {

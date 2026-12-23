@@ -9,11 +9,25 @@ export const KEEPALIVE_VERSION = 3
 /** Asks the other side to answer, after a quiet spell. */
 export interface Ping {
   type: 'ping'
+  /** A device that tries how much a path carries asks for a longer answer, by as many characters. */
+  pad?: number
 }
 
 /** The answer to a ping. */
 export interface Pong {
   type: 'pong'
+  pad?: string
+  /**
+   * The longest, in ms, that something the host sent its device within the last seconds had waited
+   * for its turn: long where more waits than the path carries. An older host does not say.
+   */
+  waited?: number
+}
+
+/** What a host's answer to a ping says of `waited`. */
+export function waitedOf(pong: unknown): number | undefined {
+  const waited = (pong as { waited?: unknown } | null)?.waited
+  return typeof waited === 'number' && waited >= 0 ? waited : undefined
 }
 
 export interface KeepaliveTimings {

@@ -52,8 +52,11 @@ import {
   type KeepaliveTimings,
   type Ping,
   type Pong,
+  waitedOf,
 } from '@shared/remote/keepalive'
 import {
+  AWAY_COMPARE_MS,
+  CARRY_RATIO,
   CompareTimer,
   MOVE_RATIO,
   PathPings,
@@ -64,6 +67,7 @@ import {
   effectiveRtt,
   failurePenalty,
   rankPaths,
+  shouldCarry,
   shouldMove,
   type PathRef,
 } from '@shared/remote/paths'
@@ -113,6 +117,7 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import type { Transport } from '@shared/remote/transport'
+import { PATH_TRIAL_FEATURE, tryChannel, tryPaths } from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -657,6 +662,11 @@ class HostSession {
     await this.pings?.checked()
   }
 
+  /** How long, in ms, more has waited at the host than the path carries; 0 while it does not. */
+  get backlogMs(): number {
+    return this.pings?.backlogMs ?? 0
+  }
+
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
   get pingPending(): boolean {
     return this.keepalive?.pingPending ?? false
@@ -798,7 +808,7 @@ class HostSession {
         this.pings?.hold()
       }
       if (own === 'pong') {
-        this.pings?.pong()
+        this.pings?.pong(waitedOf(value))
         this.timed?.()
       }
       if (own) return
@@ -828,7 +838,7 @@ class HostSession {
         this.keepalive = new Keepalive({
           ...this.timings,
           ping: () => (this.pings ? this.pings.ping() : this.ping()),
-          beat: () => this.ping(),
+          beat: () => (this.pings ? this.pings.beat() : this.ping()),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -1139,7 +1149,8 @@ class HostLink {
    * The computer woke or its network changed: a host not connected is tried now, and the paths to
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
-  wake(): void {
+  wake(networkChanged = false): void {
+    if (networkChanged) this.times.networkChanged()
     this.p2pBackoff.reset()
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     const session = this.session
@@ -1580,16 +1591,16 @@ class HostLink {
   /** Has the session's pings time its path, whose last sample is the session's handshake. */
   private timePath(session: HostSession): void {
     const key = pathKey(session.via)
+    // Far slower than before, or too slow for what waits: another path may do better now.
+    const slow = (since: number): void => {
+      if (this.session === session && !this.closed) this.compares.slow(since)
+    }
     session.timePath(
-      new PathPings(
-        this.times,
-        key,
-        () => session.ping(),
-        (since) => {
-          // Far slower than before: another path may do better now.
-          if (this.session === session && !this.closed) this.compares.slow(since)
-        },
-      ),
+      new PathPings(this.times, key, () => session.ping(), slow, {
+        relay: 'relay' in session.via,
+        received: () => session.channel.received,
+        backlog: slow,
+      }),
       () => {
         if (this.session === session && !this.closed) this.timedPath(key)
       },
@@ -1682,6 +1693,7 @@ class HostLink {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
+      if (this.times.away) this.compareSoon(AWAY_COMPARE_MS)
     })
     this.comparing = comparing
     return comparing
@@ -1694,8 +1706,9 @@ class HostLink {
 
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
-   * when it is clearly better by composite score. Respects manual relay preference while always
-   * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
+   * when it is clearly better by composite score, or while more waits than the current path carries,
+   * to one that carries clearly more. Respects manual relay preference while always allowing direct
+   * LAN routes to win over relays. With `again`, tries only the paths left in doubt.
    * While a move would cut off something in use, only a failing path is left, or one for the relay
    * somebody just picked; any other comparison waits.
    */
@@ -1718,7 +1731,17 @@ class HostLink {
       return false
     }
     const preferred = this.preferredRelayUrl(host)
-    const candidates = this.candidates(host, session.via, suspect, asked).filter(
+    const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    const currentTier =
+      'relay' in session.via && effective.mode === 'priority'
+        ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
+        : null
+    // The user's own order of the relays stands, whatever they carry.
+    const backlogMs =
+      suspect || asked || again || preferred !== null || currentTier !== null
+        ? 0
+        : session.backlogMs
+    const candidates = this.candidates(host, session.via, suspect, asked, backlogMs > 0).filter(
       ({ key }) => !again || this.times.inDoubt(key),
     )
     const standby = this.standby?.standby ? this.standby : null
@@ -1738,22 +1761,27 @@ class HostLink {
     const opened = probed.flatMap(({ via, channel }) =>
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
+    if (backlogMs > 0 && session.welcome?.features.includes(PATH_TRIAL_FEATURE)) {
+      const beside = standby ? pathKey(standby.via) : ''
+      await tryPaths(this.times, [
+        ...opened.map(({ key, channel }) => ({ key, run: () => tryChannel(channel) })),
+        ...(standby
+          ? [{ key: beside, run: () => standby.tryPath(this.times.rtt(beside) ?? 0) }]
+          : []),
+      ])
+    }
     if (this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
       return false
     }
     const current = this.pathRefOf(session.via)
     const effectiveFailing = failing || (earlySession === session && session.pingPending)
-    const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
     const now = (this.client.options.now ?? Date.now)()
     const failbackCooldown = this.client.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS
-    const currentTier =
-      'relay' in session.via && effective.mode === 'priority'
-        ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
-        : null
     let move: PathRef | null = null
     let target: (typeof opened)[number] | null = null
-    const kept: PathRef[] = standby ? [this.pathRefOf(standby.via)] : []
+    const chosen = !effectiveFailing && preferred === null && currentTier === null
+    const kept: PathRef[] = standby?.standby ? [this.pathRefOf(standby.via)] : []
     if (!effectiveFailing && preferred !== null) {
       // Direct LAN always wins over relay; when already on direct or on the selected relay,
       // background comparisons never move to another relay node.
@@ -1820,6 +1848,9 @@ class HostLink {
         target = rankPaths(better, this.times)[0] ?? null
         move = target
       }
+    } else if (backlogMs > 0) {
+      move = shouldCarry(current, [...kept, ...opened], this.times, backlogMs)
+      target = opened.find((path) => path === move) ?? null
     } else {
       // Off a failing or unresponsive path, the best of the others will do.
       const better = [...kept, ...opened].filter((path) =>
@@ -1837,10 +1868,11 @@ class HostLink {
     for (const path of opened) {
       if (path === target) continue
       path.channel.close()
-      if (!again && this.times.doubt(path, move ?? current)) {
+      if (!again && backlogMs === 0 && this.times.doubt(path, move ?? current)) {
         this.compares.again(this.client.options.compareAgainMs)
       }
     }
+    if (move && chosen) this.times.moved(current.key, move.key, backlogMs > 0)
     if (target) {
       this.move(target.channel, target.via)
       return true
@@ -1857,9 +1889,16 @@ class HostLink {
 
   /**
    * The paths to try beside `current`: the other direct addresses, the relay without a standby,
-   * and from the relay the regions that may be clearly faster.
+   * and from the relay the regions that may be clearly faster. With a `backlog`, any region that
+   * may carry more.
    */
-  private candidates(host: KnownHost, current: Via, failing = false, asked = false): Candidate[] {
+  private candidates(
+    host: KnownHost,
+    current: Via,
+    failing = false,
+    asked = false,
+    backlog = false,
+  ): Candidate[] {
     // What was just picked is tried alone: an address that never answers would hold it up.
     if (asked && !failing && 'relay' in current) {
       const picked = this.preferredRelayUrl(host) ?? this.pickedRelay(host, current.relay)
@@ -1879,9 +1918,15 @@ class HostLink {
       })
     }
     if ('relay' in current) {
-      return [...list, ...this.regionCandidates(host, current.relay, failing)]
+      return [
+        ...list,
+        ...(backlog
+          ? this.carrierCandidates(host, current)
+          : this.regionCandidates(host, current.relay, failing)),
+      ]
     }
     if (!failing && this.preferredRelayUrl(host) !== null) return list
+    if (backlog && this.standby) return [...list, ...this.carrierCandidates(host, current)]
     const relay = this.standby ? null : this.relayRoute(host)
     if (typeof relay === 'function') {
       list.push({
@@ -1995,7 +2040,7 @@ class HostLink {
       failing ||
       currentPenalty > 0 ||
       this.times.recentFailureCount(currentKey) > 0 ||
-      this.times.jitterPenalty(currentKey) > 0 ||
+      this.times.heldUp({ key: currentKey, relay: true }) > 0 ||
       this.times.isCoolingDown(currentKey)
     const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
       if (rtt === null) return null
@@ -2003,7 +2048,7 @@ class HostLink {
       return (
         effectiveRtt(rtt) +
         penaltyMs +
-        this.times.jitterPenalty(candKey) +
+        this.times.heldUp({ key: candKey, relay: true }) +
         failurePenalty(this.times.recentFailureCount(candKey))
       )
     }
@@ -2030,6 +2075,32 @@ class HostLink {
           },
         }))
     )
+  }
+
+  /**
+   * The host's relay regions that may carry clearly more than `current`: those known to, then
+   * those nobody knows it of, by their rank. The standby is looked at anyway.
+   */
+  private carrierCandidates(host: KnownHost, current: Via): Candidate[] {
+    if (this.client.resolveEffectivePolicy(host.relay, this.id).mode === 'priority') return []
+    const least = (this.times.pace(pathKey(current)) ?? 0) * CARRY_RATIO
+    const standby = this.standby ? pathKey(this.standby.via) : null
+    const paceOf = (url: string): number | null => this.times.pace(pathKey({ relay: url }))
+    return this.client
+      .regionRoutes(host.relay, this.id, (url, leave) => this.regionDrained(url, leave), this.times)
+      .filter(({ url }) => {
+        const key = pathKey({ relay: url })
+        return key !== pathKey(current) && key !== standby && (paceOf(url) ?? least) >= least
+      })
+      .sort((a, b) => (paceOf(b.url) ?? 0) - (paceOf(a.url) ?? 0))
+      .slice(0, MAX_REGION_CANDIDATES)
+      .map(({ url, route }) => ({
+        key: pathKey({ relay: url }),
+        open: async (signal) => {
+          const joined = await route(signal)
+          return { transport: joined.transport, via: relayViaOf(joined) }
+        },
+      }))
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
@@ -6216,7 +6287,7 @@ export class HostClient {
       if (network === this.network) return
       this.network = network
       this.options.log('info', 'The network changed; comparing the paths to hosts again')
-      for (const link of this.links.values()) link.wake()
+      for (const link of this.links.values()) link.wake(true)
     }, every)
     this.networkTimer.unref?.()
   }

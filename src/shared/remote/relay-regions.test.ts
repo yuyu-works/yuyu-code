@@ -1,8 +1,10 @@
 import { createPrivateKey, sign } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
   MAX_LISTED_REGIONS,
+  MEASURE_EVERY_MS,
+  MEASURE_RETRY_MS,
   OVERSEAS_BACKUP_REGIONS,
   REGION_KEYS,
   RegionSerial,
@@ -845,6 +847,77 @@ describe('多语言区域名称解析与回退', () => {
     expect(localizedRegionName('Shanghai', names, 'en-US')).toBe('Shanghai')
     expect(localizedRegionName('Shanghai', names, 'ja-JP')).toBe('Shanghai')
     expect(localizedRegionName('Shanghai', undefined, 'zh-CN')).toBe('Shanghai')
+  })
+})
+
+describe('how far a region counts as being in choosing one', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const NEAR = { id: 'near', url: 'https://near.relay.test' }
+  const STEADY = { id: 'steady', url: 'https://steady.relay.test' }
+
+  /** Times both, 100 ms away with every fifth round trip 500 ms longer, and 180 ms away. */
+  async function timed() {
+    vi.useFakeTimers()
+    const near = { pings: 0, down: false }
+    const measured = vi.fn()
+    const times = new RegionTimes({
+      waits: true,
+      ping: ({ id }) =>
+        new Promise((resolve, reject) => {
+          if (id === STEADY.id) return void setTimeout(resolve, 180)
+          const ms = ++near.pings % 5 === 0 ? 600 : 100
+          setTimeout(near.down ? reject : resolve, ms)
+        }),
+      measured,
+      changed: () => {},
+    })
+    const measuring = times.measure([NEAR, STEADY])
+    await vi.advanceTimersByTimeAsync(500)
+    await measuring
+    const waits = () => [NEAR, STEADY].map((region) => times.wait(region))
+    return { times, near, measured, waits }
+  }
+
+  it('has in it what some round trips are held up by, which the round trip has not', async () => {
+    const { times, measured, waits } = await timed()
+    expect(waits()).toEqual([100, 180])
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(waits()).toEqual([200, 180])
+    // A round trip known otherwise, as on an open connection, changes nothing of that.
+    expect(times.wait(NEAR, 90)).toBe(190)
+    expect([NEAR, STEADY].map((region) => times.rtt(region))).toEqual([100, 180])
+    // The report and the views go by the plain ones.
+    expect(measured.mock.calls).toEqual([
+      [NEAR, 100],
+      [STEADY, 180],
+    ])
+  })
+
+  it('finds that out every few hours, and soon again when it could not', async () => {
+    const { times, near, waits } = await timed()
+    await vi.advanceTimersByTimeAsync(20_000)
+    const pings = near.pings
+    // A new list has them timed again, which takes two.
+    void times.measure([NEAR, STEADY], true)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(near.pings).toBe(pings + 2)
+
+    await vi.advanceTimersByTimeAsync(MEASURE_EVERY_MS)
+    void times.measure([NEAR, STEADY])
+    await vi.advanceTimersByTimeAsync(2_000)
+    near.down = true
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(near.pings).toBeLessThan(pings + 15)
+    // What it held up before still counts.
+    expect(waits()).toEqual([200, 180])
+    near.down = false
+    await vi.advanceTimersByTimeAsync(MEASURE_RETRY_MS)
+    void times.measure([NEAR, STEADY])
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(near.pings).toBeGreaterThan(pings + 20)
   })
 })
 

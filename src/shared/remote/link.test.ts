@@ -208,6 +208,7 @@ describe('HostLink stop lifecycle (#5987)', () => {
       channel: {
         handshakeHash: new Uint8Array(32),
         handshakeMs: 1,
+        received: 0,
         onMessage: () => {},
         onBytes: () => {},
         onPart: () => {},

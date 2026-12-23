@@ -304,6 +304,7 @@ export class RemoteRegions {
         if (rtt !== null) this.stats.sample(region.id, rtt)
       },
       changed: () => this.timesChanged(),
+      waits: true,
       now: this.now,
     })
     this.devices = new DeviceRegions({
@@ -874,6 +875,16 @@ export class RemoteRegions {
     return this.options.hostLegRtt?.(region.url) ?? this.times.rtt(region)
   }
 
+  /** The host's leg to a region as it counts in choosing one. */
+  private hostWait(region: { url: string }): number | null {
+    return this.times.wait(region, this.options.hostLegRtt?.(region.url) ?? null)
+  }
+
+  /** The same of a region the host is signed in to, for its devices; null until it was timed. */
+  private legWait(leg: { url: string; hostRtt: number | null }): number | null {
+    return leg.hostRtt === null ? null : this.times.wait(leg, leg.hostRtt)
+  }
+
   /**
    * Every usable official region in the signed list—including the main relay and standby regions
    * not currently signed in—with live connection state and host-measured RTT.
@@ -1005,7 +1016,7 @@ export class RemoteRegions {
       main: this.options.main,
       own,
       preferred: this.resolvedPreferences(own),
-      hostRtt: (region) => this.hostRtt(region),
+      hostRtt: (region) => this.hostWait(region),
       ...(hostId ? { hostId } : {}),
     })
     return this.plusSponsors(regions)
@@ -1025,7 +1036,7 @@ export class RemoteRegions {
     const planned = withSponsors(regions, {
       list,
       preferred: [...new Set(preferred)],
-      hostRtt: (region) => this.hostRtt(region),
+      hostRtt: (region) => this.hostWait(region),
       hostFailed: (region) => this.times.failed(region),
       devices,
       held: this.heldSponsors,
@@ -1049,7 +1060,7 @@ export class RemoteRegions {
       main: this.options.main,
       own,
       preferred: this.resolvedPreferences(own),
-      hostRtt: (region) => this.hostRtt(region),
+      hostRtt: (region) => this.hostWait(region),
       ...(hostId ? { hostId } : {}),
       group: 'official',
       includeMain: false,
@@ -1072,7 +1083,7 @@ export class RemoteRegions {
       main: this.options.main,
       own,
       preferred: this.resolvedPreferences(own),
-      hostRtt: (region) => this.hostRtt(region),
+      hostRtt: (region) => this.hostWait(region),
       ...(hostId ? { hostId } : {}),
       group: 'community',
       includeMain: true,
@@ -1140,7 +1151,7 @@ export class RemoteRegions {
       if (!existing || (!existing.connected && connected)) {
         byId.set(leg.id, {
           id: leg.id,
-          hostRtt: leg.hostRtt,
+          hostRtt: this.legWait(leg),
           order: existing?.order ?? order,
           connected,
           isMain,
@@ -1210,7 +1221,7 @@ export class RemoteRegions {
     return {
       type: 'relay.sponsors',
       list: signed,
-      regions: used.slice(0, MAX_REGIONS).map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
+      regions: used.slice(0, MAX_REGIONS).map((leg) => ({ id: leg.id, rtt: this.legWait(leg) })),
     }
   }
 

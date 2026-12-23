@@ -654,6 +654,7 @@ describe("a device's notifications", () => {
         'push',
         'web-push',
         'standby',
+        'path-trial',
       ],
     })
     const state = await ask(device, 'notifications.set', {
@@ -705,6 +706,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(older, 'notifications.get', undefined)).rejects.toMatchObject({
@@ -735,6 +737,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(device, 'notifications.set', { target })).rejects.toMatchObject({
@@ -1446,6 +1449,77 @@ describe('the handshake', () => {
     const device = await t.connect(undefined, null)
     expect(await device.closing).toBeNull()
     expect(t.agentPorts).toEqual([])
+  })
+})
+
+describe("a device's pings", () => {
+  const protocol = { min: 1, max: PROTOCOL_VERSION }
+
+  it('are answered as long as they ask, before the hello of a device it knows too', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await expect.poll(() => device.answers).toHaveLength(1)
+    expect(device.answers[0]!.pad).toHaveLength(2_000)
+    expect(t.server.online()).toEqual([])
+    // The session may still come to the path that was tried.
+    const client = { kind: 'desktop', version: '1.0.0', platform: 'macos' }
+    await device.send({ type: 'hello', protocol, client })
+    expect(await device.first).toMatchObject({ type: 'welcome' })
+    await device.send({ type: 'ping', pad: 3_000 })
+    await expect.poll(() => device.answers).toHaveLength(2)
+    expect(device.answers[1]!.pad).toHaveLength(3_000)
+  })
+
+  it.each([
+    ['more often than a trial does', { type: 'ping', pad: 100 }, 8],
+    ['for nothing', { type: 'ping' }, 0],
+    ['for more than a host gives', { type: 'ping', pad: 16 * 1024 + 1 }, 0],
+  ])('end the connection when they ask %s before the hello', async (_, ping, answered) => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    for (let i = 0; i < 9; i++) await device.send(ping).catch(() => {})
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'invalid' })
+    expect(device.answers).toHaveLength(answered)
+  })
+
+  it('get no answer from a host that removed the device, before the hello', async () => {
+    const t = await setup()
+    await t.server.removeDevice(t.phone.id)
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await device.closing
+    expect(device.answers).toEqual([])
+  })
+
+  it('hear how long what the host sent of late had waited for its turn', async () => {
+    let clock = Date.now()
+    const t = await setup({ now: () => clock })
+    const device = await t.connect(undefined, { protocol })
+    await device.first
+    const waited = async (): Promise<number | undefined> => {
+      const before = device.answers.length
+      await device.send({ type: 'ping' })
+      await expect.poll(() => device.answers.length).toBe(before + 1)
+      return device.answers.at(-1)!.waited
+    }
+    expect(await waited()).toBe(0)
+    // Two of these fit on the way at first, and the third has to wait for them.
+    const text = 'x'.repeat(50 * 1024)
+    for (let n = 1; n <= 3; n++) {
+      t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+    }
+    await expect.poll(() => device.received()).toBe(2)
+    clock += 7_000
+    expect(await waited()).toBe(0)
+    await device.ack()
+    await expect.poll(() => device.received()).toBe(3)
+    expect(await waited()).toBe(7_000)
+    clock += 10_000
+    expect(await waited()).toBe(0)
   })
 })
 

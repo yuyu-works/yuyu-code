@@ -76,6 +76,7 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import { pairingCode } from '@shared/remote/pairing'
+import { RecentPeak } from '@shared/remote/paths'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
@@ -175,6 +176,7 @@ import {
   type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import { PATH_TRIAL_FEATURE, TRIAL_PINGS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
 import { closedWith, type ConnectionEnd } from './connection-end'
@@ -227,6 +229,12 @@ const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 
 /** How long a connection has from being accepted to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** How many padded answers a connection gets before its hello, enough to try its path twice. */
+const MAX_TRIAL_PINGS = 2 * TRIAL_PINGS
+
+/** Of how long ago messages count in what a device hears of their waits, about from ping to ping. */
+const WAITS_FOR_MS = 10_000
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -1099,6 +1107,7 @@ class DeviceConnection {
   rtt: number | null = null
   /** When the host's ping went out, while it waits for the pong. */
   private probedAt: number | null = null
+  private trialPings = 0
   /** What the session already counted of `bytes`. */
   private readonly counted: ByteCounts = { in: 0, out: 0 }
 
@@ -1377,10 +1386,11 @@ class DeviceConnection {
     if (this.dataLane) return this.dataLane.receive(message)
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
-      if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
+      if (keepalive === 'ping') this.pong(message.value)
       if (keepalive === 'pong') this.timed()
       if (keepalive) return
     }
+    if (message.kind === 'json' && this.isTrial(message.value)) return this.pong(message.value)
     this.uploading(message)
     if (this.session) return this.session.receive(this, message)
     // A device has nothing to upload before its welcome.
@@ -1798,6 +1808,30 @@ class DeviceConnection {
     return this.relay ? { via: this.acceptVia, relay: this.relay } : { via: this.acceptVia }
   }
 
+  /**
+   * Whether a device the host knows tries how much this path carries before it says hello here,
+   * or somewhere else. It has as long for the hello after that.
+   */
+  private isTrial(value: unknown): boolean {
+    if (this.state !== 'hello' || !this.device || this.rdOffers) return false
+    if (keepaliveMessage(value) !== 'ping' || padAsked(value) === 0) return false
+    if (++this.trialPings > MAX_TRIAL_PINGS) return false
+    this.timer.refresh()
+    return true
+  }
+
+  /** Answers a ping, padded as it asks: with random text, which no compression makes much of. */
+  private pong(ping: unknown): void {
+    const length = padAsked(ping)
+    const pad = length > 0 ? randomBytes(length).toString('base64').slice(0, length) : undefined
+    const waited = this.session?.waitedMs
+    this.sendNow({
+      type: 'pong',
+      ...(pad !== undefined ? { pad } : {}),
+      ...(waited !== undefined ? { waited } : {}),
+    })
+  }
+
   /** Sends on this connection, outside the session's numbered messages. */
   private sendNow(value: Ping | Pong): void {
     this.channel?.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
@@ -1849,6 +1883,8 @@ class DeviceSession {
   /** A second connection the device keeps open, carrying only pings, to take the session over. */
   private standby: DeviceConnection | null = null
   private readonly outbox: Outbox
+  /** How long messages had waited for their turn as they went. */
+  private readonly waits: RecentPeak
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -1953,6 +1989,7 @@ class DeviceSession {
     this.port = port
     this.resumable = version >= RESUME_VERSION
     this.standbys = version >= KEEPALIVE_VERSION
+    this.waits = new RecentPeak(WAITS_FOR_MS, this.now)
     this.outbox = new Outbox({
       acks: this.resumable,
       limits: options.outboxLimits,
@@ -2572,7 +2609,7 @@ class DeviceSession {
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
-        ...(this.standbys ? [STANDBY_FEATURE] : []),
+        ...(this.standbys ? [STANDBY_FEATURE, PATH_TRIAL_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(connection.twoWay && canPairTwoWay(this.device) ? [TWO_WAY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
@@ -3632,12 +3669,20 @@ class DeviceSession {
   private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
   private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
 
+  /** The longest, in ms, that a message sent within the last seconds had waited for its turn. */
+  get waitedMs(): number {
+    return this.waits.value
+  }
+
   /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
   private recordTiming(timing: OutboxWriteTiming): void {
     const { trace, enqueuedAt, sendStartedAt, writtenAt, queuedBytes, bytes, merged } = timing
     const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
+    // Patches also wait for the pace the device asked for.
+    const paced = trace.kind === 'live' && trace.eventType === 'session.patches' ? this.paceMs : 0
+    this.waits.note(Math.max(0, queueMs - paced))
     if (trace.kind === 'control') {
       writeLog('info', 'request', `${trace.eventType} written`, {
         ms,
