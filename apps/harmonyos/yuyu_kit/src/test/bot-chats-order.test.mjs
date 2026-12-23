@@ -147,6 +147,16 @@ test('every state is taken as it comes once that of the change is here', () => {
   assert.deepEqual(shown.openIds(), ['main']);
 });
 
+test('an answer that comes after the state of its change holds nothing back', () => {
+  const shown = shownWith();
+  const made = botAt(5000, [MAIN, SIDE, BLANK]);
+  shown.push(made);
+  shown.answer({ ...structuredClone(made), activeCount: 1 });
+  // The clock of the computer was set back.
+  shown.push(botAt(1500, [MAIN]));
+  assert.deepEqual(shown.openIds(), ['main']);
+});
+
 test('a computer that restarted with its clock set back is followed', () => {
   const shown = shownWith();
   const made = { ...BLANK, createdAt: 9000, updatedAt: 9000 };

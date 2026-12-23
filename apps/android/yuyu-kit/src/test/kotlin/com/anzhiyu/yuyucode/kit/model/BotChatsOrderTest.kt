@@ -169,6 +169,17 @@ class BotChatsOrderTest {
     }
 
     @Test
+    fun `an answer that comes after the state of its change holds nothing back`() {
+        val cache = cacheWith(main, side)
+        val made = botAt(5_000.0, main, side, blank)
+        cache.push(made)
+        cache.applyBotAnswer(made.copy(activeCount = 1))
+        // The clock of the computer was set back.
+        cache.push(botAt(1_500.0, main))
+        assertEquals(listOf("main"), cache.openIds)
+    }
+
+    @Test
     fun `a computer that restarted with its clock set back is followed`() {
         val cache = cacheWith(main, side)
         val made = blank.copy(createdAt = 9_000.0, updatedAt = 9_000.0)
