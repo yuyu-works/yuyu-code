@@ -112,6 +112,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountStore
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
+import com.anzhiyu.yuyucode.kit.account.RenewalTrouble
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
@@ -367,6 +368,7 @@ class AppModel(val context: Context) {
         },
     )
 
+    val crashReports = CrashReports(context)
     val instanceManager = InstanceManager(
         context = context,
         scope = scope,
@@ -377,6 +379,7 @@ class AppModel(val context: Context) {
         initialOfficialOnlyProvider = { prefs.getBoolean("officialNodesOnly", false) },
         resetVoiceEngine = { prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) } },
         onCertificateChanged = { change -> reportCertificateChange(change) },
+        log = { line -> crashReports.log("account", line) },
     )
 
     @Volatile
@@ -404,7 +407,6 @@ class AppModel(val context: Context) {
         onTransientExpired = { syncWidgetsAndLiveNotifications() },
         onActiveHeartbeatCheck = { refreshActiveHostsForLiveUpdates() },
     )
-    val crashReports = CrashReports(context)
     private val foregroundState = AppForegroundState(
         processLifecycleInForeground = ::isProcessLifecycleForeground,
     )
@@ -553,6 +555,10 @@ class AppModel(val context: Context) {
             }
         },
         onCertificateChanged = ::reportCertificateChange,
+        renewSignIn = { isAskedFor ->
+            // A renewal waits longer after each failure, but not once the server answers again or the user asks.
+            if (isAskedFor || account.renewal.value.trouble == RenewalTrouble.Unreachable) account.wake()
+        },
         onAnswered = ::onCompanyServerAnswered,
     )
 
@@ -878,9 +884,7 @@ class AppModel(val context: Context) {
                     if (transition.notifyAccountChanged) {
                         hostModels.values.toList().forEach { it.remote?.accountChanged() }
                     }
-                    if (signedIn && !targetScope.accountService.isSelfHosted) {
-                        scope.launch { targetScope.account.syncClientMetadata() }
-                    }
+                    if (signedIn) scope.launch { targetScope.account.syncClientMetadata() }
                     lastSettledAccountId = transition.nextSettledAccountId
                     initialized = true
                 }
@@ -1172,6 +1176,7 @@ class AppModel(val context: Context) {
 
         val nextScope = prepared ?: instanceManager.createScope(target)
         activeScope = nextScope
+        nextScope.account.setForeground(foregroundState.isInForeground())
         pendingBotShareDispatcher = shareDispatcherFor(nextScope)
         // Leaving a company server also signs out of it, unseen here, so another account may be the one back on it.
         if (prepared != null) currentSignedInAccountId()?.let(pendingBotShareDispatcher::pruneForAccountChange)
@@ -1353,6 +1358,7 @@ class AppModel(val context: Context) {
             companyServerMonitor.checkNow()
             hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = decision.cellularOnly) }
             if (recoveredOrChanged) {
+                if (foregroundState.isInForeground()) scope.launch { account.wake() }
                 lastAutoHealAtMs = 0L
                 lastAutoHealCooldownMs = OFFLINE_AUTO_HEAL_COOLDOWN_MS
                 healOfflineHostsIfNeeded()
@@ -3434,6 +3440,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onEnterForeground()
+        account.setForeground(true)
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
         refreshManagedPolicy()
@@ -3493,6 +3500,7 @@ class AppModel(val context: Context) {
 
     fun onEnterBackground() {
         foregroundState.onEnterBackground()
+        account.setForeground(false)
         companyServerMonitor.setInFront(false)
         lock.onEnterBackground()
         externalPairing.clear()
@@ -4640,8 +4648,9 @@ internal fun shouldClearBotAvatarsOnAccountChange(
 }
 
 /**
- * Whether a sign-in to a company server ran out by itself, which it does soon. The user is asked to sign in
- * again, so what the account left waiting stays, unlike when the user or the server ends the sign-in.
+ * Whether a sign-in to a company server ran out by itself, or ended there to be safe after a connection that broke.
+ * The user is asked to sign in again, so what the account left waiting stays, unlike when someone ends the sign-in.
  */
 internal fun isCompanySignInExpired(instance: ServerInstance, status: AccountStatus): Boolean =
-    instance.isSelfHosted && (status as? AccountStatus.SignedOut)?.reason == SignedOutReason.EXPIRED
+    instance.isSelfHosted && (status as? AccountStatus.SignedOut)?.reason in
+        setOf(SignedOutReason.EXPIRED, SignedOutReason.INVALID, SignedOutReason.REUSED)

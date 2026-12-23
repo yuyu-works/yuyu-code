@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import android.content.Context
 import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
 import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
@@ -16,6 +17,8 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.CompanySession
+import com.anzhiyu.yuyucode.kit.account.SessionTime
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
@@ -133,12 +136,15 @@ private class ServerStores(
     val deviceCache: DeviceCache,
     val drafts: DraftStore,
     val pendingBotShares: PendingBotShareStore,
+    /** The sign-in to a company server, whose refresh token must never be used by two at once. */
+    val companySession: CompanySession?,
 ) {
     /** Leaves the disk alone from now on, whoever still holds one of these. */
     fun stopWriting() {
         deviceCache.stopWriting()
         drafts.stopWriting()
         pendingBotShares.close()
+        companySession?.close()
     }
 }
 
@@ -161,6 +167,7 @@ class InstanceManager(
     private val clientVersionProvider: () -> String = { effectiveClientVersion() },
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
+    private val log: (String) -> Unit = {},
 ) {
     /**
      * This device's management settings as last read, or null when it has none. Reading them asks
@@ -182,6 +189,21 @@ class InstanceManager(
         for (key in registry.currentState.removedKeys) {
             // What fails, as on a full disk, is tried again at the next start.
             runCatching { if (destroyCompanyInstanceStorage(key)) registry.forgetRemoved(key) }
+        }
+        forgetUnusedSignIns()
+    }
+
+    /**
+     * Leaves no sign-in to a company server but the one in use. Leaving a server signs out there, but the
+     * company that manages this device can have closed one while the app was not running.
+     */
+    private fun forgetUnusedSignIns() {
+        val servers = registry.currentState
+        // Without the saved servers there is no telling which one is in use.
+        if (servers.recoveryBlocked) return
+        for (server in servers.companyInstances) {
+            if (server.key == servers.activeKey) continue
+            runCatching { AccountStore(vaultFactory.secretStoreFor(layoutFor(server.key))).forgetSignIn() }
         }
     }
 
@@ -253,11 +275,8 @@ class InstanceManager(
 
         val secureStore = vaultFactory.androidStoreFor(layout)
         val secretStore = vaultFactory.secretStoreFor(layout)
-        val voiceSecrets = VoiceInputSecretStore(
-            object : SecretStore by secretStore {
-                override fun delete(account: String) = secureStore.checkedRemove(account)
-            },
-        )
+        val checkedStore = vaultFactory.checkedStoreFor(layout)
+        val voiceSecrets = VoiceInputSecretStore(checkedStore)
         val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretStore)
         val deviceKeyStore = DeviceKeyStore(secretStore)
         val knownHostStore = KnownHostStore(layout.knownHostsFile)
@@ -270,6 +289,15 @@ class InstanceManager(
                     uncertainDeliveryMessage =
                         YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
                 ),
+                companySession = if (instance.isSelfHosted) {
+                    CompanySession(
+                        store = checkedStore,
+                        time = SessionTime(elapsedMs = SystemClock::elapsedRealtime, wallMs = nowMs),
+                        log = log,
+                    )
+                } else {
+                    null
+                },
             )
         }
 
@@ -342,6 +370,8 @@ class InstanceManager(
             nowMs = nowMs,
             instanceKey = instance.key,
             canSignIn = { policyProvider().canSignIn },
+            discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
+            company = stores.companySession,
         )
 
         val siteIconValidator: (ByteArray) -> Boolean = { bytes ->

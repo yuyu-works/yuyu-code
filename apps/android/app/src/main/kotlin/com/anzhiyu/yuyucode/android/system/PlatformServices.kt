@@ -24,6 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.account.SignInSecrets
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
@@ -279,6 +280,14 @@ open class AndroidInstanceSecretStoreFactory(
             }
             override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
             override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
+        }
+    }
+
+    /** The store of [secretStoreFor], where deleting throws when the entry could not be removed. */
+    open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore {
+        val vault = androidStoreFor(layout)
+        return object : SecretStore by secretStoreFor(layout) {
+            override fun delete(account: String) = vault.checkedRemove(account)
         }
     }
 
@@ -686,12 +695,12 @@ internal fun packDiagnosticBundle(
 
         if (includeLog && logFile != null && logFile.exists()) {
             zos.putNextEntry(ZipEntry("android.log"))
-            zos.write(logFile.readBytes())
+            zos.write(SignInSecrets.masked(logFile.readText()).toByteArray())
             zos.closeEntry()
         }
         if (includeCrash && crashFile != null && crashFile.exists()) {
             zos.putNextEntry(ZipEntry("crash.txt"))
-            zos.write(crashFile.readBytes())
+            zos.write(SignInSecrets.masked(crashFile.readText()).toByteArray())
             zos.closeEntry()
         }
         validScreenshots.forEachIndexed { index, shot ->

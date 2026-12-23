@@ -114,6 +114,24 @@ class DiagnosticBundleTest {
     }
 
     @Test
+    fun `packDiagnosticBundle takes the credentials of company sign-ins out`(@TempDir tempDir: Path) {
+        val line = "refused: Bearer yca_1a-B_2 for refresh_token=ycr_3%2F4"
+        val logFile = File(tempDir.toFile(), "app.log").apply { writeText("12:00:00 [account] $line\n") }
+        val crashFile = File(tempDir.toFile(), "last_crash.txt").apply { writeText("IllegalStateException: $line\n") }
+        val zip = packDiagnosticBundle(
+            deviceFacts = mapOf("app" to "0.0.11 (11)"),
+            logFile = logFile,
+            crashFile = crashFile,
+            includeLog = true,
+            includeCrash = true,
+        )
+        val entries = unzipEntries(zip).mapValues { it.value.toString(Charsets.UTF_8) }
+        val masked = "refused: Bearer yca_*** for refresh_token=ycr_***"
+        assertEquals("12:00:00 [account] $masked\n", entries["android.log"])
+        assertEquals("IllegalStateException: $masked\n", entries["crash.txt"])
+    }
+
+    @Test
     fun `packDiagnosticBundle packages screenshots under screenshots directory and enforces limits`(@TempDir tempDir: Path) {
         val logFile = File(tempDir.toFile(), "app.log").apply { writeText("12:00:00 [ui] opened\n") }
         val facts = mapOf("app" to "0.0.16 (16)", "system" to "Android 15 (API 35)", "model" to "Pixel 9")

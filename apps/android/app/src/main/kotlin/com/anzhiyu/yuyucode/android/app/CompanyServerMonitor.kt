@@ -59,6 +59,8 @@ internal class CompanyServerMonitor(
     /** Keeps an answer, and throws [InstanceIdentityMismatchException] for one of another installation. */
     private val record: suspend (ServerInstance, InstanceDiscovery) -> Unit,
     private val onCertificateChanged: (PendingCertificateChange) -> Unit,
+    /** Makes up for a sign-in there that could not be renewed, now that the server answers. */
+    private val renewSignIn: suspend (isAskedFor: Boolean) -> Unit,
     /** Asks about the sign-in there too, and says how long until the next look, or null for the usual time. */
     private val onAnswered: suspend () -> Long?,
 ) {
@@ -89,9 +91,9 @@ internal class CompanyServerMonitor(
     }
 
     /** Looks again now. One that [isAskedFor] by the user shows for long enough to be seen. */
-    fun checkNow(isAskedFor: Boolean = false) = run(if (isAskedFor) SHOWN_AT_LEAST_MS else 0L)
+    fun checkNow(isAskedFor: Boolean = false) = run(isAskedFor)
 
-    private fun run(shownAtLeastMs: Long = 0L) {
+    private fun run(isAskedFor: Boolean = false) {
         job?.cancel()
         val target = instance?.takeIf { isInFront }
         if (target == null) {
@@ -101,9 +103,12 @@ internal class CompanyServerMonitor(
         _watch.update { it.copy(isChecking = true) }
         job = scope.launch {
             var failures = 0
-            val shown = launch { delay(shownAtLeastMs) }
+            var isAsked = isAskedFor
+            val shown = launch { if (isAskedFor) delay(SHOWN_AT_LEAST_MS) }
             while (true) {
                 val reach = look(target)
+                if (reach == ServerReach.Answered) renewSignIn(isAsked)
+                isAsked = false
                 shown.join()
                 _watch.update { it.copy(reach = reach, isChecking = false) }
                 if (reach == ServerReach.Answered) {
