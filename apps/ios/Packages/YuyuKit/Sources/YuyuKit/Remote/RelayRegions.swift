@@ -148,6 +148,11 @@ public struct RelayEndpoint: Hashable, Sendable {
   var proPool: ProPool?
   /// The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier.
   public var isPicked = false
+  /// What a round trip through it to the host takes in milliseconds; nil before both legs are known,
+  /// and for a relay being drained.
+  var rttMs: Int?
+  /// Whether the session would leave its path for this one, going by `rttMs`: it is dialed first.
+  var isWorthMoving = false
   public var penaltyMs: Int
   /// Priority tier index (`0` = highest priority) used by tiered staggered dialing.
   public var tier: Int?

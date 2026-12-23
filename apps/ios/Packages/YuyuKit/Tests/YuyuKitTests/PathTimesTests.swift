@@ -196,20 +196,49 @@ import Testing
     #expect(times.shouldMove(from: unknown, to: relay, failing: false))
   }
 
-  @Test func holdsBackOnlyWhatSlowPingsAskForSoonAfterAComparison() {
+  @Test func tellsWhichRelaysAreWorthMovingToByWhatTheyWereMeasuredToTake() throws {
+    let now = ContinuousClock.now
+    var times = PathTimes()
+    times.sample(relay.key, .milliseconds(120))
+    let current = try #require(times.score(relay, at: now))
+    let isWorthMoving = { (rttMs: Double, penaltyMs: Int) in
+      times.isWorthMoving(
+        to: PathRef(key: region.key, relay: true, penaltyMs: penaltyMs), rttMs: rttMs, from: current, at: now)
+    }
+    // Scores of 42, 21 and 14: only the last is better by 25.
+    #expect(!isWorthMoving(60, 0))
+    #expect(isWorthMoving(40, 0))
+    #expect(!isWorthMoving(40, 5))
+    // What the session knows of the relay itself counts as well.
+    times.failed(region.key, at: now)
+    #expect(!isWorthMoving(40, 0))
+  }
+
+  @Test func holdsSlowPingsBackOnlyForAComparisonTheyAskedFor() {
     let t0 = ContinuousClock.now
     var schedule = CompareSchedule()
     #expect(schedule.slowGap == .seconds(120))
-    #expect(schedule.slowPingDelay(since: t0, at: t0) == .zero)
-
+    // One that something else asked for, as after connecting.
     schedule.started(at: t0)
-    let since = t0 + .seconds(29)
-    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(30)) == .seconds(90))
-    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(119)) == .seconds(1))
-    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(120)) == .zero)
+    let first = schedule.slowPingDelay(since: t0 + .seconds(1), at: t0 + .seconds(2))
+    #expect(first == .zero)
+
+    schedule.started(at: t0 + .seconds(2))
+    let since = t0 + .seconds(31)
+    let after30 = schedule.slowPingDelay(since: since, at: t0 + .seconds(32))
+    #expect(after30 == .seconds(90))
+    let after119 = schedule.slowPingDelay(since: since, at: t0 + .seconds(121))
+    #expect(after119 == .seconds(1))
     // One begun after the first of the two went may not have known of them.
-    #expect(schedule.slowPingDelay(since: t0 - .seconds(1), at: t0 + .seconds(1)) == .zero)
+    let meanwhile = schedule.slowPingDelay(since: t0 + .seconds(1), at: t0 + .seconds(3))
+    #expect(meanwhile == .zero)
     #expect(schedule.immediateDelay() == .zero)
+
+    // The gap starts again from the next, but from none that came between.
+    schedule.started(at: t0 + .seconds(122))
+    schedule.started(at: t0 + .seconds(182))
+    let again = schedule.slowPingDelay(since: t0 + .seconds(183), at: t0 + .seconds(183))
+    #expect(again == .seconds(59))
   }
 
   @Test func identifiesPrivateLANAndPublicDirectAddressesForCellularFiltering() {
@@ -333,7 +362,7 @@ import Testing
     let path = Timed(key, [])
     #expect(path.begin(at: t0) == .nothing)
     path.times.sample(key, .milliseconds(900))
-    let check = PathPings.Check(sentAt: t0, rtt: .milliseconds(900))
+    let check = PathPings.Check(sentAt: t0, rtt: .milliseconds(900), isHandshake: true)
     #expect(path.begin(at: t0) == .check(check, limit: .milliseconds(900)))
     #expect(path.times.rtt(key) == nil)
     // A heartbeat meanwhile takes nothing from the check.
@@ -349,5 +378,397 @@ import Testing
     #expect(path.unanswered(check) == .nothing)
     #expect(path.answered(at: t0 + .seconds(2)) == .nothing)
     #expect(path.times.jitterPenalty(key) == 0)
+  }
+
+  @Test func findsThePathSlowOnceItHasRisenFromWhereTheSessionSettled() {
+    let path = Pinging([150])
+    path.begin()
+    path.answered(in: 150)
+    // Less than half as long again is no rise, and neither one ping nor two show one.
+    for ms in [220, 220, 220, 220, 220, 290, 290] { path.ping(ms) }
+    #expect(path.slow == [])
+    let since = path.ping(290)
+    #expect(path.slow == [since])
+
+    // It has until a comparison leaves the session there, and may rise again from then on.
+    path.ping(290)
+    #expect(path.slow.count == 2)
+    path.times.settled(path.key)
+    for ms in [290, 290, 290, 430, 430, 430] { path.ping(ms) }
+    #expect(path.slow.count == 2)
+    for ms in [440, 440, 440] { path.ping(ms) }
+    #expect(path.slow.count == 3)
+  }
+
+  @Test func risesFromWhereAComparisonLeftItHoweverLowItsMedianGetsByChance() {
+    var times = PathTimes()
+    func samples(_ ms: Int, _ count: Int) { for _ in 0..<count { times.sample(key, .milliseconds(ms)) } }
+    samples(100, 5)
+    times.began(key)
+    samples(160, 3)
+    #expect(times.hasRisen(key))
+    times.settled(key)
+    #expect(!times.hasRisen(key))
+
+    // Three quick ones are chance, so 160 ms is no rise after them either.
+    samples(100, 3)
+    times.settled(key)
+    samples(160, 3)
+    #expect(!times.hasRisen(key))
+
+    // Five are not: the path is as fast as it was.
+    samples(100, 5)
+    times.settled(key)
+    samples(160, 3)
+    #expect(times.hasRisen(key))
+
+    // Nor is what it took on another session's time anything to go by.
+    times.began(key)
+    samples(100, 3)
+    times.began(key)
+    samples(160, 3)
+    #expect(times.hasRisen(key))
+  }
+
+  @Test func takesNoJitterOfANearPathForARise() {
+    let path = Pinging([20])
+    path.begin()
+    path.answered(in: 20)
+    for ms in [38, 38, 38, 55, 55, 55, 55] { path.ping(ms) }
+    #expect(path.times.rtt(path.key) == 55)
+    #expect(path.slow == [])
+  }
+
+  @Test func learnsNothingFromAnAnswerThatWaitedBehindSomethingLong() {
+    let path = Pinging([40, 40, 40])
+    // It came while the ping was out, or shortly before.
+    path.pings.pinged(at: path.clock.now)
+    path.hold()
+    path.answered(in: 500)
+    path.hold()
+    path.clock.pass(.milliseconds(1999))
+    path.ping(500)
+    #expect(path.checks == 0)
+
+    // Or while a slow one was checked, whose own answer may have waited just as well.
+    path.clock.pass(PathPings.holdTime)
+    path.ping(500)
+    #expect(path.checks == 1)
+    path.hold()
+    path.answered(in: 400)
+    #expect(path.times.rtt(path.key) == 40)
+    #expect(path.times.jitterPenalty(path.key) == 0)
+    #expect(path.slow == [])
+
+    // Once that is over, two slow ones are the path's again.
+    path.clock.pass(PathPings.holdTime)
+    path.ping(500)
+    path.answered(in: 400)
+    #expect(path.slow.count == 1)
+  }
+
+  @Test func goesByTheHandshakeOfANewPathWhenTheCheckOfItIsHeldUp() {
+    let fresh = Pinging([90])
+    fresh.begin()
+    fresh.hold()
+    fresh.clock.pass(.milliseconds(90))
+    #expect(fresh.times.rtt(fresh.key) == 90)
+
+    // One that was held up itself is found out all the same.
+    let stalled = Pinging([900])
+    stalled.begin()
+    stalled.hold()
+    stalled.answered(in: 110)
+    #expect(stalled.times.rtt(stalled.key) == 110)
+
+    // A path known to be faster is not taken for slow.
+    let known = Pinging([40, 40, 40, 900])
+    known.begin()
+    known.hold()
+    known.answered(in: 400)
+    #expect(known.times.jitterPenalty(known.key) == 0)
+    #expect([fresh.slow, stalled.slow, known.slow] == [[], [], []])
+  }
+}
+
+/// Time that passes only when a test lets it, with what is due in it.
+private final class StepClock {
+  private(set) var now = ContinuousClock.now
+  private var due: [(at: ContinuousClock.Instant, id: Int, run: () -> Void)] = []
+  private var lastId = 0
+
+  func after(_ delay: Duration, _ run: @escaping () -> Void) {
+    lastId += 1
+    let at = now + delay
+    // Of what is due at once, the first asked for goes first.
+    due.insert((at, lastId, run), at: due.firstIndex { $0.at > at } ?? due.endIndex)
+  }
+
+  func every(_ gap: Duration, until end: ContinuousClock.Instant? = nil, _ run: @escaping () -> Void) {
+    after(gap) { [unowned self] in
+      if let end, now >= end { return }
+      run()
+      every(gap, until: end, run)
+    }
+  }
+
+  func pass(_ time: Duration) {
+    let end = now + time
+    while let next = due.first, next.at <= end {
+      due.removeFirst()
+      now = next.at
+      next.run()
+    }
+    now = end
+  }
+}
+
+/// The pings on a path that took `samples` before, answered when a test says.
+private final class Pinging {
+  let key = "relay here"
+  let clock = StepClock()
+  var times = PathTimes()
+  var pings: PathPings
+  /// How many slow ones, or handshakes, were checked, and since when any two in a row were slow or
+  /// the path had risen.
+  private(set) var checks = 0
+  private(set) var slow: [ContinuousClock.Instant] = []
+
+  init(_ samples: [Int]) {
+    pings = PathPings(key: key)
+    for ms in samples { times.sample(key, .milliseconds(ms)) }
+  }
+
+  func begin() { take(pings.begin(&times, at: clock.now)) }
+  func hold() { pings.hold(at: clock.now) }
+
+  func answered(in ms: Int) {
+    clock.pass(.milliseconds(ms))
+    take(pings.answered(&times, at: clock.now))
+  }
+
+  /// A ping goes now, whose answer comes after `ms`.
+  @discardableResult func ping(_ ms: Int) -> ContinuousClock.Instant {
+    let since = clock.now
+    pings.pinged(at: since)
+    answered(in: ms)
+    return since
+  }
+
+  private func take(_ step: PathPings.Step) {
+    switch step {
+    case .nothing: break
+    case .check(let check, let limit):
+      checks += 1
+      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times)) }
+    case .slow(let since): slow.append(since)
+    }
+  }
+}
+
+/// A session on a relay beside another one, its heartbeat, pings and comparisons wired as
+/// `RemoteChannel` wires them, with a host that sends something every `everyMs` when given.
+private final class SlowingSession {
+  private static let (quiet, answer) = (Duration.seconds(10), Duration.seconds(5))
+  private let here = PathRef(key: "relay here", relay: true)
+  private let there = PathRef(key: "relay there", relay: true)
+
+  let clock = StepClock()
+  let began: ContinuousClock.Instant
+  /// What a ping takes, and how much longer the next one does.
+  var ms: Int
+  var extraMs = 0
+  /// Whether the host stopped answering.
+  var hangs = false
+  private(set) var compared = 0
+  private(set) var moved = false
+  /// When each ping of the heartbeat went, and when the connection was given up, in milliseconds.
+  private(set) var pinged: [Int] = []
+  private(set) var givenUpAt: Int?
+
+  private let other: Int
+  private var times = PathTimes()
+  private var pings: PathPings
+  private var schedule = CompareSchedule()
+  private var steady: SteadyPings
+  private var heardAt: ContinuousClock.Instant
+  private var quietPingAt: ContinuousClock.Instant?
+  private var lastAnswer: ContinuousClock.Instant
+  private var compareAt: ContinuousClock.Instant?
+
+  init(_ ms: Int, beside other: Int, hearing everyMs: Int = 0) {
+    self.ms = ms
+    self.other = other
+    began = clock.now
+    pings = PathPings(key: here.key)
+    steady = SteadyPings(at: began)
+    (heardAt, lastAnswer) = (began, began)
+    times.sample(here.key, .milliseconds(ms))
+    take(pings.begin(&times, at: began))
+    clock.after(Self.quiet) { [unowned self] in check() }
+    if everyMs > 0 { clock.every(.milliseconds(everyMs)) { [unowned self] in hear() } }
+  }
+
+  var sinceBegan: Int { Int((clock.now - began) / .milliseconds(1)) }
+
+  /// The host sends something, unless it hangs.
+  func hear() {
+    guard !hangs else { return }
+    heardAt = clock.now
+    steady.heard(at: heardAt)
+  }
+
+  func hold() { pings.hold(at: clock.now) }
+
+  /// A ping goes, whose answer comes after that to the one before.
+  private func send() {
+    lastAnswer = max(lastAnswer, clock.now + .milliseconds(ms + extraMs))
+    extraMs = 0
+    clock.after(lastAnswer - clock.now) { [unowned self] in
+      guard !hangs else { return }
+      hear()
+      take(pings.answered(&times, at: clock.now))
+    }
+  }
+
+  private func take(_ step: PathPings.Step) {
+    switch step {
+    case .nothing: break
+    case .check(let check, let limit):
+      send()
+      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times)) }
+    case .slow(let since): compare(after: schedule.slowPingDelay(since: since, at: clock.now))
+    }
+  }
+
+  private func compare(after delay: Duration) {
+    let at = clock.now + delay
+    if let compareAt, compareAt <= at { return }
+    compareAt = at
+    clock.after(delay) { [unowned self] in
+      guard compareAt == at else { return }
+      compareAt = nil
+      schedule.started(at: clock.now)
+      compared += 1
+      clock.after(.milliseconds(other)) { [unowned self] in
+        times.sample(there.key, .milliseconds(other))
+        if times.shouldMove(from: here, to: there, failing: false, at: clock.now) {
+          moved = true
+        } else {
+          times.settled(here.key)
+        }
+      }
+    }
+  }
+
+  /// The heartbeat's check: a quiet host is pinged, and given up without an answer.
+  private func check() {
+    let now = clock.now
+    if let pingedAt = quietPingAt, heardAt < pingedAt {
+      givenUpAt = sinceBegan
+      return
+    }
+    quietPingAt = nil
+    if now >= heardAt + Self.quiet {
+      quietPingAt = now
+      ping()
+      return clock.after(Self.answer) { [unowned self] in check() }
+    }
+    if let due = steady.due(after: Self.quiet), now >= due { ping() }
+    let quiet = heardAt + Self.quiet
+    let next = steady.due(after: Self.quiet).map { min($0, quiet) } ?? quiet
+    clock.after(next - now) { [unowned self] in check() }
+  }
+
+  private func ping() {
+    guard steady.pinged() else { return }
+    pinged.append(sinceBegan)
+    pings.pinged(at: clock.now)
+    send()
+  }
+}
+
+/// How soon a session leaves a relay that gets slower, though the host keeps sending: with the same
+/// numbers as the hosts' `paths.test.ts` and `keepalive.test.ts`.
+@Suite struct SlowingPaths {
+  /// The most seconds until the session moves, its path changing at any time between two pings.
+  private func slowestMove(to ms: Int, _ make: () -> SlowingSession) -> Int {
+    (0..<12).map { second in
+      let session = make()
+      session.clock.pass(.seconds(300 + second))
+      #expect(session.compared == 0 && !session.moved)
+      session.ms = ms
+      var waited = 0
+      while !session.moved, waited < 300 {
+        session.clock.pass(.seconds(1))
+        waited += 1
+      }
+      return waited
+    }.max()!
+  }
+
+  @Test(arguments: [0, 2_000, 8_000])
+  func leavesWithin15SecondsOneThatSlowsWhateverIsHeard(everyMs: Int) {
+    #expect(slowestMove(to: 400) { SlowingSession(60, beside: 90, hearing: everyMs) } <= 15)
+  }
+
+  @Test(arguments: [0, 2_000, 8_000])
+  func leavesWithin40SecondsOneThatTakesLessThanTwiceAsLong(everyMs: Int) {
+    #expect(slowestMove(to: 290) { SlowingSession(150, beside: 120, hearing: everyMs) } <= 40)
+  }
+
+  @Test(arguments: [0, 2_000])
+  func staysForASlowPingNowAndThen(everyMs: Int) {
+    let session = SlowingSession(60, beside: 20, hearing: everyMs)
+    for _ in 0..<60 {
+      session.extraMs = 500
+      session.clock.pass(.seconds(30))
+    }
+    #expect(session.compared == 0 && !session.moved)
+  }
+
+  /// A long message or a picture comes, or the host pings as it does while it takes one.
+  @Test(arguments: [500, 1_500])
+  func staysWhilePingsWaitBehindSomethingLong(everyMs: Int) {
+    for second in 0..<12 {
+      let session = SlowingSession(60, beside: 20, hearing: 2_000)
+      session.clock.pass(.seconds(60 + second))
+      session.ms = 1_200
+      session.clock.every(.milliseconds(everyMs), until: session.clock.now + .seconds(60)) {
+        session.hear()
+        session.hold()
+      }
+      session.clock.pass(.seconds(60))
+      session.ms = 60
+      session.clock.pass(.seconds(60))
+      #expect(session.compared == 0 && !session.moved)
+    }
+  }
+
+  @Test func pingsAHostThatKeepsSendingEveryTenSeconds() {
+    let session = SlowingSession(50, beside: 50, hearing: 100)
+    session.clock.pass(.seconds(61))
+    #expect(session.pinged.count == 6)
+  }
+
+  /// Also when an answer comes a moment after the host was quiet for long enough to be asked.
+  @Test(arguments: [50, 60])
+  func pingsAnIdleHostNoMoreOftenThanItLooksForASignOfLife(ms: Int) {
+    let session = SlowingSession(50, beside: 50)
+    session.clock.pass(.seconds(1))
+    session.ms = ms
+    session.clock.pass(.seconds(599))
+    // Each goes ten seconds after the answer to the one before.
+    #expect(session.pinged == (0..<59).map { 10_000 + $0 * (10_000 + ms) })
+  }
+
+  @Test func givesUpAHostThatStopsWhileItSendsAsSoonAsAnyOther() {
+    for second in 0..<12 {
+      let session = SlowingSession(50, beside: 50, hearing: 500)
+      session.clock.pass(.seconds(60 + second))
+      session.hangs = true
+      session.clock.pass(.seconds(30))
+      #expect(session.givenUpAt == 75_000 + second * 1_000)
+    }
   }
 }
