@@ -1182,6 +1182,7 @@ describe('What a slow line carries first', () => {
     name: string
     at: number
     size: number
+    rev?: number
     batch?: { sessionId: string; from?: number; seq: number }
   }
 
@@ -1194,8 +1195,8 @@ describe('What a slow line carries first', () => {
   const event = (value: object) => json({ type: 'event', event: value })
   const bot = (id: string, length = 100) =>
     event({ type: 'bot.changed', bot: { id, roleMarkdown: 'r'.repeat(length) } })
-  const summary = (id: string, rev: number, length = 100) =>
-    event({ type: 'session.summary', rev, summary: { id, title: 't'.repeat(length) } })
+  const summary = (id: string, rev: number, length = 100, attention?: 'permission') =>
+    event({ type: 'session.summary', rev, summary: { id, title: 't'.repeat(length), attention } })
   const patches = (sessionId: string, seq: number, length: number) =>
     event({
       type: 'session.patches',
@@ -1221,8 +1222,9 @@ describe('What a slow line carries first', () => {
       id?: number
       event?: {
         type: string
+        rev?: number
         bot?: { id: string }
-        summary?: { id: string }
+        summary?: { id: string; attention?: string }
         batch?: Arrival['batch']
       }
     }
@@ -1232,12 +1234,18 @@ describe('What a slow line carries first', () => {
       const { sessionId, seq, from = seq } = batch
       return { name: `${sessionId} ${from}-${seq}`, at, size, batch }
     }
-    const words = event ? [event.type, (event.bot ?? event.summary)?.id] : [type, id]
-    return { name: words.join(' ').trim(), at, size }
+    const { bot, summary, rev } = event ?? {}
+    const words = event ? [event.type, (bot ?? summary)?.id, summary?.attention] : [type, id]
+    return { name: words.join(' ').trim(), at, size, rev }
   }
 
   /** What a device gets, one by one, of what waited while it had yet to acknowledge something. */
-  it.each<{ rule: string; waiting: [ChannelMessage, OutboxTrace?][]; order: string[] }>([
+  it.each<{
+    rule: string
+    waiting: [ChannelMessage, OutboxTrace?][]
+    order: string[]
+    queued?: number
+  }>([
     {
       rule: 'sends a page after the patches from before it',
       waiting: [[patches('open', 1, 20_000)], [answer(1, 100), to('sessions.page', 'open')]],
@@ -1294,6 +1302,11 @@ describe('What a slow line carries first', () => {
       order: ['session.summary a', 'session.summary b', 'bot.changed c'],
     },
     {
+      rule: 'sends all that is short in the list ahead of what no one waits for',
+      waiting: [[bot('c')], [summary('a', 1)], [summary('b', 2)]],
+      order: ['session.summary a', 'session.summary b', 'bot.changed c'],
+    },
+    {
       rule: 'opens a stream before it sends its bytes',
       waiting: [
         [answer(1, 20_000), to('sessions.list')],
@@ -1347,11 +1360,56 @@ describe('What a slow line carries first', () => {
       ],
       order: ['open 1-2', 'session.summary open', 'session.summary a'],
     },
-  ])('$rule', ({ waiting, order }) => {
+    {
+      rule: 'tells first, and once, that a session waits for approval',
+      waiting: [
+        [patches('open', 1, 20_000)],
+        [summary('a', 1)],
+        [summary('b', 2, 100, 'permission')],
+        [summary('c', 3)],
+        [summary('b', 4, 100, 'permission')],
+        [summary('b', 5, 100, 'permission')],
+      ],
+      order: [
+        'session.summary a',
+        'session.summary b permission',
+        'open 1-1',
+        'session.summary c',
+        'session.summary b permission',
+      ],
+    },
+    {
+      rule: 'tells of no approval that is over',
+      waiting: [
+        [patches('open', 1, 20_000)],
+        [summary('a', 1, 100, 'permission')],
+        [summary('b', 2)],
+        [summary('a', 3, 100, 'permission')],
+        [summary('a', 4)],
+      ],
+      order: ['open 1-1', 'session.summary b', 'session.summary a'],
+    },
+    {
+      rule: 'tells of an approval even when so much waits that patches go',
+      queued: 3,
+      waiting: [
+        [summary('a', 1, 100, 'permission')],
+        [summary('b', 2)],
+        [summary('a', 3, 100, 'permission')],
+        [patches('open', 1, 100)],
+      ],
+      order: [
+        'resync',
+        'session.summary a permission',
+        'session.summary b',
+        'session.summary a permission',
+      ],
+    },
+  ])('$rule', ({ waiting, order, queued = 1024 }) => {
     const { connection, sent } = fakeConnection()
     const outbox = new Outbox({
       acks: true,
-      limits: { inFlight: 1 },
+      limits: { inFlight: 1, queued },
       dropped: () => {},
       overflowed: () => {},
     })
@@ -1409,6 +1467,17 @@ describe('What a slow line carries first', () => {
       lost: [[json({ type: 'response.stream', id: 1, stream: 2 }), to('files.read')], [bytes(100)]],
       since: [[bytes(100)], [json({ type: 'stream.end', stream: 2 })]],
       order: ['response.stream 1', 'bytes', 'bytes', 'stream.end'],
+    },
+    {
+      rule: 'tells first that a session waits for approval',
+      lost: [[patches('open', 1, 100)], [summary('a', 1, 100, 'permission')], [summary('b', 2)]],
+      since: [[summary('a', 3, 100, 'permission')]],
+      order: [
+        'session.summary a permission',
+        'open 1-1',
+        'session.summary b',
+        'session.summary a permission',
+      ],
     },
   ])('after a break $rule', ({ lost, since, order }) => {
     const last = fakeConnection()
@@ -1540,6 +1609,89 @@ describe('What a slow line carries first', () => {
     return line
   }
 
+  /** A file comes, whose bytes wait for the ones before them as those of a download do. */
+  function download({ outbox, every }: ReturnType<typeof slowLine>) {
+    every(50, () => {
+      while (outbox.buffered() <= outbox.highWater()) void outbox.push(bytes(4096))
+    })
+  }
+
+  /** One whose user watches `open` say more than it carries while twenty others work. */
+  function workingLine() {
+    const line = slowLine()
+    line.outbox.setFront(new Set(['open']))
+    download(line)
+    const asking = new Set<string>()
+    let rev = 0
+    const change = (id: string) =>
+      void line.outbox.push(summary(id, ++rev, 2500, asking.has(id) ? 'permission' : undefined))
+    for (let i = 0; i < 20; i++) {
+      line.after(50 * i, () => line.every(1000, () => change(`s-${i}`)))
+    }
+    let seq = 0
+    line.every(100, () => void line.outbox.push(patches('open', ++seq, 4000)))
+    line.run(20_000)
+    return {
+      ...line,
+      /** The session waits for approval, or no longer does. Its state goes on changing. */
+      ask: (id: string, waits = true) => {
+        if (waits) asking.add(id)
+        else asking.delete(id)
+        change(id)
+      },
+      /** What came of `open` from an arrival on: its bytes, and the longest it had nothing. */
+      watched: (from: number) => {
+        const open = line.arrivals.slice(from).filter(({ batch }) => batch?.sessionId === 'open')
+        return {
+          size: open.reduce((sum, { size }) => sum + size, 0),
+          pause: Math.max(...open.slice(1).map(({ at }, i) => at - open[i]!.at)),
+        }
+      },
+    }
+  }
+
+  it('tells within 3 s that a session waits for approval or no longer does', () => {
+    const line = workingLine()
+    const from = line.arrivals.length
+    for (let i = 0; i < 20; i++) {
+      const [id, state] = [`s-${i}`, `session.summary s-${i}`]
+      line.run(2000 + 170 * i)
+      line.ask(id)
+      expect(line.wait(({ name }) => name === `${state} permission`)).toBeLessThan(3000)
+      line.run(3000)
+      line.ask(id, false)
+      expect(line.wait(({ name }) => name === state)).toBeLessThan(3000)
+    }
+    expect(line.watched(from).pause).toBeLessThan(3000)
+    // A device takes the revision of a state as how far its list is complete.
+    const revs = line.arrivals.flatMap(({ rev }) => rev ?? [])
+    expect(revs).toEqual([...revs].sort((a, b) => a - b))
+  })
+
+  // KB of `open` in a minute, of 900 the line carries. It is 750 when no session waits.
+  it.each([
+    { sessions: 'five sessions wait for approval', turns: false, least: 700 },
+    { sessions: 'five sessions ask for approval again and again', turns: true, least: 280 },
+  ])('leaves the open session and a click their part while $sessions', ({ turns, least }) => {
+    const line = workingLine()
+    let waits = false
+    const turn = () => {
+      waits = !waits || !turns
+      for (let i = 0; i < 5; i++) line.ask(`s-${4 * i}`, waits)
+    }
+    turn()
+    if (turns) line.every(2500, turn)
+    line.run(5000)
+    const from = line.arrivals.length
+    line.run(60_000)
+    expect(line.watched(from).size).toBeGreaterThan(least * 1024)
+    expect(line.watched(from).pause).toBeLessThan(3000)
+    void line.outbox.push(answer(1, 32 * 1024), to('sessions.open', 'a'))
+    expect(line.wait(({ name }) => name === 'response 1')).toBeLessThan(6000)
+    void line.outbox.push(answer(2, 500), to('settings.get'))
+    expect(line.wait(({ name }) => name === 'response 2')).toBeLessThan(2000)
+  })
+
   // Wherever the line is between two acknowledgements.
   it.each([0, 170, 340, 510, 680])('brings a 32 KB answer within 3 s (%i ms)', (moment) => {
     const line = busyLine()
@@ -1666,10 +1818,7 @@ describe('What a slow line carries first', () => {
 
   it('keeps every kind moving while someone never stops clicking', () => {
     const line = busyLine()
-    // A file, whose bytes wait for the ones before them as those of a download do.
-    line.every(50, () => {
-      while (line.outbox.buffered() <= line.outbox.highWater()) void line.outbox.push(bytes(4096))
-    })
+    download(line)
     let seq = 0
     line.every(5000, () => void line.outbox.push(patches('open', ++seq, 20_000)))
     // Three long answers wait at any time.

@@ -1,10 +1,11 @@
 // What the host sends one device session, in order. A device of version 2 acknowledges what it
 // applies: each message is numbered as it is written and kept until then, so what a connection may
 // have lost waits again, before all else, for the one that takes the session over. Past a window of
-// messages it has not acknowledged the rest wait, what the user asked for and the sessions on
-// screen before everything else; session patches waiting merge, go at the pace the device asks for,
-// and are dropped once too much waits, the device told to fetch its sessions again. Without
-// acknowledgements, as with a version 1 device, messages go straight to the channel.
+// messages it has not acknowledged the rest wait, what the user asked for, word that a session needs
+// the user and the sessions on screen before everything else; session patches waiting merge, go at
+// the pace the device asks for, and are dropped once too much waits, the device told to fetch its
+// sessions again. Without acknowledgements, as with a version 1 device, messages go straight to the
+// channel.
 
 import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/channel'
 import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
@@ -56,11 +57,14 @@ const BULK_MESSAGE_BYTES = 64 * 1024
  * - `long`: answers of up to `BULK_MESSAGE_BYTES`.
  * - `front`: what happens in the sessions the device shows.
  * - `stream`: the bytes of files, pictures and longer answers.
- * - `list`: the numbered events of the session list.
+ * - `list`: the numbered events of the session list, which stay in order.
  * - `rest`: everything else, which passes nothing.
  */
 const LANES = ['control', 'asked', 'long', 'front', 'stream', 'list', 'rest'] as const
 type Lane = (typeof LANES)[number]
+
+/** The same while there is news in `list`: that a session needs its user, or no longer does. */
+const NEWS_LANES: readonly Lane[] = ['control', 'asked', 'list', 'long', 'front', 'stream', 'rest']
 
 /** The lanes that share what the ones before them leave, in equal parts. */
 const BEHIND: ReadonlySet<Lane> = new Set(['stream', 'list', 'rest'])
@@ -181,6 +185,8 @@ interface Entry {
   lane: Lane
   /** A short update, or one of something the user has to allow, which goes beside a full window. */
   quick: boolean
+  /** An event of `list` that is the first to say that its session needs the user, or no longer. */
+  news: boolean
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
   sessionId: string | null
   /** 是否为针对设备请求的回答（response/error）。 */
@@ -261,6 +267,8 @@ export class Outbox {
   private readonly gaps = new Map<string, PatchGap>()
   /** The Bots, by state key, that had work queued. */
   private readonly workedBots = new Set<string>()
+  /** The sessions, by state key, that need their user by their last event in `list`. */
+  private readonly needUser = new Set<string>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
   private closed = false
@@ -560,6 +568,7 @@ export class Outbox {
 
   private enqueue(entry: Entry): void {
     this.placeEnd(entry)
+    this.markNews(entry)
     this.place(entry)
     if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
       this.overflow()
@@ -598,6 +607,19 @@ export class Outbox {
   }
 
   /**
+   * That a session needs its user is news once. It may wait for hours while its subagents work, and
+   * what its states say meanwhile is no more urgent than what those of others do.
+   */
+  private markNews(entry: Entry): void {
+    const { key, lane, message } = entry
+    if (lane !== 'list' || key === null || message.kind !== 'json') return
+    const needed = needsUser((message.value as { event: unknown }).event)
+    entry.news = needed !== this.needUser.has(key)
+    if (needed) this.needUser.add(key)
+    else this.needUser.delete(key)
+  }
+
+  /**
    * An answer about a session may hold what its waiting patches say and go before them. What comes
    * after the answer then merges into none of those: the device would take the lot for a gap.
    */
@@ -613,6 +635,10 @@ export class Outbox {
   /**
    * 从队列尾部向前查找同 `stateKey` 的旧排队状态并移除，保留新状态排在队尾以维持与中间响应/补丁的因果顺序；
    * 遇到 `resync` 屏障即停，不跨屏障修改。
+   *
+   * News keeps its place while it holds, as on a slow link a state that goes on changing would be
+   * last again before its turn came. The newest waits at the end all the same: a device takes the
+   * revision of a state as how far its list is complete.
    */
   private coalesceQueuedState(incoming: Entry): void {
     const key = incoming.key
@@ -621,12 +647,14 @@ export class Outbox {
       const waiting = this.queued[i]!
       if (waiting.resync) break
       if (waiting.key !== key) continue
+      if (waiting.news && !incoming.news) break
       this.queued.splice(i, 1)
       this.queuedBytes = Math.max(0, this.queuedBytes - waiting.size)
       if (!waiting.batch) this.queuedOther = Math.max(0, this.queuedOther - 1)
       if (waiting.stream) this.streamBytes = Math.max(0, this.streamBytes - waiting.size)
       incoming.merged += waiting.merged
-      break
+      // It is over before the device heard of it.
+      if (waiting.news) incoming.news = false
     }
   }
 
@@ -699,8 +727,8 @@ export class Outbox {
   }
 
   /**
-   * Too much waits: the patches go, each state keeps only its latest, and the device is told to
-   * fetch its sessions again.
+   * Too much waits: the patches go, each state keeps only its latest and what is news, and the
+   * device is told to fetch its sessions again.
    */
   private overflow(): void {
     const latest = new Map<string, Entry>()
@@ -711,7 +739,7 @@ export class Outbox {
         patches++
         return false
       }
-      return entry.key === null || latest.get(entry.key) === entry
+      return entry.key === null || entry.news || latest.get(entry.key) === entry
     })
     const dropped = this.queued.length - kept.length
     this.queued = kept
@@ -749,16 +777,19 @@ export class Outbox {
   /**
    * Takes what goes next out of the queue, when the link has room for it: a lane that is owed its
    * message, then the most urgent. Of those `BEHIND` only the one that had the least may go, so a
-   * long message there waits for room and not for all the short ones of the others.
+   * long message there waits for room and not for all the short ones of the others. While it has
+   * news, `list` is none of those.
    */
   private next(): Entry | null {
     const ready = this.ready()
-    const waiting = LANES.filter((lane) => ready.has(lane))
+    const news = this.queued.some((entry) => entry.news)
+    const isBehind = (lane: Lane) => BEHIND.has(lane) && !(news && lane === 'list')
+    const waiting = (news ? NEWS_LANES : LANES).filter((lane) => ready.has(lane))
     const start = (lane: Lane) => Math.max(this.had[lane], this.lastHad)
-    const [behind] = waiting.filter((lane) => BEHIND.has(lane)).sort((a, b) => start(a) - start(b))
+    const [behind] = waiting.filter(isBehind).sort((a, b) => start(a) - start(b))
     // On a link that is not slow, what is short in the list needs no turn.
     const lanes = waiting.filter(
-      (lane) => !BEHIND.has(lane) || lane === behind || (!this.slow && ready.get(lane)!.quick),
+      (lane) => !isBehind(lane) || lane === behind || (!this.slow && ready.get(lane)!.quick),
     )
     const most = this.window.bytes
     const owed = lanes.filter(
@@ -767,7 +798,7 @@ export class Outbox {
     let turn = true
     for (const lane of new Set([...owed, ...lanes])) {
       const first = ready.get(lane)!
-      const shares = BEHIND.has(lane)
+      const shares = isBehind(lane)
       const mayPass = turn || (shares && owed.includes(lane))
       const room = this.roomFor(first, lane, mayPass)
       if (room === 0) {
@@ -788,7 +819,7 @@ export class Outbox {
       }
       for (const other of lanes) {
         if (other === lane) continue
-        const share = BEHIND.has(other) ? SHARE_BEHIND : SHARE_ALIKE
+        const share = isBehind(other) ? SHARE_BEHIND : SHARE_ALIKE
         this.owed[other] = Math.min(most, this.owed[other] + entry.size * share)
       }
       return entry
@@ -1027,6 +1058,7 @@ function entryOf(
     stream: message.kind === 'bytes',
     lane,
     quick: lane === 'list' && isPressing(event, size, smallMessageBytes),
+    news: false,
     sessionId,
     isAnswer: ANSWER_TYPES.has(type),
     afterPatches: method !== null && AFTER_PATCHES.has(method),
@@ -1106,11 +1138,14 @@ function firstBytes({ batch, size }: Entry): number {
 /** Whether an event of the session list is short, or tells of something the user has to allow. */
 function isPressing(event: unknown, size: number, smallMessageBytes: number): boolean {
   if (size <= smallMessageBytes) return true
-  const { type, summary } = event as {
-    type?: unknown
+  return (event as { type?: unknown }).type === 'session.removed' || needsUser(event)
+}
+
+/** Whether an event of the session list tells of something the user has to allow. */
+function needsUser(event: unknown): boolean {
+  const { summary } = event as {
     summary?: { permissionCount?: unknown; attention?: unknown } | null
   }
-  if (type === 'session.removed') return true
   const count = summary?.permissionCount
   return (typeof count === 'number' && count > 0) || summary?.attention === 'permission'
 }
