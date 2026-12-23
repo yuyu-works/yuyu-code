@@ -353,11 +353,18 @@ extension TeamSync {
     } catch {
       guard error.deniesAccess else { return look.missed(nil, error) }
       guard !isOver, held.request?.id == request.id else { return }
-      if request.expiresAt == nil {
+      guard request.expiresAt != nil else {
         // It never got there.
         do { try await send(held, look.api) } catch { if held.request != nil { look.missed(nil) } }
-      } else {
-        finish(held, .expired)
+        return
+      }
+      // A server that went back to a time before the request may still get the approval from somebody's computer.
+      let isRestoring = await isRestoring(look)
+      guard !isOver, held.request?.id == request.id else { return }
+      switch isRestoring {
+      case true?: held.saved.detail.isRestoring = true
+      case false?: finish(held, .expired)
+      case nil: look.missed(nil)
       }
     }
   }

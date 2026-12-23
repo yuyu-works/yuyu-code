@@ -434,6 +434,50 @@ struct TeamInvitingTests {
     #expect(try await phone.look(sync).phone == .approved)
   }
 
+  /// A server that is back at a time before the invite was taken, or only before the request, gets the approval from
+  /// somebody's computer later on.
+  @Test(arguments: [true, false], [true, false])
+  func aServerThatIsBeingRestoredEndsNoRequest(isOpen: Bool, knowsInvite: Bool) async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let sync = try await setting.joined(world.invite(isOpen ? nil : tang).web)
+    try await setting.compare(sync)
+    let (request, step, before) = (try #require(try phone.request), await sync.step, world.now)
+    try setting.approve(method: 4)
+    let after = world.now
+    world.change { state in
+      (state, state.requests, state.isRestoring) = (before, [], true)
+      if !knowsInvite { (state.invites, state.claimants, state.standing[tang.id]) = ([], [], nil) }
+      // Nothing follows until the server says what is going on.
+      state.once["new team"] = .refusal(429, "rate_limited")
+    }
+    #expect(try await phone.look(sync).joining?.step == step)
+    let team = try await phone.look(sync)
+    #expect(team.isRestoring && team.joining?.step == step)
+    #expect(try phone.request == request)
+    world.change { ($0, $0.requests, $0.isRestoring) = (after, [], true) }
+    guard case .reviewing? = try await phone.look(sync).joining?.step else { throw TeamObstacle.gone }
+    #expect(setting.alarms.isEmpty)
+  }
+
+  /// Nothing brings back what was in no record yet.
+  @Test(arguments: [true, false]) func afterARestoreAnotherInviteIsTaken(isOpen: Bool) async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let sync = try await setting.joined(world.invite(isOpen ? nil : tang).web)
+    let first = try #require(try phone.request)
+    world.change { state in
+      (state.requests, state.invites, state.claimants, state.standing[tang.id]) = ([], [], [], nil)
+      state.isRestoring = true
+    }
+    #expect(try await phone.look(sync).isRestoring)
+    world.change { $0.isRestoring = false }
+    try await setting.take(world.invite(isOpen ? nil : tang).web, sync)
+    let team = try #require(await sync.team)
+    #expect(!team.isRestoring && team.joining?.step == .waiting)
+    #expect(try setting.request.id != first.id && phone.request?.id == setting.request.id)
+  }
+
   /// An invite is good for two days, and the account is in the team for longer.
   @Test func anInviteThatIsOverLeavesDigits() async throws {
     let setting = try Setting()

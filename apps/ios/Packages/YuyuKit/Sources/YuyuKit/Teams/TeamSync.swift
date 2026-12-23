@@ -453,6 +453,9 @@ public actor TeamSync {
       held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
       held.saved.detail.isRestoring = listed.restoreReplayMode ?? false
       held.saved.missedAt = nil
+    } else if held.device == nil {
+      // The server knows of the open invite again.
+      held.saved.detail.isRestoring = false
     }
 
     if let device = held.device {
@@ -492,23 +495,20 @@ public actor TeamSync {
     save(held)
   }
 
+  /// Whether the server is being restored, which it also says when none of the account's teams tells. Nil when that is
+  /// not known.
+  func isRestoring(_ look: Look) async -> Bool? { look.isRestoring ? true : await look.api.isRestoring() }
+
   /// The server refuses the record of a team, and the account's list does not have it either. That is a removal,
   /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
   /// nobody who came after that.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
     let id = held.saved.detail.id
-    if held.device == nil,
-      held.invite?.expiresAt != nil && held.invite?.isTaken == true || held.saved.end == .inviteGone
-    {
-      // Nobody can let the account in any more. It says so until somebody has read it.
-      held.saved.detail.reach = .current
-      finish(held, .inviteGone)
-      do { try change(held, to: nil) } catch {
-        Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
-      }
-      return
-    }
-    if held.device == nil, held.commits.team.isEmpty || held.invite?.isTaken == false {
+    // Whoever took an open invite is in no list before somebody says yes to them.
+    let isGuest =
+      held.device == nil
+      && (held.invite?.expiresAt != nil && held.invite?.isTaken == true || held.saved.end == .inviteGone)
+    if held.device == nil, !isGuest, held.commits.team.isEmpty || held.invite?.isTaken == false {
       // This phone never had anything of it.
       do { try drop(held) } catch { Logger.teams.error("Could not forget a team: \(error.localizedDescription)") }
       return publish()
@@ -525,15 +525,23 @@ public actor TeamSync {
     }
     let owner = known?.state.owner
     let mayBeOut = owner != nil && owner != account.bytes
-    guard let isRestoring = look.isRestoring ? true : await look.api.isRestoring() else {
-      return show(held, .unreached, look)
-    }
+    let wasIn = held.device != nil || known?.state.members[account.bytes] != nil
+    guard let isRestoring = await isRestoring(look) else { return show(held, .unreached, look) }
     guard !isOver else { return }
     if isRestoring { held.saved.missedAt = time.date() }
     let isRecent = held.saved.missedAt.map { time.date().timeIntervalSince($0) < Self.restoreTime } ?? false
-    held.saved.detail.isRestoring = isRestoring || mayBeOut && isRecent
+    // Nothing brings back an invite that was taken after the backup.
+    held.saved.detail.isRestoring = isRestoring || mayBeOut && wasIn && isRecent
     held.saved.detail.reach = .current
     guard !held.saved.detail.isRestoring else { return save(held) }
+    if isGuest {
+      // Nobody can let the account in any more. It says so until somebody has read it.
+      finish(held, .inviteGone)
+      do { try change(held, to: nil) } catch {
+        Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
+      }
+      return
+    }
     // The team was dissolved, or the server went back to a time before it. The keys here may be the only ones left.
     guard mayBeOut else { return pause(held, nil, .teamMissing, look) }
     leave(held, .removed)
