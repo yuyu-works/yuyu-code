@@ -2398,6 +2398,8 @@ interface Live {
   deliveringInterSession: boolean
   /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */
   heldInterSession: Set<string>
+  /** The last turn was stopped and nothing went on from it, so what is pending waits for a prompt. */
+  stopped: boolean
   /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
   setAside: PositionedEntry[] | null
   /** The set-aside entries changed since the last checkpoint, which writes them whole. */
@@ -6208,7 +6210,10 @@ export class SessionManager {
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
-    if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
+    if (live.deliveringInterSession) return true
+    // After a stop, what is pending goes with the next prompt, if one ever comes.
+    const rests = live.stopped && this.interSessionRests(live)
+    if (live.pendingInterSession.length > 0 && !rests) return true
     if (live.agentTurn) return true
     if (this.hasActiveBackgroundWork(live)) return true
     return this.workingSubagents(live).length > 0
@@ -16434,6 +16439,7 @@ export class SessionManager {
       interSessionTimer: null,
       deliveringInterSession: false,
       heldInterSession: new Set(),
+      stopped: record.lastTurn?.reason === 'cancelled',
       setAside: null,
       setAsideDirty: false,
       cutAt: null,
@@ -34823,6 +34829,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    live.stopped = false
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
@@ -39465,6 +39472,9 @@ export class SessionManager {
       live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
+    // A turn stopped for a message goes on with it, so its work is still open.
+    live.stopped =
+      stopReason === 'cancelled' && !chosen && !chosenInterSession && !turn.resumeQueueAfterCancel
     const now = this.now()
     const usageModel = usageModelOf(live.thread.session.config)
     const agentStatus = this.deps.agents.has(live.record.agentId)
