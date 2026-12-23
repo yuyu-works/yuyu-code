@@ -1,0 +1,441 @@
+// Messages from other sessions that reach a Claude Code session while its turn runs: none may stop
+// a call, get lost, go in twice or leave the session running.
+
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FromSession, ThreadEntry } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import { CLAUDE_CODE } from '../catalog'
+import { claudeSdkDriver } from '../claude/driver'
+import type { AgentConnection } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { HostedContext } from '../driver'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager, type SessionEvents } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+import { FakeClaudeCode } from '../testing/fake-claude-code'
+import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
+
+let dir = ''
+const managers: SessionManager[] = []
+const connections: AgentConnection[] = []
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'kettu-claude-messages-'))
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+})
+
+afterEach(async () => {
+  for (const connection of connections.splice(0)) connection.close()
+  const created = managers.splice(0)
+  for (const manager of created) manager.shutdown()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  for (const manager of created) await manager.flush()
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function setup(graceMs = 5_000) {
+  const command = path.join(dir, 'claude-sdk.mjs')
+  const sdk = new FakeClaudeSdk()
+  const claude = new FakeClaudeCode(sdk)
+  const context: HostedContext = {
+    def: CLAUDE_CODE,
+    hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+    spec: {
+      command,
+      args: [],
+      env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+      shell: false,
+      display: { command, args: [], env: {} },
+    },
+    env: { PATH: '/usr/bin', HOME: dir },
+    cliVersion: '2.1.354',
+    claudeSettingsDir: path.join(dir, 'claude-settings'),
+    spawn: () => new FakeChild() as never,
+  }
+  const connection = claudeSdkDriver(async () => sdk, { steerIdleGraceMs: graceMs }).connect(
+    context,
+  )
+  connections.push(connection)
+  const init = await connection.initialize('1.0.0')
+  const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
+  const agents = {
+    has: () => true,
+    isDisabled: () => false,
+    assertEnabled: () => {},
+    name: () => 'Claude Code',
+    runningConfig: () => null,
+    sessionsChanged: () => {},
+    restoreConfig: (_agentId: string, config: unknown[]) => config,
+    status: () => ({
+      id: 'claude-code',
+      name: 'Claude Code',
+      capabilities: init.capabilities,
+      limits: [],
+    }),
+    whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+    runtime: () => runtime,
+    ensureReady: async () => runtime,
+    signedIn: () => {},
+    authRequired: () => {},
+    offersFullAccess: () => true,
+    hasContext: () => false,
+    refreshLimits: async () => {},
+  } as unknown as AgentManager
+  const start = async (): Promise<SessionManager> => {
+    const manager = new SessionManager({
+      platform: 'darwin',
+      agents,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          startedSessions: { working: null, reports: null, unarchived: null },
+        }) as never,
+    })
+    managers.push(manager)
+    await manager.load()
+    return manager
+  }
+  const sessions = await start()
+  const { id } = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+
+  const ask = async (text: string): Promise<void> => {
+    await sessions.prompt(id, [{ type: 'text', text }])
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe(text))
+  }
+  const send = (text: string, now = false) => sessions.sendFromTool(id, text, FROM_B, now)
+  const report = (text: string) =>
+    sessions.deliverBotReport(id, text, {
+      sessionId: 'child',
+      title: 'Child',
+      ended: { agent: 'Claude Code', stopReason: 'end_turn', completedAt: 1 },
+    })
+  const status = async () => (await sessions.open(id)).session.status
+  const thread = async () => (await sessions.open(id)).entries.flatMap(shown)
+  const pending = () => sessions.pendingInterSessionOf(id).map(textOf)
+  return { sessions, claude, sdk, id, ask, send, report, status, thread, pending, restart: start }
+}
+
+const FROM_B: FromSession = { sessionId: 'b', title: 'B', report: false }
+
+/** What tells the agent that Yuyu Code stopped its calls, ahead of the message it stopped them for. */
+const NOTED = /^<kettu-delivery>[^<]*Yuyu Code[^<]* stopped the tool calls[^<]*<\/kettu-delivery>\s/
+
+const textOf = (item: { content: readonly { type: string }[] }): string =>
+  item.content.map((part) => ('text' in part ? String(part.text) : '')).join('')
+
+/** An entry in short, with how a call ended; what the thread says besides is left out. */
+function shown(entry: ThreadEntry): string[] {
+  if (entry.kind === 'user') return [`${entry.steered ? 'steered' : 'user'}: ${textOf(entry)}`]
+  if (entry.kind === 'agent') return [`agent: ${entry.markdown}`]
+  if (entry.kind === 'tool') return [`call: ${entry.status}`]
+  if (entry.kind === 'turn_end') return [`end: ${entry.stopReason}`]
+  return []
+}
+
+/** Long enough for a message that would go wrong to do so: past the timers that deliver one. */
+const pause = () => new Promise((resolve) => setTimeout(resolve, 150))
+
+describe('messages that reach a running Claude Code turn', () => {
+  it('lets every call of the turn finish before it reads messages and reports that came meanwhile', async () => {
+    const { claude, ask, send, report, status, thread, pending } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    claude.call('search', 'tool')
+    claude.call('test', 'waiting')
+
+    expect(await send('From B')).toEqual({ delivered: 'steered' })
+    await report('Child is done')
+    await pause()
+    // Neither is in the conversation yet, and the user sees them wait.
+    expect(await thread()).toEqual(['user: Build it', ...Array(3).fill('call: pending')])
+    expect(pending()).toEqual(['From B', 'Child is done'])
+
+    claude.finish('build', 'built')
+    claude.finish('search', 'found')
+    claude.finish('test', 'passed')
+    await vi.waitFor(() => expect(pending()).toEqual([]))
+    expect(claude.read).toEqual([
+      'Build it',
+      'build: built',
+      'search: found',
+      'test: passed',
+      'From B',
+      'Child is done',
+    ])
+    claude.say('All read')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(await thread()).toEqual([
+      'user: Build it',
+      ...Array(3).fill('call: completed'),
+      'steered: From B',
+      'steered: Child is done',
+      'agent: All read',
+      'end: end_turn',
+    ])
+  })
+
+  it('lets an answer finish before it reads a message that came while it was written', async () => {
+    const { claude, ask, send, status, thread, pending } = await setup()
+    await ask('Tell a story')
+    expect(await send('From B')).toEqual({ delivered: 'steered' })
+    await pause()
+    claude.say('A whole story')
+    await vi.waitFor(() => expect(pending()).toEqual([]))
+    expect(await status()).toBe('running')
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(claude.read).toEqual(['Tell a story', 'From B'])
+    expect(await thread()).toEqual([
+      'user: Tell a story',
+      'agent: A whole story',
+      'steered: From B',
+      'agent: Read it',
+      'end: end_turn',
+    ])
+  })
+
+  it('goes on with the turn for a message that waits when an answer ends while a command runs on', async () => {
+    const { claude, ask, send, status, thread, pending } = await setup()
+    await ask('Start the server')
+    claude.runOn('server')
+    expect(await send('From B')).toEqual({ delivered: 'steered' })
+    claude.say('Started')
+    await vi.waitFor(() => expect(pending()).toEqual([]))
+    expect(await status()).toBe('running')
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(claude.read.slice(-1)).toEqual(['From B'])
+    expect((await thread()).filter((line) => !line.startsWith('call'))).toEqual([
+      'user: Start the server',
+      'agent: Started',
+      'steered: From B',
+      'agent: Read it',
+      'end: end_turn',
+    ])
+  })
+
+  it('waits for the message when Claude Code ends an answer without saying which messages it covers', async () => {
+    const { claude, ask, send, status, pending } = await setup()
+    claude.anonymous = true
+    await ask('Tell a story')
+    await send('From B')
+    await pause()
+    claude.say('A whole story')
+    await vi.waitFor(() => expect(pending()).toEqual([]))
+    expect(await status()).toBe('running')
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(claude.read).toEqual(['Tell a story', 'From B'])
+  })
+
+  it('starts one turn for a message that comes as the turn ends, or while a command runs on after it', async () => {
+    const { claude, ask, send, status, thread, pending } = await setup()
+    claude.lingers = true
+    await ask('Build it')
+    claude.say('Built')
+    await pause()
+    expect(await send('As it ends')).toEqual({ delivered: 'queued' })
+    expect(claude.read).toEqual(['Build it'])
+    claude.lingers = false
+    claude.idle()
+    await vi.waitFor(() => expect(claude.read).toEqual(['Build it', 'As it ends']))
+    claude.runOn('server')
+    claude.say('Started')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+
+    expect(await send('While it runs')).toEqual({ delivered: 'sent' })
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('While it runs'))
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(pending()).toEqual([])
+    expect((await thread()).filter((line) => !line.startsWith('call'))).toEqual([
+      'user: Build it',
+      'agent: Built',
+      'end: end_turn',
+      'user: As it ends',
+      'agent: Started',
+      'end: end_turn',
+      'user: While it runs',
+      'agent: Read it',
+      'end: end_turn',
+    ])
+  })
+
+  it('runs nothing after a stop, and delivers a message that still waited once, with the next prompt', async () => {
+    const { sessions, claude, id, ask, send, status, thread, pending } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    await send('From B')
+    await sessions.cancel(id)
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await pause()
+    expect(await status()).toBe('ready')
+    expect(claude.read).toHaveLength(2)
+    expect(pending()).toEqual(['From B'])
+    // It goes with the next prompt, so until then the session is not at work.
+    expect(sessions.busy()).toEqual([])
+    expect(await thread()).toEqual(['user: Build it', 'call: failed', 'end: cancelled'])
+
+    await ask('Go on')
+    await pause()
+    claude.say('Going on')
+    await vi.waitFor(() => expect(pending()).toEqual([]))
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(claude.read.slice(2)).toEqual(['Go on', 'From B'])
+  })
+
+  it('delivers a message once more when Claude Code exits before it read it', async () => {
+    const { claude, ask, send, status, pending } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    await send('From B')
+    claude.query.close()
+    await vi.waitFor(async () => expect(await status()).not.toBe('running'))
+    expect(pending()).toEqual(['From B'])
+
+    await ask('Go on')
+    await pause()
+    claude.say('Going on')
+    await vi.waitFor(() => expect(claude.read).toEqual(['Build it', 'Go on', 'From B']))
+    claude.say('Read it')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(pending()).toEqual([])
+  })
+
+  it('keeps a message that still waits over a restart of the app', async () => {
+    const { sessions, claude, id, ask, send, restart } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    await send('From B')
+    await sessions.flush()
+    expect((await restart()).pendingInterSessionOf(id).map(textOf)).toEqual(['From B'])
+  })
+
+  it.each([
+    ['goes idle', false],
+    ['says no more', true],
+  ])(
+    'sends a message as a turn of its own when Claude Code %s without reading it',
+    async (_, silent) => {
+      const { claude, ask, send, status, thread, pending } = await setup(40)
+      claude.stalls = true
+      claude.lingers = silent
+      await ask('Build it')
+      await send('From B')
+      claude.say('Built')
+      await vi.waitFor(() => expect(claude.read).toEqual(['Build it', 'From B']))
+      claude.lingers = false
+      claude.say('Read it')
+      await vi.waitFor(async () => expect(await status()).toBe('ready'))
+      expect(pending()).toEqual([])
+      expect(await thread()).toEqual([
+        'user: Build it',
+        'agent: Built',
+        'end: end_turn',
+        'user: From B',
+        'agent: Read it',
+        'end: end_turn',
+      ])
+    },
+  )
+
+  it('stops the calls for a message sent with now and for Send now, and tells the agent who did', async () => {
+    const { sessions, claude, sdk, id, ask, send, status, thread } = await setup()
+    await ask('Build it')
+    claude.call('search', 'tool')
+    claude.call('test', 'waiting')
+    expect(await send('Urgent', true)).toEqual({ delivered: 'steered' })
+    await vi.waitFor(() => expect(claude.read).toHaveLength(4))
+    expect(claude.read.at(-1)).toMatch(NOTED)
+    expect(claude.read.at(-1)).toMatch(/Urgent$/)
+
+    claude.call('test again', 'waiting')
+    const queued = await sessions.queue(id, [{ type: 'text', text: 'From me' }])
+    await sessions.sendNow(id, queued.itemId!)
+    await vi.waitFor(() => expect(claude.read).toHaveLength(6))
+    expect(claude.read.at(-1)).toMatch(NOTED)
+    expect(claude.read.at(-1)).toMatch(/From me$/)
+
+    // With no call to stop there is nothing to explain.
+    const next = await sessions.queue(id, [{ type: 'text', text: 'And this' }])
+    await sessions.sendNow(id, next.itemId!)
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('And this'))
+    claude.say('All read')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(sdk.last.calls.some((call) => call.method === 'interrupt')).toBe(false)
+    expect((await thread()).filter((line) => !line.startsWith('call'))).toEqual([
+      'user: Build it',
+      'steered: Urgent',
+      'steered: From me',
+      'steered: And this',
+      'agent: All read',
+      'end: end_turn',
+    ])
+  })
+
+  it('takes a message sent with now while another waits, and reads both once', async () => {
+    const { claude, sdk, ask, send, status, pending } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    await send('From B')
+    expect(await send('Urgent', true)).toEqual({ delivered: 'steered' })
+    await pause()
+    claude.finish('build', 'built')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toMatch(/Urgent$/))
+    claude.say('Urgent first')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('From B'))
+    claude.say('Then B')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    expect(claude.read).toHaveLength(4)
+    expect(pending()).toEqual([])
+    expect(sdk.last.calls.some((call) => call.method === 'interrupt')).toBe(false)
+  })
+
+  it('forgets a message that waits when stop_session clears the session', async () => {
+    const { sessions, claude, id, ask, send, status, pending } = await setup()
+    await ask('Build it')
+    claude.call('build')
+    await send('From B')
+    expect(await sessions.stopFromTool(id)).toMatchObject({ stoppedTurn: true, clearedQueue: 1 })
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await pause()
+    expect(pending()).toEqual([])
+    expect(claude.read).toHaveLength(2)
+  })
+
+  it('reports to the sender how the turn that read its message ended', async () => {
+    const { sessions, claude, id, ask, status } = await setup()
+    const agentSession = id
+    const sender = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    await ask('Build it')
+    claude.call('build')
+    await sessions.sendFromTool(id, 'From B', { sessionId: sender.id, title: 'B' }, false)
+    claude.finish('build', 'built')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('From B'))
+    claude.say('Built and read')
+    await vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await vi.waitFor(() =>
+      expect(claude.read.at(-1)).toMatch(new RegExp(`session ${agentSession} for has ended`)),
+    )
+    claude.say('Thanks')
+  })
+})

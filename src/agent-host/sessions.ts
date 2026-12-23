@@ -638,6 +638,8 @@ import {
   type SideQuestion,
   type SideQuestionOverrides,
   type SideTurnSteerHandle,
+  type SteerOutcome,
+  type SteerReceipt,
 } from './connection'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
@@ -2394,6 +2396,8 @@ interface Live {
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
+  /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */
+  heldInterSession: Set<string>
   /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
   setAside: PositionedEntry[] | null
   /** The set-aside entries changed since the last checkpoint, which writes them whole. */
@@ -16429,6 +16433,7 @@ export class SessionManager {
       pendingInterSession: record.pendingInterSession ? [...record.pendingInterSession] : [],
       interSessionTimer: null,
       deliveringInterSession: false,
+      heldInterSession: new Set(),
       setAside: null,
       setAsideDirty: false,
       cutAt: null,
@@ -38051,12 +38056,12 @@ export class SessionManager {
    * Steers `/compact` into an open prompt waiting on background work before delivering queued
    * follow-ups when context has reached or exceeded 100%.
    */
-  private async steerAutoCompact(live: Live): Promise<'injected' | 'promptRequired'> {
+  private async steerAutoCompact(live: Live): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (!live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
-    let outcome: 'injected' | 'promptRequired'
+    let outcome: SteerOutcome
     try {
       outcome = await live.connection.steer(live.record.acpSessionId, [
         { type: 'text', text: '/compact' },
@@ -48350,7 +48355,10 @@ export class SessionManager {
       return dropped
     }
     let dropped = 0
-    const nextPending = target.pendingInterSession.filter((item) => !shouldDrop(item))
+    // One the agent holds already is on its way, and stays until the agent reads it.
+    const nextPending = target.pendingInterSession.filter(
+      (item) => target.heldInterSession.has(item.id) || !shouldDrop(item),
+    )
     if (nextPending.length !== target.pendingInterSession.length) {
       dropped += target.pendingInterSession.length - nextPending.length
       target.pendingInterSession = nextPending
@@ -49230,7 +49238,9 @@ export class SessionManager {
    * `pendingInterSession`, while explicit caller `send_message` tasks keep FIFO priority.
    */
   private shouldPrioritizeUserQueueOverInterSession(live: Live): boolean {
-    return this.hasRunnableUserQueue(live) && this.isAutoReportItem(live.pendingInterSession[0])
+    return (
+      this.hasRunnableUserQueue(live) && this.isAutoReportItem(this.unsentInterSession(live)[0])
+    )
   }
 
   /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
@@ -49247,13 +49257,36 @@ export class SessionManager {
     if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
   }
 
+  /** The pending inter-session items the agent does not hold already. */
+  private unsentInterSession(live: Live): QueuedPrompt[] {
+    return live.pendingInterSession.filter((item) => !live.heldInterSession.has(item.id))
+  }
+
+  /**
+   * Whether the pending inter-session items only go with the next prompt, as after a stop: the
+   * session is idle, and nothing under way delivers them by itself.
+   */
+  private interSessionRests(live: Live): boolean {
+    const { status } = live.thread.session
+    return (
+      status !== 'starting' &&
+      status !== 'running' &&
+      status !== 'awaiting_permission' &&
+      live.interSessionTimer === null &&
+      live.applyingPendingSwitch === null &&
+      !this.hasActiveTransition(live) &&
+      !this.isTeardownPending(live.id) &&
+      !this.waitsForWorktree(live)
+    )
+  }
+
   /**
    * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
    * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
    * model turn/steer, while explicit `send_message` prompts are delivered individually in FIFO order.
    */
   private takeInterSessionBatch(live: Live): QueuedPrompt[] {
-    const pending = live.pendingInterSession
+    const pending = this.unsentInterSession(live)
     if (pending.length === 0) return []
     const first = pending[0]!
     if (!first.from?.ended) return [first]
@@ -49289,7 +49322,12 @@ export class SessionManager {
 
   /** Schedules delivery of pending inter-session items with short micro-batch coalescing. */
   private scheduleInterSessionDelivery(live: Live, immediate = false): void {
-    if (this.stopped || live.closing || live.removing || live.pendingInterSession.length === 0) {
+    if (
+      this.stopped ||
+      live.closing ||
+      live.removing ||
+      this.unsentInterSession(live).length === 0
+    ) {
       return
     }
     if (immediate) {
@@ -49404,11 +49442,14 @@ export class SessionManager {
   /**
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
+   * Unless it goes `now` it stops none of the turn's calls: an agent that would stop them holds it
+   * instead, and it stays pending until the agent reads it.
    */
   private async steerInterSessionBatch(
     live: Live,
     batch: readonly QueuedPrompt[],
-  ): Promise<'injected' | 'promptRequired'> {
+    now = false,
+  ): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
@@ -49428,13 +49469,45 @@ export class SessionManager {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
-    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
-      interSession: true,
-      interSessionKind,
-      ...(requeueContent ? { requeueContent } : {}),
-    })
-    if (outcome === 'promptRequired') return 'promptRequired'
+    const release = (): void => {
+      for (const item of batch) live.heldInterSession.delete(item.id)
+    }
+    const behindCalls: SteerReceipt = {
+      read: () => {
+        release()
+        this.interSessionInjected(live, batch, resolved, false)
+      },
+      unread: () => {
+        release()
+        if (botContext) this.dirtyBotContextSessions.add(live.id)
+      },
+    }
+    for (const item of batch) live.heldInterSession.add(item.id)
+    let outcome: SteerOutcome = 'promptRequired'
+    try {
+      outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
+        interSession: true,
+        interSessionKind,
+        ...(requeueContent ? { requeueContent } : {}),
+        // An agent that only waits on background work runs no call to wait for.
+        ...(now || fromWaiting ? {} : { behindCalls }),
+      })
+    } finally {
+      if (outcome !== 'held') release()
+    }
+    if (outcome === 'promptRequired') return outcome
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
+    if (outcome === 'injected') this.interSessionInjected(live, batch, resolved, fromWaiting)
+    return outcome
+  }
+
+  /** Moves an inter-session batch the running turn has got from the pending items to the thread. */
+  private interSessionInjected(
+    live: Live,
+    batch: readonly QueuedPrompt[],
+    resolved: { shown: UserContent[]; written: UserContent[]; blobs: StoredBlob[]; ids: string[] },
+    fromWaiting: boolean,
+  ): void {
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
@@ -49467,8 +49540,8 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
-      live.turn.interSession = interSessionKind
-      live.turn.content = wireContent
+      live.turn.interSession = this.interSessionKindOfBatch(batch)
+      live.turn.content = this.interSessionWireContent(batch)
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
@@ -49504,7 +49577,6 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
-    return 'injected'
   }
 
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
@@ -49546,7 +49618,7 @@ export class SessionManager {
       )
     if (batch.length === 0 || waitsForOwnBotTurn) return
     live.deliveringInterSession = true
-    let outcome: 'injected' | 'promptRequired' = 'promptRequired'
+    let outcome: SteerOutcome = 'promptRequired'
     try {
       outcome = await this.steerInterSessionBatch(live, batch)
     } catch (error) {
@@ -49658,17 +49730,17 @@ export class SessionManager {
     if (this.canSteerInterSession(live)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
-      let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+      let outcome: SteerOutcome | 'error' = 'error'
       let steerReason: string | undefined
       try {
-        outcome = await this.steerInterSessionBatch(live, [item])
+        outcome = await this.steerInterSessionBatch(live, [item], now)
       } catch (error) {
         steerReason = (error as Error).message
         this.deps.diagnostics.log('warn', `Could not send a session's message now: ${steerReason}`)
       } finally {
         live.deliveringInterSession = false
       }
-      if (outcome === 'injected') {
+      if (outcome === 'injected' || outcome === 'held') {
         if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
         return { delivered: 'steered' }
       }
@@ -49811,10 +49883,10 @@ export class SessionManager {
       if (plan.mode === null && this.canSteerInterSession(live)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
-        let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+        let outcome: SteerOutcome | 'error' = 'error'
         let steerReason: string | undefined
         try {
-          outcome = await this.steerInterSessionBatch(live, [item])
+          outcome = await this.steerInterSessionBatch(live, [item], true)
         } catch (error) {
           steerReason = (error as Error).message
           this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${steerReason}`)
@@ -54054,7 +54126,7 @@ export class SessionManager {
    * approval/input, or waiting on background tasks/subagents. Covers all session origins (`user`,
    * `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while excluding unsaved sessions,
    * prepared drafts, archived/closing/removing sessions, and idle ready sessions only holding
-   * finished-turn background shell commands.
+   * finished-turn background shell commands or messages that go with the next prompt.
    */
   private activeRunningState(
     live: Live,
@@ -54091,7 +54163,9 @@ export class SessionManager {
     const hasActiveTurn = live.turn !== null || live.agentTurn
     const startingWithPendingWork =
       status === 'starting' && (live.first !== null || live.heldFirst !== null)
-    const pendingInterSession = live.pendingInterSession.length > 0 || live.deliveringInterSession
+    const pendingInterSession =
+      live.deliveringInterSession ||
+      (live.pendingInterSession.length > 0 && !this.interSessionRests(live))
     const botWorkPending =
       live.record.origin === 'bot_work' && this.workPending(live.record, status)
     const waitingForUser =

@@ -25,6 +25,7 @@ import {
   type SessionTarget,
   type FolderHooks,
   type ProjectHooksGate,
+  type SteerReceipt,
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
@@ -32,6 +33,8 @@ import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
 import {
   newTurnScope,
+  titleWithoutAhead,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -9515,6 +9518,188 @@ describe('the connection', () => {
       } finally {
         s.connection.close()
       }
+    })
+  })
+
+  describe('messages sent into a turn that runs calls', () => {
+    const opened: ClaudeConnection[] = []
+
+    afterEach(() => {
+      for (const connection of opened.splice(0)) connection.close()
+    })
+
+    /** A turn that runs a call, and what a test's Claude Code says of the messages it gets. */
+    async function running(options?: ClaudeConnectionOptions) {
+      const { sdk, connection } = await setup({}, {}, {}, options)
+      opened.push(connection as ClaudeConnection)
+      const { sessionId } = await connection.newSession('/repo')
+      connection.register(sessionId, new Target())
+      sdk.script = (q) => {
+        if (q.inputs.length > 1) return
+        q.running()
+        q.emit(
+          assistant(q, 'msg_call', [{ type: 'tool_use', id: 'call', name: 'Bash', input: {} }]),
+        )
+      }
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: 'Work' }])
+      turn.catch(() => {})
+      await settle()
+      const query = sdk.last
+      const emit = (message: object) =>
+        query.emit({ ...message, session_id: query.sessionId } as SdkMessage)
+      return {
+        sdk,
+        connection,
+        sessionId,
+        turn,
+        query,
+        replay: (uuid: string) =>
+          emit({
+            type: 'user',
+            message: { role: 'user', content: [] },
+            parent_tool_use_id: null,
+            isReplay: true,
+            uuid,
+          }),
+        lifecycle: (uuid: string, state: string) =>
+          emit({ type: 'command_lifecycle', command_uuid: uuid, state }),
+        result: (terminal: string, uuids: string[]) =>
+          emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: 'end_turn',
+            terminal_reason: terminal,
+            user_message_uuids: uuids,
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+          }),
+        /** Sends a message, and returns its uuid. */
+        steer: async (text: string, behindCalls?: SteerReceipt) => {
+          const outcome = await connection.steer(sessionId, [{ type: 'text', text }], {
+            behindCalls,
+          })
+          expect(outcome).toBe(behindCalls ? 'held' : 'injected')
+          await settle()
+          return query.inputs.at(-1)!.uuid
+        },
+      }
+    }
+
+    /** What a message's receipt was told. */
+    function receipt(): SteerReceipt & { told: string[] } {
+      const told: string[] = []
+      return { told, read: () => told.push('read'), unread: () => told.push('unread') }
+    }
+
+    it('holds one that must stop nothing until Claude Code says that it read it', async () => {
+      const s = await running()
+      const receipts = [receipt(), receipt(), receipt()]
+      const uuids: string[] = []
+      for (const [i, one] of receipts.entries()) uuids.push(await s.steer(`From B ${i}`, one))
+      expect(s.query.inputs.slice(1)).toMatchObject(
+        [0, 1, 2].map((i) => ({
+          priority: 'next',
+          message: { content: [{ type: 'text', text: `From B ${i}` }] },
+        })),
+      )
+      expect(receipts.map((one) => one.told)).toEqual([[], [], []])
+
+      s.replay(uuids[0]!)
+      s.lifecycle(uuids[1]!, 'started')
+      await settle()
+      expect(receipts.map((one) => one.told)).toEqual([['read'], [], []])
+      s.lifecycle(uuids[1]!, 'completed')
+      await settle()
+      expect(receipts.map((one) => one.told)).toEqual([['read'], ['read'], []])
+      s.result('completed', uuids)
+      s.query.finish()
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(receipts.map((one) => one.told)).toEqual([['read'], ['read'], ['read']])
+    })
+
+    it('gives a held one back when Claude Code drops it, ends or is closed', async () => {
+      const ends: ((s: Awaited<ReturnType<typeof running>>, uuid: string) => unknown)[] = [
+        (s, uuid) => s.lifecycle(uuid, 'cancelled'),
+        (s) => s.query.close(),
+        (s) => s.connection.close(),
+        (s) => s.connection.closeSession(s.sessionId),
+      ]
+      for (const end of ends) {
+        const s = await running()
+        const one = receipt()
+        await end(s, await s.steer('From B', one))
+        await settle()
+        expect(one.told).toEqual(['unread'])
+      }
+    })
+
+    it('takes a held one back ahead of a stop, unless Claude Code just took it up', async () => {
+      const s = await running()
+      const [waits, taken] = [receipt(), receipt()]
+      const uuids = [await s.steer('Waits', waits), await s.steer('Just taken', taken)]
+      s.sdk.onCancelMessage = (_query, uuid) => uuid === uuids[0]
+      s.sdk.onInterrupt = (query) => {
+        s.replay(uuids[1]!)
+        query.finish({ terminal_reason: 'aborted_tools', user_message_uuids: [uuids[1]!] })
+      }
+      await s.connection.cancel(s.sessionId)
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      const stop = s.query.calls.findIndex((call) => call.method === 'interrupt')
+      expect(s.query.calls.slice(stop - 2, stop)).toEqual(
+        uuids.map((uuid) => ({ method: 'cancelAsyncMessage', args: [uuid] })),
+      )
+      expect([waits.told, taken.told]).toEqual([['unread'], ['read']])
+    })
+
+    it('ends the turn when an idle Claude Code no longer has the held one or cannot say', async () => {
+      const answers: FakeClaudeSdk['onCancelMessage'][] = [
+        () => false,
+        () => {
+          throw new Error('Unsupported control request subtype: cancel_async_message')
+        },
+      ]
+      for (const answer of answers) {
+        const s = await running({ steerIdleGraceMs: 20 })
+        s.sdk.onCancelMessage = answer
+        const one = receipt()
+        await s.steer('From B', one)
+        s.query.finish()
+        await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(one.told).toEqual(['read'])
+      }
+    })
+
+    it('says who stopped the calls with one that stops them, but keeps a command first', async () => {
+      const s = await running()
+      await s.steer('Urgent')
+      await s.steer('/compact')
+      const [urgent, command] = s.query.inputs.slice(1)
+      expect([urgent!.priority, command!.priority]).toEqual(['now', 'now'])
+      const [note, text] = urgent!.message.content as { type: string; text: string }[]
+      expect(note!.text).toMatch(
+        /Yuyu Code, [^]* stopped the tool calls [^]*The user did not refuse them/,
+      )
+      expect(withoutAhead(note!.text)).toBe('')
+      expect(titleWithoutAhead(`${note!.text}${text!.text}`)).toBe('Urgent')
+      expect(command!.message.content).toEqual([{ type: 'text', text: '/compact' }])
+
+      // Once no call runs there is nothing to explain.
+      s.result('aborted_tools', [s.query.inputs[0]!.uuid])
+      await settle()
+      await s.steer('And this')
+      expect(s.query.inputs.at(-1)!.message.content).toEqual([{ type: 'text', text: 'And this' }])
+    })
+
+    it('ends with its last result a turn that several messages stopped', async () => {
+      const s = await running({ steerIdleGraceMs: 60_000 })
+      const first = await s.steer('First')
+      s.result('aborted_tools', [s.query.inputs[0]!.uuid])
+      const second = await s.steer('Second')
+      s.result('aborted_streaming', [first])
+      s.query.finish({ user_message_uuids: [second] })
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
     })
   })
 })
