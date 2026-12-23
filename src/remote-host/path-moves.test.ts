@@ -1319,6 +1319,80 @@ describe('a session whose host has more to say than its path carries', () => {
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
     expect(t.trail).toEqual(['direct'])
   })
+
+  // One that carries so little takes a trial all its time.
+  const slow = { ms: 600, bytesPerSec: 8 * KB }
+  type Setup = Awaited<ReturnType<typeof setup>>
+
+  it.each([
+    { when: 'its relay drains', act: (t: Setup) => t.relays.relay(MAIN).drain() },
+    { when: 'another is picked', act: (t: Setup) => t.client.setRelayPreference('official:hk-1') },
+  ])('leaves at once when $when, though it tries a path', { timeout: 60_000 }, async ({ act }) => {
+    begin()
+    const dialed: number[] = []
+    const t = await setup({
+      regions: true,
+      lines: {
+        [MAIN]: farLine(main),
+        [HK]: (transport) => {
+          dialed.push(Date.now())
+          return farLine(slow)(transport)
+        },
+      },
+    })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    keepSaying(t.agents, 40 * KB)
+    await until(() => expect(dialed).toHaveLength(1), MINUTE)
+    await vi.advanceTimersByTimeAsync(1_000)
+    act(t)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  it('has the web client leave one that goes silent then', { timeout: 60_000 }, async () => {
+    begin()
+    const t = await setup()
+    const line = new ShapedLinkState()
+    const states: LinkState['kind'][] = []
+    const trail: string[] = []
+    let dialed = 0
+    const route = (key: string, through: (transport: Transport) => Transport): LinkRoute => ({
+      key,
+      relay: true,
+      dial: async () => {
+        const [deviceEnd, hostEnd] = memoryTransports()
+        t.server.accept(through(hostEnd), 'official-relay')
+        return deviceEnd
+      },
+    })
+    const here = route('here', (end) => shaped(end, { bytesPerSec: 30 * KB }, line))
+    const there = route('there', (end) => {
+      dialed++
+      line.stall()
+      return farLine(slow)(end)
+    })
+    const link: HostLink = new HostLink({
+      dial: here.dial,
+      routes: () => (link.state.kind === 'connected' ? [here, there] : [here]),
+      onRoute: (route) => {
+        if (route) trail.push(route.key)
+      },
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.onState((state) => states.push(state.kind))
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    link.request('test.never', {}).catch(() => {})
+    keepSaying(t.agents, 40 * KB)
+    await until(() => expect(dialed).toBe(1), MINUTE)
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(trail).toEqual(['here', 'there'])
+    expect(states.at(-1)).toBe('connected')
+  })
 })
 
 describe("the web client's link moving between relay regions", () => {

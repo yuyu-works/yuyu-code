@@ -86,3 +86,22 @@ export async function tryPaths(
       }),
   )
 }
+
+/** The trial a comparison waits for, unless something comes up that cannot wait as long. */
+export class PathTrial {
+  private cut: (() => void) | null = null
+
+  /** As `tryPaths`: whether it was left to finish. */
+  async run(...trial: Parameters<typeof tryPaths>): Promise<boolean> {
+    const cut = new Promise<boolean>((resolve) => (this.cut = () => resolve(false)))
+    const finished = await Promise.race([tryPaths(...trial).then(() => true), cut])
+    this.cut = null
+    return finished
+  }
+
+  /** Has the trial under way waited for no longer: whether there is one. */
+  end(): boolean {
+    this.cut?.()
+    return this.cut !== null
+  }
+}

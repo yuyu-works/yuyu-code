@@ -117,7 +117,7 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import type { Transport } from '@shared/remote/transport'
-import { PATH_TRIAL_FEATURE, tryChannel, tryPaths } from '@shared/remote/trial'
+import { PATH_TRIAL_FEATURE, PathTrial, tryChannel } from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -991,6 +991,7 @@ class HostLink {
   /** The last patch pace (ms) sent to the host on the current resumable session. */
   private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
+  private readonly trial = new PathTrial()
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
@@ -1467,6 +1468,7 @@ class HostLink {
     this.wslMaintenance.clear()
     this.cancel()
     this.compares.stop()
+    this.trial.end()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
     if (this.pickTimer) clearTimeout(this.pickTimer)
@@ -1628,7 +1630,9 @@ class HostLink {
 
   /** Compares the paths after `delay`, once, however often it is asked meanwhile, the soonest. */
   private compareSoon(delay: number): void {
-    if (!this.closed) this.compares.soon(delay)
+    if (this.closed) return
+    if (delay === 0) this.trial.end()
+    this.compares.soon(delay)
   }
 
   /** A remote desktop runs on a relay of its own until `ended`, bound to this session. */
@@ -1686,9 +1690,17 @@ class HostLink {
     this.useTimer = null
   }
 
-  /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
-    if (this.comparing) return Promise.resolve(false)
+  /**
+   * One comparison at a time: one asked while another runs gets false, but for one that leaves a
+   * failing path, which waits for no trial.
+   */
+  private async compare(
+    failing = false,
+    earlySession?: HostSession,
+    again = false,
+  ): Promise<boolean> {
+    if ((failing || earlySession) && this.trial.end()) await this.comparing
+    if (this.comparing) return false
     const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
@@ -1761,16 +1773,17 @@ class HostLink {
     const opened = probed.flatMap(({ via, channel }) =>
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
+    let tried = true
     if (backlogMs > 0 && session.welcome?.features.includes(PATH_TRIAL_FEATURE)) {
       const beside = standby ? pathKey(standby.via) : ''
-      await tryPaths(this.times, [
+      tried = await this.trial.run(this.times, [
         ...opened.map(({ key, channel }) => ({ key, run: () => tryChannel(channel) })),
         ...(standby
           ? [{ key: beside, run: () => standby.tryPath(this.times.rtt(beside) ?? 0) }]
           : []),
       ])
     }
-    if (this.session !== session || !session.open || this.taking) {
+    if (!tried || this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
       return false
     }
@@ -2181,6 +2194,7 @@ class HostLink {
     this.times.failed(pathKey(session.via))
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
+      this.trial.end()
       while (this.comparing) await this.comparing
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
@@ -2855,6 +2869,7 @@ class HostLink {
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
+    this.trial.end()
     this.client.options.twoWay?.disconnected(session)
     this.forwards.dropConnections()
     if (this.closed) return

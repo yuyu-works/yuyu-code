@@ -69,7 +69,7 @@ import {
 } from './protocol'
 import { AsideConnection } from './standby'
 import type { Transport } from './transport'
-import { PATH_TRIAL_FEATURE, tryChannel, tryPaths } from './trial'
+import { PATH_TRIAL_FEATURE, PathTrial, tryChannel } from './trial'
 import { webSocketTransport } from './websocket-transport'
 
 /** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
@@ -413,6 +413,7 @@ export class HostLink {
   /** Moving the session to another route, or taking it over on a connection kept aside. */
   private taking = false
   private comparing: Promise<boolean> | null = null
+  private readonly trial = new PathTrial()
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private readonly compares = new CompareTimer((again) => {
@@ -637,6 +638,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
+    this.trial.end()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -893,6 +895,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
+    this.trial.end()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -1015,6 +1018,7 @@ export class HostLink {
     session.keepalive?.stop()
     session.pings?.stop()
     if (this.session !== session) return
+    this.trial.end()
     this.session = null
     this.options.onRoute?.(null)
     this.acks.pause()
@@ -1047,12 +1051,18 @@ export class HostLink {
 
   /** Compares the routes after `delay`, once, however often it is asked meanwhile, the soonest. */
   private compareSoon(delay: number): void {
-    if (!this.stopped) this.compares.soon(delay)
+    if (this.stopped) return
+    if (delay === 0) this.trial.end()
+    this.compares.soon(delay)
   }
 
-  /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
-    if (this.comparing) return Promise.resolve(false)
+  /**
+   * One comparison at a time: one asked while another runs gets false, but for one that leaves a
+   * failing route, which waits for no trial.
+   */
+  private async compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
+    if ((failing || earlySession) && this.trial.end()) await this.comparing
+    if (this.comparing) return false
     const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; without a session the next welcome looks at it.
@@ -1105,9 +1115,10 @@ export class HostLink {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
       else this.times.failed(path.key)
     }
+    let tried = true
     if (backlogMs > 0 && session.welcome.features.includes(PATH_TRIAL_FEATURE)) {
       const untried = opened.filter(({ key }) => this.times.pace(key) === null)
-      await tryPaths(
+      tried = await this.trial.run(
         this.times,
         rankPaths(untried, this.times)
           .slice(0, MAX_TRIALS)
@@ -1121,7 +1132,7 @@ export class HostLink {
     }
     const effectiveFailing =
       failing || (earlySession === session && session.keepalive?.pingPending === true)
-    const moving = this.session === session && !this.taking && !this.stopped
+    const moving = tried && this.session === session && !this.taking && !this.stopped
     let target: (LinkRoute & { opened: Opened }) | null = null
     if (moving) {
       if (!effectiveFailing && preferred !== null) {
@@ -1176,6 +1187,7 @@ export class HostLink {
     this.times.failed(key)
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
+      this.trial.end()
       while (this.comparing) await this.comparing
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
