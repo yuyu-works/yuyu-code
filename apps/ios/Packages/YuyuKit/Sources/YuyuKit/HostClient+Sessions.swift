@@ -384,7 +384,9 @@ extension HostClient {
     var params: JSONObject = ["sessionId": .string(sessionId)]
     if let entryId { params["entryId"] = .string(entryId) }
     if let worktree { params["worktree"] = .string(worktree.rawValue) }
-    return try await call("sessions.fork", .object(params))
+    let fork: SessionSummary = try await call("sessions.fork", .object(params))
+    pictures.copied(sessionId, to: fork.id)
+    return fork
   }
 
   /// Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`).

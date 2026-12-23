@@ -20,7 +20,11 @@ private final class PictureHost: HostChannel {
   /// Runs before a picture is answered, as to hold the answer up.
   private let beforeAnswer: @Sendable (String) async throws -> Void
 
-  init(beforeAnswer: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+  /// The other computer a copy of a Bot's work is made on; nil for this one.
+  private let copiedTo: String?
+
+  init(copiedTo: String? = nil, beforeAnswer: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+    self.copiedTo = copiedTo
     self.beforeAnswer = beforeAnswer
   }
 
@@ -65,12 +69,9 @@ private final class PictureHost: HostChannel {
         return "new-\(state.sessions)"
       }
       take(params["prompt"], into: id)
-      return [
-        "id": .string(id), "agentId": "fake-agent", "projectPath": "/tmp/project", "scratch": false,
-        "title": nil, "status": "starting", "attention": "none", "permissionCount": 0, "createdAt": 1,
-        "updatedAt": 1, "parentId": nil, "origin": "user", "description": nil, "missing": false,
-        "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
-      ]
+      return Self.summary(id)
+    case "bots.copyAsMySession":
+      return ["session": Self.summary("copy"), "hostId": copiedTo.map(JSONValue.string) ?? .null]
     case "bots.sendMain", "bots.sendChat":
       take(params["content"], into: "bot-chat")
       return ["sessionId": "bot-chat", "bot": try JSONValue(encoding: BotView(id: "bot", name: "Dev", handle: "dev"))]
@@ -96,6 +97,15 @@ private final class PictureHost: HostChannel {
   private func answer(_ bytes: Data?) throws -> JSONValue {
     guard let bytes else { throw HostRequestError(code: "not_found", message: "Gone") }
     return ["mimeType": "image/jpeg", "bytes": .bytes(bytes)]
+  }
+
+  private static func summary(_ id: String) -> JSONValue {
+    [
+      "id": .string(id), "agentId": "fake-agent", "projectPath": "/tmp/project", "scratch": false,
+      "title": nil, "status": "starting", "attention": "none", "permissionCount": 0, "createdAt": 1,
+      "updatedAt": 1, "parentId": nil, "origin": "user", "description": nil, "missing": false,
+      "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+    ]
   }
 
   static func hash(_ data: Data) -> String {
@@ -476,6 +486,44 @@ struct PictureCacheTests {
     try await client.removeAttachment(draft.id)
     pictures.flushDiskNow()
     #expect(!device.holds(unsent))
+  }
+
+  @Test func aForkFromAReplyKeepsThePicturesOfTheDeletedSession() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let client = HostClient(channel: PictureHost(), pictures: pictures)
+    let picture = Self.picture(1)
+    let sent = try await Self.upload(picture, to: client)
+    _ = try await client.queue("s1", content: [.ref(.attachment(sent))])
+    let fork = try await client.forkSession("s1", entryId: "a-1", worktree: .same)
+
+    pictures.forget(sessions: ["s1"])
+    pictures.flushDiskNow()
+    #expect(device.holds(picture))
+
+    pictures.forget(sessions: [fork.id])
+    pictures.flushDiskNow()
+    #expect(!device.holds(picture))
+  }
+
+  /// A copy made on another computer uses nothing kept for this one.
+  @Test(arguments: [nil, "other-host"])
+  func aCopyOfABotsWorkKeepsThePicturesOfTheDeletedSession(copiedTo: String?) async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let client = HostClient(channel: PictureHost(copiedTo: copiedTo), pictures: pictures)
+    let picture = Self.picture(1)
+    let sent = try await Self.upload(picture, to: client)
+    _ = try await client.queue("s1", content: [.ref(.attachment(sent))])
+    let copy = try await client.copyBotWorkAsMySession("s1")
+
+    pictures.forget(sessions: ["s1"])
+    pictures.flushDiskNow()
+    #expect(device.holds(picture) == (copiedTo == nil))
+
+    pictures.forget(sessions: [copy.session.id])
+    pictures.flushDiskNow()
+    #expect(!device.holds(picture))
   }
 
   @Test func anIndexThatCannotBeReadDeletesNothing() async throws {

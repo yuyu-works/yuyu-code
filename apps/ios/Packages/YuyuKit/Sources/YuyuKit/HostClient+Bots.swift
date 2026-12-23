@@ -372,7 +372,10 @@ extension HostClient {
 
   /// 停止指定只读工作会话并将其完整对话复制为当前用户的普通项目会话（`bots.copyAsMySession`）。
   public func copyBotWorkAsMySession(_ sessionId: String) async throws -> BotCopiedSessionResult {
-    try await call("bots.copyAsMySession", ["sessionId": .string(sessionId)])
+    let copy: BotCopiedSessionResult = try await call("bots.copyAsMySession", ["sessionId": .string(sessionId)])
+    // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
+    if copy.hostId == nil { pictures.copied(sessionId, to: copy.session.id) }
+    return copy
   }
 
   /// 兼容旧主机：将单个 Bot 工作会话直接剥离为普通用户项目会话（`bots.detachSession`）。

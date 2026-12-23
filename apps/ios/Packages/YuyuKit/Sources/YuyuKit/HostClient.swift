@@ -292,11 +292,7 @@ public struct HostClient: Sendable {
   }
 
   public func fork(_ sessionId: String, entryId: String? = nil) async throws -> SessionSummary {
-    var params: JSONObject = ["sessionId": .string(sessionId)]
-    if let entryId { params["entryId"] = .string(entryId) }
-    let fork: SessionSummary = try await call("sessions.fork", .object(params))
-    pictures.copied(sessionId, to: fork.id)
-    return fork
+    try await forkSession(sessionId, entryId: entryId)
   }
 
   /// Takes the session back to before `entryId`, one of the user's messages: the turns from it on
