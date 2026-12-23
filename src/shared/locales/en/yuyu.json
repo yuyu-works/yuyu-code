@@ -748,6 +748,8 @@
       "internetOnNote": "Accounts and local data stay separate from your own computers.",
       "internetModelsLabel": "Models",
       "internetGitLabel": "Code",
+      "internetNoneInCommon": "The two lists have no address in common, so none can be used now",
+      "internetNoneAllowed": "Your company allows no address, so none can be used now",
       "recoveryCardTitle": "Who can recover team content",
       "recoveryMembersBadge": "Members only",
       "recoveryTeamChoiceBadge": "Each team decides",

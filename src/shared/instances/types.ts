@@ -183,8 +183,10 @@ export interface EffectiveInstancePolicy {
   allowSiteIcons: boolean
   allowNativePluginDownloads: boolean
   minimumClientVersion: string
-  allowedModelEndpoints: string[]
-  allowedGitHosts: string[]
+  /** Null while neither the computer nor the server has a list. An empty list allows nothing. */
+  allowedModelEndpoints: string[] | null
+  /** The same for code servers. */
+  allowedGitHosts: string[] | null
   retentionDays: { tasks: number; audit: number } | null
   managedLocked: boolean
   lockedInstanceOrigin: string | null

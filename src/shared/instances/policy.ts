@@ -5,6 +5,8 @@
 // 3. Policy expiry, version rollback, missing required fields, or unknown required capabilities
 //    fail closed (blocking instance actions rather than degrading to permissive behavior).
 
+import { modelOriginOf } from '../team-isolation'
+import { gitHostOf } from '../teams/git-url'
 import { compareClientVersions } from './protocol'
 import type {
   EffectiveInstancePolicy,
@@ -37,15 +39,22 @@ function maxVersion(a: string, b: string): string {
   return cmp >= 0 ? a : b
 }
 
+/**
+ * What both lists allow, or null when neither is set. Entries are compared by what they name,
+ * since the same address can be written in more than one way.
+ */
 function intersectLists(
   a: readonly string[] | undefined,
   b: readonly string[] | undefined,
-): string[] {
-  if (!a && !b) return []
-  if (!a) return [...b!]
+  nameOf: (entry: string) => string | null,
+): string[] | null {
+  if (!a) return b ? [...b] : null
   if (!b) return [...a]
-  const setB = new Set(b.map((item) => item.toLowerCase()))
-  return a.filter((item) => setB.has(item.toLowerCase()))
+  const names = new Set(b.map(nameOf))
+  return a.filter((entry) => {
+    const name = nameOf(entry)
+    return name !== null && names.has(name)
+  })
 }
 
 export interface EvaluatePolicyInput {
@@ -270,8 +279,13 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
     allowedModelEndpoints: intersectLists(
       managed?.allowedModelEndpoints,
       serverPolicy?.allowedModelEndpoints,
+      modelOriginOf,
     ),
-    allowedGitHosts: intersectLists(managed?.allowedGitHosts, serverPolicy?.allowedGitHosts),
+    allowedGitHosts: intersectLists(
+      managed?.allowedGitHosts,
+      serverPolicy?.allowedGitHosts,
+      gitHostOf,
+    ),
     retentionDays: serverPolicy?.retentionDays ?? null,
     managedLocked: Boolean(
       managed &&
