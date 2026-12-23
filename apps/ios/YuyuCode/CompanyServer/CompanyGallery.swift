@@ -71,7 +71,8 @@
           .hostnameMismatch(expectedHost: host, presentedNames: ["wiki.shanque.example"]), certificate()),
         "replaced": .replaced, "update": .updateRequired(minimum: "0.0.30"), "feature": .missingFeature,
         "outdated": .settingsOutdated(code: "policy_expired"), "setup": .signIn(.notAllowed),
-        "service": .signIn(.providerFailed), "lost": .lost, "managed": .managedUnreadable,
+        "service": .signIn(.providerFailed), "again": .signIn(.wrongServer), "lost": .lost,
+        "managed": .managedUnreadable,
       ]
     }
 

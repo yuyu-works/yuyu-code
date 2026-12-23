@@ -274,6 +274,8 @@ extension CompanyTrouble {
     case .signIn(.local):
       CompanyWords(
         title: yuyuText("Sign-in didn’t finish"), text: yuyuText("The sign-in page couldn’t open. Try again."))
+    case .signIn(.wrongServer):
+      CompanyWords(title: yuyuText("Couldn’t sign in"), text: yuyuText("company.signIn.tryAgain"))
     case .signIn(.certificateChanged), .signIn(.certificateUntrusted):
       CompanyWords(
         title: yuyuText("Sign-in didn’t finish"),

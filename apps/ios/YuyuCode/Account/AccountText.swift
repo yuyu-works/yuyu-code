@@ -6,7 +6,8 @@ extension SignInFailure {
   var notice: String {
     switch self {
     case .network: String(localized: "Couldn't reach Kettu. Check your connection and try again.")
-    case .service, .serverError: String(localized: "Kettu couldn't finish signing you in. Try again.")
+    case .service, .serverError, .wrongServer:
+      String(localized: "Kettu couldn't finish signing you in. Try again.")
     case .disabled: String(localized: "This account is disabled. Contact hello@kettu.sh.")
     case .deviceLimit:
       String(

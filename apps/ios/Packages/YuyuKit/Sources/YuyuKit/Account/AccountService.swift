@@ -161,7 +161,7 @@ public struct AccountService: Sendable {
         "redirect_uri": Self.redirectURI, "code_verifier": verifier,
       ],
       path: instance.endpoints.token,
-      allowAccessOnly: instance.mode == .selfHosted)
+      allowAccessOnly: !instance.isOfficial)
   }
 
   /// Exchanges the code of a sign-in that was started with `key`. The server may still give no refresh token, where
@@ -228,7 +228,7 @@ public struct AccountService: Sendable {
   }
 
   public func refresh(_ refreshToken: String) async throws -> TokenSet {
-    guard instance.mode == .hosted else {
+    guard instance.isOfficial else {
       throw AccountServiceError(
         code: "unsupported_grant_type",
         message: "Self-hosted instances do not support refresh tokens.",
@@ -333,7 +333,7 @@ public struct AccountService: Sendable {
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     request.setValue(language, forHTTPHeaderField: "Accept-Language")
     guard let body = try await send(request, path: mePath) else { throw unexpected(mePath) }
-    let expectedId = instance.mode == .selfHosted ? instance.instanceId : nil
+    let expectedId = instance.isOfficial ? nil : instance.instanceId
     guard let reading = AccountReading(json: body, base: base, expectedInstanceId: expectedId) else {
       throw unexpected(mePath)
     }
