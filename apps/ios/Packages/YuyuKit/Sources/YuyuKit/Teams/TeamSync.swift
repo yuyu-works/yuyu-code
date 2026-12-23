@@ -532,6 +532,10 @@ public actor TeamSync {
     let pause = TeamPause(reason, since: time.date())
     let standing = held.saved[project].pause
     if standing == nil || (look.isRecheck && standing?.reason != pause.reason) { held.saved[project].pause = pause }
+    // One that never came this far is shown too, or it would seem to be on its way.
+    if let project, !held.saved.detail.projects.contains(where: { $0.id == project }) {
+      held.saved.detail.projects.append(TeamProject(id: project))
+    }
     // Having read too little is nothing the server gave that did not pass.
     if case .failed(let code) = reason, code != .syncRequired {
       let last = (project.map { held.commits.projects[$0] ?? [] } ?? held.commits.team).last
@@ -732,7 +736,6 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var withdrawn: Kept<[TeamText.Version]>?
     var resources: [TeamResource] = []
     var updatingSince: Date?
-    var code: String?
     /// This account is not in the project any more, and its content is gone from here.
     var isLeft = false
   }
@@ -766,10 +769,10 @@ struct SavedTeam: Codable, Equatable, Sendable {
       // It takes both lists to know what is withdrawn.
       let withdrawn = teams.flatMap { teams in scope.withdrawn.map { teams.union($0.content) } }
       detail.projects[index].name = TeamSync.name(scope.about?.content?.name)
-      detail.projects[index].about = scope.about?.content?.about
       detail.projects[index].repository = scope.repository?.content.map {
         TeamProject.Repository(url: $0.url, name: TeamSync.name($0.name), branch: $0.branch)
       }
+      detail.projects[index].knowsRepository = scope.repository != nil
       detail.projects[index].uses = scope.uses.flatMap { uses in
         withdrawn.map { withdrawn in
           uses.content.filter { !withdrawn.contains($0.version) }.map { $0.id(in: id) }

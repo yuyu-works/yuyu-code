@@ -4,11 +4,11 @@ import Foundation
 enum TeamText {
   struct Project: Codable, Equatable, Sendable {
     var name: String
-    var about: String?
 
     init(_ payload: TeamCBORValue) throws {
       name = try payload.text(0)
-      about = try payload.optionalText(1)
+      // What it is about, which nothing here shows yet.
+      _ = try payload.optionalText(1)
     }
   }
 

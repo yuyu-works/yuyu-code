@@ -76,12 +76,11 @@ public struct TeamProject: Codable, Hashable, Identifiable, Sendable {
   public var id: String
   /// Nil until its key is here.
   public var name: String?
-  /// A short name that the server knows as well.
-  public var code: String?
-  public var about: String?
   public var members: [Member] = []
   public var isLead = false
   public var repository: Repository?
+  /// Whether it is known if there is a repository, and which.
+  public var knowsRepository = false
   /// The versions of skills and prompts it uses. Nil while that is not known.
   public var uses: [TeamResource.ID]?
   public var key: Key = .here

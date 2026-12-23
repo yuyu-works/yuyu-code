@@ -38,7 +38,7 @@ struct TeamContentTests {
     }
     let payload = try #require(try open(keys(world, project)).payload)
     let text = try TeamText.Project(payload)
-    #expect(text.name == "结算服务" && text.about == "每天的结算")
+    #expect(text.name == "结算服务")
     // Without a key it is only closed. With a wrong one it is not what it says it is.
     #expect(try open([:]).payload == nil)
     let wrong = #expect(throws: TeamProtocolError.self) { _ = try open([1: TeamSecret(Data(count: 32))]) }

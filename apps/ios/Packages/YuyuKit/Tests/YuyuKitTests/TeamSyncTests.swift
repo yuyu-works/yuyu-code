@@ -48,11 +48,12 @@ struct TeamSyncTests {
     #expect(team.readAt == world.time.date() && team.pause == nil && team.unverified == 0 && !team.lacksOlderContent)
     #expect(team.projectCount == 1 && team.projects.count == 1)
     let project = try #require(team.projects.first)
-    #expect(project.name == "结算服务" && project.about == "每天的结算" && !project.isLead && project.key == .here)
+    #expect(project.name == "结算服务" && !project.isLead && project.key == .here)
     #expect(project.members.map(\.isLead) == [true, false])
     #expect(project.members.map { team.names[$0.account] } == ["林晓", "唐棠"])
     #expect(project.repository?.url == "https://github.com/shanque/settlement")
     #expect(project.repository?.name == "shanque / settlement" && project.repository?.branch == "main")
+    #expect(project.knowsRepository)
     let resources = try #require(team.resources(in: project))
     #expect(Set(resources.map(\.name)) == ["结算口径说明", "评审清单"])
     let rules = try #require(resources.first { $0.id.project != nil })
@@ -144,7 +145,7 @@ struct TeamSyncTests {
     world.publish(.project, TeamCBOR.fields([.text("结算平台")]), in: project)
     _ = world.skill("评审清单", "两条两条看", id: setting.review)
     let team = try await phone.look(sync)
-    #expect(team.projects.first?.name == "结算平台" && team.projects.first?.about == nil)
+    #expect(team.projects.first?.name == "结算平台")
     // The version in use stays to be read next to the newest one.
     let reviews = team.resources.filter { $0.id.resource == setting.review }
     #expect(reviews.map(\.id.version).sorted() == [1, 2])
@@ -181,6 +182,8 @@ struct TeamSyncTests {
     let waiting = try await phone.look(sync)
     #expect(waiting.projects.first?.key == .awaited && waiting.projects.first?.name == nil && waiting.pause == nil)
     #expect(waiting.projects.first?.members.count == 2 && waiting.projects.first?.pause == nil)
+    // What it says of its repository and of what it uses is not known then, which is not the same as nothing.
+    #expect(waiting.projects.first?.knowsRepository == false && waiting.projects.first?.uses == nil)
     #expect(waiting.resources.map(\.id.resource) == [setting.review])
     world.handOver(project, to: phone.device)
     let team = try await phone.look(sync)
@@ -604,6 +607,25 @@ struct TeamSyncTests {
     world.change { $0.withheld = 0 }
     #expect(await sync.check(again: world.id) == .passed)
     #expect(await sync.load().first?.projects.first?.name == "结算平台")
+  }
+
+  @Test func aProjectIsShownWhenItsRecordNeverPassed() async throws {
+    let setting = Setting()
+    let (world, project) = (setting.world, setting.project)
+    let right = world.chain(project).commits[0].signature
+    world.change { $0.chains[project]!.commits[0].signature = $0.chains[nil]!.commits[0].signature }
+    let phone = try TestPhone(world, setting.tang)
+    let sync = phone.start()
+    let team = try await phone.look(sync)
+    let shown = try #require(team.projects.first)
+    #expect(team.projects.count == 1 && team.projectCount == 1 && shown.id == project && shown.name == nil)
+    #expect(shown.pause?.reason == "invalid_signature" && team.pause == nil)
+    // Nothing is said of what was not read.
+    #expect(shown.members.isEmpty && !shown.knowsRepository && shown.uses == nil)
+
+    world.change { $0.chains[project]!.commits[0].signature = right }
+    #expect(await sync.check(again: world.id) == .passed)
+    #expect(await sync.load().first?.projects.map(\.name) == ["结算服务"])
   }
 
   @Test func aPublishedTextTheServerDoesNotHavePausesTheProject() async throws {

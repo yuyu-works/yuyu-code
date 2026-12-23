@@ -76,7 +76,6 @@ extension TeamSync {
     }
     guard let projects else { return nil }
     held.saved.detail.projectCount = projects.count
-    for row in projects { held.saved[row.id].code = Self.name(row.code) }
     return projects.map(\.id)
   }
 
@@ -344,7 +343,6 @@ extension TeamSync {
       .map { (id: TeamIDs.text($0.key), member: $0.value) }
       .sorted { ($0.member.role, $0.member.since, $0.id) < ($1.member.role, $1.member.since, $1.id) }
     var project = held.saved.detail.projects.first { $0.id == id } ?? TeamProject(id: id)
-    project.code = held.saved[id].code
     project.members = members.map { TeamProject.Member(account: $0.id, isLead: $0.member.role == 1) }
     project.isLead = TeamChain.lead(state, team: team.state, account: account.bytes)
     let isHere = held.keys[id][state.epoch] != nil
