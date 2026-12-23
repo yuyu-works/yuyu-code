@@ -22,8 +22,8 @@ protocol TeamSecretStore: SecretStore {
 
 extension KeychainStore: TeamSecretStore {}
 
-/// This phone's keys for its teams, each of them for one team only. They stay in this phone's Keychain: out of
-/// backups, out of iCloud and out of reach of the app's extensions.
+/// This phone's keys for its teams, each of them for one team only. They stay in this phone's Keychain, out of
+/// backups and out of iCloud.
 struct TeamVault: Sendable {
   /// The device's own keys once it is approved.
   struct Device: Codable, Equatable, Sendable {
