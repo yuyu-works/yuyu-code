@@ -11,9 +11,16 @@ import {
 } from '@shared/plugin-profiles'
 import { PLATFORM_LIMITS, type PlatformProfile } from '@shared/plugin-platform'
 import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { usePluginLabel } from '@renderer/features/plugin-pages/entries'
 import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
@@ -134,44 +141,39 @@ function ProfileList({ view, choose }: { view: ProfileView; choose: (action: Sel
                     />
                   }
                 >
-                  <Dropdown
-                    align="end"
-                    items={[
-                      { label: t('plugin.profiles.edit'), onSelect: select('edit') },
-                      {
-                        label: t('plugin.profiles.copy'),
-                        disabled: full,
-                        onSelect: select('copy'),
-                      },
-                      {
-                        label: t('plugin.profiles.setDefault'),
-                        disabled: !row.enabled || row.isDefault,
-                        onSelect: select('setDefault'),
-                      },
-                      {
-                        label: t('plugin.profiles.disable'),
-                        disabled: !row.enabled,
-                        onSelect: select('disable'),
-                      },
-                      {
-                        label: t('plugin.profiles.delete'),
-                        danger: true,
-                        divider: true,
-                        onSelect: select('delete'),
-                      },
-                    ]}
-                    trigger={({ open, toggle }) => (
-                      <SetButton
-                        variant="ghost"
-                        icon={<Icon icon={MoreHorizontalIcon} size={16} />}
-                        aria-label={t('listing.more', { name: row.label })}
-                        aria-haspopup="menu"
-                        aria-expanded={open}
-                        disabled={locked || row.secretState === 'locked'}
-                        onClick={toggle}
-                      />
-                    )}
-                  />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      disabled={locked || row.secretState === 'locked'}
+                      render={
+                        <SetButton
+                          variant="ghost"
+                          icon={<Icon icon={MoreHorizontalIcon} size={16} />}
+                          aria-label={t('listing.more', { name: row.label })}
+                        />
+                      }
+                    />
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={select('edit')}>
+                        {t('plugin.profiles.edit')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem disabled={full} onClick={select('copy')}>
+                        {t('plugin.profiles.copy')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={!row.enabled || row.isDefault}
+                        onClick={select('setDefault')}
+                      >
+                        {t('plugin.profiles.setDefault')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem disabled={!row.enabled} onClick={select('disable')}>
+                        {t('plugin.profiles.disable')}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem variant="destructive" onClick={select('delete')}>
+                        {t('plugin.profiles.delete')}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </RowFrame>
               )
             })}

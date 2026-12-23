@@ -21132,6 +21132,7 @@ export class SessionManager {
         preparedId: preparedCandidate.preparedId,
         parentId: params.parentId,
         prompt,
+        title: params.title,
         device: params.device,
         language: params.language,
         user:
@@ -23649,6 +23650,8 @@ export class SessionManager {
     preparedId: string
     parentId?: string
     prompt: UserContent[] | undefined
+    /** The title given to the create, which stays over generated ones as a fresh session's does. */
+    title?: string
     device?: FromDevice
     language?: string
     /** The prompt is the user's own message, not another session's or a plugin's. */
@@ -23778,6 +23781,10 @@ export class SessionManager {
     live.used = true
     live.hiddenSince = this.inFront(live.id) ? null : now
     const { prompt } = params
+    if (params.title?.trim()) {
+      live.record.titleSource = 'given'
+      this.update(live, { title: params.title })
+    }
     if (params.language !== undefined) live.titleLanguage = params.language
     const entryId = prompt
       ? this.addPrompt(
@@ -23795,6 +23802,7 @@ export class SessionManager {
       this.update(live, { status: 'closed' })
     }
     this.save(live)
+    this.syncInitialUpstreamTitle(live)
     this.touch(live.id)
     if (prompt && entryId) {
       if (this.waitsForWorktreeSetup(live)) {

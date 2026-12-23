@@ -2629,6 +2629,11 @@ button.k-u-legend__item:hover {
 }
 /* Phones: no room for the small bars beside a figure, nor for wide gaps between a year's days */
 @container k-usage (max-width: 480px) {
+  /* A caption that does not fit beside the name wraps out of sight instead of running into it */
+  .k-u-fig__top {
+    flex-wrap: wrap;
+    overflow: hidden;
+  }
   .k-u-fig__mid {
     grid-template-columns: minmax(0, 1fr);
   }
