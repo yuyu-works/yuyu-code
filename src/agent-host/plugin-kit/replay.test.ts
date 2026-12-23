@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -298,6 +298,15 @@ describe('plugin kit replay', () => {
       jobPlatform,
     )
     await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
+  })
+
+  it.each([false, true])('plays the sample that asks for images (host %s)', async (validate) => {
+    const dir = await mkdtemp(join(tmpdir(), 'plugin-replay-'))
+    dirs.push(dir)
+    await cp(join(api, 'compat/trial/reference-images'), dir, { recursive: true })
+    await writeFile(join(dir, 'LICENSE'), 'MIT')
+    const prepared = await prepare(dir, api)
+    await expect(replay(dir, prepared, await wasmPromise, validate)).resolves.toBeUndefined()
   })
 
   it('calls a tool with the arguments it declares', async () => {

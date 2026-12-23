@@ -23,11 +23,12 @@ import { loadEngine, type Engine } from '../engine'
 import { HOST_FUNCTIONS } from '../host-functions'
 import { PluginManager } from '../plugins'
 import { fixtureCalls, type TestFixtures, type TestStats } from './fixtures'
-import type { TestTimeline } from './jobs'
+import { WINDOW, type TestTimeline } from './jobs'
 
 export type { TestFixtures } from './fixtures'
 
 const ID = 'offline'
+const PAGE = { pluginId: ID, portId: WINDOW, instance: 'test' }
 
 interface Generation {
   manifest: PluginManifest
@@ -67,7 +68,7 @@ function viewValidator(manifest: PluginManifest, name: string, payload: unknown)
 /** A page event with what the test leaves out, as a wide window gives it. */
 function pageRequest(name: string, payload: unknown, locale: string) {
   if (!isRecord(payload)) return payload
-  const common = { instance: 'test', revision: 1, locale }
+  const common = { instance: PAGE.instance, revision: 1, locale }
   if (name === 'yuyu.page.action') return { ...common, values: {}, ...payload }
   if (name !== 'yuyu.page.data') return payload
   return {
@@ -99,6 +100,7 @@ function pageValidator({ platform }: PluginManifest, name: string, payload: unkn
 async function dispose(current?: Generation) {
   current?.manager.clear()
   current?.api.files.dispose()
+  current?.api.images?.close()
   await current?.api.jobs?.stop()
 }
 
@@ -124,8 +126,8 @@ export class PluginTestHost {
     () => {},
   )
   private readonly pending = new Set<Promise<unknown>>()
-  private readonly timeline: TestTimeline = { ahead: 0, jobs: new Map() }
-  /** The page action being played, which alone may submit a job. */
+  private readonly timeline: TestTimeline = { ahead: 0, picks: 0, images: 0, jobs: new Map() }
+  /** The page action being played, which alone may submit a job or open a file picker. */
   private action?: PluginInvocationContext
   private actions = 0
   private readonly totals: TestStats = {
@@ -192,7 +194,7 @@ export class PluginTestHost {
     this.engine ??= await engine(this.options.wasm)
     this.folder ??= await mkdtemp(join(tmpdir(), 'plugin-test-'))
     const api = fixtureCalls(manifest, fixtures, this.storage, this.totals, {
-      pluginId: ID,
+      page: PAGE,
       timeline: this.timeline,
       dir: join(this.folder, 'jobs'),
       deliver: (event, payload) =>
@@ -263,6 +265,7 @@ export class PluginTestHost {
     const request = pageRequest(name, payload, locale)
     const acting = name === 'yuyu.page.action'
     if (acting) this.action = this.pageAction()
+    if (name === 'yuyu.page.closed') api.images?.close()
     const reply = await manager
       .hook(ID, name, request, acting ? 'action' : 'call', this.action?.id)
       .catch(() => {
@@ -270,6 +273,7 @@ export class PluginTestHost {
       })
       .finally(() => (this.action = undefined))
     if (validate) validate(reply.answers)
+    await api.images?.settle()
     await api.jobs?.settle()
     return { answers: reply.answers, errors: reply.errors.map(() => 'Script hook failed') }
   }
@@ -282,9 +286,9 @@ export class PluginTestHost {
       pluginId: ID,
       generation: 0,
       submissionKey: id,
-      portId: 'offline-window',
+      portId: PAGE.portId,
       deviceId: null,
-      pageInstance: 'test',
+      pageInstance: PAGE.instance,
     }
   }
 

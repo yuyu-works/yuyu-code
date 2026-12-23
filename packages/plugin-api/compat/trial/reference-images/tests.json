@@ -1,0 +1,552 @@
+[
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "picks": [
+        {
+          "images": [
+            {
+              "width": 1200,
+              "height": 800
+            },
+            {
+              "mime": "image/webp",
+              "bytes": 2048
+            }
+          ]
+        }
+      ]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": []
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": true
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [
+                    {
+                      "ref": "pm_offline-1",
+                      "width": 1200,
+                      "height": 800,
+                      "alt": "Reference 1"
+                    },
+                    {
+                      "ref": "pm_offline-2",
+                      "width": 1024,
+                      "height": 1024,
+                      "alt": "Reference 2"
+                    }
+                  ],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": false
+              }
+            }
+          ],
+          "aside": []
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "use",
+          "values": {
+            "images": ["pm_offline-2"]
+          }
+        },
+        "keys": ["notice", "refresh"],
+        "expect": {
+          "notice": "Images: 1, bytes: 2048",
+          "refresh": true
+        }
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [
+                    {
+                      "ref": "pm_offline-2",
+                      "width": 1024,
+                      "height": 1024,
+                      "alt": "Reference 1"
+                    }
+                  ],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": false
+              }
+            }
+          ],
+          "aside": []
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "picks": [
+        {
+          "images": [{}]
+        }
+      ]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": false
+        },
+        "keys": ["notice"],
+        "expect": {
+          "notice": "No images were added"
+        }
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": []
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "picks": [
+        {
+          "close": "cancel"
+        },
+        {
+          "images": [{}]
+        }
+      ]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": true
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": []
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [
+                    {
+                      "ref": "pm_offline-1",
+                      "width": 1024,
+                      "height": 1024,
+                      "alt": "Reference 1"
+                    }
+                  ],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": false
+              }
+            }
+          ],
+          "aside": []
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "picks": [
+        {
+          "images": [{}, {}, {}, {}, {}]
+        },
+        {
+          "failure": "unavailable"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": true
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": [
+            {
+              "type": "text",
+              "text": "Choose up to 4 images of up to 20 MiB each"
+            }
+          ]
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": [
+            {
+              "type": "text",
+              "text": "The images could not be added"
+            }
+          ]
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "picks": [
+        {
+          "images": [{}]
+        }
+      ]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": true
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.closed",
+        "payload": {
+          "instance": "test"
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": []
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "now": 1700000000000,
+      "desktop": false
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["body"],
+        "expect": {
+          "body": [
+            {
+              "type": "empty",
+              "icon": "images",
+              "title": "Add images in the desktop app"
+            }
+          ]
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "permission": {
+          "name": "yuyu.files.pick",
+          "allow": true
+        },
+        "keys": ["notice"],
+        "expect": {
+          "notice": "Try adding images again"
+        }
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  }
+]
