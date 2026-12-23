@@ -5456,6 +5456,20 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
     })
 
+    it('4 waits for no team that the server does not have after the restore', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const goBack = server.backUp()
+      const { teamId } = await bootstrapTeam(owner)
+      server.restore(goBack)
+      await owner.syncAllTeams()
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBe('wait')
+      server.restoring = false
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('team_missing')
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBeNull()
+      expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    })
+
     it('4 keeps the keys of a project when the server went back without saying so', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId } = await teamWithContent(owner)

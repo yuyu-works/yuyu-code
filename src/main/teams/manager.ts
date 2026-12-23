@@ -2239,7 +2239,10 @@ export class TeamManager {
           }
           await this.saveState(ctx, teamId, localState)
         }
-        return asSaved('online')
+        // The restore is over without the team, so it is not going to be back by itself.
+        const shown = this.savedDetail(account, teamId, local, 'online')
+        const summary = { ...shown.summary, restoreReplayMode: false, missingInRestore: false }
+        return { detail: { ...shown, summary } }
       }
     }
 
