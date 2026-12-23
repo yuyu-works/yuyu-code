@@ -43,6 +43,7 @@ import {
 } from '@shared/remote/discovery'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
+  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -52,7 +53,6 @@ import {
   type KeepaliveTimings,
   type Ping,
   type Pong,
-  waitedOf,
 } from '@shared/remote/keepalive'
 import {
   AWAY_COMPARE_MS,
@@ -808,7 +808,7 @@ class HostSession {
         this.pings?.hold()
       }
       if (own === 'pong') {
-        this.pings?.pong(waitedOf(value))
+        this.pings?.pong(behindOf(value))
         this.timed?.()
       }
       if (own) return
@@ -1593,15 +1593,18 @@ class HostLink {
   /** Has the session's pings time its path, whose last sample is the session's handshake. */
   private timePath(session: HostSession): void {
     const key = pathKey(session.via)
-    // Far slower than before, or too slow for what waits: another path may do better now.
+    // Another path may do better now.
     const slow = (since: number): void => {
       if (this.session === session && !this.closed) this.compares.slow(since)
+    }
+    const backlog = (): void => {
+      if (this.session === session && !this.closed) this.compares.backlog()
     }
     session.timePath(
       new PathPings(this.times, key, () => session.ping(), slow, {
         relay: 'relay' in session.via,
         received: () => session.channel.received,
-        backlog: slow,
+        backlog,
       }),
       () => {
         if (this.session === session && !this.closed) this.timedPath(key)
@@ -1778,9 +1781,12 @@ class HostLink {
     if (backlogMs > 0 && session.welcome?.features.includes(PATH_TRIAL_FEATURE)) {
       const beside = standby ? pathKey(standby.via) : ''
       tried = await this.trial.run(this.times, [
-        ...opened.map(({ key, channel }) => ({ key, run: () => tryChannel(channel) })),
+        ...opened.map(({ key, channel }) => ({
+          key,
+          run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
+        })),
         ...(standby
-          ? [{ key: beside, run: () => standby.tryPath(this.times.rtt(beside) ?? 0) }]
+          ? [{ key: beside, run: () => standby.tryPath(this.times.least(beside) ?? 0) }]
           : []),
       ])
     }
@@ -2104,7 +2110,8 @@ class HostLink {
       .regionRoutes(host.relay, this.id, (url, leave) => this.regionDrained(url, leave), this.times)
       .filter(({ url }) => {
         const key = pathKey({ relay: url })
-        return key !== pathKey(current) && key !== standby && (paceOf(url) ?? least) >= least
+        if (key === pathKey(current) || key === standby) return false
+        return this.times.mayTry(key) || (paceOf(url) ?? 0) >= least
       })
       .sort((a, b) => (paceOf(b.url) ?? 0) - (paceOf(a.url) ?? 0))
       .slice(0, MAX_REGION_CANDIDATES)

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceChannel } from './device-channel'
 import { PathTimes } from './paths'
 import { AsideConnection } from './standby'
-import { MAX_PAD, padAsked, TRIAL_PINGS, TRIAL_TIMEOUT_MS, tryChannel, tryPaths } from './trial'
+import { MAX_PAD, padAsked, TRIAL_PADS, TRIAL_TIMEOUT_MS, tryChannel, tryPaths } from './trial'
 
 const KB = 1024
 
@@ -14,10 +14,17 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** A connection to a host `ms` away that answers each ping as asked, `bytesPerSec` at most. */
+/**
+ * A connection to a host `ms` away that answers each ping as asked, `bytesPerSec` at most. As TCP
+ * does, after a pause it has 14 KB on its way at first, then twice as much each round trip.
+ */
 function path(ms: number, bytesPerSec: number) {
   let received = 0
+  // When all so far is there, when the first of this round trip was, and how much more may go in it.
   let free = 0
+  let round = 0
+  let window = 0
+  let left = 0
   let listener: (value: unknown) => void = () => {}
   let end = (): void => {}
   const asked: number[] = []
@@ -35,7 +42,17 @@ function path(ms: number, bytesPerSec: number) {
       const pad = padAsked(value)
       asked.push(pad)
       const length = pad + 100
-      free = Math.max(free, Date.now() + ms) + (length * 1000) / bytesPerSec
+      if (free < Date.now() + ms) {
+        free = round = Date.now() + ms
+        left = window = 14 * KB
+      }
+      let rest = length
+      for (; rest > left; left = window *= 2) {
+        rest -= left
+        free = round = Math.max(round + ms, free + (left * 1000) / bytesPerSec)
+      }
+      left -= rest
+      free += (rest * 1000) / bytesPerSec
       setTimeout(() => {
         received += length
         listener({ type: 'pong', ...(pad > 0 ? { pad: 'x'.repeat(pad) } : {}) })
@@ -47,25 +64,39 @@ function path(ms: number, bytesPerSec: number) {
 }
 
 describe('trying how much a path carries', () => {
-  it('finds it by a few long answers, however far the host is', async () => {
-    for (const [ms, carries] of [
-      [20, 400 * KB],
-      [600, 100 * KB],
-    ] as const) {
-      const { channel, asked } = path(ms, carries)
-      const trial = tryChannel(channel)
-      await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
-      expect((await trial)! / carries).toBeCloseTo(1, 1)
-      expect(asked).toEqual(Array(TRIAL_PINGS).fill(MAX_PAD))
-    }
+  it.each([
+    [20, 100],
+    [250, 20],
+    [600, 100],
+  ])('finds it by a few long answers, the host %i ms away', async (ms, carries) => {
+    const { channel, asked } = path(ms, carries * KB)
+    const trial = tryChannel(channel, ms)
+    await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
+    const { seen, likely } = (await trial)!
+    expect(likely / KB).toBeGreaterThan(carries * 0.9)
+    expect(likely / KB).toBeLessThan(carries * 1.3)
+    expect(seen / KB).toBeLessThan(carries * 1.01)
+    expect(asked).toEqual(TRIAL_PADS)
+  })
+
+  it('has one far away that loses nothing carry as much as came each round trip', async () => {
+    const trial = tryChannel(path(600, 10_000 * KB).channel, 600)
+    await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
+    expect((await trial)!.likely).toBeGreaterThan((4 * MAX_PAD) / 0.6)
+  })
+
+  it('goes by the short answer when the handshake was held up', async () => {
+    const trial = tryChannel(path(250, 20 * KB).channel, 700)
+    await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
+    expect((await trial)!.likely / KB).toBeLessThan(25)
   })
 
   it('goes by what came until then on a path that takes too long', async () => {
-    const trial = tryChannel(path(200, 8 * KB).channel)
+    const trial = tryChannel(path(200, 8 * KB).channel, 200)
     await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
-    const found = (await trial)!
-    expect(found).toBeGreaterThan(5 * KB)
-    expect(found).toBeLessThan(9 * KB)
+    const { seen, likely } = (await trial)!
+    expect(seen).toBeGreaterThan(5 * KB)
+    expect(likely).toBeLessThan(9 * KB)
   })
 
   it('knows nothing of one that ends first, and tries none that is known', async () => {
@@ -74,8 +105,8 @@ describe('trying how much a path carries', () => {
     const known = path(200, 8 * KB)
     times.carries('known', 1)
     const trials = tryPaths(times, [
-      { key: 'ending', run: () => tryChannel(ending.channel) },
-      { key: 'known', run: () => tryChannel(known.channel) },
+      { key: 'ending', run: () => tryChannel(ending.channel, 200) },
+      { key: 'known', run: () => tryChannel(known.channel, 200) },
     ])
     ending.end()
     await vi.advanceTimersByTimeAsync(0)
@@ -99,7 +130,7 @@ describe('a standby', () => {
     expect(asked.length).toBeGreaterThan(rtts.length + 1)
     const trial = standby.tryPath(450)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect((await trial)! / KB).toBeGreaterThan(200)
+    expect((await trial)!.likely / KB).toBeGreaterThan(100)
     expect(rtts.length).toBeGreaterThan(5)
     for (const ms of rtts) expect(ms).toBeCloseTo(450, -1)
     standby.close()

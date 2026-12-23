@@ -13,7 +13,7 @@ import {
 } from './keepalive'
 import { LOAD_BYTES } from './paths'
 import type { StandbyPromote } from './protocol'
-import { isPadded, tryPath } from './trial'
+import { isPadded, tryPath, type Tried } from './trial'
 
 export interface AsideOptions {
   timings?: KeepaliveTimings
@@ -77,8 +77,8 @@ export class AsideConnection<V = unknown> {
     return this.channel
   }
 
-  /** Bytes a second this path carries, on which a small round trip takes `rttMs`; null once over. */
-  tryPath(rttMs: number): Promise<number | null> {
+  /** How much this path carries, on which a small round trip takes `rttMs`; null once over. */
+  tryPath(rttMs: number): Promise<Tried | null> {
     return tryPath(this.channel, rttMs, (listener) => (this.padded = listener))
   }
 

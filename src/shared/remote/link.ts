@@ -14,6 +14,7 @@ import { BYTES_PER_FRAME, readJson, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
+  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -22,7 +23,6 @@ import {
   type KeepaliveTimings,
   type Ping,
   type Pong,
-  waitedOf,
 } from './keepalive'
 import type { KeyPair } from './noise'
 import {
@@ -939,14 +939,17 @@ export class HostLink {
       const ping = (): void => {
         void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
       }
-      // Far slower than before, or too slow for what waits: another route may do better now.
+      // Another route may do better now.
       const slow = (since: number): void => {
         if (this.session === session && !this.stopped) this.compares.slow(since)
+      }
+      const backlog = (): void => {
+        if (this.session === session && !this.stopped) this.compares.backlog()
       }
       const pings = new PathPings(this.times, route.key, ping, slow, {
         relay: route.relay,
         received: () => session.channel.received,
-        backlog: slow,
+        backlog,
       })
       session.pings = pings
       session.keepalive = new Keepalive({
@@ -1119,12 +1122,15 @@ export class HostLink {
     }
     let tried = true
     if (backlogMs > 0 && session.welcome.features.includes(PATH_TRIAL_FEATURE)) {
-      const untried = opened.filter(({ key }) => this.times.pace(key) === null)
+      const untried = opened.filter(({ key }) => this.times.mayTry(key))
       tried = await this.trial.run(
         this.times,
         rankPaths(untried, this.times)
           .slice(0, MAX_TRIALS)
-          .map(({ key, opened: { channel } }) => ({ key, run: () => tryChannel(channel) })),
+          .map(({ key, opened: { channel } }) => ({
+            key,
+            run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
+          })),
       )
     }
     const current: PathRef = {
@@ -1502,7 +1508,7 @@ export class HostLink {
         void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
         session.pings?.hold()
       }
-      if (own === 'pong') session.pings?.pong(waitedOf(value))
+      if (own === 'pong') session.pings?.pong(behindOf(value))
       if (own) return
     }
     const message = value as Record<string, unknown>

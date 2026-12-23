@@ -18,16 +18,16 @@ export interface Pong {
   type: 'pong'
   pad?: string
   /**
-   * The longest, in ms, that something the host sent its device within the last seconds had waited
-   * for its turn: long where more waits than the path carries. An older host does not say.
+   * For how long, in ms, more has waited at the host for its turn than gets through to the device,
+   * 0 while it does not. An older host does not say.
    */
-  waited?: number
+  behind?: number
 }
 
-/** What a host's answer to a ping says of `waited`. */
-export function waitedOf(pong: unknown): number | undefined {
-  const waited = (pong as { waited?: unknown } | null)?.waited
-  return typeof waited === 'number' && waited >= 0 ? waited : undefined
+/** What a host's answer to a ping says of `behind`. */
+export function behindOf(pong: unknown): number | undefined {
+  const behind = (pong as { behind?: unknown } | null)?.behind
+  return typeof behind === 'number' && behind >= 0 ? behind : undefined
 }
 
 export interface KeepaliveTimings {

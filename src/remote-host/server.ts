@@ -76,7 +76,6 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import { pairingCode } from '@shared/remote/pairing'
-import { RecentPeak } from '@shared/remote/paths'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
@@ -176,7 +175,7 @@ import {
   type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
-import { PATH_TRIAL_FEATURE, TRIAL_PINGS, padAsked } from '@shared/remote/trial'
+import { PATH_TRIAL_FEATURE, TRIAL_PADS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
 import { closedWith, type ConnectionEnd } from './connection-end'
@@ -231,10 +230,13 @@ const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 const HELLO_TIMEOUT_MS = 10_000
 
 /** How many padded answers a connection gets before its hello, enough to try its path twice. */
-const MAX_TRIAL_PINGS = 2 * TRIAL_PINGS
+const MAX_TRIAL_PINGS = 2 * TRIAL_PADS.length
 
-/** Of how long ago messages count in what a device hears of their waits, about from ping to ping. */
-const WAITS_FOR_MS = 10_000
+/** How long a message has to wait for its turn for more to wait than its device's path carries. */
+const LONG_WAIT_MS = 1_000
+
+/** How long that stands without another, about from one ping of the device to the next. */
+const STILL_BEHIND_MS = 10_000
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -1824,11 +1826,11 @@ class DeviceConnection {
   private pong(ping: unknown): void {
     const length = padAsked(ping)
     const pad = length > 0 ? randomBytes(length).toString('base64').slice(0, length) : undefined
-    const waited = this.session?.waitedMs
+    const behind = this.session?.behindMs
     this.sendNow({
       type: 'pong',
       ...(pad !== undefined ? { pad } : {}),
-      ...(waited !== undefined ? { waited } : {}),
+      ...(behind !== undefined ? { behind } : {}),
     })
   }
 
@@ -1883,8 +1885,10 @@ class DeviceSession {
   /** A second connection the device keeps open, carrying only pings, to take the session over. */
   private standby: DeviceConnection | null = null
   private readonly outbox: Outbox
-  /** How long messages had waited for their turn as they went. */
-  private readonly waits: RecentPeak
+  /** When the connection the session is on took it. */
+  private attachedAt = 0
+  /** Since when more has waited on it than gets through, and until when that stands. */
+  private behind: { since: number; until: number } | null = null
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -1989,7 +1993,6 @@ class DeviceSession {
     this.port = port
     this.resumable = version >= RESUME_VERSION
     this.standbys = version >= KEEPALIVE_VERSION
-    this.waits = new RecentPeak(WAITS_FOR_MS, this.now)
     this.outbox = new Outbox({
       acks: this.resumable,
       limits: options.outboxLimits,
@@ -2196,6 +2199,8 @@ class DeviceSession {
     // A resumed or promoted connection never inherits the code handshake's authority.
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
+    this.attachedAt = this.now()
+    this.behind = null
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -3669,9 +3674,23 @@ class DeviceSession {
   private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
   private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
 
-  /** The longest, in ms, that a message sent within the last seconds had waited for its turn. */
-  get waitedMs(): number {
-    return this.waits.value
+  /** For how long more has waited here for its turn than gets through to the device. */
+  get behindMs(): number {
+    const now = this.now()
+    return this.behind && now < this.behind.until ? now - this.behind.since : 0
+  }
+
+  /**
+   * A message went after `waitedMs`, before which `ahead` bytes waited as it came. One that found
+   * none and went soon shows that the path keeps up, however long others had to wait for a packet
+   * that was lost.
+   */
+  private wentAfter(waitedMs: number, ahead: number, enqueuedAt: number): void {
+    const now = this.now()
+    if (waitedMs >= LONG_WAIT_MS) {
+      const since = this.behindMs > 0 ? this.behind!.since : Math.max(enqueuedAt, this.attachedAt)
+      this.behind = { since, until: now + STILL_BEHIND_MS }
+    } else if (ahead === 0) this.behind = null
   }
 
   /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
@@ -3682,7 +3701,7 @@ class DeviceSession {
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     // Patches also wait for the pace the device asked for.
     const paced = trace.kind === 'live' && trace.eventType === 'session.patches' ? this.paceMs : 0
-    this.waits.note(Math.max(0, queueMs - paced))
+    this.wentAfter(queueMs - paced, queuedBytes, enqueuedAt)
     if (trace.kind === 'control') {
       writeLog('info', 'request', `${trace.eventType} written`, {
         ms,

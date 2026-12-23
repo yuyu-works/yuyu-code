@@ -1473,14 +1473,14 @@ describe("a device's pings", () => {
   })
 
   it.each([
-    ['more often than a trial does', { type: 'ping', pad: 100 }, 8],
+    ['more often than two trials do', { type: 'ping', pad: 100 }, 10],
     ['for nothing', { type: 'ping' }, 0],
     ['for more than a host gives', { type: 'ping', pad: 16 * 1024 + 1 }, 0],
   ])('end the connection when they ask %s before the hello', async (_, ping, answered) => {
     const t = await setup()
     const device = await t.connect(undefined, null)
     await device.answered
-    for (let i = 0; i < 9; i++) await device.send(ping).catch(() => {})
+    for (let i = 0; i < 11; i++) await device.send(ping).catch(() => {})
     expect(await device.closing).toEqual({ type: 'closing', reason: 'invalid' })
     expect(device.answers).toHaveLength(answered)
   })
@@ -1495,31 +1495,75 @@ describe("a device's pings", () => {
     expect(device.answers).toEqual([])
   })
 
-  it('hear how long what the host sent of late had waited for its turn', async () => {
-    let clock = Date.now()
-    const t = await setup({ now: () => clock })
-    const device = await t.connect(undefined, { protocol })
-    await device.first
-    const waited = async (): Promise<number | undefined> => {
-      const before = device.answers.length
-      await device.send({ type: 'ping' })
-      await expect.poll(() => device.answers.length).toBe(before + 1)
-      return device.answers.at(-1)!.waited
+  describe('hear for how long more has waited than gets through', () => {
+    /** A device that got two long messages, while a third has waited for them for 7 s. */
+    async function behind() {
+      let clock = Date.now()
+      const t = await setup({ now: () => clock })
+      const say = (n: number): void => {
+        const text = 'x'.repeat(50 * 1024)
+        t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+      }
+      const pass = (ms: number): void => void (clock += ms)
+      const asking = (device: Awaited<ReturnType<typeof t.connect>>) => async () => {
+        const before = device.answers.length
+        await device.send({ type: 'ping' })
+        await expect.poll(() => device.answers.length).toBe(before + 1)
+        return device.answers.at(-1)!.behind
+      }
+      const device = await t.connect(undefined, { protocol })
+      const { resume: token } = (await device.first) as { resume: string }
+      const told = asking(device)
+      expect(await told()).toBe(0)
+      // Two of these fit on the way at first, and the third has to wait for them.
+      for (let n = 1; n <= 3; n++) say(n)
+      await expect.poll(() => device.received()).toBe(2)
+      pass(7_000)
+      expect(await told()).toBe(0)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(3)
+      expect(await told()).toBe(7_000)
+      return { t, device, token, told, asking, say, pass }
     }
-    expect(await waited()).toBe(0)
-    // Two of these fit on the way at first, and the third has to wait for them.
-    const text = 'x'.repeat(50 * 1024)
-    for (let n = 1; n <= 3; n++) {
-      t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
-    }
-    await expect.poll(() => device.received()).toBe(2)
-    clock += 7_000
-    expect(await waited()).toBe(0)
-    await device.ack()
-    await expect.poll(() => device.received()).toBe(3)
-    expect(await waited()).toBe(7_000)
-    clock += 10_000
-    expect(await waited()).toBe(0)
+
+    it('for some seconds after the last that waited long', async () => {
+      const { told, pass } = await behind()
+      pass(9_999)
+      expect(await told()).toBe(16_999)
+      pass(1)
+      expect(await told()).toBe(0)
+    })
+
+    it('until something finds nothing waiting and goes at once', async () => {
+      const { device, told, say, pass } = await behind()
+      say(4)
+      say(5)
+      pass(7_000)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(4)
+      expect(await told()).toBe(14_000)
+      // This one waits no longer than a packet that was lost may take.
+      pass(900)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(5)
+      expect(await told()).toBe(14_900)
+      await device.ack()
+      say(6)
+      await expect.poll(() => device.received()).toBe(6)
+      expect(await told()).toBe(0)
+    })
+
+    it('on the connection the session is on', async () => {
+      const { t, device, token, asking, say, pass } = await behind()
+      say(4)
+      pass(7_000)
+      const received = device.received()
+      const next = await t.connect(undefined, { protocol, resume: { token, received } })
+      await next.first
+      await expect.poll(() => next.received()).toBe(1)
+      pass(3_000)
+      expect(await asking(next)()).toBe(3_000)
+    })
   })
 })
 

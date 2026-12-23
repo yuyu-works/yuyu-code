@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BEAT_MS, DEVICE_RELAY_KEEPALIVE, Keepalive } from './keepalive'
 import {
   AWAY_COMPARE_MS,
+  BACKLOG_MS,
   BEHIND_MS,
   CARRIED_MS,
   CARRIES_ENOUGH,
@@ -23,8 +24,8 @@ import {
   SLOW_COMPARE_GAP_MS,
   SWEET_SPOT_RTT_MS,
   SWEET_SPOT_SLOPE,
+  TRY_AGAIN_MS,
   UNTRIED_MS,
-  WAITED_MS,
   WAITS_LEAST,
   WAITS_MS,
   effectiveRtt,
@@ -344,9 +345,14 @@ describe('what a path holds up and carries', () => {
     expect(shouldMove(steady, lossy, times, false)).toBe(true)
     // It may still turn out so by one round trip there that was held up.
     expect(times.awayFrom(steady.key)).toBe(true)
+    // The first round trip there replaces what was usual on the last one.
+    times.sample(lossy.key, 240)
+    expect(times.rtt(lossy.key)).toBe(240)
+    times.sample(lossy.key, 220)
+    expect(times.rtt(lossy.key)).toBe(230)
   })
 
-  it('looks for a way back for a while, or as long as the path it left answers sooner', () => {
+  it('looks for a way back for a while, or as long as the path it left has answered sooner', () => {
     const times = new PathTimes()
     expect(times.awayFrom(steady.key)).toBe(false)
     times.sample(lossy.key, 230)
@@ -355,11 +361,9 @@ describe('what a path holds up and carries', () => {
     expect(times.awayFrom(steady.key)).toBe(true)
     vi.advanceTimersByTime(RETURN_MS + AWAY_COMPARE_MS)
     expect(times.awayFrom(steady.key)).toBe(false)
-    for (let i = 0; i < 3; i++) times.sample(steady.key, 400)
+    // Most of the handshakes there may have been held up since.
+    for (const ms of [150, 600, 600, 600]) times.sample(lossy.key, ms)
     expect(times.awayFrom(steady.key)).toBe(true)
-    times.moved(steady.key, lossy.key, false)
-    vi.advanceTimersByTime(RETURN_MS + AWAY_COMPARE_MS)
-    expect(times.awayFrom(lossy.key)).toBe(false)
   })
 
   it('takes no path for its quick answers that carries too little for what came of late', () => {
@@ -372,6 +376,10 @@ describe('what a path holds up and carries', () => {
     times.needs(20 * KB)
     expect(shouldMove(steady, lossy, times, false)).toBe(false)
     expect(shouldMove(steady, lossy, times, true)).toBe(true)
+    // It may carry more than a trial saw, but that is no reason to go there.
+    times.carries(lossy.key, 100 * KB, 18 * KB)
+    expect(shouldMove(steady, lossy, times, false)).toBe(false)
+    times.carries(lossy.key, 18 * KB)
     // One that carries no more itself is no reason to stay.
     times.carries(steady.key, 18 * KB)
     expect(shouldMove(steady, lossy, times, false)).toBe(true)
@@ -381,6 +389,21 @@ describe('what a path holds up and carries', () => {
     times.needs(2 * CARRIES_ENOUGH)
     times.carries(lossy.key, CARRIES_ENOUGH)
     expect(shouldMove(steady, lossy, times, false)).toBe(true)
+  })
+
+  it('has a path tried again a while after a trial, not after a backlog there', () => {
+    const times = new PathTimes()
+    expect(times.mayTry(steady.key)).toBe(true)
+    times.carries(steady.key, 20 * KB, 10 * KB)
+    times.carries(lossy.key, 20 * KB)
+    expect(times.mayTry(steady.key)).toBe(false)
+    vi.advanceTimersByTime(TRY_AGAIN_MS)
+    expect(times.mayTry(steady.key)).toBe(true)
+    // It counts for no less until then.
+    expect(times.pace(steady.key)).toBe(20 * KB)
+    expect(times.mayTry(lossy.key)).toBe(false)
+    vi.advanceTimersByTime(CARRIED_MS - TRY_AGAIN_MS)
+    expect(times.mayTry(lossy.key)).toBe(true)
   })
 
   it('takes none that carries less than the one it moved to for a backlog', () => {
@@ -714,12 +737,12 @@ describe('the pings of a session whose host has more to say', () => {
       received: () => received,
       backlog,
     })
-    /** A ping that takes `ms`, by whose answer the host says something `waited` so long. */
-    const ping = (ms: number, waited?: number): void => {
+    /** A ping that takes `ms`, by whose answer the host has been `behind` for so long. */
+    const ping = (ms: number, behind?: number): void => {
       pings.ping()
       vi.advanceTimersByTime(ms)
       received += (aSecond * ms) / 1000
-      pings.pong(waited)
+      pings.pong(behind)
       vi.advanceTimersByTime(10_000 - ms)
       received += (aSecond * (10_000 - ms)) / 1000
     }
@@ -729,7 +752,7 @@ describe('the pings of a session whose host has more to say', () => {
   it('says nothing of the path by one that waited behind it', () => {
     const { times, here, slow, ping } = talking({})
     const score = times.score(here)
-    for (const waited of [undefined, 0, 60_000]) ping(1_500, waited)
+    for (const behind of [undefined, 0, 60_000]) ping(1_500, behind)
     expect(times.score(here)).toBe(score)
     expect(slow).not.toHaveBeenCalled()
     // Unless even so it was quicker than known.
@@ -738,20 +761,20 @@ describe('the pings of a session whose host has more to say', () => {
   })
 
   it.each([
-    ['its host says that something waited long', 300, WAITED_MS],
-    ['an older host answers late each time', 230 + BEHIND_MS, undefined],
-  ])('is behind once for 20 s %s', (_, ms, waited) => {
+    ['its host says so', 300, [BACKLOG_MS - 10_000, BACKLOG_MS - 1, BACKLOG_MS]],
+    ['an older host answers late each time', 230 + BEHIND_MS, [undefined, undefined, undefined]],
+  ])('is behind once for 20 s %s', (_, ms, behind) => {
     const { times, here, pings, backlog, ping } = talking({})
-    ping(ms, waited)
-    ping(ms, waited)
+    ping(ms, behind[0])
+    ping(ms, behind[1])
     expect(pings.backlogMs).toBe(0)
     expect(times.pace(here.key)).toBeNull()
-    ping(ms, waited)
+    ping(ms, behind[2])
     expect(backlog).toHaveBeenCalledTimes(1)
-    expect(pings.backlogMs).toBeGreaterThan(20_000)
+    expect(pings.backlogMs).toBeGreaterThanOrEqual(BACKLOG_MS)
     expect(times.pace(here.key)).toBeCloseTo(18 * KB)
     // It is over with the first ping that found nothing waiting.
-    ping(230, waited === undefined ? undefined : WAITED_MS - 1)
+    ping(230, behind[0] && 0)
     expect(pings.backlogMs).toBe(0)
   })
 
@@ -768,7 +791,7 @@ describe('the pings of a session whose host has more to say', () => {
     ['is direct and near', { relay: false, usual: 3 }],
   ])('looks for no other path while this one %s', (_, path) => {
     const { pings, backlog, ping } = talking(path)
-    for (let i = 0; i < 6; i++) ping(900, 5_000)
+    for (let i = 0; i < 6; i++) ping(900, i * 10_000)
     expect(pings.backlogMs).toBe(0)
     expect(backlog).not.toHaveBeenCalled()
   })
@@ -802,6 +825,20 @@ describe('when a device compares its paths', () => {
     compares.slow(Date.now())
     vi.advanceTimersByTime(0)
     expect(runs()).toBe(1)
+  })
+
+  it('compares at once for a backlog however soon after slow pings, then once per gap', () => {
+    const { compares, runs } = timer()
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(30_000)
+    expect(runs()).toBe(1)
+    for (let ping = 0; ping < 11; ping++) {
+      compares.backlog()
+      vi.advanceTimersByTime(10_000)
+    }
+    expect(runs()).toBe(2)
+    vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 110_000)
+    expect(runs()).toBe(3)
   })
 
   it('compares again at once for slow pings that a comparison was begun during', () => {

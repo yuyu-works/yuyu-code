@@ -237,6 +237,9 @@ function farLine(line: { ms: number; bytesPerSec: number; loss?: number }) {
     let free = 0
     return {
       ...shaped(transport, { delayMs: ms / 2, bytesPerSec, loss, resendMs }, link),
+      // The system takes at once what goes, however long it is on its way.
+      buffered: () => transport.buffered(),
+      drained: () => transport.drained(),
       onMessage: (listener) =>
         transport.onMessage((message) => {
           free = Math.max(free, Date.now()) + (link.random() < loss ? resendMs : 0)
@@ -1216,7 +1219,8 @@ describe('a session whose host has more to say than its path carries', () => {
   const KB = 1024
   const direct = { ms: 230, bytesPerSec: 18 * KB, loss: 0.15 }
   const main = { ms: 250, bytesPerSec: 30 * KB, loss: 0.17 }
-  const far = { ms: 450, bytesPerSec: 286 * KB, loss: 0.03 }
+  const far = { ms: 520, bytesPerSec: 286 * KB, loss: 0.03 }
+  const poor = { ms: 700, bytesPerSec: 10 * KB, loss: 0.17 }
   const MINUTE = 60_000
 
   /** Has the clock go by the test, and the host keep to itself how long each message waited. */
@@ -1275,19 +1279,34 @@ describe('a session whose host has more to say than its path carries', () => {
   })
 
   it('goes back to the path that answers soonest later on', { timeout: 60_000 }, async () => {
-    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    const t = await onDirect({ [MAIN]: farLine(poor), [HK]: farLine(far) })
     const talk = keepSaying(t.agents, 24 * KB)
     await vi.advanceTimersByTimeAsync(2 * MINUTE)
     talk.stop()
     await vi.advanceTimersByTimeAsync(20 * MINUTE)
     expect(t.trail).toEqual(['direct', HK])
-    await vi.advanceTimersByTimeAsync(50 * MINUTE)
+    // It looks every ten minutes, and most of the last handshakes may have been held up.
+    await vi.advanceTimersByTimeAsync(120 * MINUTE)
     expect(t.trail).toEqual(['direct', HK, 'direct'])
+  })
+
+  it('tries again later a path that did badly once', { timeout: 60_000 }, async () => {
+    let hk = farLine(poor)
+    const t = await onDirect({ [MAIN]: farLine(poor), [HK]: (transport) => hk(transport) })
+    keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    hk = farLine(far)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(t.trail).toEqual(['direct'])
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
   })
 
   it('goes back at once on another network', { timeout: 60_000 }, async () => {
     let address = '192.0.2.5'
-    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) }, () => ({
+    let lan = farLine(direct)
+    const lines = { [MAIN]: farLine(poor), [HK]: farLine(far) }
+    const t = await onDirect({ ...lines, lan: (transport) => lan(transport) }, () => ({
       en0: [{ address, internal: false } as NetworkInterfaceInfo],
     }))
     const talk = keepSaying(t.agents, 24 * KB)
@@ -1298,6 +1317,7 @@ describe('a session whose host has more to say than its path carries', () => {
     expect(t.trail).toEqual(['direct', HK])
     // The computer was asleep meanwhile.
     address = '198.51.100.5'
+    lan = farLine({ ...direct, loss: 0 })
     t.client.resume()
     await until(() => expect(t.trail).toEqual(['direct', HK, 'direct']))
   })
@@ -1314,11 +1334,12 @@ describe('a session whose host has more to say than its path carries', () => {
         return deviceEnd
       },
     })
-    const routes = [route('near', farLine(direct)), route('far', farLine(far))]
+    let near = farLine(direct)
+    const routes = [route('near', (transport) => near(transport)), route('far', farLine(far))]
     const trail: string[] = []
-    const link = new HostLink({
+    const link: HostLink = new HostLink({
       dial: routes[0]!.dial,
-      routes: () => routes,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
       onRoute: (route) => {
         if (route) trail.push(route.key)
       },
@@ -1335,21 +1356,22 @@ describe('a session whose host has more to say than its path carries', () => {
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
     expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
 
-    // On another network, what was learnt on the last one does not keep it from going back.
+    // On another network, what was learnt on the last one keeps it from nothing.
     const more = keepSaying(t.agents, 24 * KB)
     await vi.advanceTimersByTimeAsync(3 * MINUTE)
     more.stop()
     await vi.advanceTimersByTimeAsync(MINUTE)
     expect(trail.at(-1)).toBe('relay far')
+    near = farLine({ ...direct, loss: 0 })
     link.wake(true)
     await until(() => expect(trail.at(-1)).toBe('relay near'))
   })
 
-  it('stays on the path that answers soonest without that', { timeout: 60_000 }, async () => {
+  it('moves at most twice an hour when nothing waits', { timeout: 60_000 }, async () => {
     const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
     keepSaying(t.agents, 1 * KB)
-    await vi.advanceTimersByTimeAsync(60 * MINUTE)
-    expect(t.trail).toEqual(['direct'])
+    await vi.advanceTimersByTimeAsync(4 * 60 * MINUTE)
+    expect(t.trail.length - 1).toBeLessThanOrEqual(8)
   })
 
   // One that carries so little takes a trial all its time.
