@@ -13029,7 +13029,7 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
     }
   })
 
-  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged on host_renamed (#5101)', async () => {
+  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged when a computer is renamed, goes offline or comes back (#5101)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5101-'))
     const localSessions = makeFakeSessionBridge()
     let listTargetsCalls = 0
@@ -13121,6 +13121,14 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
       expect(listTargetsCalls).toBe(3)
       expect(refreshedPreamble).toContain('wcc-dev')
+
+      // 5. Clients also hear when it goes offline and comes back, so they stop saying it is offline.
+      localEvents.length = 0
+      await mgr.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+      expect(localEvents).toEqual([{ type: 'bot.targetsChanged' }])
+      localEvents.length = 0
+      await mgr.onRemoteEvent({ kind: 'host_online', hostId: 'remote-1', hostName: 'wcc-dev' })
+      expect(localEvents).toEqual([{ type: 'bot.targetsChanged' }])
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

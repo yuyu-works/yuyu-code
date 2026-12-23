@@ -233,6 +233,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
         // Never the daemon's own flags, such as --inspect, which a second process cannot take.
         execArgv: this.config.execArgv ? [...this.config.execArgv] : [],
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        // Structured clone, as Electron's utility processes get: JSON turns a file's bytes into {}.
+        serialization: 'advanced',
         // A group of its own, so Ctrl+C in the daemon's terminal reaches the daemon alone, which
         // stops the host in order; without the daemon the host stops when its IPC disconnects.
         detached: true,
