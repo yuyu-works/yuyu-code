@@ -23387,6 +23387,13 @@ export class BotManager {
     return true
   }
 
+  /** Whether a local work session is there but the record of its worktree did not read. */
+  private isWorktreeUnread({ targetHostId, sessionId }: BotRequest): boolean {
+    if (targetHostId !== null || !sessionId) return false
+    const { sessions } = this.deps
+    return sessions.worktreeState?.(sessionId) === null && sessions.workState?.(sessionId) != null
+  }
+
   /** Whether a local work session currently holds an active, unremoved Git worktree. */
   private hasActiveWorkWorktree(request: BotRequest, sessionId: string): boolean {
     if (!request.worktree || request.inPlace === true) return false
@@ -23749,6 +23756,9 @@ export class BotManager {
         'conflict',
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
       )
+    }
+    if (this.isWorktreeUnread(request)) {
+      throw new HostError('conflict', 'The worktree of this work could not be read, so it stays.')
     }
     const bot = this.bots.get(request.botId)
     if (!bot) throw notFound(`Bot ${request.botId} not found`)

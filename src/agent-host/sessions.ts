@@ -12390,8 +12390,8 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     // One whose record did not read may well be there.
-    if (why === 'merged' && worktree?.path === '') return 'kept'
-    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    if (worktree?.path === '') return 'kept'
+    if (!worktree || !this.deps.worktrees) return 'gone'
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)

@@ -9,7 +9,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import { botDeliveryMerged, type BotDeliveryStep } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  type BotDeliveryAction,
+  type BotDeliveryStep,
+} from '@shared/bot-delivery'
 import type {
   BotRemoteAnswer,
   BotRemoteCall,
@@ -1127,6 +1131,60 @@ describe('finished work whose worktree is gone', () => {
     await h.round(2 * DAY)
     expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
     expect((await h.request(work)).delivery?.cleanedAt).toBeUndefined()
+  })
+
+  it.each<BotDeliveryAction>(['discard', 'merge', 'push_pr'])(
+    'takes no %s for a change while the record of its worktree does not read',
+    async (action) => {
+      const project = await makeProject()
+      const before = await startHost(project)
+      const work = await deliveredWork(before, project, [])
+      const clock = await before.stop()
+      await changeSaved(project, 'sessions.json', ({ sessions }) => {
+        sessions.find((item) => item.id === work.sessionId)!.worktree = { path: 7 }
+      })
+      const h = await startHost(project, { clock })
+      const delivery = structuredClone((await h.request(work)).delivery)
+      await expect(h.bots.deliveryAction(work.id, action)).rejects.toMatchObject({
+        code: 'conflict',
+        message: expect.stringContaining('could not be read'),
+      })
+      expect((await h.request(work)).delivery).toEqual(delivery)
+      expect(h.sessions.summary(work.sessionId).archivedAt).toBeNull()
+    },
+  )
+
+  it('is not gone when the computer that sent it discards it while its record does not read', async () => {
+    const project = await makeProject()
+    const before = await startHost(project)
+    const { work } = await workSentHere(before, project)
+    const clock = await before.stop()
+    await changeSaved(project, 'sessions.json', ({ sessions }) => {
+      sessions.find((item) => item.id === work.sessionId)!.worktree = { path: 7 }
+    })
+    const h = await startHost(project, { clock })
+    const discard = h.sessions.botWorkDelivery(
+      work.sessionId,
+      { op: 'clean', why: 'discarded' },
+      'home',
+    )
+    expect(await discard).toEqual({ result: 'kept' })
+  })
+
+  it('can still be thrown away once its session was deleted', async () => {
+    const project = await makeProject()
+    const before = await startHost(project)
+    const work = await deliveredWork(before, project, [])
+    const clock = await before.stop()
+    await changeSaved(project, 'sessions.json', ({ sessions }) => {
+      sessions.splice(
+        sessions.findIndex((item) => item.id === work.sessionId),
+        1,
+      )
+    })
+    const h = await startHost(project, { clock })
+    const { delivery } = await h.bots.deliveryAction(work.id, 'discard')
+    expect(delivery).toMatchObject({ choice: 'discard', cleanedAt: h.now() })
   })
 
   it('stays when some of the work Bots have did not read', async () => {
