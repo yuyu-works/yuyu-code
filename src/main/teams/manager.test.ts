@@ -994,6 +994,11 @@ class FakeTeamServer {
         return this.json(200, { stored: list.length })
       }
 
+      if (method === 'GET' && sub === '/model-origins') {
+        const origin = 'https://ai.shanque.example'
+        return this.json(200, { modelOrigins: [{ origin }], policyVersion: 3 })
+      }
+
       // Rekey tasks
       if (method === 'GET' && sub === '/rekey') {
         return this.json(200, { tasks: team.rekeyTasks.filter((t) => !t.doneSeq) })
@@ -1751,6 +1756,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       omitReceiptPk?: boolean
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
+      wait?: TeamManagerOptions['wait']
     },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
@@ -1798,6 +1804,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       changed: () => {},
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
+      wait: opts?.wait,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -3803,10 +3810,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     drop = null
     await member.syncAllTeams()
     expect(leftProject).not.toHaveBeenCalled()
+    expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(projectId)
     team.restoreReplayMode = false
     await member.syncAllTeams()
     const dir = teamDir(memberDir, memberId, teamId)
     expect(leftProject).toHaveBeenCalledExactlyOnceWith(teamId, projectId, dir)
+    expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toEqual({})
 
     // Nothing is deleted at the word of a server whose record of the team did not check out.
     const newest = team.commits.at(-1)!
@@ -3816,6 +3825,87 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncAllTeams()
     expect(summaryOf(member, teamId)?.lockState.level).toBe('alarm')
     expect(leftProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the keys of a project that the member led', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const project = server.teams.get(teamId)!.projects.get(projectId)!
+    server.teams.get(teamId)!.projects.delete(projectId)
+    const leftProject = vi.fn()
+    await makeManager(ownerDir, ownerId, { leftProject }).syncAllTeams()
+    expect(leftProject).toHaveBeenCalled()
+    expect((await secretsOf(ownerDir, ownerId, teamId))!.projectKeys).toHaveProperty(projectId)
+    server.teams.get(teamId)!.projects.set(projectId, project)
+  })
+
+  const refusedAs = (error: string, status = 403) => ({
+    status,
+    body: JSON.stringify({ error }),
+  })
+
+  it.each([
+    ['device_not_allowed', { connection: 'partial', deviceNotAllowed: true }],
+    ['reauth_required', { connection: 'signed-out' }],
+  ] as const)('takes %s for no word about the team, and tells what to do', async (error, shown) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const online = contentOf(owner, teamId)
+    // Everything, then only what the server closes to a computer that was shut out.
+    for (const path of [/\/teams\/[^/]+\//, /\/(?:rekey|requests|envelopes|withdrawals)(?:\/|$)/]) {
+      drop = { path, how: refusedAs(error) }
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(summaryOf(owner, teamId)).toMatchObject({ ...shown, myDeviceStatus: 'approved' })
+      expect(contentOf(owner, teamId)).toEqual(online)
+    }
+    drop = { path: /\/chain\/from\//, how: refusedAs(error) }
+    expect(await owner.syncTeam(server.instanceId, teamId)).toMatchObject({ code: error })
+    expect(await owner.openProject(teamId, projectId, true)).toMatchObject({
+      access: 'ready',
+      failed: { errorCode: error },
+    })
+    expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(owner, teamId)?.connection).toBe('online')
+    expect(summaryOf(owner, teamId)?.deviceNotAllowed).toBeUndefined()
+  })
+
+  it('sends an invite once more after a second when the server was only busy', async () => {
+    const waits: number[] = []
+    const wait = async (ms: number) => void waits.push(ms)
+    const owner = makeManager(ownerDir, ownerId, { wait })
+    const { teamId } = await bootstrapTeam(owner)
+    let refusals = 0
+    const refuse = (times: number, retryAfter: number) => {
+      refusals = 0
+      sent.length = 0
+      waits.length = 0
+      between = async (path, forward) =>
+        path.endsWith('/invites') && sent.at(-1)!.startsWith('POST') && refusals++ < times
+          ? Response.json({ error: 'rate_limited', retryAfter }, { status: 429 })
+          : forward()
+    }
+    const posts = () => sent.filter((r) => r.startsWith('POST') && r.endsWith('/invites')).length
+
+    refuse(1, 1)
+    expect((await owner.createInvite({ teamId })).ok).toBe(true)
+    expect([posts(), waits]).toEqual([2, [1_000]])
+    refuse(9, 1)
+    expect((await owner.createInvite({ teamId })).ok).toBe(false)
+    expect([posts(), waits]).toEqual([2, [1_000]])
+    refuse(9, 1_800)
+    expect((await owner.createInvite({ teamId })).ok).toBe(false)
+    expect([posts(), waits]).toEqual([1, []])
+  })
+
+  it('tells which of its limits a new team or project has reached', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    drop = { path: /\/(?:teams|projects)$/, how: refusedAs('quota_exceeded', 409) }
+    const created = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+    expect(created).toEqual({ ok: false, code: 'project_limit' })
+    await expect(bootstrapTeam(owner)).rejects.toThrow('team_limit')
   })
 
   it('learns the receipt key that the server has now when it opens a project for its tasks', async () => {
@@ -3860,7 +3950,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await earlier.syncAllTeams()
     const before = await earlier.runContent(teamId, projectId)
     expect(before).toMatchObject({
-      policyVersion: 1,
+      policyVersion: 3,
+      modelOrigins: [{ origin: 'https://ai.shanque.example' }],
       table: 1,
       latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
     })
@@ -3880,6 +3971,9 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       drop = { path, how: 'network' }
       expect(await earlier.runContent(teamId, projectId)).toBeNull()
     }
+    // A run that goes on needs no list of model services to hear of what was withdrawn.
+    drop = { path: /\/model-origins$/, how: 'network' }
+    expect(await earlier.runContent(teamId, projectId)).toMatchObject({ modelOrigins: null })
     drop = null
     const after = await earlier.runContent(teamId, projectId)
     expect(after!.latest.teamWithdrawals).toBe(2)

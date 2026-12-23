@@ -181,6 +181,12 @@ export interface WireResourceSummary {
   version: number
 }
 
+/** A model service that tasks of the team may use, and its addresses when it is not public. */
+export interface WireModelOrigin {
+  origin: string
+  cidrs?: string[]
+}
+
 const REQUEST_TIMEOUT_MS = 15_000
 
 /** The team server names its errors in snake_case; gateways answer in prose, HTML or nothing. */
@@ -319,6 +325,13 @@ export class TeamHttpClient {
     teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
     return this.request('POST', '/api/v1/teams', body, { fields: ['receipt'] })
+  }
+
+  getModelOrigins(
+    teamId: string,
+  ): Promise<TeamHttpResult<{ modelOrigins: WireModelOrigin[]; policyVersion: number }>> {
+    const shape = { lists: ['modelOrigins'], fields: ['policyVersion'] }
+    return this.read(`/api/v1/teams/${teamId}/model-origins`, shape)
   }
 
   listMembers(teamId: string): Promise<TeamHttpResult<{ members: WireMemberRecord[] }>> {

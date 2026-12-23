@@ -16,7 +16,7 @@ import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
 import { companySignInProblem, ownSignInProblem } from './server-sign-in'
-import { useTeamText, useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 
 const ENDS_SOON_MS = 60 * 60_000
@@ -88,6 +88,7 @@ export function TeamConnectionNotice({
         ? ownSignInProblem(ty, ts, ownStatus)
         : companySignInProblem(ty, { name: server, origin: instanceOrigin }, session, clientVersion)
   const body = ((): string | null => {
+    if (summary.deviceNotAllowed) return formatTeamError(t, 'device_not_allowed')
     if (connection === 'partial') return showsSaved ? t('teamWorkspace.common.partlyRead') : null
     if (waiting && !unconfirmed) {
       return signedOut

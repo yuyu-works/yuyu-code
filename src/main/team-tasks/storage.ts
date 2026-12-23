@@ -135,7 +135,7 @@ export class TaskStore {
   private readonly runs: string
 
   /** `teamDir` is the team's own, from `teamDirPath`. */
-  constructor(private readonly teamDir: string) {
+  constructor(readonly teamDir: string) {
     this.dir = teamTasksPath(teamDir)
     this.outbox = join(this.dir, 'outbox')
     this.runs = teamTaskRunsPath(teamDir)
