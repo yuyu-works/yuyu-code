@@ -68,8 +68,12 @@ export const AGENT_INBOX_LIMITS = {
   maxImagePathChars: 1_024,
   maxImageBytes: 10 * 1024 * 1024,
   maxHtmlBytes: GENUI_LIMITS.maxHtmlBytes,
-  maxOpenItems: 200,
+  /** Done messages kept. Open ones are never dropped for their number. */
   maxDoneItems: 200,
+  /** Messages in a page of a list read with a cursor. */
+  pageItems: 100,
+  /** Open messages, newest first, in a list read without one, which a slow line takes whole. */
+  unpagedOpenItems: 200,
   maxListLimit: 500,
   defaultListLimit: 200,
   defaultHtmlWidth: 720,

@@ -11660,7 +11660,10 @@ export class AgentHost {
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
-      'agentInbox.list': (params) => ({ items: this.agentInbox.list(params) }),
+      'agentInbox.list': ({ cursor, ...filter }) =>
+        cursor === undefined
+          ? { items: this.agentInbox.list(filter) }
+          : this.agentInbox.page({ ...filter, cursor }),
       'agentInbox.answer': (params, { portId, device }) =>
         this.answerAgentInbox(params, portId, fromDevice(device)),
       'agentInbox.markRead': ({ id, unread }) => ({
