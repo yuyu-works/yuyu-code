@@ -999,7 +999,7 @@ describe('Outbox 按字节流控与高优插队调度', () => {
   })
 })
 
-describe('Bot states waiting for a slow device', () => {
+describe('States waiting for a slow device', () => {
   const json = (value: unknown) => ({ kind: 'json' as const, value })
   /** A Bot's whole state, about as long as a host sends it. */
   const changed = (id: string, activeCount: number) =>
@@ -1135,5 +1135,23 @@ describe('Bot states waiting for a slow device', () => {
     expect(written[0]!.sendStartedAt - written[0]!.enqueuedAt).toBeLessThan(2_000)
     await pass(10_000)
     expect(conn.sent.at(-1)!.message).toEqual(changed('bot-a', count))
+  })
+
+  it('sends only the newest of each other state that says everything', async () => {
+    const { outbox, release } = await heldUp()
+    const states = (n: number) =>
+      [
+        { type: 'settings.changed', settings: { n } },
+        { type: 'sync.changed', state: { n } },
+        { type: 'bot.channelsChanged', channels: [n] },
+        { type: 'bot.memoryProposals', botId: 'bot-a', proposals: [n] },
+        { type: 'bot.memoryProposals', botId: 'bot-b', proposals: [n] },
+        { type: 'market.mcpCheckChanged', serverId: 'server-1', check: { n } },
+        { type: 'market.mcpToolsChanged', serverId: 'server-1', changes: { n } },
+        { type: 'autofix.changed', watch: { prUrl: 'https://example.com/pull/1', n } },
+        { type: 'projects.deepScanProgress', progress: { scanId: 'scan-1', n } },
+      ].map((event) => json({ type: 'event', event }))
+    for (const n of [1, 2, 3]) for (const state of states(n)) await outbox.push(state)
+    expect(release()).toEqual(states(3))
   })
 })
