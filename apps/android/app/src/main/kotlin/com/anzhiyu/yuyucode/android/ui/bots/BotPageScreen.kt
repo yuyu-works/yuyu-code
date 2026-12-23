@@ -414,6 +414,7 @@ fun BotPageScreen(
                         waitingCount = waitingTasksCount,
                         activeCount = runningTasksCount + taskSections.queued.size,
                         isPersonalAgent = hostState.isPersonalBot(bot.id),
+                        waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
                     )
                 }
 
