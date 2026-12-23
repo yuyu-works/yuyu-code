@@ -281,7 +281,8 @@ export function bridgeRemoteDesktopDataLane(
     rdSessionId: string
     signal: AbortSignal
     active(): void
-    release(): void
+    /** A stream ended, by the device or by this computer's own side of the viewer. */
+    release(by: 'device' | 'here'): void
     rejected(): void
   },
 ): () => void {
@@ -331,6 +332,7 @@ export function bridgeRemoteDesktopDataLane(
 
     await new Promise<void>((resolve) => {
       let settled = false
+      let by: 'device' | 'here' = 'device'
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       const pendingFromMain: Uint8Array[] = []
       let lastReportedBucket = 0
@@ -387,12 +389,12 @@ export function bridgeRemoteDesktopDataLane(
           })
           stream.onEnd(() => {
             port.send({ type: 'lane.end' })
-            dedicated?.release()
+            dedicated?.release(by)
           })
           stream.onClose((error) => {
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
-            dedicated?.release()
+            dedicated?.release(by)
           })
           return
         }
@@ -414,6 +416,7 @@ export function bridgeRemoteDesktopDataLane(
             request.reject(msg.error ?? unavailable())
             done()
           } else {
+            by = 'here'
             void stream?.cancel(msg.error).catch(() => {})
           }
           port.close()
@@ -425,6 +428,7 @@ export function bridgeRemoteDesktopDataLane(
           request.reject(unavailable())
           done()
         } else if (stream && !stream.closed) {
+          by = 'here'
           void stream.cancel(unavailable()).catch(() => {})
         }
       })

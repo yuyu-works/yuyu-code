@@ -13328,7 +13328,8 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const initial = initialRead.delivery
     expect(initial.choice).toBeUndefined()
     expect(initial.held).toBeUndefined()
-    for (const caller of ['another-device', null]) {
+    // The home's host ID, which any device may claim, is no more than another device's.
+    for (const caller of ['another-device', 'home-host-id', null]) {
       await expect(
         sessions.botWorkDelivery('remote-work-delivery', { op: 'read' }, caller),
       ).rejects.toMatchObject({ code: 'forbidden' })

@@ -12728,8 +12728,9 @@ export class AgentHost {
               }
             : { kind: 'main' },
         }),
+      // Requests name the computer that runs them by its host ID, which is not its device ID.
       'bots.workRetry': (params, { device }) =>
-        this.bots.remoteWorkRetry(device?.id ?? null, params),
+        this.bots.remoteWorkRetry(device?.hostId ?? null, params),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),

@@ -52,7 +52,7 @@ import {
   type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
-import { deviceId } from '@shared/remote/device'
+import { deviceId, hostOfDevice } from '@shared/remote/device'
 import {
   diffHostDisplayNames,
   hostDisplayName,
@@ -1444,6 +1444,7 @@ async function start(): Promise<void> {
     // Another host's session is read and answered through the relay the windows use.
     callRemote: (hostId, method, params) => hostSessions.call(hostId, method, params),
     openRemotes: () => hostSessions.openHosts(),
+    hostOfDevice: (id) => hostOfDevice(remoteHostRef?.devices ?? [], id),
     open: (target) => {
       if (target?.kind === 'task') {
         sendCommand({ kind: 'open-task', taskId: target.taskId })
@@ -2460,6 +2461,7 @@ async function start(): Promise<void> {
         }
       },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      hostOfDevice: (id) => hostOfDevice(remoteHost.devices, id),
     })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {

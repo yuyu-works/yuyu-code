@@ -278,6 +278,8 @@ export interface HostDataLaneOptions {
   log: LogFn
   idleMs?: number
   keepalive?: KeepaliveTimings
+  /** Called before a lane that stopped answering ends, while its streams are still open. */
+  onSilent?: () => void
   onEnded: () => void
 }
 
@@ -367,6 +369,7 @@ export class HostDataLane {
         patienceMs: () => lanePatience(this.mux),
         silent: () => {
           this.log('info', `Data lane for device ${this.device.id} stopped answering`)
+          options.onSilent?.()
           this.end()
         },
       })
