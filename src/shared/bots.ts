@@ -2604,6 +2604,9 @@ export const BOT_MAX_IGNORED_REMOTE_SESSIONS = 64
 
 const BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS = 256
 
+/** Maximum number of joined webhook deliveries a single Bot request knows again, the newest. */
+export const BOT_MAX_JOINED_DEDUP_KEYS = 100
+
 /**
  * Normalizes excluded prior remote session IDs from storage or runtime input: trims entries,
  * drops non-strings, blanks, and oversized values, deduplicates keeping the latest occurrence
@@ -2718,6 +2721,8 @@ export interface BotRequest extends ErrorTemplate {
   error: string | null
   /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
   dedupKey: string | null
+  /** The keys of webhook deliveries that joined it while it was open, which only the host uses. */
+  joinedDedupKeys?: string[]
   createdAt: number
   updatedAt: number
   startedAt: number | null
