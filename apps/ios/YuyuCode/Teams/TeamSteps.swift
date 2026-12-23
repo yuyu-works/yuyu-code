@@ -22,34 +22,101 @@ struct TeamStep<Content: View, Actions: View>: View {
   var back: (() -> Void)?
   @ViewBuilder let content: () -> Content
   @ViewBuilder let actions: () -> Actions
-  /// On a small screen everything moves closer together.
-  @State private var isShort = false
+  @Environment(\.dynamicTypeSize) private var textSize
+  /// What the keyboard leaves of the page.
+  @State private var height = CGFloat.infinity
+  @State private var buttonsHeight: CGFloat = 0
 
   var body: some View {
+    // On a small screen and in the largest type, everything moves closer together.
+    let isShort = height < 700 || textSize.isAccessibilitySize
+    // Where the buttons would take up most of the page, they scroll along, and so does Back.
+    let isLong = buttonsHeight > height / 2
+    // With the keyboard open on a small screen, the title goes next to Back.
+    let hasBar = reach == nil && height < 400 && !isLong && !textSize.isAccessibilitySize
     StartPage(width: 480) {
       VStack(spacing: 0) {
-        StartCenterHead(title: Text(verbatim: title), detail: text.map { Text(verbatim: $0) }) {
-          if let reach { PairingReach(state: reach, other: other, size: isShort ? 48 : 60) }
+        if hasBar {
+          if let text {
+            Text(verbatim: text)
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.horizontal, 24)
+          }
+        } else {
+          StartCenterHead(title: Text(verbatim: title), detail: text.map { Text(verbatim: $0) }) {
+            if let reach { PairingReach(state: reach, other: other, size: isShort ? 48 : 60) }
+          }
         }
         VStack(spacing: 0) { content() }
+          .environment(\.isShortPage, isShort)
           .padding(.horizontal, 20)
-          .padding(.top, isShort ? 16 : 24)
+          .padding(.top, hasBar ? 12 : isShort ? 16 : 24)
+        if isLong { buttons.padding(.horizontal, 20).padding(.top, 24).id(TeamStepPart.buttons) }
       }
-      .padding(.top, reach == nil ? (isShort ? 36 : 48) : (isShort ? 24 : 64))
+      .padding(.top, hasBar ? 52 : reach == nil ? (isShort ? 36 : 48) : (isShort ? 24 : 64))
+      .overlay(alignment: .topLeading) { if isLong { backButton } }
     } actions: {
-      if let note { TeamStepNote(text: note) }
-      actions()
+      if !isLong { buttons }
     }
-    .overlay(alignment: .topLeading) {
-      if let back { TeamStepBack(action: back) }
+    .overlay(alignment: .top) {
+      // What scrolls away fades out below the clock, or below the title next to Back, as it does above the buttons.
+      let ground = Palette.app
+      VStack(spacing: 0) {
+        ground
+        LinearGradient(colors: [ground, ground.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 14)
+      }
+      .ignoresSafeArea(edges: .top)
+      .frame(height: hasBar ? 62 : 14)
+      .allowsHitTesting(false)
     }
-    .onGeometryChange(for: Bool.self) {
-      $0.size.height < 620
+    .overlay(alignment: .top) {
+      if hasBar {
+        Text(verbatim: title)
+          .font(.headline)
+          .lineLimit(2)
+          .minimumScaleFactor(0.8)
+          .multilineTextAlignment(.center)
+          .frame(height: 44)
+          .padding(.horizontal, 64)
+          .padding(.top, 4)
+          .accessibilityAddTraits(.isHeader)
+      }
+    }
+    .overlay(alignment: .topLeading) { if !isLong { backButton } }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.height
     } action: {
-      isShort = $0
+      height = $0
     }
     .modifier(HiddenInAppSwitcher(isAsking: isAsking))
   }
+
+  private var buttons: some View {
+    VStack(spacing: 10) {
+      if let note { TeamStepNote(text: note) }
+      actions()
+    }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.height
+    } action: {
+      buttonsHeight = $0
+    }
+  }
+
+  @ViewBuilder private var backButton: some View {
+    if let back { TeamStepBack(action: back) }
+  }
+}
+
+/// What a step's page scrolls to by itself.
+enum TeamStepPart: Hashable { case remarks, buttons }
+
+extension EnvironmentValues {
+  /// Whether a step's page has little room, on a small screen or in the largest type.
+  @Entry var isShortPage = false
 }
 
 extension TeamStep where Content == EmptyView {
@@ -272,9 +339,10 @@ extension String {
 struct TeamCode: View {
   /// Nil until there is one.
   let code: String?
-  var side: CGFloat = 208
+  @Environment(\.isShortPage) private var isShort
 
   var body: some View {
+    let side: CGFloat = isShort ? 160 : 208
     ZStack {
       if let image = code.flatMap(Self.image) {
         Image(image, scale: 1, label: Text("Approval code. Scan it with your other device.", tableName: "Yuyu"))
@@ -286,7 +354,7 @@ struct TeamCode: View {
       }
     }
     .frame(width: side, height: side)
-    .padding(20)
+    .padding(isShort ? 14 : 20)
     .background(.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
     .shadow(color: .black.opacity(0.06), radius: 12, y: 6)
@@ -306,6 +374,7 @@ struct TeamDigitsCard: View {
   let digits: TeamDigits
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.isShortPage) private var isShort
   @State private var isShown = false
 
   var body: some View {
@@ -321,7 +390,7 @@ struct TeamDigitsCard: View {
             .foregroundStyle(Palette.ink3)
             .frame(minWidth: 64, alignment: .leading)
           Text(verbatim: group)
-            .font(Typography.mono(34, relativeTo: .largeTitle))
+            .font(Typography.mono(isShort ? 30 : 34, relativeTo: .largeTitle))
             .tracking(2)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -329,7 +398,7 @@ struct TeamDigitsCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.vertical, isShort ? 9 : 12)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(yuyuText("Group \(index + 1)")), \(group.spelledOut)"))
       }

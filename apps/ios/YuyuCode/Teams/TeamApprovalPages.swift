@@ -368,38 +368,55 @@ private struct TeamFillPage: View {
   /// The team can only be read for now.
   let isStopped: Bool
   let later: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// It changes as the keyboard opens and closes.
+  @State private var height: CGFloat = 0
 
   var body: some View {
     let right = approval.entry.matching(digits)
-    TeamCountdown(until: until) { now in
-      TeamStep(
-        reach: nil, title: words.fillTitle, text: words.fillText, note: note, isAsking: approval.isAsking, back: later
-      ) {
-        TeamDigitBoxes(entry: $approval.entry, digits: digits)
-        // From "2 minutes left" on.
-        let isLate = until.timeIntervalSince(now) <= 120
-        VStack(spacing: 4) {
-          line(right: right, isLate: isLate)
-          // It takes the place of what helps along, and stands under what has to be said.
-          if isLate { TeamStepNote(text: until.timeLeft(from: now), isAnnounced: false) }
-        }
-        .padding(.top, 12)
-      } actions: {
-        SteadyButton(
-          title: approval.isBusy
-            ? yuyuText("Approving…") : approval.holdup == .overtaken ? yuyuText("Try again") : words.approveTitle,
-          kind: .primary
+    ScrollViewReader { page in
+      TeamCountdown(until: until) { now in
+        TeamStep(
+          reach: nil, title: words.fillTitle, text: words.fillText, note: note, isAsking: approval.isAsking,
+          back: later
         ) {
-          Task { await approval.approve() }
+          TeamDigitBoxes(entry: $approval.entry, digits: digits) {
+            VStack(spacing: 4) { remarks(right: right, now: now) }.id(TeamStepPart.remarks)
+          }
+        } actions: {
+          SteadyButton(
+            title: approval.isBusy
+              ? yuyuText("Approving…") : approval.holdup == .overtaken ? yuyuText("Try again") : words.approveTitle,
+            kind: .primary
+          ) {
+            Task { await approval.approve() }
+          }
+          .disabled(right < 3 || approval.isBusy || isStopped)
+          SteadyTextButton(title: yuyuText("They really don’t match")) { approval.stop() }.disabled(approval.isBusy)
         }
-        .disabled(right < 3 || approval.isBusy || isStopped)
-        SteadyTextButton(title: yuyuText("They really don’t match")) { approval.stop() }.disabled(approval.isBusy)
       }
+      // Where the page scrolls, what is said about a group stays in sight, and in the end the buttons do.
+      .onChange(of: approval.entry) { follow(page, right) }
+      .onChange(of: height) { follow(page, right) }
+    }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.height
+    } action: {
+      height = $0
     }
     .sensoryFeedback(trigger: right) { $1 > $0 ? .impact(weight: .light) : nil }
   }
 
-  @ViewBuilder private func line(right: Int, isLate: Bool) -> some View {
+  private func follow(_ page: ScrollViewProxy, _ right: Int) {
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+      page.scrollTo(TeamStepPart.remarks, anchor: .bottom)
+      if right == 3 { page.scrollTo(TeamStepPart.buttons, anchor: .bottom) }
+    }
+  }
+
+  @ViewBuilder private func remarks(right: Int, now: Date) -> some View {
+    // From "2 minutes left" on.
+    let isLate = until.timeIntervalSince(now) <= 120
     if right == 3 {
       TeamStepNote(text: yuyuText("All 3 groups match"))
     } else if approval.entry.groups[right].count == TeamDigitEntry.length {
@@ -407,28 +424,38 @@ private struct TeamFillPage: View {
     } else if !isLate {
       TeamStepNote(text: yuyuText("A match moves you to the next group."))
     }
+    // It takes the place of what helps along, and stands under what has to be said.
+    if isLate { TeamStepNote(text: until.timeLeft(from: now), isAnnounced: false) }
   }
 }
 
-private struct TeamDigitBoxes: View {
+private struct TeamDigitBoxes<Remarks: View>: View {
   @Binding var entry: TeamDigitEntry
   let digits: TeamExpectedDigits
+  /// What is said about the group at hand.
+  @ViewBuilder let remarks: Remarks
   @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.isShortPage) private var isShort
 
   private enum Look { case right, wrong, active, later }
 
   var body: some View {
-    let layout =
-      textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 10))
+    let isLarge = textSize.isAccessibilitySize
+    let layout = isLarge ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 10))
     let right = entry.matching(digits)
-    layout {
-      ForEach(entry.groups.indices, id: \.self) { index in
-        let group = entry.groups[index]
-        box(
-          index, group,
-          look: index < right
-            ? .right : index > right ? .later : group.count == TeamDigitEntry.length ? .wrong : .active)
+    VStack(spacing: 12) {
+      layout {
+        ForEach(entry.groups.indices, id: \.self) { index in
+          let group = entry.groups[index]
+          box(
+            index, group,
+            look: index < right
+              ? .right : index > right ? .later : group.count == TeamDigitEntry.length ? .wrong : .active)
+          // The boxes fill the page in the largest type, and under all of them it would be out of sight.
+          if isLarge, index == min(right, 2) { remarks }
+        }
       }
+      if !isLarge { remarks }
     }
   }
 
@@ -448,7 +475,7 @@ private struct TeamDigitBoxes: View {
         text: group, name: name, isActive: entry.active == index, ink: ink, begin: { entry.go(to: index, digits) },
         type: { entry.type($0, digits) }, delete: { entry.delete() }
       )
-      .frame(maxWidth: .infinity, minHeight: 56)
+      .frame(maxWidth: .infinity, minHeight: isShort ? 48 : 56)
       .padding(.horizontal, 6)
       .background(ground, in: shape)
       .overlay(shape.strokeBorder(edge, lineWidth: look == .active ? 2 : 1.5))

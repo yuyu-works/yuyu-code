@@ -203,6 +203,8 @@ struct TeamCard<Actions: View>: View {
       }
       if Actions.self != EmptyView.self { VStack(spacing: 10) { actions } }
     }
+    // A row of a list is measured first, and its buttons would give way in the largest type.
+    .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(16)
     .background {
