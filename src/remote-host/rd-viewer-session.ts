@@ -288,12 +288,14 @@ export class ViewerSession {
       const attempt = await this.race.next()
       if (this.over) return
       if (!attempt) return this.fail(this.reason())
+      // Or an earlier try of this window, whose line broke when the host had it already.
+      const replaces = this.options.params.replaces ?? this.ids[0]
       const carrier = this.carrierOn(attempt)
       this.hands = carrier
       this.show(carrier)
       for (const message of this.early.splice(0)) this.control(message)
       try {
-        const params = this.openParams(this.mode)
+        const params = { ...this.openParams(this.mode), ...(replaces ? { replaces } : {}) }
         if (this.options.params.takeOver === true) params.takeOver = true
         await carrier.viewer.openControl(params, this.ending.signal)
         await carrier.viewer.openVideo(this.ending.signal)
@@ -430,7 +432,8 @@ export class ViewerSession {
     const holder = message.activeController?.viewerId
     // One that only brings the picture so far says nothing about the window's control.
     let mode = (carrier === this.hands && message.mode) || this.mode
-    // The host has not noticed yet that an earlier viewer of this window lost its line.
+    // The host has not noticed yet that an earlier viewer of this window lost its line, and is an
+    // older one, which does not hand the control over by itself.
     const own = !!holder && (holder === replaces || this.ids.includes(holder))
     if (this.mode === 'control' && mode === 'view' && own) {
       carrier.viewer.write({ type: 'session.takeOver' })

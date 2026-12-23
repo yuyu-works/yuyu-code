@@ -124,6 +124,7 @@ interface Viewer {
   id: string
   mode: RemoteDesktopMode
   asked: RemoteDesktopMode
+  replaces: string | undefined
   control: Stream
   video: Stream | null
   sent: number
@@ -137,8 +138,14 @@ class Host {
   readonly viewers = new Map<string, Viewer>()
   readonly typed: string[] = []
   controller: string | null = null
+  /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
+  handsOver = false
 
-  open(stream: Stream, channel: string, meta: { viewerId: string; mode: RemoteDesktopMode }): void {
+  open(
+    stream: Stream,
+    channel: string,
+    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string },
+  ): void {
     const id = meta.viewerId
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
       const viewer = this.viewers.get(id)!
@@ -151,6 +158,7 @@ class Host {
       id,
       mode: 'view',
       asked: meta.mode,
+      replaces: meta.replaces,
       control: stream,
       video: null,
       sent: 0,
@@ -159,7 +167,8 @@ class Host {
       closed: false,
     }
     this.viewers.set(id, viewer)
-    if (meta.mode === 'control' && this.controller === null) this.promote(viewer, false)
+    const own = this.handsOver && !!meta.replaces && this.controller === meta.replaces
+    if (meta.mode === 'control' && (own || this.controller === null)) this.promote(viewer, false)
     stream.read = (message) => this.read(viewer, message as RemoteDesktopViewerToHostControl)
     stream.gone = () => {
       viewer.closed = true
@@ -496,6 +505,7 @@ describe('which way a picture takes', () => {
     await passed(700)
     expect(t.lives()).toEqual([`rd-relay at ${850 + OPENING}`])
     expect(t.host.controller).toBe(t.viewers()[1]!.id)
+    expect(t.viewers().map(({ replaces }) => replaces)).toEqual([undefined, first])
   })
 
   describe('when the line to a relay breaks', () => {
@@ -852,10 +862,10 @@ describe('a picture that ends', () => {
 })
 
 describe('a window that comes back', () => {
-  async function back(holder: string) {
+  async function back(holder: string, handsOver = false) {
     const plan: Plan = { direct: { at: 0 } }
     const t = open(plan, { replaces: 'rd_before' })
-    t.host.controller = holder
+    Object.assign(t.host, { controller: holder, handsOver })
     await passed(1_000)
     return t
   }
@@ -866,6 +876,13 @@ describe('a window that comes back', () => {
     expect(t.host.controller).toBe(viewer!.id)
     const ready = t.of('control')[0]!.message.message
     expect(ready).toMatchObject({ mode: 'control', activeController: { viewerId: viewer!.id } })
+  })
+
+  it('names that viewer, and leaves the rest to a host that hands the control over', async () => {
+    const t = await back('rd_before', true)
+    const [viewer] = t.viewers()
+    expect(viewer).toMatchObject({ replaces: 'rd_before', mode: 'control' })
+    expect(viewer!.read.filter(({ type }) => type === 'session.takeOver')).toEqual([])
   })
 
   it('leaves it with anybody else', async () => {

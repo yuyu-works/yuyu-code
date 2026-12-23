@@ -1757,6 +1757,7 @@ function openWebRemoteDesktopBinaryViewer(
       viewerId,
       mode: params?.mode ?? 'control',
       ...(params?.takeOver === true ? { takeOver: true } : {}),
+      ...(params?.replaces ? { replaces: params.replaces } : {}),
       ...(params?.quality ? { quality: params.quality } : {}),
       ...(params?.codec ? { codec: params.codec } : {}),
       ...(typeof params?.displayIndex === 'number' ? { displayIndex: params.displayIndex } : {}),

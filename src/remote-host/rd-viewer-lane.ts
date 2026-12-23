@@ -49,7 +49,11 @@ export class HostViewer {
     return this.over || this.lane.closed
   }
 
-  async openControl(params: RemoteDesktopOpenParams, signal: AbortSignal): Promise<void> {
+  /** `replaces` is the window's viewer whose line broke. */
+  async openControl(
+    params: RemoteDesktopOpenParams & { replaces?: string },
+    signal: AbortSignal,
+  ): Promise<void> {
     const stream = await this.lane.openStream(
       {
         kind: 'plugin',
