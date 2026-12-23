@@ -25,12 +25,19 @@ vi.mock('./i18n', () => ({
 const { pickPluginFiles } = await import('./plugin-files')
 
 function addWindow(id: number, more: Record<string, boolean> = {}): object {
-  const is = { destroyed: false, focused: true, visible: true, loading: false, ...more }
+  const is = {
+    destroyed: false,
+    gone: false,
+    focused: true,
+    visible: true,
+    loading: false,
+    ...more,
+  }
   const window = {
     isDestroyed: () => is.destroyed,
     isFocused: () => is.focused,
     isVisible: () => is.visible,
-    webContents: { isLoadingMainFrame: () => is.loading },
+    webContents: { isDestroyed: () => is.gone, isLoadingMainFrame: () => is.loading },
   }
   electron.windows.set(id, window)
   return window
@@ -75,6 +82,7 @@ describe("the picker of a plugin's page", () => {
   it.each([
     ['is gone', null],
     ['is closed', { destroyed: true }],
+    ['has lost its page', { gone: true }],
     ['is behind another', { focused: false }],
     ['is hidden', { visible: false }],
     ['is loading another page', { loading: true }],

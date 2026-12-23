@@ -7,6 +7,7 @@ import { BrowserWindow, dialog } from 'electron'
 import type { PluginPickAnswer, PluginPickRequest } from '@shared/plugin-files'
 import type { MediaRef } from '@shared/plugin-media'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 
 const EXTENSIONS: Record<MediaRef['mime'], string[]> = {
   'image/png': ['png'],
@@ -20,11 +21,8 @@ const open = new Set<number>()
 /** The window, while the user works in it: a picker never comes up over anything else. */
 function windowInUse(id: number): BrowserWindow | null {
   const window = BrowserWindow.fromId(id)
-  return window &&
-    !window.isDestroyed() &&
-    window.isFocused() &&
-    window.isVisible() &&
-    !window.webContents.isLoadingMainFrame()
+  const page = liveContents(window)
+  return window && page && window.isFocused() && window.isVisible() && !page.isLoadingMainFrame()
     ? window
     : null
 }
