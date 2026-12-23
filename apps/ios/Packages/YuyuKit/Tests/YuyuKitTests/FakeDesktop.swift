@@ -136,6 +136,10 @@ final class FakeDesktop: Sendable {
 /// A sponsor's node in the same process: it joins each viewer to the computer behind it, or refuses
 /// it with one of its close codes.
 final class FakeNode: Sendable {
+  /// What a node may tell a viewer once the computer's end went, by which of the computer's
+  /// connections goes first: the one it took the viewer on, or the one it signed in with.
+  static let goneCodes = [1000, 4404]
+
   private struct State {
     var refusals: [Int] = []
     var isDown = false
@@ -143,9 +147,10 @@ final class FakeNode: Sendable {
   }
 
   private let desktop: FakeDesktop
+  fileprivate let goneCode: Int
   private let state = Mutex(State())
 
-  init(_ desktop: FakeDesktop) { self.desktop = desktop }
+  init(_ desktop: FakeDesktop, gone goneCode: Int) { (self.desktop, self.goneCode) = (desktop, goneCode) }
 
   /// How often a viewer opened a socket to it.
   var dials: Int { state.withLock { $0.sockets.count } }
@@ -202,8 +207,8 @@ private final class FakeNodeSocket: RelaySocket {
         inbox.continuation.yield(.text(#"{"type":"joined"}"#))
         Task {
           while let data = try? await computer.receive() { inbox.continuation.yield(.data(data)) }
-          // A node says this of a computer that closes its end and of one that is gone alike.
-          end(1000)
+          // A node says the same of a computer that closes its end and of one that is gone.
+          end(node.goneCode)
         }
       }
     }

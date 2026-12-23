@@ -855,8 +855,10 @@ private final class NodeBench: Sendable {
   let control: RemoteChannel
   let recorder: Recorder
 
-  /// Nothing answers at `addresses`.
-  init(timing: RemoteChannel.Timing = fastTiming, p2p: P2P = .unknown, addresses: [DirectAddress] = []) async throws {
+  /// Nothing answers at `addresses`. The node ends a viewer with `gone` once the computer's end went.
+  init(
+    timing: RemoteChannel.Timing = fastTiming, p2p: P2P = .unknown, addresses: [DirectAddress] = [], gone: Int = 1000
+  ) async throws {
     (regions, account) = await cloud.connected()
     let id = try #require(account.pairingAccount.id)
     phone.account.withLock { $0 = id }
@@ -868,7 +870,7 @@ private final class NodeBench: Sendable {
     await host.offer(features: [dataLaneFeature, rdRelayFeature] + (p2p == .unknown ? [] : [P2PConstants.dataFeature]))
     await host.setDesktopPrepareReason(nil)
     desktop = FakeDesktop(key: host.key)
-    node = FakeNode(desktop)
+    node = FakeNode(desktop, gone: gone)
     peers = FakePeers(desktop)
     if p2p == .blocked { peers.block() }
     let relay = try #require(await host.relay)
@@ -1113,8 +1115,8 @@ extension RDRegionTests {
 
   /// The node says no more than that the computer's end went. A computer that still answers where
   /// the picture was opened ended it itself.
-  @Test func leavesAPictureTheComputerEndedToTheUser() async throws {
-    let bench = try await NodeBench()
+  @Test(arguments: FakeNode.goneCodes) func leavesAPictureTheComputerEndedToTheUser(_ code: Int) async throws {
+    let bench = try await NodeBench(gone: code)
     let screen = await Screen(bench)
     try await waitFor { await screen.pictures == 1 }
     bench.desktop.endAll()
@@ -1123,34 +1125,47 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
-  /// An older computer ends the picture as the session goes on with another connection.
-  @Test func bringsBackAPictureThatEndedAsTheSessionWentOn() async throws {
-    let bench = try await NodeBench()
+  /// Any other comes back by itself: an older computer ends the picture as the session goes on with
+  /// another connection, and one whose line went loses both.
+  @Test(arguments: ["moved", "gone", "silent"], FakeNode.goneCodes)
+  func bringsBackAPictureThatEndedWithTheSessionsConnection(_ session: String, code: Int) async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .milliseconds(500)
+    let bench = try await NodeBench(timing: timing, gone: code)
     let screen = await Screen(bench)
     try await waitFor { await screen.pictures == 1 }
-    try await bench.dropSession()
-    bench.desktop.endAll()
+    switch session {
+    case "moved":
+      try await bench.dropSession()
+      bench.desktop.endAll()
+    case "gone": try await bench.dropSession { bench.desktop.endAll() }
+    default:
+      await bench.host.silence()
+      bench.desktop.endAll()
+    }
     try await waitFor { await screen.pictures == 2 }
     await bench.control.stop()
   }
 
-  /// Nor is another way tried then, be it the first picture or one that comes back.
-  @Test(arguments: FakeDesktop.Point.allCases, [false, true])
-  func leavesAPictureEndedWhileItOpensToTheUser(at point: FakeDesktop.Point, again: Bool) async throws {
-    let bench = try await NodeBench(p2p: .blocked)
-    let last = again ? try await bench.watched().session.route : nil
-    let dials = bench.node.dials
-    bench.desktop.endViewers(at: point)
-    let viewer = bench.watch(after: last)
-    try await waitFor { viewer.ending != nil }
-    #expect(viewer.ending == .over)
-    #expect(bench.node.dials == dials + 1)
-    await bench.control.stop()
+  /// Nor is another way tried for one the computer ended, be it the first or one that comes back.
+  @Test(arguments: FakeDesktop.Point.allCases, FakeNode.goneCodes)
+  func leavesAPictureEndedWhileItOpensToTheUser(at point: FakeDesktop.Point, code: Int) async throws {
+    for again in [false, true] {
+      let bench = try await NodeBench(p2p: .blocked, gone: code)
+      let last = again ? try await bench.watched().session.route : nil
+      let dials = bench.node.dials
+      bench.desktop.endViewers(at: point)
+      let viewer = bench.watch(after: last)
+      try await waitFor { viewer.ending != nil }
+      #expect(viewer.ending == .over, "again: \(again)")
+      #expect(bench.node.dials == dials + 1, "again: \(again)")
+      await bench.control.stop()
+    }
   }
 
   /// What the computer said before its end went counts, though the session cannot be asked.
-  @Test func hearsTheComputersLastWord() async throws {
-    let bench = try await NodeBench()
+  @Test(arguments: FakeNode.goneCodes) func hearsTheComputersLastWord(_ code: Int) async throws {
+    let bench = try await NodeBench(gone: code)
     let viewer = try await bench.watched()
     try await bench.loseSession()
     try await bench.desktop.say(

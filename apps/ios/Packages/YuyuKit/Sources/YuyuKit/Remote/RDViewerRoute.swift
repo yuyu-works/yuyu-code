@@ -52,8 +52,9 @@ struct RDViewerBinding: Sendable, Equatable {
 
   static func ending(code: Int?) -> Ending {
     switch code {
-    case 1000: .left
-    case 4404: .lost
+    // By which of the computer's connections to the node went first: the one it took the viewer on,
+    // or the one it signed in with. A computer that ends the picture closes both at once.
+    case 1000, 4404: .left
     case let code? where (4400..<4500).contains(code): .refused
     default: .lost
     }
