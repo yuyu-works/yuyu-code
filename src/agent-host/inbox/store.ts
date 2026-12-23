@@ -14,6 +14,7 @@ import {
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
   type AgentInboxArtifact,
+  type AgentInboxCardRef,
   type AgentInboxDone,
   type AgentInboxFact,
   type AgentInboxItem,
@@ -241,6 +242,14 @@ export class AgentInboxStore {
       if (!kinds || kinds.includes(item.kind)) return true
     }
     return false
+  }
+
+  /** The cards `sessionId` posted after `since`, oldest first, whether or not they are answered. */
+  postedAfter(sessionId: string, since: number): AgentInboxCardRef[] {
+    return [...this.items.values()]
+      .filter((item) => item.sessionId === sessionId && item.createdAt > since)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(({ id, title }) => ({ id, title }))
   }
 
   /** All session blob hashes still referenced by option previews of `sessionId`. */

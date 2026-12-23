@@ -34,7 +34,9 @@ import {
   type StopReason,
   type ThreadEntry,
   type TurnUsage,
+  type FromYuyuEvent,
 } from '@shared/thread'
+import { formatRetryAtIso } from '@shared/session-failure'
 import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
@@ -35895,6 +35897,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         continueAfterLimit?: boolean
         autoSwitchAccountOnLimit?: boolean
         concurrencyRetryBackoffMs?: number
+        agentInbox?: SessionManagerDeps['agentInbox']
       } = {},
     ) => {
       syncOptionsStore()
@@ -35902,6 +35905,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         {},
         {
           now: () => clock,
+          ...(opts.agentInbox ? { agentInbox: opts.agentInbox } : {}),
           threads,
           options: optionsStore,
           ...(opts.concurrencyRetryBackoffMs !== undefined
@@ -36326,6 +36330,102 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       }
     },
   )
+
+  it('tells the agent when an inbox answer was given, how long it waited and what came since', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-time')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let gate = Promise.withResolvers<void>()
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      await gate.promise
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const answer = (inboxId: string, time?: number): FromYuyuEvent => ({
+      kind: 'inbox_answer',
+      inboxId,
+      inboxKind: 'hand_off',
+      ...(time !== undefined ? { answeredAt: time } : {}),
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+    const time = formatRetryAtIso(answeredAt)
+    let { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+      const card = (title: string) =>
+        inbox.add({ sessionId: id, kind: 'hand_off', title, taskTitle: 'Release' })
+      const first = card('Tag the release')
+      gate.resolve()
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+      // Delivered at once.
+      gate = Promise.withResolvers<void>()
+      expect(await sessions.deliverInboxAnswer(id, 'At once', answer(first.id, answeredAt))).toBe(
+        true,
+      )
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+      expect(sentText(1)).toBe(`At once\n\nReply timing: the user answered at ${time}.`)
+
+      // Queued behind the running turn, while the session posts another card.
+      await sessions.deliverInboxAnswer(id, 'Waited', answer(first.id, answeredAt))
+      at(answeredAt + 3 * 3_600_000)
+      const second = card('Publish the notes')
+      inbox.add({ sessionId: 'other', kind: 'hand_off', title: 'Elsewhere', taskTitle: 'Other' })
+      gate.resolve()
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(sentText(2)).toContain(`the user answered at ${time}.`)
+      expect(sentText(2)).toContain('waited 3 h before it reached you')
+      expect(sentText(2)).toContain(`"Publish the notes" (${second.id})`)
+      expect(sentText(2)).not.toContain('Tag the release')
+      expect(sentText(2)).not.toContain('Elsewhere')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+      // Queued when the app closes; the second one as a version without answer times saved it.
+      gate = Promise.withResolvers<void>()
+      at(answeredAt + 4 * 3_600_000)
+      await sessions.prompt(id, [{ type: 'text', text: 'Keep going' }])
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(4))
+      await sessions.deliverInboxAnswer(id, 'Restarted', answer(second.id, now))
+      await sessions.deliverInboxAnswer(id, 'Older version', answer(second.id))
+      const restartedTime = formatRetryAtIso(now)
+      await sessions.flush()
+      sessions.shutdown()
+      gate.resolve()
+      at(answeredAt + 6 * 3_600_000)
+      ;({ sessions } = h.makeManager({ agentInbox }))
+      await sessions.load()
+      await sessions.resumeQueue(id)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(6))
+      for (const [index, text] of ['Restarted', 'Older version'].entries()) {
+        expect(sentText(4 + index)).toContain(text)
+        expect(sentText(4 + index)).toContain(`the user answered at ${restartedTime}.`)
+        expect(sentText(4 + index)).toContain('waited 2 h before it reached you')
+        expect(sentText(4 + index)).not.toContain('newer Overview cards')
+      }
+    } finally {
+      gate.resolve()
+      sessions.shutdown()
+    }
+  })
 
   it('keeps quota failures and history on the selected account until an explicit retry', async () => {
     const repo = path.join(dir, 'repo-quota-switch')

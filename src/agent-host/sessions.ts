@@ -541,7 +541,12 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
 } from './attention'
-import type { AgentInboxKind } from '@shared/agent-inbox'
+import {
+  formatAgentInboxAnswerNote,
+  type AgentInboxCardRef,
+  type AgentInboxKind,
+  withAgentInboxAnswerNote,
+} from '@shared/agent-inbox'
 import {
   buildAutoTurnFailure,
   isUnattendedInboxSession,
@@ -1812,6 +1817,7 @@ export interface SessionManagerDeps {
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
+    postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
     removeForSessions(sessionIds: readonly string[]): void
   }
@@ -8696,6 +8702,40 @@ export class SessionManager {
         `Could not deliver inbox answer to ${sessionId}: ${(error as Error).message}`,
       )
       return false
+    }
+  }
+
+  /**
+   * An inbox answer as it goes out: with a note of when the user gave it, how long it waited and
+   * what the session posted since. An answer queued by an older version has no time of its own, so
+   * the time it was queued stands in. Any other prompt is returned as it is.
+   */
+  private withAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
+    sessionId: string,
+    item: T,
+  ): T {
+    const event = item.from?.event
+    if (!item.from || event?.kind !== 'inbox_answer') return item
+    const answeredAt = event.answeredAt ?? item.at
+    const note = formatAgentInboxAnswerNote({
+      answeredAt,
+      deliveredAt: this.now(),
+      newer: this.deps.agentInbox?.postedAfter?.(sessionId, answeredAt) ?? [],
+    })
+    // In the answer's own text part: agents join the text parts of a message when they replay it, and
+    // its origin is found again only by the same text.
+    const last = item.content.at(-1)
+    const content: UserContent[] =
+      last?.type === 'text'
+        ? [
+            ...item.content.slice(0, -1),
+            { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+          ]
+        : [...item.content, { type: 'text', text: note }]
+    return {
+      ...item,
+      content,
+      from: { ...item.from, event: { ...event, answeredAt } },
     }
   }
 
@@ -34648,10 +34688,11 @@ export class SessionManager {
           : queue.length === 0 || queuePaused)
       ) {
         // At once: another prompt waiting on the same revive must see this turn running.
+        const sent = this.withAnswerNote(sessionId, { content, from, at: this.now() })
         this.sendPrompt(
           live,
-          content,
-          from,
+          sent.content,
+          sent.from,
           portId,
           device,
           undefined,
@@ -34797,7 +34838,8 @@ export class SessionManager {
     }
     live.autoSteering = true
     try {
-      const resolved = await this.resolveAttachments(live, item.content)
+      const sent = this.withAnswerNote(live.id, item)
+      const resolved = await this.resolveAttachments(live, sent.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
       const mentionHandles = opensWithSlash(resolved.wire)
         ? null
@@ -34840,7 +34882,7 @@ export class SessionManager {
         id: this.nextId(live),
         content: resolved.shown,
         at: now,
-        ...(item.from ? { from: item.from } : {}),
+        ...(sent.from ? { from: sent.from } : {}),
         ...(item.device ? { device: item.device } : {}),
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35350,7 +35392,8 @@ export class SessionManager {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.resolveAttachments(live, item.content)
+        const sent = this.withAnswerNote(live.id, item)
+        const resolved = await this.resolveAttachments(live, sent.content)
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -35436,7 +35479,7 @@ export class SessionManager {
           content: resolved.shown,
           at: now,
           ...(fromWaiting ? {} : { steered: true as const }),
-          ...(item.from ? { from: item.from } : {}),
+          ...(sent.from ? { from: sent.from } : {}),
           ...(item.device ? { device: item.device } : {}),
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
@@ -35727,10 +35770,11 @@ export class SessionManager {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
+    const sent = this.withAnswerNote(live.id, next)
     this.sendPrompt(
       live,
-      next.content,
-      next.from,
+      sent.content,
+      sent.from,
       queuedBy,
       next.device,
       next.approval,

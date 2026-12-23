@@ -4414,6 +4414,7 @@ export class AgentHost {
           this.agentInbox.add(input)
         },
         blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
+        postedAfter: (sessionId, since) => this.agentInbox.postedAfter(sessionId, since),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
         },
@@ -7104,6 +7105,7 @@ export class AgentHost {
         title: open.title,
         label: resolvedLabel,
         ...(text ? { note: text } : {}),
+        ...(item.done ? { answeredAt: item.done.at } : {}),
       }
       await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
     }
