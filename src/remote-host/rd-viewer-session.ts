@@ -16,7 +16,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
+import { remoteDesktopRefused, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import type { DataLaneRouteKind } from './data-lane'
 import { HostViewer } from './rd-viewer-lane'
 import { Attempt, GIVEN_UP, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
@@ -59,8 +59,8 @@ export interface ViewerSessionOptions {
   /** Whether the last punch to the host came to nothing, on the network this computer is on. */
   punchFailed: boolean
   consent: ViewerConsent
-  /** Whether the host turns away a window that comes back after somebody there ended its picture. */
-  refusesEnded(): boolean
+  /** Whether the host gives a window that comes back what its owner allows, or turns it away. */
+  readsReplaces(): boolean
   send(message: RemoteDesktopViewerInbound): void
   /** Told once, after the last message. */
   ended(): void
@@ -441,10 +441,10 @@ export class ViewerSession {
     const holder = message.activeController?.viewerId
     // One that only brings the picture so far says nothing about the window's control.
     let mode = (carrier === this.hands && message.mode) || this.mode
-    // The host has not noticed yet that an earlier viewer of this window lost its line, and is an
-    // older one, which does not hand the control over by itself.
+    // The host has not noticed yet that an earlier viewer of this window lost its line. A newer one
+    // hands the control over by itself, unless its owner only lets this window watch.
     const own = !!holder && (holder === replaces || this.ids.includes(holder))
-    if (this.mode === 'control' && mode === 'view' && own) {
+    if (this.mode === 'control' && mode === 'view' && own && !this.options.readsReplaces()) {
       carrier.viewer.write({ type: 'session.takeOver' })
       mode = 'control'
     }
@@ -625,7 +625,7 @@ export class ViewerSession {
     }
     this.stop()
     // A host may leave a node without a word: older ones always do, and any may on a bad line.
-    const asked = this.options.refusesEnded() ? undefined : path?.hostLeft?.()
+    const asked = this.options.readsReplaces() ? undefined : path?.hostLeft?.()
     if (asked) void asked.then(tell)
     else tell(false)
   }
@@ -654,7 +654,7 @@ export class ViewerSession {
     if (this.over) return
     const told = viewerErrorOf(error)
     this.options.log(`no picture after ${this.passed()} ms (${wordOf(told)}); ${this.ways()}`)
-    this.options.send({ type: 'error', error: told })
+    this.options.send(remoteDesktopRefused(told))
     this.end()
   }
 
@@ -697,5 +697,5 @@ export class ViewerSession {
 }
 
 function wordOf(error: RemoteDesktopViewerError): string {
-  return error.relayReason ?? error.p2pReason ?? error.code
+  return error.relayReason ?? error.p2pReason ?? error.errorReason ?? error.code
 }

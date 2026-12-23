@@ -55,6 +55,7 @@ class Line implements ViewerLane {
   async openStream(target: LaneTarget, meta?: Record<string, unknown>): Promise<MuxStream> {
     await passing(RTT)
     if (this.closed) throw new PortRequestError({ code: 'unavailable', message: 'Lane closed' })
+    if (this.host.refusal) throw new PortRequestError(this.host.refusal)
     const stream = new Stream(this)
     this.host.open(stream, (target as { channel: string }).channel, meta as never)
     return stream as unknown as MuxStream
@@ -141,6 +142,8 @@ class Host {
   controller: string | null = null
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   handsOver = false
+  /** What it answers every viewer with. */
+  refusal: PortError | null = null
 
   open(
     stream: Stream,
@@ -297,7 +300,7 @@ function open(
   plan: Plan,
   params: RemoteDesktopBinaryViewerOpenParams = {},
   agreed: boolean | ((signal: AbortSignal) => Promise<boolean>) = true,
-  known: { relayed?: boolean; punchFailed?: boolean; refusesEnded?: () => boolean } = {},
+  known: { relayed?: boolean; punchFailed?: boolean; readsReplaces?: () => boolean } = {},
   hostLeft?: () => Promise<boolean>,
 ) {
   const host = new Host()
@@ -311,7 +314,7 @@ function open(
   const session = new ViewerSession({
     relayed: false,
     punchFailed: false,
-    refusesEnded: () => false,
+    readsReplaces: () => false,
     ...known,
     params: { mode: 'control', ...params },
     consent: {
@@ -927,13 +930,13 @@ describe('a picture that ends', () => {
   })
 
   describe('over a node, which tells alike a host that left and one whose line broke', () => {
-    async function ends(left: boolean, refusesEnded = false, punched = 60_000) {
+    async function ends(left: boolean, readsReplaces = false, punched = 60_000) {
       const asked = vi.fn(async () => {
         await passing(RTT)
         return left
       })
       const plan = { direct: { failsAt: 50 }, p2p: { at: punched }, node: { at: 500 } }
-      const t = open(plan, {}, true, { refusesEnded: () => refusesEnded }, asked)
+      const t = open(plan, {}, true, { readsReplaces: () => readsReplaces }, asked)
       await passed(5_000)
       t.line('node')!.drop()
       return { t, asked }
@@ -978,9 +981,10 @@ describe('a picture that ends', () => {
 })
 
 describe('a window that comes back', () => {
-  async function back(holder: string, handsOver = false) {
+  async function back(holder: string, handsOver = false, readsReplaces = handsOver) {
     const plan: Plan = { direct: { at: 0 } }
-    const t = open(plan, { replaces: 'rd_before' })
+    const known = { readsReplaces: () => readsReplaces }
+    const t = open(plan, { replaces: 'rd_before' }, true, known)
     Object.assign(t.host, { controller: holder, handsOver })
     await passed(1_000)
     return t
@@ -998,7 +1002,31 @@ describe('a window that comes back', () => {
     const t = await back('rd_before', true)
     const [viewer] = t.viewers()
     expect(viewer).toMatchObject({ replaces: 'rd_before', mode: 'control' })
-    expect(viewer!.read.filter(({ type }) => type === 'session.takeOver')).toEqual([])
+    expect(viewer!.read).toEqual([])
+  })
+
+  it('only watches when such a host says so, until the user asks for the control', async () => {
+    const t = await back('rd_before', false, true)
+    const [viewer] = t.viewers()
+    expect(viewer!.read).toEqual([])
+    expect(t.of('control')[0]!.message.message).toMatchObject({ mode: 'view' })
+    t.session.control({ type: 'session.takeOver' })
+    await passed(RTT)
+    expect(t.host.controller).toBe(viewer!.id)
+  })
+
+  it('is over when somebody there disconnected it meanwhile', async () => {
+    const t = open({ direct: { at: 0 }, p2p: { at: 500 } }, { replaces: 'rd_before' })
+    t.host.refusal = {
+      code: 'forbidden',
+      message: 'The owner of this computer disconnected this Remote Desktop session',
+      data: { reason: 'rd_owner_disconnected', errorReason: 'owner_disconnected' },
+    }
+    await passed(60_000)
+    expect(t.sent.at(-1)!.message).toEqual({ type: 'closed', reason: 'host_disconnected' })
+    expect(t.of('error')).toEqual([])
+    expect(t.ended()).toBe(1)
+    expect(t.ways()).toEqual(['direct'])
   })
 
   it('leaves it with anybody else', async () => {

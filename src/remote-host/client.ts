@@ -19,6 +19,7 @@ import {
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
 import { type RemoteDesktopViewerError } from '@shared/remote-desktop'
+import { READS_REPLACES_FEATURE } from '@shared/remote-desktop-comeback'
 import { RdRelayControl } from './rd-relay-control'
 import { isHostGone, RdRelayFailure, type RdRelay } from './rd-relay'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
@@ -317,8 +318,6 @@ const RD_RELAY_JOIN_MS = 30_000
 const RD_RELAY_ANSWER_MS = 8_000
 /** How long a host has to answer its session, once it is gone from such a relay. */
 const RD_HOST_ANSWER_MS = 3_000
-/** Named by a host that turns away a viewer in the place of one somebody there disconnected. */
-const REPLACES_FEATURE = 'remote-desktop-replaces'
 /** By then a relay has found out that a connection's line broke, and freed its place. */
 const RELAY_NOTICES_MS = 60_000
 /** How long to wait before asking a relay again that still counts such a connection. */
@@ -3002,7 +3001,7 @@ class HostLink {
       onBlockedRdRelay,
       routeKind,
       punchFailed: this.punchFailed,
-      refusesEnded: features.includes(REPLACES_FEATURE),
+      readsReplaces: features.includes(READS_REPLACES_FEATURE),
     }
   }
 
@@ -8583,8 +8582,8 @@ export interface HostRouteInfo {
   routeKind: DataLaneRouteKind | null
   /** The last punch to it came to nothing, on the network this computer is still on. */
   punchFailed?: boolean
-  /** It turns away a viewer that comes back after somebody there disconnected it. */
-  refusesEnded?: boolean
+  /** It gives a viewer that comes back what its owner allows, which may be nothing. */
+  readsReplaces?: boolean
 }
 
 /** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */
