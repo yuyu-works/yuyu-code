@@ -131,7 +131,10 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
-import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
+import {
+  pluginPageInvalidated,
+  pluginPagePicked,
+} from '@renderer/features/plugin-pages/page-events'
 import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
   clearLocalPluginJobs,
@@ -525,6 +528,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'plugins.pageInvalidated') {
     pluginPageInvalidated(hostId, event.pluginId, event.page)
+    return
+  }
+  if (event.type === 'plugins.pagePick') {
+    pluginPagePicked(hostId, event)
     return
   }
   if (event.type === 'plugins.changed') {

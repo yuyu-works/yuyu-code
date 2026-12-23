@@ -48,6 +48,19 @@ describe('what a plugin page sends with an action', () => {
     expect(draft.merge(current, { name: '', note: '' })).toEqual(current)
   })
 
+  it('sends the images in the order the user gave them, with those chosen since at the end', () => {
+    const [first, second, third] = refs
+    const draft = new PageDraft()
+    draft.merge({}, { refs: [first!, second!, third!] })
+    draft.edit('refs')
+    // The third is taken off, and the first ends before the page is read again.
+    const read = draft.merge({ refs: [second!, first!] }, { refs: [second!, third!, 'pm_new'] })
+    expect(draft.send(read, { fields: ['refs'] }).values).toEqual({ refs: [second, 'pm_new'] })
+    expect(draft.merge(read, { refs: ['pm_newer', second!, third!, 'pm_new'] })).toEqual({
+      refs: [second, 'pm_new', 'pm_newer'],
+    })
+  })
+
   it('keeps a half-written prompt while another tab is shown, and no other field', () => {
     const draft = new PageDraft()
     draft.edit('prompt')

@@ -55,6 +55,8 @@
   },
   "media": {
     "add": "Add reference image",
+    "adding_one": "Adding {{count}} image",
+    "adding_other": "Adding {{count}} images",
     "list_one": "{{count}} reference image",
     "list_other": "{{count}} reference images",
     "item": "Reference image {{place}} of {{count}}",
@@ -65,6 +67,15 @@
     "over_other": "This service accepts at most {{max}} images ({{count}} over limit).",
     "removeExtra_one": "Remove {{count}} extra",
     "removeExtra_other": "Remove {{count}} extra"
+  },
+  "pick": {
+    "none": "No images were added",
+    "unsupported_type": "At least one file is animated, or isn’t a type of image this page takes.",
+    "too_large": "There are too many, or one is too large. An image can be up to {{each}} MiB and {{edge}} pixels a side, and all of them together {{total}} MiB.",
+    "busy": "The page has as many images as it can hold, or others are still being added. Remove some, or try again in a moment.",
+    "unavailable": "The images couldn’t be read. Choose them again.",
+    "failed": "The images couldn’t be read. Choose them again.",
+    "expired": "The file picker was open for too long. Add the images again."
   },
   "ideas": {
     "title": "Not sure where to start? Pick one to fill its prompt",
