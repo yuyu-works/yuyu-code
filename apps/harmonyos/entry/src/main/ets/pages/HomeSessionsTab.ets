@@ -13,10 +13,8 @@
 
 import { common } from '@kit.AbilityKit';
 import {
-  AccountViewState,
   HOME_BOTS_COLLAPSED_KEY,
   HOME_TREE_ROWS_SHOWN,
-  OFFICIAL_INSTANCE_ID,
   TEAM_INSTANCES,
   buildHomeGroups,
   buildHomeProjectsSnapshot,
@@ -26,7 +24,6 @@ import {
   homeNodeUnseen,
   homeProjectFoldKey,
   homeTreeProjectMeta,
-  initialAccountState,
   limitHomeTreeRows,
   orderProjectTreeNodes,
   resolveHomeShowBots,
@@ -53,17 +50,9 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '@yuyu/kit';
-import { HOST_NETWORK_KEY } from '../entryability/EntryAbility';
-import { ACCOUNT_STATE_KEY, accountSession, refreshAccount, signInAccount } from '../state/AccountState';
+import { accountSession } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
-import {
-  emptyInstanceSnapshot,
-  INSTANCE_STATE_KEY,
-  instanceStore,
-  InstanceViewSnapshot,
-} from '../state/InstanceStore';
-import { formatInstanceTemplate, formatOfflineServerBody, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
-import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -71,6 +60,7 @@ import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
+import { CompanyServerHome } from '../components/CompanyServerHome';
 import { ComputerDot, hostNeedsKettuUpdate, pickerConnectionText } from '../components/ComputerPicker';
 import { EditProjectSheet } from '../components/EditProjectSheet';
 import { HomeBotsStrip } from '../components/HomeBotsStrip';
@@ -87,7 +77,6 @@ import {
 } from '../components/HomeTreeRows';
 import type { ArchiveChildrenAsk } from '../components/HomeTreeRows';
 import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
-import { SignInEndsSoonLine } from '../components/AccountParts';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { AskDot, ProjectTile, RunningCornerBadge } from '../components/ProjectIconMark';
@@ -96,7 +85,6 @@ import { SwarmSidebarMemberRows } from '../components/SwarmMarks';
 import { TaskMark } from '../components/TaskRing';
 import { TurnDots } from '../components/TurnDots';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
-import { companyAccountView, companySignInAgainProblem } from './AccountPage';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -129,21 +117,6 @@ export function greetingForNow(strings: YuyuStrings): string {
   if (hour >= 12 && hour <= 17) return strings.greetAfternoon;
   if (hour >= 18 && hour <= 22) return strings.greetEvening;
   return strings.greetLate;
-}
-
-type CompanyHomeAction = 'none' | 'verifyCert' | 'checkUpdates' | 'recheck' | 'signIn' | 'cancelSignIn' | 'leave';
-
-interface CompanyHomeState {
-  tone: 'normal' | 'warning' | 'danger' | 'progress';
-  title: string;
-  body: string;
-  note: string;
-  /** What came of signing in again, when the sign-in before still stands. */
-  problem: string;
-  action: CompanyHomeAction;
-  actionLabel: string;
-  signInAgainLabel: string;
-  endsSoonText: string;
 }
 
 interface EditProjectTarget {
@@ -1790,274 +1763,20 @@ export struct HomeSessionsTab {
   }
 
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
-  @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
-  @StorageProp(HOST_NETWORK_KEY) hostNetwork: string = '';
-  @State private recheckingCompanyServer: boolean = false;
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
-
-  private instanceCopy(): YuyuInstanceCopy {
-    return yuyuInstanceCopy(this.strings.language);
-  }
-
-  private async handleRecheckCompanyServer(): Promise<void> {
-    if (this.recheckingCompanyServer) {
-      return;
-    }
-    this.recheckingCompanyServer = true;
-    try {
-      await instanceStore.recheckActiveCompanyServer();
-      await refreshAccount(this.strings.language === 'zh-CN' ? 'zh-CN' : 'en');
-    } finally {
-      this.recheckingCompanyServer = false;
-    }
-  }
-
-  private signInAtCompany(): void {
-    const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
-    void signInAccount(ctx, this.strings.language === 'zh-CN' ? 'zh-CN' : 'en', this.store.chosenDeviceName);
-  }
-
-  /** The most important thing about the company server right now, with the one way on from it. */
-  private companyHome(): CompanyHomeState {
-    const c = this.instanceCopy();
-    const active = this.instanceState.activeInstance;
-    const policy = this.instanceState.policy;
-    const account = companyAccountView(this.instanceState, this.account, this.strings.language);
-    const state: CompanyHomeState = {
-      tone: account.tone,
-      title: account.title,
-      body: account.body,
-      note: '',
-      problem: '',
-      action: account.primaryActionKind === 'retry' ? 'recheck' : account.primaryActionKind,
-      actionLabel: account.primaryActionLabel,
-      signInAgainLabel: account.signInAgainLabel ?? '',
-      endsSoonText: '',
-    };
-    if (this.instanceState.certAlert !== null) {
-      return state;
-    }
-    // Why the sign-in gives no access is newer than what the last request of a page met.
-    const trouble = this.account.status === 'signedIn' ? this.account.accessTrouble ?? '' : '';
-    const isTooOld = policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required' ||
-      trouble === 'client_upgrade_required';
-    if (isTooOld || policy.policyBlockReasons.includes('policy_unsupported_capability')) {
-      if (!isTooOld) {
-        state.title = c.problemMissingFeatureTitle;
-        state.body = c.problemMissingFeatureBody;
-      }
-      const updates = this.instanceState.updatesAllowed;
-      state.note = updates ? '' : c.problemUpgradeCompanyManaged;
-      state.action = updates ? 'checkUpdates' : 'recheck';
-      state.actionLabel = updates ? c.actionCheckUpdates : c.actionCheckAgain;
-      return state;
-    }
-    if (policy.policyBlocked || trouble === 'policy_blocked') {
-      state.action = 'recheck';
-      state.actionLabel = c.actionCheckAgain;
-      return state;
-    }
-    const reachability = trouble.length === 0 ? this.instanceState.serverReachability :
-      trouble === 'network' ? 'offline' : trouble === 'service' ? 'server_error' : 'reachable';
-    if (this.hostNetwork.length === 0 || reachability === 'offline' || reachability === 'server_error') {
-      state.tone = 'danger';
-      state.action = 'recheck';
-      state.actionLabel = c.actionTryAgain;
-      state.signInAgainLabel = '';
-      if (this.hostNetwork.length === 0) {
-        state.title = c.problemDeviceOfflineTitle;
-        state.body = formatInstanceTemplate(c.problemDeviceOfflineBody, 'server', active.name);
-      } else if (reachability === 'offline') {
-        state.title = formatInstanceTemplate(c.problemOfflineServerTitle, 'server', active.name);
-        state.body = formatOfflineServerBody(active.lastCheckedAtMs, Date.now(), this.lang());
-        state.note = c.problemOfflineKeepsTrying;
-      } else {
-        state.title = formatInstanceTemplate(c.problemServerErrorTitle, 'server', active.name);
-        state.body = c.problemServerErrorBody;
-        if (trouble.length > 0) {
-          state.signInAgainLabel = account.signInAgainLabel ?? '';
-          state.problem = companySignInAgainProblem(this.account, this.strings.language === 'zh-CN');
-        }
-      }
-      return state;
-    }
-    if (this.account.status === 'loading') {
-      state.tone = 'progress';
-      state.title = c.serverStatusConnecting;
-      state.body = '';
-      state.action = 'none';
-    } else {
-      state.problem = companySignInAgainProblem(this.account, this.strings.language === 'zh-CN');
-      if (account.isSignedIn) {
-        state.title = c.companyHomeEmptyTitle;
-        state.body = c.companyHomeEmptyBody;
-        state.note = this.instanceState.personalAllowed ? c.companyHomeEmptyNote : '';
-        state.endsSoonText = account.endsSoonText ?? '';
-      }
-    }
-    return state;
-  }
-
-  private runCompanyHomeAction(action: CompanyHomeAction): void {
-    switch (action) {
-      case 'verifyCert':
-        this.onOpenVerifyCert(this.instanceState.activeInstance.origin);
-        break;
-      case 'checkUpdates':
-        this.onOpenUpdates();
-        break;
-      case 'recheck':
-        void this.handleRecheckCompanyServer();
-        break;
-      case 'cancelSignIn':
-        accountSession.cancel();
-        break;
-      case 'signIn':
-        this.signInAtCompany();
-        break;
-      case 'leave':
-        this.backToMyComputer();
-        break;
-      default:
-        break;
-    }
-  }
-
-  private backToMyComputer(): void {
-    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
-  }
-
-  private companyHomeTint(): string {
-    switch (this.companyHome().tone) {
-      case 'danger':
-        return this.palette.danger;
-      case 'warning':
-        return this.palette.warning;
-      default:
-        return this.palette.control;
-    }
-  }
-
-  private companyHomeGround(): string {
-    switch (this.companyHome().tone) {
-      case 'danger':
-        return this.palette.dangerTint;
-      case 'warning':
-        return this.palette.warningTint;
-      default:
-        return this.palette.controlTint;
-    }
-  }
-
-  @Builder
-  private CompanyServerHomeView() {
-    Column({ space: 14 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        if (this.companyHome().tone === 'progress') {
-          TurnDots({
-            phase: 'fetch',
-            color: this.palette.control,
-            dotGridSize: 22,
-            reduceMotion: this.store.reduceMotion,
-          });
-        } else {
-          YuyuIcon({
-            icon: this.companyHome().tone === 'normal' ? 'shield-check' : 'alert',
-            iconSize: 24,
-            tint: this.companyHomeTint(),
-          });
-        }
-      }
-      .width(48)
-      .height(48)
-      .borderRadius(14)
-      .backgroundColor(this.companyHomeGround());
-
-      Text(this.companyHome().title)
-        .fontSize(scaledFont(18, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.ink)
-        .textAlign(TextAlign.Center);
-
-      if (this.companyHome().body.length > 0) {
-        Text(this.companyHome().body)
-          .fontSize(scaledFont(14, this.store.textSizeIndex))
-          .lineHeight(scaledFont(20, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .textAlign(TextAlign.Center);
-      }
-
-      if (this.companyHome().note.length > 0) {
-        Text(this.companyHome().note)
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .lineHeight(scaledFont(18, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .textAlign(TextAlign.Center);
-      }
-
-      if (this.companyHome().problem.length > 0) {
-        Text(this.companyHome().problem)
-          .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
-          .textAlign(TextAlign.Center);
-      }
-
-      if (this.companyHome().endsSoonText.length > 0) {
-        SignInEndsSoonLine({
-          text: this.companyHome().endsSoonText,
-          action: this.instanceCopy().actionSignInNow,
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onSignIn: (): void => this.signInAtCompany(),
-        });
-      }
-
-      if (this.companyHome().action !== 'none') {
-        YuyuButton({
-          text: this.recheckingCompanyServer && this.companyHome().action === 'recheck'
-            ? this.instanceCopy().actionConnecting
-            : this.companyHome().actionLabel,
-          buttonStyle: this.companyHome().action === 'cancelSignIn' ? 'subtle' : 'primary',
-          enabledState: !this.recheckingCompanyServer,
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => this.runCompanyHomeAction(this.companyHome().action),
-        });
-      }
-
-      if (this.companyHome().signInAgainLabel.length > 0) {
-        YuyuButton({
-          text: this.companyHome().signInAgainLabel,
-          buttonStyle: 'subtle',
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => this.signInAtCompany(),
-        });
-      }
-
-      if (this.instanceState.personalAllowed && this.companyHome().action !== 'leave') {
-        YuyuButton({
-          text: this.instanceCopy().actionBackToMyComputer,
-          buttonStyle: this.companyHome().action === 'none' ? 'primary' : 'subtle',
-          palette: this.palette,
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => this.backToMyComputer(),
-        });
-      }
-    }
-    .width('100%')
-    .constraintSize({ maxWidth: 460 })
-    .padding({ left: 24, right: 24, top: 36, bottom: 44 })
-    .alignItems(HorizontalAlign.Center);
-  }
 
   @Builder
   private EmptyWorkspace() {
     if (TEAM_INSTANCES && this.instanceState.policy.isPrivateInstance) {
       Column() {
-        this.CompanyServerHomeView();
+        CompanyServerHome({
+          store: this.store,
+          palette: this.palette,
+          strings: this.strings,
+          onOpenVerifyCert: (origin: string): void => this.onOpenVerifyCert(origin),
+          onOpenUpdates: (): void => this.onOpenUpdates(),
+        });
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center);

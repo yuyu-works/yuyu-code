@@ -3,8 +3,8 @@
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  AccountRequest, AccountResponse, SavedInstanceRecord, ServerSigner, storageScopeKeyForInstance, TEAM_INSTANCES,
-  TeamDesk, TeamDeskState, TeamSeat, TeamServer,
+  AccountRequest, AccountResponse, OFFICIAL_INSTANCE_ID, SavedInstanceRecord, ServerSigner,
+  storageScopeKeyForInstance, TEAM_INSTANCES, TeamDesk, TeamDeskState, TeamSeat, TeamServer,
 } from '@yuyu/kit';
 import { accountScopeKey, accountSession, observeAccountState } from './AccountState';
 import { instanceStore } from './InstanceStore';
@@ -77,4 +77,10 @@ export function initializeTeams(filesDir: string): void {
 
 export function teamDesk(): TeamDesk | null {
   return desk;
+}
+
+/** Leaves every team and company server for the user's own computers. */
+export function backToMyComputers(): void {
+  void desk?.choose(OFFICIAL_INSTANCE_ID, '');
+  instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
 }
