@@ -7887,7 +7887,7 @@ object YuyuStrings {
         m["Official Kettu regions"] = "鱼鱼 Code 官方中继区域"
         m["Official Kettu relay"] = "官方中继"
         m["Official Kettu relay is off. Automatic or your own relay is used instead."] = "官方中继已关闭，将优先使用内网或自建中继。"
-        m["Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer."] = "官方模型已关闭，且未启用模型 API。请在电脑端智能体设置中开启。"
+        m["Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer."] = "官方模型已关闭，且未启用模型服务商。请在电脑端智能体设置中开启。"
         m["Official only"] = "仅官方"
         m["Official relay"] = "官方中继"
         m["Official Relay"] = "官方中继"

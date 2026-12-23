@@ -70,6 +70,11 @@ function splitPrompt(text: string, source?: string) {
   }
 }
 
+/** What follows the host's whole block at the start of a prompt; null for one without it. */
+export function botPromptText(text: string): string | null {
+  return splitPrompt(text)?.prompt ?? null
+}
+
 export function splitBotRoutinePrompt(text: string): { routine: string; prompt: string } | null {
   const result = splitPrompt(text, 'routine')
   return result && { routine: result.title, prompt: result.prompt }

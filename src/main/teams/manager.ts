@@ -148,6 +148,7 @@ import {
   type TeamScopeLockState,
   type TeamsSnapshot,
   type TeamSummary,
+  type TeamTaskAccess,
   type WithdrawalEntry,
   type WithdrawResourceInput,
 } from '@shared/teams'
@@ -179,6 +180,7 @@ import {
   readTeamRepoBindings,
   readTeamSecrets,
   readTeamState,
+  teamDirPath,
   wipeTeamSecretsAndCache,
   writeTeamRepoBindings,
   writeTeamSecrets,
@@ -211,8 +213,11 @@ export interface TeamAccountContext {
 }
 
 export interface TeamAccount extends TeamAccountContext {
-  /** `closed`: signed in, but the space in use does not let the app ask this server. */
-  access: 'open' | 'signed-out' | 'closed'
+  /**
+   * `away`: signed in, but the server gives no access until a renewal gets through, which needs
+   * nobody. `closed`: signed in, but the space in use does not let the app ask this server.
+   */
+  access: 'open' | 'away' | 'signed-out' | 'closed'
 }
 
 export interface TeamTransportContext extends TeamAccountContext {
@@ -231,6 +236,59 @@ export interface TeamTransportContext extends TeamAccountContext {
   fetcher: InstanceFetch
 }
 
+/** A project as its tasks need it: both chains as checked here, and what this computer can open. */
+export interface TeamProjectScope {
+  account: TeamAccount
+  /** Null while this computer may not ask the server. */
+  ctx: TeamTransportContext | null
+  /** Why the chains could not be read on when that was asked for. */
+  failed: TeamHttpError | null
+  access: Exclude<TeamTaskAccess, 'unsupported'>
+  /** The keyring would not open this computer's keys, so nothing can be read or signed. */
+  keysUnread: boolean
+  /** The states by sequence number. Null while they cannot be checked, or were never read. */
+  chains: {
+    team: ReadonlyMap<number, State>
+    project: ReadonlyMap<number, State>
+    newestTeam: State
+    newestProject: State
+  } | null
+  receiptKeys: Uint8Array[]
+  device: StoredTeamDeviceKey | null
+  /** The project's keys by epoch. */
+  keys: Readonly<Record<string, string>>
+  /** The members' names by account. */
+  names: ReadonlyMap<string, string>
+  /** The team as last read. */
+  detail: TeamDetailSnapshot | null
+  teamDir: string
+}
+
+/** One of the shared texts a run of a project loads. */
+export interface TeamRunResource {
+  entry: ActivationTableEntry
+  /** Null when this computer could not read it. */
+  resource: DecryptedResourceVersion | null
+  withdrawn: TeamResourceWithdrawalInfo | null
+  newerVersion: number | null
+}
+/** The newest versions of the lists that say what a run loads. 0 without any. */
+export interface TeamListVersions {
+  activations: number
+  teamWithdrawals: number
+  projectWithdrawals: number
+}
+/** What a run of a project loads, as its signed lists stand now. */
+export interface TeamRunContent {
+  policyVersion: number
+  /** The version of the activation table in force, which a rollback may have made an older one. */
+  table: number
+  latest: TeamListVersions
+  resources: TeamRunResource[]
+  /** All that was withdrawn, by `resourceKey`. */
+  withdrawn: ReadonlyMap<string, TeamResourceWithdrawalInfo>
+}
+
 /** The keys a server names for its receipts: the one it signs with, and earlier ones. */
 export type TeamReceiptKeys = Pick<TeamTransportContext, 'receiptPk' | 'receiptVerifyKeys'>
 
@@ -243,6 +301,10 @@ export interface TeamManagerOptions {
   /** Every known account, whether or not its sign-in is still good. */
   listAccounts: () => TeamAccount[]
   changed: (snapshot: TeamsSnapshot) => void
+  /** The team's keys and what was saved of it are deleted. */
+  wiped?: (teamId: string, teamDir: string) => void
+  /** The server no longer lists the project as one of the member's. Said again with every sync. */
+  leftProject?: (teamId: string, projectId: string, teamDir: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -651,7 +713,7 @@ async function openEnvelopes(
   return damaged
 }
 
-const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
+export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
   `${r.scope}:${r.resourceId}:${r.version}`
 
 /** A published record and its versions in force, with a name for exactly these. */
@@ -967,6 +1029,16 @@ export class TeamManager {
     draft.seed.fill(0)
     this.recoveryDrafts.delete(draftToken)
     return { ok: true, seed: seedCopy }
+  }
+
+  /** Where this computer keeps what it has of each team it knows. */
+  teamDirs(): string[] {
+    const { userDataPath } = this.options
+    return [...this.details.keys()].flatMap((teamId) => {
+      const account = this.accountOf(teamId)
+      if (!account) return []
+      return [teamDirPath(userDataPath, account.storageKey, account.accountId, teamId)]
+    })
   }
 
   /** The account a team belongs to, for what needs only the files here. */
@@ -1615,7 +1687,7 @@ export class TeamManager {
     const ctx = await this.options.resolveTransport(instanceId)
     if (ctx && ctx.accountId !== accountId) return
     const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
-    if (account.access === 'open') {
+    if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
     }
@@ -2029,6 +2101,16 @@ export class TeamManager {
       const detail = this.savedDetail(ctx, teamId, local, connection)
       return { detail, failure, behind: pass.behind }
     }
+    // The record of a project is closed to who was taken out of it, so only the list tells them.
+    // A server that is being restored may not have everything again, and `meta` says if it is.
+    if (projectsRes.ok && meta && !restoring && !isLocked(localState)) {
+      const { userDataPath, leftProject } = this.options
+      const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
+      const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
+      for (const projectId of Object.keys(localState.projectChains)) {
+        if (!listed.has(projectId)) leftProject?.(teamId, projectId, dir)
+      }
+    }
     let resources = last?.resources ?? []
     if (pass.secrets && !isLocked(localState)) {
       resources = pass.resources.map((r) => {
@@ -2160,18 +2242,16 @@ export class TeamManager {
   }
 
   /** Deletes the team's keys and saved content. After a removal, a notice of it stays. */
-  private wipe(
-    account: TeamAccountContext,
+  private async wipe(
+    { storageKey, accountId }: TeamAccountContext,
     teamId: string,
     removed: boolean,
   ): Promise<StoredTeamState> {
-    return wipeTeamSecretsAndCache(
-      this.options.userDataPath,
-      account.storageKey,
-      account.accountId,
-      teamId,
-      removed ? { byName: null, at: this.now(), keysCleared: true } : null,
-    )
+    const { userDataPath, wiped } = this.options
+    const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
+    const state = await wipeTeamSecretsAndCache(userDataPath, storageKey, accountId, teamId, notice)
+    wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
+    return state
   }
 
   private show(detail: TeamDetailSnapshot): void {
@@ -2388,7 +2468,7 @@ export class TeamManager {
    * refers to commits not read yet is only behind, and waits for them.
    */
   private async acceptProjectChain(
-    pass: SyncPass,
+    pass: Pick<SyncPass, 'ctx' | 'http' | 'teamId' | 'localState' | 'team' | 'behind'>,
     projectId: string,
     chain: StoredChainCommit[],
   ): Promise<ProjectReplay | null> {
@@ -6512,6 +6592,230 @@ export class TeamManager {
   }
 
   /**
+   * What tasks need of a project. With `pull` its chains are read on first, in the team's turn.
+   * Without it only files are read, so that a page does not wait for a sync or a slow server.
+   * `renewReceiptKeys` is for when a task did not check out: the server may have changed those keys
+   * as planned, which nothing in the chains has to say. Null for a team this computer does not know.
+   */
+  openProject(
+    teamId: string,
+    projectId: string,
+    pull = false,
+    renewReceiptKeys = false,
+  ): Promise<TeamProjectScope | null> {
+    const run = () => this.readProjectScope(teamId, projectId, pull, renewReceiptKeys)
+    return pull ? this.exclusive(teamId, run) : run()
+  }
+
+  private async readProjectScope(
+    teamId: string,
+    projectId: string,
+    pull: boolean,
+    renewReceiptKeys: boolean,
+  ): Promise<TeamProjectScope | null> {
+    const account = this.accountOf(teamId)
+    if (!account) return null
+    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId)
+    const resolved = await this.resolveTeamContext(teamId)
+    const open = resolved?.ctx.accountId === account.accountId ? resolved : null
+    const device = secrets?.device ?? null
+    const detail = this.details.get(teamId) ?? null
+    const scope: TeamProjectScope = {
+      account,
+      ctx: open?.ctx ?? null,
+      failed: null,
+      access: 'ready',
+      keysUnread,
+      chains: null,
+      receiptKeys: open ? receiptKeysOf(open.ctx) : [],
+      device,
+      keys: secrets?.projectKeys[projectId] ?? {},
+      names: new Map(Object.entries(localState.cachedMemberNames ?? {})),
+      detail,
+      teamDir: teamDirPath(
+        this.options.userDataPath,
+        account.storageKey,
+        account.accountId,
+        teamId,
+      ),
+    }
+    if (localState.removedInfo) return { ...scope, access: 'no_access' }
+    if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
+    if (!device || localState.method4Confirmation) return { ...scope, access: 'waiting_key' }
+    if (!open || scope.receiptKeys.length === 0) return scope
+
+    const { ctx, http } = open
+    const read = pull
+      ? await this.pullProject(ctx, http, teamId, projectId, localState, renewReceiptKeys)
+      : await this.savedProject(ctx, teamId, projectId, localState)
+    if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
+    scope.failed = read.failed
+    if (read.failed && isServerRefusal(read.failed)) scope.access = 'no_access'
+    if (!read.team || !read.project) return scope
+    const { team, project } = read
+    // Checking the chains may have brought in new ones.
+    scope.receiptKeys = receiptKeysOf(ctx)
+    scope.chains = {
+      team: team.statesBySeq,
+      project: project.statesBySeq,
+      newestTeam: team.state,
+      newestProject: project.state,
+    }
+    const own = team.state.devices.get(bytesToHex(uuidToBytes(device.deviceId)))
+    const me = bytesToHex(uuidToBytes(account.accountId))
+    if (!own || own.revoked || !active(project.state, team.state, me)) {
+      return { ...scope, access: 'no_access' }
+    }
+    const { epoch, recovering } = project.state
+    if (secrets && pull && !scope.keys[String(epoch)]) {
+      const keys = (secrets.projectKeys[projectId] ??= {})
+      const missing: TeamHttpError[] = []
+      await this.readKeys(device, project, keys, missing, (fromEpoch) =>
+        http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
+      )
+      scope.keys = keys
+      if (keys[String(epoch)]) await this.saveSecrets(account, teamId, secrets)
+    }
+    const shown = detail?.projects.find((p) => p.projectId === projectId)
+    if (!scope.keys[String(epoch)]) scope.access = 'waiting_key'
+    else if (recovering || project.effective?.pauseWrites || detail?.summary.restoreReplayMode)
+      scope.access = 'writes_paused'
+    // Renewed keys come with a new epoch, so what was read of an older one says nothing.
+    else if (shown?.rekeyPending && shown.keyEpoch === epoch) scope.access = 'rekey_pending'
+    return scope
+  }
+
+  /**
+   * Reads what a run of a project loads. Null when any part of it is not known to be the newest:
+   * without a list just checked nobody can say that nothing in it was withdrawn.
+   */
+  runContent(teamId: string, projectId: string): Promise<TeamRunContent | null> {
+    return this.exclusive(teamId, async () => {
+      const account = this.accountOf(teamId)
+      const open = await this.resolveTeamContext(teamId)
+      if (!account || open?.ctx.accountId !== account.accountId) return null
+      const { ctx, http } = open
+      const listed = await http.listTeams()
+      if (!listed.ok) return null
+      const { teams } = listed.data
+      const policyVersion = teams.find((team) => team.id === teamId)?.policyVersion
+      if (!policyVersion) return null
+      const synced = await this.syncTeam(account.instanceId, teamId, teams)
+      if (!synced.ok) return null
+      const { secrets, localState } = await this.readLocal(account, teamId)
+      const lists = secrets?.offlineCache
+      const read = await this.pullProject(ctx, http, teamId, projectId, localState)
+      if (!lists || !read.team || !read.project || isLocked(localState, projectId)) return null
+      const team = { state: read.team.state }
+      const project = { state: read.project.state, versions: read.project.effective?.versions }
+      const active = entriesInForce(lists.activations[projectId], project, 4, projectId)
+      const byTeam = entriesInForce(lists.withdrawals.team, team, 5, teamId)
+      const byProject = entriesInForce(lists.withdrawals[projectId], project, 5, projectId)
+      if (!active || !byTeam || !byProject) return null
+
+      const withdrawn = new Map<string, TeamResourceWithdrawalInfo>()
+      for (const [entries, fromScope] of [
+        [byTeam, 'team'],
+        [byProject, 'project'],
+      ] as const) {
+        for (const { reason, mode, ...version } of entries) {
+          const key = resourceKey(version)
+          if (withdrawn.has(key) && mode !== 'security-stop') continue
+          withdrawn.set(key, { reason, mode, fromScope })
+        }
+      }
+      const table = publishedAt(project, 4, projectId)
+      return {
+        policyVersion,
+        table: Math.max(0, ...(table?.inForce ?? [])),
+        latest: {
+          activations: table?.latest.version ?? 0,
+          teamWithdrawals: publishedAt(team, 5, teamId)?.latest.version ?? 0,
+          projectWithdrawals: publishedAt(project, 5, projectId)?.latest.version ?? 0,
+        },
+        withdrawn,
+        resources: active.map((entry) => {
+          const versions = synced.data.resources.filter(
+            (r) => r.scope === entry.scope && r.resourceId === entry.resourceId,
+          )
+          const newest = Math.max(0, ...versions.map((r) => r.version))
+          return {
+            entry,
+            resource:
+              versions.find(
+                (r) => r.version === entry.version && r.digestHex === entry.digestHex,
+              ) ?? null,
+            withdrawn: withdrawn.get(resourceKey(entry)) ?? null,
+            newerVersion: newest > entry.version ? newest : null,
+          }
+        }),
+      }
+    })
+  }
+
+  /** The chains as saved. One that no longer checks out is left to the next sync to report. */
+  private async savedProject(
+    ctx: TeamTransportContext,
+    teamId: string,
+    projectId: string,
+    localState: StoredTeamState,
+  ): Promise<{ failed: null; team?: VerifiedReplay; project?: ProjectReplay }> {
+    const { teamChain } = localState
+    const projectChain = localState.projectChains[projectId] ?? []
+    if (!teamChain.length || !projectChain.length) return { failed: null }
+    try {
+      const team = await this.checkTeamChain(ctx, teamId, teamChain)
+      const project = await this.checkProjectChain(ctx, teamId, projectId, projectChain, team)
+      return { failed: null, team, project }
+    } catch {
+      return { failed: null }
+    }
+  }
+
+  private async pullProject(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    projectId: string,
+    localState: StoredTeamState,
+    renewReceiptKeys = false,
+  ): Promise<{ failed: TeamHttpError | null; team?: VerifiedReplay; project?: ProjectReplay }> {
+    const had = [localState.teamChain.length, localState.projectChains[projectId]?.length ?? 0]
+    try {
+      if (renewReceiptKeys) await this.renewReceiptKeys(ctx)
+      // Without any of them nothing can be checked, which is no failed check.
+      if (receiptKeysOf(ctx).length === 0) throw new ReceiptKeysUnreadError()
+      // A commit made between the two reads leaves the project referring to more than was read.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const teamRead = await this.pullChain(localState.teamChain, (seq) =>
+          http.getTeamChain(teamId, seq),
+        )
+        if (!teamRead.ok) return { failed: teamRead }
+        const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
+          http.getProjectChain(teamId, projectId, seq),
+        )
+        const team = await this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain)
+        if (!team) return { failed: null }
+        if (!projectRead.ok) return { failed: projectRead }
+        const pass = { ctx, http, teamId, localState, team, behind: false }
+        const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
+        if (!project) {
+          if (pass.behind) continue
+          return { failed: null }
+        }
+        if (had[0] !== teamRead.chain.length || had[1] !== projectRead.chain.length) {
+          await this.saveState(ctx, teamId, localState)
+        }
+        return { failed: null, team, project }
+      }
+    } catch (err) {
+      if (!(err instanceof ReceiptKeysUnreadError)) throw err
+      return { failed: { ok: false, status: 0, errorCode: 'network', fromServer: false } }
+    }
+    return { failed: null }
+  }
+
+  /**
    * Takes a team off this computer: one the user was removed from, or one that the server does not
    * have. This deletes its folder, and in the second case the keys in it.
    */
@@ -6528,8 +6832,10 @@ export class TeamManager {
       return { ok: false, code: 'validation' }
     }
     const { storageKey, accountId } = account
-    await deleteTeamLocalDirectory(this.options.userDataPath, storageKey, accountId, teamId)
+    const { userDataPath, wiped } = this.options
+    await deleteTeamLocalDirectory(userDataPath, storageKey, accountId, teamId)
     this.forgetTeam(teamId)
+    wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
     this.emit()
     return { ok: true, data: undefined }
   }

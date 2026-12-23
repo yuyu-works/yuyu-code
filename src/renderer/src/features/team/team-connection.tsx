@@ -19,6 +19,36 @@ import { companySignInProblem, ownSignInProblem } from './server-sign-in'
 import { useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 
+const ENDS_SOON_MS = 60 * 60_000
+
+/** An hour ahead: when the user has to sign in to a company server again. */
+export function SignInEndsSoon({
+  className,
+  instanceId,
+  server,
+}: {
+  className: string
+  instanceId: string
+  server: string
+}) {
+  const { t } = useTeamText()
+  const now = useNow()
+  const endsAt = useInstancesStore((s) => s.snapshot?.accounts[instanceId]?.sessionEndsAt)
+  if (endsAt == null || endsAt - now >= ENDS_SOON_MS) return null
+  return (
+    <p className={`yy-team-ends-soon ${className}`}>
+      {t('teamInstances.home.endsSoon', { server, time: clockTime(endsAt) })}
+      <button
+        type="button"
+        className="yy-team-inline-link"
+        onClick={() => void signInInstance(instanceId)}
+      >
+        {t('teamInstances.home.signInNow')}
+      </button>
+    </p>
+  )
+}
+
 /**
  * `waiting`: this computer has asked to be let in. `showsSaved`: whether the page under the notice
  * shows any of what was saved.
@@ -44,23 +74,28 @@ export function TeamConnectionNotice({
   const clientVersion = useInstancesStore((s) => s.snapshot?.clientVersion ?? '')
   const signingIn = (official ? ownStatus : session)?.state === 'signing-in'
 
-  if (connection === 'online') return null
+  if (connection === 'online') {
+    return <SignInEndsSoon className="mb-4" instanceId={instanceId} server={server} />
+  }
 
   const signedOut = connection === 'signed-out'
-  const problem = !signedOut
-    ? null
-    : official
-      ? ownSignInProblem(ty, ts, ownStatus)
-      : companySignInProblem(ty, { name: server, origin: instanceOrigin }, session, clientVersion)
+  // Its server can be reached, and signing in again in the browser may be all it takes.
+  const unconfirmed = connection === 'offline' && session?.failure === 'sign-in-unconfirmed'
+  const problem =
+    !signedOut && !unconfirmed
+      ? null
+      : official
+        ? ownSignInProblem(ty, ts, ownStatus)
+        : companySignInProblem(ty, { name: server, origin: instanceOrigin }, session, clientVersion)
   const body = ((): string | null => {
     if (connection === 'partial') return showsSaved ? t('teamWorkspace.common.partlyRead') : null
-    if (waiting) {
+    if (waiting && !unconfirmed) {
       return signedOut
         ? t('teamWorkspace.common.signedOutWaiting')
         : t('teamWorkspace.common.awayWaiting', { server })
     }
     if (syncedAt === null || !showsSaved) {
-      return signedOut ? null : t('teamWorkspace.common.away', { server })
+      return signedOut || unconfirmed ? null : t('teamWorkspace.common.away', { server })
     }
     const today = daysBefore(syncedAt, now) === 0
     const time = today ? clockTime(syncedAt) : monthDayTime(syncedAt)
@@ -68,6 +103,11 @@ export function TeamConnectionNotice({
       return today
         ? t('teamWorkspace.common.signedOutSavedAt', { time })
         : t('teamWorkspace.common.signedOutSavedOn', { time })
+    }
+    if (unconfirmed) {
+      return today
+        ? t('teamWorkspace.common.savedAt', { time })
+        : t('teamWorkspace.common.savedOn', { time })
     }
     return today
       ? t('teamWorkspace.common.awaySavedAt', { server, time })
@@ -87,25 +127,17 @@ export function TeamConnectionNotice({
         size={16}
       />
       <div className="yy-team-banner__content">
-        {signedOut && <b>{problem?.title ?? ty('teamInstances.home.expiredTitle', { server })}</b>}
+        {(signedOut || unconfirmed) && (
+          <b>{problem?.title ?? ty('teamInstances.home.expiredTitle', { server })}</b>
+        )}
         {problem && <span>{problem.body}</span>}
         {body && <span>{body}</span>}
         {signedOut && isWeb && !official && (
           <span>{ty('teamInstances.addServer.webSignInNote', { server })}</span>
         )}
-        {signedOut && signingIn && <span>{ty('teamInstances.account.signingIn')}</span>}
+        {signingIn && <span>{ty('teamInstances.account.signingIn')}</span>}
       </div>
-      {!signedOut ? (
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={syncing}
-          icon={<TeamIcon icon={RefreshIcon} size={14} />}
-          onClick={() => void syncSingleTeam(instanceId, teamId)}
-        >
-          {t('teamWorkspace.common.retry')}
-        </Button>
-      ) : signingIn ? (
+      {signingIn ? (
         <Button
           size="sm"
           variant="secondary"
@@ -114,17 +146,33 @@ export function TeamConnectionNotice({
           {ty('teamInstances.account.cancelSignIn')}
         </Button>
       ) : (
-        (official || !isWeb) && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={
-              problem?.fix?.run ?? (() => void (official ? signIn() : signInInstance(instanceId)))
-            }
-          >
-            {problem?.fix?.text ?? ty('teamInstances.common.signIn')}
-          </Button>
-        )
+        <div className="yy-team-buttons">
+          {!signedOut && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={syncing}
+              icon={<TeamIcon icon={RefreshIcon} size={14} />}
+              onClick={() => void syncSingleTeam(instanceId, teamId)}
+            >
+              {t('teamWorkspace.common.retry')}
+            </Button>
+          )}
+          {(signedOut || unconfirmed) && (official || !isWeb) && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={
+                problem?.fix?.run ?? (() => void (official ? signIn() : signInInstance(instanceId)))
+              }
+            >
+              {problem?.fix?.text ??
+                ty(
+                  unconfirmed ? 'teamInstances.common.signInAgain' : 'teamInstances.common.signIn',
+                )}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )

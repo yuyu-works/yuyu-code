@@ -71,7 +71,7 @@ test('words a failure and follows a switch of language', () => {
   assert.equal(noticeTitleOf(entry, ZH), '连不上 DeepSeek');
   assert.equal(
     noticeDescriptionOf(entry, ZH),
-    `${steps}也可以在「设置 › 模型 API › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway`,
+    `${steps}也可以在「设置 › 模型服务商 › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway`,
   );
   assert.equal(
     formatNoticeCopyText(link, ZH),

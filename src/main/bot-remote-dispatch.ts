@@ -382,6 +382,7 @@ export async function dispatchRemoteBotSession(params: {
     ...(call.from ? { from: call.from } : {}),
     // Hosts before it ignore it, and their work just has no delivery card.
     ...(useWorktree && call.context ? { botContext: call.context } : {}),
+    ...(useWorktree && call.currentBranch ? { currentBranch: true } : {}),
     ...(call.extraFolder ? { registerProject: false } : {}),
     ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
     ...(Object.keys(options).length > 0 ? { options } : {}),
@@ -1207,6 +1208,7 @@ export function botRemoteSessionUpdateEvent(
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
+    ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),

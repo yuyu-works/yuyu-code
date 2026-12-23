@@ -405,6 +405,8 @@ export interface SessionToolsDeps {
    * is the first hop of its work and may start work in a granted project like the main chat.
    */
   botFolderWork?(sessionId: string): boolean
+  /** The level work in `botId`'s own folder was given; null for any other session. */
+  botFolderWorkLevel?(sessionId: string, botId: string): BotGrantLevel | null
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
@@ -488,6 +490,8 @@ export interface SessionToolsDeps {
     /** Optional explicit role reference forwarded from `start_session(role: ...)`. */
     role?: string
     worktree?: boolean
+    /** The Bot passed `worktree: false`; followed only where the project's setting allows it. */
+    currentBranch?: true
     repositories?: string[]
     /** Optional explicit base branch/ref for the new worktree. */
     baseBranch?: string
@@ -769,8 +773,8 @@ const PROJECT_TARGET: Schema = {
 }
 const WORKTREE: Schema = {
   type: 'boolean',
-  default: false,
-  description: 'Create git worktree (write-capable Bot project work isolates automatically).',
+  description:
+    'Create git worktree. Bot project writes get one unless false and list_targets allows it.',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
@@ -818,7 +822,7 @@ const PROMPT: Schema = {
 }
 const AGENT: Schema = {
   type: 'string',
-  description: 'Agent id from list_agents; yours by default.',
+  description: "list_agents id. Omit for current account; same agent's others only if user asks.",
 }
 const MODEL: Schema = {
   type: 'string',
@@ -1070,6 +1074,7 @@ export const SESSION_TOOLS: Tool[] = [
                       { type: 'array', items: { type: 'string' } },
                     ],
                   },
+                  bots_on_current_branch: { type: 'boolean' },
                 },
                 ['path', 'name'],
               ),
@@ -2439,11 +2444,13 @@ function formatStructuredTargetProject(project: HostTargetProject): Record<strin
     ...(project.defaultWorktreeRepositories !== undefined
       ? { default_worktree_repositories: project.defaultWorktreeRepositories }
       : {}),
+    ...(project.botsOnCurrentBranch ? { bots_on_current_branch: true } : {}),
   }
 }
 
 function formatTargetProjectText(project: HostTargetProject): string {
-  if (!project.multiRepo) return `${project.name} (${project.path})`
+  const branchHint = project.botsOnCurrentBranch ? ', Bots may pass worktree: false' : ''
+  if (!project.multiRepo) return `${project.name} (${project.path}${branchHint})`
   const repos = project.repositories ?? []
   const count = repos.length
   const shown = repos.slice(0, MAX_LIST_TARGETS_REPOS_SHOWN)
@@ -2464,7 +2471,7 @@ function formatTargetProjectText(project: HostTargetProject): string {
             ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
             : 'all'
   const reposPart = repoList ? `; repos: ${repoList}` : ''
-  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${reposPart})`
+  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${branchHint}${reposPart})`
 }
 
 function modelsText(models: readonly OfferedModel[]): string {
@@ -2539,6 +2546,9 @@ function sessionActiveWork(
     }
     if ((still.monitors ?? 0) > 0) {
       runningWork.push(count(still.monitors!, 'background monitor', 'background monitors'))
+    }
+    if ((still.workflows ?? 0) > 0) {
+      runningWork.push(count(still.workflows!, 'background workflow', 'background workflows'))
     }
     if (still.subagents > 0) {
       runningWork.push(count(still.subagents, 'running subagent', 'running subagents'))
@@ -3709,7 +3719,7 @@ export class SessionTools {
             .map(
               (item) =>
                 `${item.id}: ${item.name} (${item.harness}), ${item.status}` +
-                (item.is_you ? ', yours' : '') +
+                (item.is_you ? ', current account (used when agent is omitted)' : '') +
                 (item.modes.length > 0 ? `; modes ${item.modes.map((m) => m.id).join(', ')}` : '') +
                 (item.models
                   ? `; models ${modelsText(item.models)}`
@@ -6021,6 +6031,9 @@ export class SessionTools {
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
+      ...(params.explicitWorktreeFalse && !dispatchWorkspace
+        ? { currentBranch: true as const }
+        : {}),
       ...(params.repositories ? { repositories: params.repositories } : {}),
       ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
@@ -6048,9 +6061,10 @@ export class SessionTools {
     const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
     const worktreeNote = worktreeForced
       ? (outcome.branch
-          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
-          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
-        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+          ? ` Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree.') +
+        ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older Kettu counts as off).` +
+        ' Otherwise, to run directly in the project folder, use a read-only grant, an authorized extra folder, or a regular user session.'
       : ''
     const baseMessage =
       outcome.status === 'waiting_host'
@@ -6935,7 +6949,13 @@ export class SessionTools {
       const targetRank = this.deps.starterRank(session.id)
       const wantedLevel = callerLevelOfRank(targetRank)
       botUserLevel = await this.guardBot(caller, botId, session, null, 'manage', wantedLevel)
-      effectiveBotGrant = botUserLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
+      // The Bot's own folder needs no grant, so its work keeps the level it was given.
+      const folderLevel =
+        session.origin === 'bot_work' && session.botId === botId
+          ? (this.deps.botFolderWorkLevel?.(session.id, botId) ?? null)
+          : null
+      effectiveBotGrant =
+        botUserLevel ?? folderLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
     }
 
     if (session.archived) {

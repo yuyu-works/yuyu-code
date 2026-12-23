@@ -977,7 +977,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       // Check that openBrowser failure DOES expose signInUrl for manual copy.
       shouldFailOpen = true
       await manager.switchInstance(server.instanceId)
-      const failedSnap = await manager.signIn(server.instanceId)
+      const { snapshot: failedSnap } = await manager.signIn(server.instanceId)
       expect(failedSnap.accounts[server.instanceId]?.failure).toBe('local')
       expect(failedSnap.accounts[server.instanceId]?.signInUrl).toContain(server.origin)
       manager.cancelSignIn(server.instanceId)

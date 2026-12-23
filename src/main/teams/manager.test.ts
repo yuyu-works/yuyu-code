@@ -29,7 +29,12 @@ import {
   type SigningDevice,
 } from '@shared/teams'
 import type { IdentityCipher } from '../remote-identity'
-import { TeamManager, type TeamAccount, type TeamTransportContext } from './manager'
+import {
+  TeamManager,
+  type TeamAccount,
+  type TeamManagerOptions,
+  type TeamTransportContext,
+} from './manager'
 import { readTeamSecrets, teamDirPath, writeTeamSecrets, type StoredTeamDeviceKey } from './storage'
 
 // Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
@@ -84,6 +89,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** Those that run the company's server, who can read the record of every project. */
+  readonly administrators = new Set<string>()
   /** Company recovery as its discovery document names it, when it offers that. */
   companyRecovery: Partial<Pick<TeamTransportContext, 'recovery' | 'companyRecoveryKey'>> = {}
   readonly teams = new Map<
@@ -1264,6 +1271,14 @@ class FakeTeamServer {
         const proj = team.projects.get(mProj[1]!)
         if (!proj) return this.json(404, { error: 'not_found' })
         const pSub = mProj[2] ?? ''
+        // For others it is not there. The team's owner still gets at one that has no lead any more.
+        const led = [...proj.members.values()].some(
+          (m) => m.role === 'lead' && team.members.get(m.accountId)?.status === 'active',
+        )
+        const reads = this.administrators.has(accountId) && pSub.startsWith('/chain/from/')
+        if (!proj.members.has(accountId) && !reads && (led || me?.role !== 'owner')) {
+          return this.json(404, { error: 'not_found' })
+        }
 
         // Type 1: project metadata read
         const mProjMeta = /^(?:\/versions\/(\d+))?$/.exec(pSub)
@@ -1731,7 +1746,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   function makeManager(
     dir: string,
     accountId: string,
-    opts?: { cipher?: IdentityCipher; omitReceiptPk?: boolean },
+    opts?: {
+      cipher?: IdentityCipher
+      omitReceiptPk?: boolean
+      wiped?: TeamManagerOptions['wiped']
+      leftProject?: TeamManagerOptions['leftProject']
+    },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
     const transport: TeamTransportContext = {
@@ -1776,6 +1796,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       rekeyJitterMs: 0,
       now: () => Date.now() + clock,
       changed: () => {},
+      wiped: opts?.wiped,
+      leftProject: opts?.leftProject,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -2571,8 +2593,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await addMember(owner, teamId, memberDir, memberId)
       await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })
 
-      const member = makeManager(memberDir, memberId, { cipher: fakeCipher(open) })
+      const wiped = vi.fn(() => {
+        expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+      })
+      const member = makeManager(memberDir, memberId, { cipher: fakeCipher(open), wiped })
       await member.syncAllTeams()
+      expect(wiped).toHaveBeenCalledExactlyOnceWith(teamId, teamDir(memberDir, memberId, teamId))
       const removed = {
         name: 'Shanque Mobile',
         myDeviceStatus: 'removed',
@@ -2658,11 +2684,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   )
 
   it('1 takes a team that the server does not have off this computer when asked', async () => {
-    const owner = makeManager(ownerDir, ownerId)
+    const wiped = vi.fn()
+    const owner = makeManager(ownerDir, ownerId, { wiped })
     const { teamId } = await bootstrapTeam(owner)
     server.teams.delete(teamId)
     await owner.syncAllTeams()
+    expect(wiped).not.toHaveBeenCalled()
     expect(await owner.dismissRemovedTeam(teamId)).toEqual({ ok: true, data: undefined })
+    expect(wiped).toHaveBeenCalledExactlyOnceWith(teamId, teamDir(ownerDir, ownerId, teamId))
     expect(existsSync(teamDir(ownerDir, ownerId, teamId))).toBe(false)
     expect(owner.snapshot().teams).toEqual([])
   })
@@ -3695,5 +3724,169 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       body: 'c',
     })
     expect(published.ok).toBe(true)
+  })
+
+  it('opens a project for its tasks once both chains check out, and asks nothing when locked', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    expect(await member.openProject(generateUuidV4(), projectId, true)).toBeNull()
+
+    // What was not read yet is not taken for a project without members or keys.
+    const unread = await member.openProject(teamId, projectId)
+    expect(unread).toMatchObject({ access: 'ready', chains: null, keys: {} })
+    const first = (await member.openProject(teamId, projectId, true))!
+    expect(first.access).toBe('ready')
+    expect(first.chains!.newestTeam.head![0]).toBe(server.teams.get(teamId)!.state.head![0])
+    const project = server.teams.get(teamId)!.projects.get(projectId)!
+    expect(first.chains!.newestProject.head![0]).toBe(project.state.head![0])
+    expect(Object.keys(first.keys)).toEqual([String(project.state.epoch)])
+
+    sent.length = 0
+    const again = (await member.openProject(teamId, projectId, true))!
+    expect(sent.map((request) => request.replace(/.*\/(chain|envelopes)\/.*/, '$1'))).toEqual([
+      'chain',
+      'chain',
+    ])
+    expect(again.chains!.newestProject).toBe(first.chains!.newestProject)
+    drop = { path: /.*/, how: 'network' }
+    const offline = (await member.openProject(teamId, projectId, true))!
+    expect(offline).toMatchObject({ access: 'ready', failed: { fromServer: false }, chains: null })
+    expect((await member.openProject(teamId, projectId))!.chains!.newestProject).toBe(
+      first.chains!.newestProject,
+    )
+    drop = null
+
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    const out = { access: 'no_access', chains: null }
+    expect(await member.openProject(teamId, projectId, true)).toMatchObject(out)
+    server.administrators.add(memberId)
+    const shown = (await member.openProject(teamId, projectId, true))!
+    expect(shown.access).toBe('no_access')
+    expect(shown.chains!.newestProject.head![0]).toBe(project.state.head![0])
+    const last = project.commits.at(-1)!
+    project.commits.push({ ...last, seq: last.seq + 1 })
+    expect((await member.openProject(teamId, projectId, true))!.access).toBe('locked')
+    sent.length = 0
+    expect(await member.openProject(teamId, projectId, true)).toMatchObject({
+      access: 'locked',
+      chains: null,
+    })
+    expect(sent).toEqual([])
+  })
+
+  it('says that the member is no longer in a project once their own list was read without it', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    const leftProject = vi.fn()
+    await makeManager(memberDir, memberId, { leftProject }).syncAllTeams()
+    expect(leftProject).not.toHaveBeenCalled()
+
+    // The app is closed meanwhile.
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    const member = makeManager(memberDir, memberId, { leftProject })
+    const refused = { status: 404, body: '{"error":"not_found"}' }
+    for (const how of ['network', 503, refused] as const) {
+      drop = { path: /\/projects$/, how }
+      await member.syncAllTeams()
+    }
+    // First nobody can tell that the server is being restored, then it says so.
+    const team = server.teams.get(teamId)!
+    team.restoreReplayMode = true
+    drop = { path: /\/teams$/, how: 503 }
+    await member.syncAllTeams()
+    drop = null
+    await member.syncAllTeams()
+    expect(leftProject).not.toHaveBeenCalled()
+    team.restoreReplayMode = false
+    await member.syncAllTeams()
+    const dir = teamDir(memberDir, memberId, teamId)
+    expect(leftProject).toHaveBeenCalledExactlyOnceWith(teamId, projectId, dir)
+
+    // Nothing is deleted at the word of a server whose record of the team did not check out.
+    const newest = team.commits.at(-1)!
+    team.commits.push({ ...newest, seq: newest.seq + 1 })
+    await member.syncAllTeams()
+    team.commits.pop()
+    await member.syncAllTeams()
+    expect(summaryOf(member, teamId)?.lockState.level).toBe('alarm')
+    expect(leftProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('learns the receipt key that the server has now when it opens a project for its tasks', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const earlier = earlierCopy()
+    await earlier.syncTeam(server.instanceId, teamId)
+    const open = async (renew = false) =>
+      (await earlier.openProject(teamId, projectId, true, renew))!
+    const unasked = { path: /\/api\/v1\/instance$/, how: 'network' } as const
+    const offline = { access: 'ready', failed: { fromServer: false }, chains: null }
+
+    // Its records do not say so yet, but the receipt of a task may.
+    server.changeReceiptKey()
+    expect((await open()).receiptKeys.map(toBase64)).not.toContain(server.receiptKeys.receiptPk)
+    drop = unasked
+    expect(await open(true)).toMatchObject(offline)
+    drop = null
+    expect((await open(true)).receiptKeys.map(toBase64)).toContain(server.receiptKeys.receiptPk)
+
+    server.changeReceiptKey()
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    drop = unasked
+    expect(await open()).toMatchObject(offline)
+    drop = null
+    const now = await open()
+    expect(now).toMatchObject({ access: 'ready', failed: null })
+    expect(now.receiptKeys.map(toBase64)).toContain(server.receiptKeys.receiptPk)
+
+    // Without any key nothing can be checked, and that is no alarm.
+    server.receiptKeys = { receiptPk: '', receiptVerifyKeys: [] }
+    expect(await open(true)).toMatchObject(offline)
+  })
+
+  it('says what a run loads only from lists that it has just read whole', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId, resourceId } = await teamWithContent(owner)
+    const shared = { teamId, scope: 'team', resourceId } as const
+    await owner.publishResourceVersion({ ...shared, kind: 'skill', name: 'Review', body: 'v2' })
+    // Another computer of the owner's, which does not know what is withdrawn next.
+    const earlier = earlierCopy()
+    await earlier.syncAllTeams()
+    const before = await earlier.runContent(teamId, projectId)
+    expect(before).toMatchObject({
+      policyVersion: 1,
+      table: 1,
+      latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
+    })
+    expect(before!.resources).toMatchObject([
+      { resource: { version: 1, body: 'c' }, withdrawn: null, newerVersion: 2 },
+    ])
+
+    const withdrawn = await owner.withdrawResourceVersion({
+      ...shared,
+      resourceScope: 'team',
+      version: 1,
+      reason: 'security',
+      mode: 'security-stop',
+    })
+    expect(withdrawn.ok).toBe(true)
+    for (const path of [/\/withdrawals$/, /\/chain\/from\/\d+$/, /\/teams$/]) {
+      drop = { path, how: 'network' }
+      expect(await earlier.runContent(teamId, projectId)).toBeNull()
+    }
+    drop = null
+    const after = await earlier.runContent(teamId, projectId)
+    expect(after!.latest.teamWithdrawals).toBe(2)
+    expect(after!.resources).toMatchObject([
+      { resource: { version: 1 }, withdrawn: { mode: 'security-stop', fromScope: 'team' } },
+    ])
+    access = 'closed'
+    expect(await earlier.runContent(teamId, projectId)).toBeNull()
   })
 })

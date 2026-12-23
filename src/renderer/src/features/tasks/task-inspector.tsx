@@ -46,9 +46,9 @@ import { AutoModelPoolPicker } from '@renderer/features/session/new-session/work
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { NoDrag } from '@renderer/features/shell/top-bar'
+import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -89,12 +89,15 @@ export function TaskInspector({
   tab,
   onTabChange,
   onClose,
+  overlay,
 }: {
   view: TaskView
   selectedStepId: string
   tab: TaskInspectorTab
   onTabChange: (tab: TaskInspectorTab) => void
   onClose: () => void
+  /** Whether it lies over the task instead of beside it, and so takes the window's corner. */
+  overlay: boolean
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const needCount = view.status === 'running' ? view.needs.length : 0
@@ -131,9 +134,9 @@ export function TaskInspector({
     tab === 'step' && hasEmbeddedSession && stepPane === 'conversation'
 
   return (
-    <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col bg-app">
-      {/* 52px flush top bar aligned with the left sheet's TopBar */}
-      <header className="kp-head flex h-(--top-bar) shrink-0 items-center gap-1 border-b border-(--border-subtle) px-2.5 app-region-drag">
+    <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col">
+      {/* In the title row beside the left sheet's TopBar */}
+      <TopBar cornered={overlay} className="gap-1 px-2.5">
         <NoDrag className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {tabs.map((item) => {
             const active = tab === item.id
@@ -177,7 +180,7 @@ export function TaskInspector({
             <Glyph icon={Cancel01Icon} size={14} />
           </Button>
         </NoDrag>
-      </header>
+      </TopBar>
 
       {tab === 'step' && selectedStep && selectedSummary && (
         <StepWorkbenchSubbar
@@ -336,14 +339,15 @@ function CollabCompleteBar({
     setBusy(true)
     setError(null)
     try {
-      const next = await host('tasks.completeStep', {
-        taskId: view.id,
-        stepId: step.id,
-        roundId: round.id,
-        ...(outcome ? { outcome } : {}),
-        ...(note.trim() ? { note: note.trim() } : {}),
-      })
-      useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
+      await useTasksStore.getState().request(taskHost(view.id), () =>
+        host('tasks.completeStep', {
+          taskId: view.id,
+          stepId: step.id,
+          roundId: round.id,
+          ...(outcome ? { outcome } : {}),
+          ...(note.trim() ? { note: note.trim() } : {}),
+        }),
+      )
       setNote('')
     } catch (reason) {
       setError(errorMessage(reason))
@@ -780,13 +784,12 @@ function StepDetailBody({
                         disabled={poolBusy}
                         onClick={() => {
                           setPoolBusy(true)
-                          void host('tasks.setAutoPool', { taskId: view.id, pool: draftPool })
-                            .then((nextView) => {
-                              useTasksStore
-                                .getState()
-                                .receive(nextView, useTasksStore.getState().hosts[view.id] ?? null)
-                              setPoolOpen(false)
-                            })
+                          void useTasksStore
+                            .getState()
+                            .request(taskHost(view.id), () =>
+                              host('tasks.setAutoPool', { taskId: view.id, pool: draftPool }),
+                            )
+                            .then(() => setPoolOpen(false))
                             .finally(() => setPoolBusy(false))
                         }}
                       >

@@ -176,6 +176,45 @@ async function snapshotEntries(port: TestPort, sessionId: string): Promise<Threa
 }
 
 describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
+  it('keeps the titles given to sessions a web client and a desktop start on another computer', async () => {
+    const { hostA, hostB, portA, portB } = await setupTwoHosts()
+    const done = (port: TestPort, id: string) =>
+      port.until(() => {
+        const summary = port.summary(id)
+        return summary?.status === 'ready' && summary.lastTurn != null
+      })
+    const target = { agentId: 'fake-agent' as const, projectPath: hostB.project }
+
+    // Each connection holds a prepared session on Host B, as New session opens one there.
+    const web = hostB.connect({ id: 'device-web', name: 'Browser' })
+    await web.request('sessions.prepare', target)
+    const fromWeb = await web.request('sessions.create', {
+      ...target,
+      title: 'Titled in the browser',
+      prompt: [{ type: 'text', text: 'Check why the login flow times out on slow networks' }],
+    })
+    await done(web, fromWeb.id)
+    expect(web.summary(fromWeb.id)?.title).toBe('Titled in the browser')
+
+    const origin = await portA.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: hostA.project,
+    })
+    await portA.open(origin.id)
+    await portA.untilStatus(origin.id, 'ready')
+    await portB.request('sessions.prepare', target)
+    const started = await callSessionMcpTool(hostA, origin.id, hostA.project, 'start_session', {
+      host: REMOTE_HOST_NAME,
+      project: 'project',
+      agent: 'fake-agent',
+      title: 'Titled on the desktop',
+      prompt: 'Check why the login flow times out on slow networks',
+    })
+    const { id } = started.structuredContent as { id: string }
+    await done(portB, id)
+    expect(portB.summary(id)?.title).toBe('Titled on the desktop')
+  })
+
   it('discovers targets, starts remote sessions (including Full access mapping), blocks hop > 1, collaborates on existing remote sessions, and reports back automatically', async () => {
     const { hostA, hostB, portA, portB, remoteCreatePayloads } = await setupTwoHosts()
 

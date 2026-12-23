@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
+import { listingField } from '@shared/listing-locale'
 import type { PublishManifest } from '@shared/market-publish'
 import {
   MarketApi,
@@ -690,12 +691,12 @@ describe('runMarketCall', () => {
   class SignedOut extends Error {}
 
   it('uses the requesting device language for signed-in and anonymous calls', async () => {
-    expect(marketCallOf({ kind: 'mine', locale: 'invalid' })).toBeNull()
+    expect(marketCallOf({ kind: 'mine', uiLocale: 'invalid' })).toBeNull()
     const { fetch, sent } = fake(() => json(404, { error: 'not_found' }))
     await Promise.all(
       (['zh-CN', 'en'] as const).map((locale) =>
         runMarketCall(
-          { kind: 'listing', id: 'abcdefgh23', locale },
+          { kind: 'listing', id: 'abcdefgh23', uiLocale: locale },
           {
             base: BASE,
             fetch,
@@ -922,6 +923,7 @@ describe('runMarketCall', () => {
     const listing = await api(fetch).listing('abcdefgh23')
     expect(listing.locales).toEqual({
       'zh-CN': {
+        name: 'Telegram Bot',
         title: 'Telegram Bot',
         description: '通过本机直连长轮询接入 Kettu Bots。',
         about: '基于本机直连长轮询的双向 Telegram Bot 渠道插件。',
@@ -935,7 +937,141 @@ describe('runMarketCall', () => {
     expect(dir.items[0]?.locales).toEqual(listing.locales)
   })
 
-  it('maps workflow locale name keys to title while preferring explicit title (#5700)', async () => {
+  const PUBLIC = {
+    id: 'abcdefgh23',
+    handle: 'kettu-labs',
+    slug: 'notes',
+    name: 'Notes',
+    kind: 'skill',
+    description: 'Reads your notes.',
+    visibility: 'public',
+    official: false,
+    version: '1.0.0',
+    versions: ['1.0.0'],
+    installs: 3,
+    updatedAt: '2026-12-09T00:00:00Z',
+    mine: false,
+  }
+
+  it('reads a listing’s own language, examples, links, license, screenshots and categories', async () => {
+    const shot = `/api/v1/marketplace/listings/abcdefgh23/screenshots/${'b'.repeat(64)}`
+    const raw = {
+      ...PUBLIC,
+      language: 'en',
+      examples: ['Summarize my notes', 7, ''],
+      homepage: 'https://example.com',
+      license: 'MIT',
+      categories: ['dev', 'dev', 3, 'data', 'more'],
+      source: { url: 'javascript:alert(1)', repository: 'o/r' },
+      screenshots: [
+        { url: shot, sha256: 'b'.repeat(64), type: 'image/png' },
+        { url: 'https://evil.example/a.png', sha256: 'c'.repeat(64), type: 'image/png' },
+      ],
+      locales: {
+        'zh-CN': { readme: '说明', examples: ['总结笔记'], origin: 'machine', reviewed: true },
+      },
+    }
+    const { fetch } = fake(() => json(200, { listing: raw }))
+    const listing = await api(fetch).listing('abcdefgh23')
+    expect(listing).toMatchObject({
+      language: 'en',
+      examples: ['Summarize my notes'],
+      homepage: 'https://example.com',
+      license: 'MIT',
+      categories: ['dev', 'data'],
+      source: { repository: 'o/r' },
+      screenshots: [{ url: shot, sha256: 'b'.repeat(64), type: 'image/png' }],
+      locales: {
+        'zh-CN': { readme: '说明', examples: ['总结笔记'], origin: 'machine', reviewed: true },
+      },
+    })
+    expect(listing.source).not.toHaveProperty('url')
+  })
+
+  /** The listing as read from a body whose `locales` is this JSON, so `__proto__` is a key. */
+  const withLocales = async (locales: string) => {
+    const body = `{"listing":${JSON.stringify(PUBLIC).slice(0, -1)},"locales":${locales}}}`
+    return api(fake(() => new Response(body, { status: 200 })).fetch).listing('abcdefgh23')
+  }
+
+  it('keeps a language that has only example requests', async () => {
+    const { locales } = await withLocales('{"ja":{"examples":["Sum up"]},"ko":{"examples":[]}}')
+    expect(locales).toEqual({ ja: { examples: ['Sum up'] } })
+  })
+
+  it('reads languages by canonical tag, leaving out keys that are none', async () => {
+    const { locales } = await withLocales(
+      '{"__proto__":{"name":"Evil"},"not a tag":{"name":"Bad"},"zh_cn":{"name":"Notes ZH"}}',
+    )
+    expect(Object.getPrototypeOf(locales)).toBe(Object.prototype)
+    expect(Object.keys(locales!)).toEqual(['zh-CN'])
+    expect(locales!['zh-CN']?.name).toBe('Notes ZH')
+    expect((await withLocales('{"__proto__":{"name":"Evil"}}')).locales).toBeUndefined()
+  })
+
+  const inBothOrders = async (a: string, b: string) => [
+    await withLocales(`{${a},${b}}`),
+    await withLocales(`{${b},${a}}`),
+  ]
+
+  it('never gives one spelling’s text the origin of another', async () => {
+    const author = '{"name":"Author","origin":"author"}'
+    const machine = '{"name":"Machine","description":"Translated.","origin":"machine"}'
+    for (const [first, second] of [
+      [`"zh-cn":${machine}`, `"zh-CN":${author}`],
+      [`"zh-cn":${author}`, `"zh-CN":${machine}`],
+    ] as const) {
+      for (const listing of await inBothOrders(first, second)) {
+        expect(Object.keys(listing.locales!)).toEqual(['zh-CN'])
+        expect(listingField(listing, 'name', 'zh-CN')).toMatchObject({
+          value: 'Author',
+          machine: false,
+        })
+        // The translation's line is not taken for the author's: the original shows instead.
+        expect(listingField(listing, 'description', 'zh-CN')).toMatchObject({
+          value: PUBLIC.description,
+          machine: false,
+        })
+      }
+    }
+  })
+
+  it('fills the gaps between spellings of one origin, the canonical one first', async () => {
+    for (const listing of await inBothOrders(
+      '"zh-cn":{"name":"Other","description":"Line.","origin":"machine"}',
+      '"zh-CN":{"name":"Canonical","origin":"machine"}',
+    )) {
+      expect(listingField(listing, 'name', 'zh-CN')).toMatchObject({
+        value: 'Canonical',
+        machine: true,
+      })
+      expect(listingField(listing, 'description', 'zh-CN')).toMatchObject({
+        value: 'Line.',
+        machine: true,
+      })
+    }
+  })
+
+  it('reads Featured picks in order, and none from a service without the list', async () => {
+    const picked = { ...PUBLIC, id: 'pickedaa23' }
+    const { fetch } = fake(() =>
+      json(200, {
+        items: [
+          { type: 'listing', listing: picked },
+          { type: 'catalog', entry: {} },
+          { type: 'listing', listing: { id: 'broken' } },
+        ],
+      }),
+    )
+    expect((await api(fetch).featured()).map((item) => item.id)).toEqual(['pickedaa23'])
+    const empty = fake(() => json(200, { items: [] }))
+    expect(await api(empty.fetch).featured()).toEqual([])
+    const missing = fake(() => json(404, { error: 'not_found', message: 'Not found.' }))
+    expect(await api(missing.fetch).featured()).toEqual([])
+    expect(marketCallOf({ kind: 'featured' })).toEqual({ kind: 'featured' })
+  })
+
+  it('reads a locale’s name from title or name, preferring title, and keeps both (#5700)', async () => {
     const rawWorkflowListing = {
       id: 'wf23456723',
       handle: 'community',
@@ -978,14 +1114,17 @@ describe('runMarketCall', () => {
     const listing = await api(fetch).listing('wf23456723')
     expect(listing.locales).toEqual({
       'zh-CN': {
+        name: '代码审查',
         title: '代码审查',
         description: '安全审查改动。',
       },
       ja: {
+        name: 'コードレビュー',
         title: 'コードレビュー',
         description: '変更をレビューします。',
       },
       ko: {
+        name: '코드 리뷰',
         title: '코드 리뷰',
       },
     })

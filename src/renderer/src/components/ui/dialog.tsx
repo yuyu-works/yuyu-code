@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { cn } from 'cn'
 
@@ -10,6 +11,7 @@ import {
   useProtectedContainer,
   useProtectedDialogState,
   useProtectedOverlayContainer,
+  type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
 import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
@@ -28,16 +30,13 @@ function Dialog({
   surface = 'confirm',
   activationKey,
   ...props
-}: DialogPrimitive.Root.Props & {
-  /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
-  trackHistory?: boolean
-  /** Isolates this dialog in a theme-proof top-layer shadow root. */
-  protected?: boolean
-  /** Trust category reported on the isolated shadow host when protected. */
-  surface?: ProtectedSurfaceKind
-  /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
-  activationKey?: string | number | null
-}) {
+}: DialogPrimitive.Root.Props &
+  ProtectedDialogProps & {
+    /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
+    trackHistory?: boolean
+    /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
+    activationKey?: string | number | null
+  }) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: trackHistory })
   const state = React.useMemo(
@@ -143,7 +142,8 @@ const DIALOG_WIDTH: Record<DialogSize, string> = {
   confirm: 'w-[calc(100%-2rem)] sm:max-w-105',
   form: 'w-[calc(100%-2rem)] sm:max-w-130',
   wide: 'w-[calc(100%-2rem)] sm:max-w-160',
-  viewer: 'max-h-[calc(100dvh-4rem)] w-[calc(100%-4rem)] max-w-[calc(100%-4rem)] sm:max-w-270',
+  viewer:
+    'max-h-[min(calc(100dvh-4rem),var(--dialog-room))] w-[calc(100%-4rem)] max-w-[calc(100%-4rem)] sm:max-w-270',
 }
 
 function DialogContent({
@@ -177,13 +177,14 @@ function DialogContent({
         data-size={size}
         data-has-close={showCloseButton ? '' : undefined}
         className={cn(
-          'group/dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto rounded-dialog bg-app px-6 py-5 text-left text-ui text-(--shell-text) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          'group/dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-(--dialog-room) -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto rounded-dialog bg-app px-6 py-5 text-left text-ui text-(--shell-text) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
           DIALOG_WIDTH[size],
           className,
         )}
         {...props}
       >
-        {children}
+        {/* A dialog opened from the sidebar keeps the app's own menu look. */}
+        <MenuLook value="default">{children}</MenuLook>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

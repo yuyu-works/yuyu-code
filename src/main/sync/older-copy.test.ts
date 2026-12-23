@@ -184,7 +184,7 @@ async function computers() {
   await b.settings.flush()
   const restore = await backup(b.dir, 'settings.json')
   a.settings.update({
-    appearance: { theme: 'system', alwaysOnTop: false, textSize: 'large' },
+    appearance: { theme: 'system', alwaysOnTop: false, textSize: 16 },
     remote: { allowLanForwards: false },
   })
   expect((await sync(a)).status).toBe('ok')
@@ -211,7 +211,7 @@ describe.each(['missing', 'older'])('settings.json is %s', (how) => {
       await sync(a)
       for (const of of [a, after]) {
         expect(of.settings.get()).toMatchObject(choices)
-        expect(of.settings.get().appearance.textSize).toBe('large')
+        expect(of.settings.get().appearance.textSize).toBe(16)
       }
       expect((await sync(after)).pushed).toBe(0)
     },
@@ -271,14 +271,14 @@ it('keeps later local edits without reviving the other settings in a backup', as
   await sync(b)
   await restore()
   const after = await restart(b)
-  after.settings.update({ appearance: { textSize: 'small' }, remote: { allowUserForwards: false } })
+  after.settings.update({ appearance: { textSize: 14 }, remote: { allowUserForwards: false } })
   await after.settings.flush()
   const again = await restart(after)
   await sync(again)
   await sync(a)
   for (const dev of [a, again]) {
     expect(dev.settings.get()).toMatchObject(choices)
-    expect(dev.settings.get().appearance.textSize).toBe('small')
+    expect(dev.settings.get().appearance.textSize).toBe(14)
     expect(dev.settings.get().remote.allowUserForwards).toBe(false)
   }
 })
@@ -480,7 +480,7 @@ it('syncs unrelated changes without stamping through folder links', async () => 
   await expect(stat(join(target, FOLDER_STAMP))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('keeps a cleared terminal font instead of uploading one from a backup', async () => {
+it('syncs a cleared terminal font instead of uploading one from a backup', async () => {
   const { a, b, sync } = await computers()
   const file = join(b.dir, 'settings.json')
   b.settings.update({ terminal: { fontFamily: 'Fira Code' } })
@@ -494,10 +494,10 @@ it('keeps a cleared terminal font instead of uploading one from a backup', async
   await b.settings.flush()
   await writeFile(file, old)
   const after = await restart(b)
-  expect(await sync(after)).toMatchObject({ status: 'ok', pushed: 0 })
+  expect(await sync(after)).toMatchObject({ status: 'ok', pushed: 1, conflicts: [] })
   await sync(a)
   expect(after.settings.get().terminal.fontFamily).toBeUndefined()
-  expect(a.settings.get().terminal.fontFamily).toBe('Menlo')
+  expect(a.settings.get().terminal.fontFamily).toBeUndefined()
 })
 
 it('keeps a manual edit that did not change the settings stamp', async () => {
@@ -892,7 +892,7 @@ it('keeps valid unsynced settings when a sibling in the recovery copy is invalid
   for (const of of [again, a, again]) {
     expect(await sync(of)).toMatchObject({ status: 'ok', conflicts: [] })
     expect(of.settings.get()).toMatchObject(choices)
-    expect(of.settings.get().appearance.textSize).toBe('large')
+    expect(of.settings.get().appearance.textSize).toBe(16)
   }
 })
 

@@ -96,6 +96,8 @@ export interface TeamEgressBridge {
   readonly targetOrigin: string
   readonly targetBasePath: string
   readonly closed: boolean
+  /** Makes new requests wait. What the endpoint already has goes on. */
+  setHeld(held: boolean): void
   /** Immediately destroys all active client/upstream sockets and closes the Unix socket. */
   close(): Promise<void>
 }
@@ -422,6 +424,13 @@ export async function startTeamEgressBridge(
   const activeSockets = new Set<Socket>()
   const activeUpstream = new Set<ClientRequest>()
   let closed = false
+  let held = false
+  let waiting: Array<() => void> = []
+  const release = (): void => {
+    const goOn = waiting
+    waiting = []
+    for (const resolve of goOn) resolve()
+  }
 
   const resolveHostAll =
     options.resolveHostAll ??
@@ -545,6 +554,18 @@ export async function startTeamEgressBridge(
       return
     }
 
+    if (closed) {
+      sendJsonError(res, 503, 'bridge_closed', 'Team egress bridge is closed.')
+      return
+    }
+
+    while (held && !closed && !res.destroyed) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve)
+        res.once('close', resolve)
+      })
+    }
+    if (res.destroyed) return
     if (closed) {
       sendJsonError(res, 503, 'bridge_closed', 'Team egress bridge is closed.')
       return
@@ -708,9 +729,14 @@ export async function startTeamEgressBridge(
     get closed() {
       return closed
     },
+    setHeld(value: boolean): void {
+      held = value
+      if (!held) release()
+    },
     async close(): Promise<void> {
       if (closed) return
       closed = true
+      release()
       for (const req of activeUpstream) req.destroy()
       activeUpstream.clear()
       for (const socket of activeSockets) socket.destroy()

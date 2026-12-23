@@ -31,6 +31,10 @@ describe('parseNavigationDeepLink', () => {
       ok: true,
       target: { kind: 'session', sessionId: 'sess_abc-1', hostId: REMOTE_HOST },
     })
+    expect(parseNavigationDeepLink(`yuyu://session/${REMOTE_HOST}/sess_abc-1`)).toEqual({
+      ok: true,
+      target: { kind: 'session', sessionId: 'sess_abc-1', hostId: REMOTE_HOST },
+    })
   })
 
   it('parses valid project navigation links by path, id, name, or path segment', () => {
@@ -64,7 +68,14 @@ describe('parseNavigationDeepLink', () => {
       ['yuyu://session/sess-1?text=evil', 'invalid_params'],
       ['yuyu://session/sess-1#prompt=evil', 'invalid_params'],
       ['yuyu://session/', 'missing_target'],
-      ['yuyu://session/a/b', 'invalid_target'],
+      ['yuyu://session/a/b/c', 'invalid_target'],
+      ['yuyu://session/a//b', 'invalid_target'],
+      ['yuyu://session/../b', 'invalid_target'],
+      ['yuyu://session/a%2Fb/c', 'invalid_target'],
+      ['yuyu://session/a%00/b', 'invalid_target'],
+      [`yuyu://session/${'h'.repeat(129)}/b`, 'invalid_target'],
+      ['yuyu://session/a/b?host=a', 'invalid_params'],
+      ['yuyu://session/a/b?prompt=evil', 'invalid_params'],
       ['yuyu://session/..', 'invalid_target'],
       ['yuyu://session/valid/../other', 'invalid_target'],
       ['yuyu://session/sess%2F1', 'invalid_target'],

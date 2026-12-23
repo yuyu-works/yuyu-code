@@ -10,6 +10,7 @@ export type AppEvent =
   | { kind: 'close-side-tab' } // Mod+W with the side panel used last
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
   | { kind: 'close-host-file-browser' } // Mod+W while the remote host file browser dialog is open
+  | { kind: 'edit-folder-path' } // Mod+L while the folder dialog is open
   | { kind: 'new-browser-tab' } // Mod+T with the browser used last
   | { kind: 'insert-into-composer'; sessionId: string | null; text: string; paneId?: string | null }
   // A selected passage quoted into the session's composer as an inline quote chip.
@@ -27,6 +28,22 @@ export type AppEvent =
     }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
+  // One or more session references inserted at the active caret (or end) as inline chips.
+  | {
+      kind: 'session-into-composer'
+      draft: string
+      paneId?: string | null
+      sessions: readonly {
+        sessionId: string
+        hostId: string | null
+        clientHostId?: string | null
+        hostName?: string
+        projectPath: string
+        projectName: string
+        title: string
+        status?: import('@shared/agent-host').SessionSummary['status']
+      }[]
+    }
   // A mention, such as a terminal's, put after the text of the composer of `draft`.
   | { kind: 'mention-into-composer'; draft: string; mention: string }
   | { kind: 'command-into-composer'; sessionId: string; name: string; skill?: boolean } // a sent command or skill, clicked

@@ -77,6 +77,8 @@ internal data class GeoEyeRig(
     val radius: Float,
     val pupilX: Float,
     val pupilY: Float,
+    /** The figure has no other eye. */
+    val lone: Boolean = false,
 )
 
 /** Mouth center in the 512 grid, matching desktop `rig.ts`. */
@@ -113,7 +115,7 @@ internal val LocalBotBurstSink = staticCompositionLocalOf<((Any, BotFigureMotion
 private val GEO_FACE_RIGS: Map<String, GeoFaceRig> = mapOf(
     "fox" to GeoFaceRig(
         eyes = listOf(
-            GeoEyeRig(295.5f, 205f, 123f, 344f, 153.5f),
+            GeoEyeRig(295.5f, 205f, 123f, 344f, 153.5f, lone = true),
         ),
         mouth = GeoMouthRig(208.05f, 353.5f),
         ownMouthOpCount = 1,
@@ -160,7 +162,7 @@ private val GEO_FACE_RIGS: Map<String, GeoFaceRig> = mapOf(
     ),
     "owl" to GeoFaceRig(
         eyes = listOf(
-            GeoEyeRig(256f, 254f, 96f, 256f, 322f),
+            GeoEyeRig(256f, 254f, 96f, 256f, 322f, lone = true),
         ),
         mouth = null,
         ownMouthOpCount = 0,
@@ -233,6 +235,24 @@ internal fun plushFaceRigFor(preset: BotAvatarPreset): PlushFaceRig =
     PLUSH_FACE_RIGS[preset.animalName] ?: PLUSH_FACE_RIGS.getValue("fox")
 
 /**
+ * How far a pupil moves from where it rests, in the 512 grid. [look] is 1 while the eyes look at
+ * something, which they do from the middle of the eye, and 0 at rest.
+ */
+internal fun geoPupilShift(rig: GeoEyeRig, state: FigureState, gazeX: Float, gazeY: Float, look: Float): Offset {
+    var restX = rig.pupilX
+    var restY = rig.pupilY
+    if (state == FigureState.WORKING) {
+        // At work the pupil rests lower and to the left; a lone eye's by the middle of the eye.
+        restX = if (rig.lone) rig.x - rig.radius * 0.2f else rig.pupilX - rig.radius * 0.22f
+        restY = if (rig.lone) rig.y + rig.radius * 0.32f else rig.pupilY + rig.radius * 0.3f
+    }
+    return Offset(
+        x = (look * (rig.x - restX) + gazeX * rig.radius * 0.28f) * GEO_EYE_SCALE,
+        y = (look * (rig.y - restY) + gazeY * rig.radius * 0.28f) * GEO_EYE_SCALE,
+    )
+}
+
+/**
  * Identifies the primary geometric body layer (which carries the monster's body fill, patches, and
  * resting mouth ops at the tail) as distinct from the eye layers over it.
  */
@@ -249,7 +269,7 @@ internal fun isGeoBodyLayer(ops: List<FigureOp>): Boolean {
 internal fun classifyGeoEyeLayer(ops: List<FigureOp>): GeoEyeLayerKind? {
     fun FigureTone?.isFixed(color: Color): Boolean = this is FigureTone.Fixed && this.color == color
 
-    // At work a lid in the body's color lies over the eye as a fourth step.
+    // At work a lid in the body's color lies over all but a lone eye as a fourth step.
     if ((ops.size == 3 || ops.size == 4) &&
         ops[0].fill.isFixed(FIGURE_PAPER) && ops[0].clips.isNotEmpty() &&
         ops[1].fill.isFixed(FIGURE_INK) && ops[1].clips.isNotEmpty() &&
@@ -1115,12 +1135,7 @@ internal fun BotFigurePainter.drawGeoBodyWithExpressions(
                 drawGeoDizzySpiral(rig)
             } else {
                 val applyBlink = state == FigureState.IDLE && blinkScaleY < 0.999f
-                // A pupil may rest to one side; it looks at things from the middle of its eye.
-                val working = state == FigureState.WORKING
-                val restX = rig.pupilX - if (working) rig.radius * 0.22f else 0f
-                val restY = rig.pupilY + if (working) rig.radius * 0.3f else 0f
-                val dx = (gazeLook * (rig.x - restX) + gazeX * rig.radius * 0.28f) * GEO_EYE_SCALE
-                val dy = (gazeLook * (rig.y - restY) + gazeY * rig.radius * 0.28f) * GEO_EYE_SCALE
+                val (dx, dy) = geoPupilShift(rig, state, gazeX, gazeY, gazeLook)
                 withTransform({
                     if (applyBlink) {
                         scale(scaleX = 1f, scaleY = blinkScaleY, pivot = Offset(rig.x, rig.y))

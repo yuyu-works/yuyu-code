@@ -14,6 +14,8 @@ const PUBLISHING_CALLS = new Set<MarketCall['kind']>([
   'mine',
   'publish',
   'update',
+  'text',
+  'screenshot',
   'withdraw',
   'delete',
 ])

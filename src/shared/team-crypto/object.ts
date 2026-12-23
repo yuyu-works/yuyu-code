@@ -23,6 +23,7 @@ import {
   sameScope,
   verify,
   signBody,
+  type Head,
   type Signed,
 } from './suite'
 import { type State, type Publication, validObjectID, manager, lead } from './chain'
@@ -256,16 +257,15 @@ export function verifyRewrap(
   check(verify(h.pk, message('rewrap-sig', record.body), record.signature), 'invalid_signature')
   return h
 }
-export function sealObject(
+/** Encrypts with a fresh key, which `key` wraps, and signs. Whether `signer` may is not checked. */
+export function seal(
   ctx: ObjectContext,
-  state: State,
-  team: State | undefined,
+  heads: { team: Head | undefined; project: Head | undefined },
   signer: Uint8Array,
   seed: Uint8Array,
   key: Uint8Array,
   plain: Uint8Array,
 ) {
-  payload(ctx.type, plain)
   const nonce = randomBytes(12),
     wrapNonce = randomBytes(12),
     dek = randomBytes(32)
@@ -281,8 +281,8 @@ export function sealObject(
         ctx.version,
         ctx.epoch,
         signer,
-        (team ?? state).head,
-        ctx.project ? state.head : undefined,
+        heads.team,
+        heads.project,
         nonce,
         wrapNonce,
         wrapDEK(key, wrapNonce, dek, wrapAAD(ctx)),
@@ -290,12 +290,26 @@ export function sealObject(
     )
     const ciphertext = encryptObject(dek, nonce, body, plain, ctx.type)
     const signature = ed25519.sign(message('object-sig', body, sha256(ciphertext)), bytes(seed, 32))
-    const h = author(state, team, { body, signature }, false)
-    check(equalBytes(h.pk, ed25519.getPublicKey(seed)), 'commit_forbidden')
     return { body, ciphertext, signature }
   } finally {
     dek.fill(0)
   }
+}
+export function sealObject(
+  ctx: ObjectContext,
+  state: State,
+  team: State | undefined,
+  signer: Uint8Array,
+  seed: Uint8Array,
+  key: Uint8Array,
+  plain: Uint8Array,
+) {
+  payload(ctx.type, plain)
+  const heads = { team: (team ?? state).head, project: ctx.project ? state.head : undefined }
+  const sealed = seal(ctx, heads, signer, seed, key, plain)
+  const h = author(state, team, sealed, false)
+  check(equalBytes(h.pk, ed25519.getPublicKey(seed)), 'commit_forbidden')
+  return sealed
 }
 export function rewrap(
   ctx: ObjectContext,
