@@ -918,6 +918,7 @@ function brandTable(source) {
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
     ['Fit screen', '适合屏幕'],
+    ['Pointer speed', '指针速度'],
     ['Show mouse buttons', '显示鼠标按键'],
     ['Crisp', '清晰'],
     ['Left mouse button', '鼠标左键'],

@@ -4,41 +4,15 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import kotlin.math.abs
 import kotlin.math.sign
 
-/** What a finger that stays put on the picture turns into. */
-internal enum class LongPress {
-    NONE,
+/** How many times further than usual a finger can take the pointer in pointer mode. */
+internal val PointerSpeeds: List<Float> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
-    /** Holds the left button, so that sliding on from here drags. */
-    HOLD_LEFT,
-    RIGHT_CLICK,
-}
-
-/** [keyHeld] says that an on-screen mouse key is down: a click would let go of what it holds. */
-internal fun longPress(
-    mode: RemoteDesktopTouchMode,
-    canControl: Boolean,
-    keyHeld: Boolean,
-    secondTap: Boolean,
-    onPicture: Boolean,
-): LongPress = when {
-    !canControl || keyHeld -> LongPress.NONE
-    mode == RemoteDesktopTouchMode.TRACKPAD -> LongPress.HOLD_LEFT
-    secondTap || !onPicture -> LongPress.NONE
-    else -> LongPress.RIGHT_CLICK
-}
-
-/** What one finger does once it slides. */
+/** What one finger does once it slides, but for steering the pointer in pointer mode. */
 internal enum class OneFingerSlide {
     NONE,
 
     /** Shows another part of a zoomed picture. */
     PAN,
-
-    /** Moves the pointer by as much as the finger, faster for a quick finger. */
-    MOVE,
-
-    /** [MOVE] with the left button down. */
-    PRESS_AND_MOVE,
 
     /** Presses where the finger went down and keeps the pointer under it. */
     DRAG_UNDER_FINGER,
@@ -47,22 +21,18 @@ internal enum class OneFingerSlide {
     CARRY,
 }
 
-internal fun oneFingerSlide(
-    mode: RemoteDesktopTouchMode,
-    canControl: Boolean,
-    keyHeld: Boolean,
-    secondTap: Boolean,
-    onPicture: Boolean,
-): OneFingerSlide = when {
+internal fun oneFingerSlide(canControl: Boolean, keyHeld: Boolean, onPicture: Boolean): OneFingerSlide = when {
     !canControl -> OneFingerSlide.PAN
-    mode == RemoteDesktopTouchMode.TRACKPAD ->
-        if (secondTap && !keyHeld) OneFingerSlide.PRESS_AND_MOVE else OneFingerSlide.MOVE
     keyHeld -> OneFingerSlide.CARRY
     onPicture -> OneFingerSlide.DRAG_UNDER_FINGER
     else -> OneFingerSlide.NONE
 }
 
-/** Whether a tap clicks. In touch mode there is nothing to click beside the picture. */
+/**
+ * Whether a tap clicks, and in touch mode a finger that stays put. There is nothing to click beside
+ * the picture then. [keyHeld] says that an on-screen mouse key is down: a click would let go of what
+ * it holds.
+ */
 internal fun tapClicks(
     mode: RemoteDesktopTouchMode,
     canControl: Boolean,

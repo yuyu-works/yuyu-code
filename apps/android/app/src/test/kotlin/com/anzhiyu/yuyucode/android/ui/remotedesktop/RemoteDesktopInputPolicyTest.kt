@@ -12,42 +12,17 @@ import org.junit.jupiter.api.Test
 class RemoteDesktopInputPolicyTest {
 
     @Test
-    fun `a finger that stays put holds the left button by the pointer and right clicks by touch`() {
-        fun press(mode: RemoteDesktopTouchMode, control: Boolean = true, key: Boolean = false, onPicture: Boolean = true) =
-            longPress(mode, canControl = control, keyHeld = key, secondTap = false, onPicture = onPicture)
-        assertEquals(LongPress.HOLD_LEFT, press(TRACKPAD))
-        assertEquals(LongPress.HOLD_LEFT, press(TRACKPAD, onPicture = false))
-        assertEquals(LongPress.RIGHT_CLICK, press(DIRECT))
-        assertEquals(LongPress.NONE, press(DIRECT, onPicture = false))
-        for (mode in RemoteDesktopTouchMode.entries) {
-            assertEquals(LongPress.NONE, press(mode, control = false))
-            assertEquals(LongPress.NONE, press(mode, key = true), "it would let go of what the key holds")
-        }
-    }
-
-    @Test
     fun `one sliding finger`() {
-        fun slide(
-            mode: RemoteDesktopTouchMode,
-            control: Boolean = true,
-            key: Boolean = false,
-            secondTap: Boolean = false,
-            onPicture: Boolean = true,
-        ) = oneFingerSlide(mode, control, key, secondTap, onPicture)
-        assertEquals(OneFingerSlide.MOVE, slide(TRACKPAD))
-        assertEquals(OneFingerSlide.MOVE, slide(TRACKPAD, onPicture = false), "the whole screen is the trackpad")
-        assertEquals(OneFingerSlide.PRESS_AND_MOVE, slide(TRACKPAD, secondTap = true))
-        assertEquals(OneFingerSlide.DRAG_UNDER_FINGER, slide(DIRECT))
-        assertEquals(OneFingerSlide.NONE, slide(DIRECT, onPicture = false))
+        fun slide(control: Boolean = true, key: Boolean = false, onPicture: Boolean = true) =
+            oneFingerSlide(control, key, onPicture)
+        assertEquals(OneFingerSlide.DRAG_UNDER_FINGER, slide())
+        assertEquals(OneFingerSlide.NONE, slide(onPicture = false))
 
         // An on-screen key already holds the button: the finger only moves what it holds.
-        assertEquals(OneFingerSlide.MOVE, slide(TRACKPAD, key = true, secondTap = true))
-        assertEquals(OneFingerSlide.CARRY, slide(DIRECT, key = true))
-        assertEquals(OneFingerSlide.CARRY, slide(DIRECT, key = true, onPicture = false))
+        assertEquals(OneFingerSlide.CARRY, slide(key = true))
+        assertEquals(OneFingerSlide.CARRY, slide(key = true, onPicture = false))
 
-        for (mode in RemoteDesktopTouchMode.entries) {
-            assertEquals(OneFingerSlide.PAN, slide(mode, control = false, key = true, secondTap = true))
-        }
+        assertEquals(OneFingerSlide.PAN, slide(control = false, key = true))
     }
 
     @Test

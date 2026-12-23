@@ -1,7 +1,7 @@
 import {
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
-  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES, decodeBase64,
-  pluginSupportsRemoteDesktopInputReleaseAll,
+  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   DataLaneRoute, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
@@ -36,6 +36,8 @@ export class DesktopViewState {
   codec = '';
   notice = '';
   cursorIncluded = false;
+  /** The computer takes which click in a row one is, so that none has to wait for the next. */
+  countsClicks = false;
 }
 
 /** What the user chose on a desktop, for the one that replaces it. */
@@ -355,6 +357,9 @@ export class RemoteDesktopViewer {
       } else {
         this.state.screen = e.activeDisplayIndex;
         this.id = String(e.viewerId);
+        // Older computers leave the list out, and one whose plugin changed names what the new one takes.
+        this.state.countsClicks = Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
         this.ready = true;
