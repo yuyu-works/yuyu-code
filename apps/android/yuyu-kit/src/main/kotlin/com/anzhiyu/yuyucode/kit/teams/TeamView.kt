@@ -40,6 +40,9 @@ enum class TeamResourceKind { SKILL, PROMPT }
 /** Whether this phone can read what a team or a project has now. */
 @Serializable
 enum class TeamAccess {
+    /** Nobody asked for the current key so far. */
+    UNREAD,
+
     READY,
 
     /** The current key has not been handed over yet. */
@@ -180,7 +183,7 @@ data class TeamView(
     val name: String,
     val role: TeamRole = TeamRole.MEMBER,
     val standing: TeamStanding = TeamStanding.UNKNOWN,
-    val access: TeamAccess = TeamAccess.WAITING,
+    val access: TeamAccess = TeamAccess.UNREAD,
     val projectCount: Int = 0,
     val projects: List<TeamProjectView> = emptyList(),
     val members: List<TeamMemberView> = emptyList(),

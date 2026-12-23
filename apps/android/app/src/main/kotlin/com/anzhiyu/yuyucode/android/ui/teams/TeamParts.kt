@@ -132,10 +132,10 @@ internal val TeamDeviceKind.icon: YuyuIcon
 internal val TeamDeviceKind.label: String
     get() = YuyuTeamStrings.t(if (this == TeamDeviceKind.PHONE) "Phone" else "Computer")
 
-/** Why something cannot be opened, or null when it can. */
+/** Why something cannot be opened, or null when it can or nobody knows yet. */
 internal val TeamAccess.trouble: String?
     get() = when (this) {
-        TeamAccess.READY -> null
+        TeamAccess.UNREAD, TeamAccess.READY -> null
         TeamAccess.WAITING -> "Waiting for its key"
         TeamAccess.BROKEN -> "The key we received doesn’t work"
     }

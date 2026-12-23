@@ -220,6 +220,19 @@ class TeamDirectoryTest {
         assertEquals("Settlement", view.projects.single().name)
     }
 
+    @Test
+    fun `a key that was not asked for yet is not said to be missing`() = runTest {
+        settle()
+        world.instead = { path -> if ("/envelopes/" in path) TeamWorld.foreign(502) else null }
+        phone.app.refresh()
+        assertEquals(TeamStanding.APPROVED, view.standing)
+        assertEquals(TeamAccess.UNREAD, view.access)
+
+        world.instead = { null }
+        phone.app.refresh()
+        assertEquals(TeamAccess.READY, view.access)
+    }
+
     // Leaving.
 
     @Test
