@@ -50,6 +50,9 @@ A sign-in to a company server is renewed without the browser where the server of
 renewals: the app has one for each server's encrypted store, however many parts of it use that server.
 `SessionKey` signs the requests with a key made for that one sign-in.
 
+Every sign-in checks which server answered: `iss` in the callback has to be the address the sign-in began
+at, which is kept with its `state`. Only the app's own account service may leave it out.
+
 `CompanySessionTest` runs the kit against `FakeCompanyServer`, which keeps the real server's rules and
 answers. `SessionKeyTest` compares the signatures with `session-proof.json`, the vectors the server and
 the other apps check theirs against. Company servers are off in released builds

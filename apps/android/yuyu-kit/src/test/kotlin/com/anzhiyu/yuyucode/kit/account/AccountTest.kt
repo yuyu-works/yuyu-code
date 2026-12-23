@@ -23,11 +23,13 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcengineCredentials
 import java.net.URI
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -36,6 +38,9 @@ class AccountTest {
     internal class FakeAccountServer {
         private val lock = Any()
         val codes = HashMap<String, String>()
+
+        /** What each request for tokens said, in order. */
+        val tokenRequests = mutableListOf<Map<String, String>>()
         val refreshTokens = HashMap<String, Pair<Int, Boolean>>()
         val accessTokens = HashMap<String, Int>()
         val revokedFamilies = HashMap<Int, String>()
@@ -89,13 +94,20 @@ class AccountTest {
                 nowMs = nowMs,
             )
 
-        fun approve(signInUrl: String): String {
+        /** Goes back to the app with a code or the [error]. The answer says that it is from the servers in [named]. */
+        fun approve(signInUrl: String, named: List<String> = emptyList(), error: String? = null): String {
             val query = YuyuAccount.parseQueryParams(signInUrl)
-            val code = "code-${UUID.randomUUID()}"
-            synchronized(lock) {
-                codes[code] = query["code_challenge"] ?: ""
+            val outcome = if (error != null) {
+                "error=$error"
+            } else {
+                val code = "code-${UUID.randomUUID()}"
+                synchronized(lock) {
+                    codes[code] = query["code_challenge"] ?: ""
+                }
+                "code=$code"
             }
-            return "${AccountService.DEFAULT_REDIRECT_URI}?code=$code&state=${query["state"]}"
+            val servers = named.joinToString("") { "&iss=" + URLEncoder.encode(it, "UTF-8") }
+            return "${AccountService.DEFAULT_REDIRECT_URI}?$outcome$servers&state=${query["state"]}"
         }
 
         private fun handle(req: AccountHttpRequest): AccountHttpResponse {
@@ -192,6 +204,7 @@ class AccountTest {
         }
 
         private fun handleToken(form: Map<String, String>): Pair<Int, String> {
+            tokenRequests.add(form)
             fun issue(family: Int): Pair<Int, String> {
                 val access = "access-${UUID.randomUUID()}"
                 val refresh = "refresh-${UUID.randomUUID()}"
@@ -440,10 +453,15 @@ class AccountTest {
         assertEquals(AccountStatus.PlainSignedOut, account.status.value)
     }
 
-    private fun account(server: FakeAccountServer, secrets: SecretStore) = YuyuAccount(
+    private fun account(
+        server: FakeAccountServer,
+        secrets: SecretStore,
+        instanceKey: String = ServerInstance.OFFICIAL_KEY,
+    ) = YuyuAccount(
         service = server.service(),
         store = AccountStore(secrets),
         client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+        instanceKey = instanceKey,
     )
 
     /** Starts a sign-in that waits in the browser for good, as when Android ends the app there. */
@@ -528,6 +546,118 @@ class AccountTest {
         assertEquals(AccountStatus.PlainSignedOut, account.status.value)
         val status = account.completeSignIn(server.approve(url))
         assertTrue(status is AccountStatus.SignedIn)
+    }
+
+    /**
+     * How a sign-in ends that the browser comes back from with what [answer] makes of its address. With
+     * [isRestarted], a new process gets the callback.
+     */
+    private suspend fun CoroutineScope.signIn(
+        server: FakeAccountServer,
+        secrets: SecretStore,
+        isRestarted: Boolean,
+        instanceKey: String = ServerInstance.OFFICIAL_KEY,
+        answer: (url: String) -> String,
+    ): AccountStatus? {
+        val account = account(server, secrets, instanceKey)
+        if (!isRestarted) return account.signIn { answer(it) }
+        val (left, url) = signInLeftInBrowser(account)
+        return account(server, secrets, instanceKey).completeSignIn(answer(url)).also { left.cancel() }
+    }
+
+    @Test
+    fun `a sign-in does not count when another server answered`() = runBlocking {
+        val base = FakeAccountServer().baseUrl
+        val other = "https://www.other.test"
+        val misnamed = listOf(
+            listOf(other),
+            listOf("$base/"),
+            listOf(base.replace("www", "WWW")),
+            listOf("$base:443"),
+            listOf(""),
+            listOf(base, base),
+            listOf(base, other),
+            listOf(other, base),
+        )
+        for (named in misnamed) for (error in listOf(null, "access_denied", "device_limit")) {
+            for (isRestarted in listOf(false, true)) {
+                val case = "$named, $error, restarted: $isRestarted"
+                val server = FakeAccountServer()
+                val secrets = MemorySecretStore()
+                var url = ""
+                val outcome = signIn(server, secrets, isRestarted) {
+                    url = it
+                    server.approve(it, named, error)
+                }
+                assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome, case)
+                assertNull(secrets.read(AccountStore.PENDING_KEY), case)
+                // It is over, so the right answer comes too late.
+                assertNull(account(server, secrets).completeSignIn(server.approve(url, listOf(base))), case)
+                assertTrue(server.tokenRequests.isEmpty(), case)
+            }
+        }
+    }
+
+    @Test
+    fun `a sign-in goes on as ever when its server answered or none is named`() = runBlocking {
+        val base = FakeAccountServer().baseUrl
+        for (named in listOf(emptyList(), listOf(base))) for (isRestarted in listOf(false, true)) {
+            val case = "$named, restarted: $isRestarted"
+            val server = FakeAccountServer()
+            val outcome = signIn(server, MemorySecretStore(), isRestarted) { server.approve(it, named) }
+            assertEquals("ada@example.com", outcome?.accountOrNull?.profile?.email, case)
+            val request = server.tokenRequests.single()
+            assertEquals(
+                listOf("client_id", "code", "code_verifier", "grant_type", "redirect_uri"),
+                request.keys.toList(),
+                case,
+            )
+            assertEquals("authorization_code", request["grant_type"], case)
+            for ((error, failure) in mapOf("access_denied" to null, "device_limit" to SignInFailure.DEVICE_LIMIT)) {
+                assertEquals(
+                    AccountStatus.SignedOut(null, failure),
+                    signIn(server, MemorySecretStore(), isRestarted) { server.approve(it, named, error) },
+                    "$case, $error",
+                )
+            }
+            assertEquals(1, server.tokenRequests.size, case)
+        }
+    }
+
+    /** Whatever it says of itself, only the service that came with the app may leave its name out. */
+    @Test
+    fun `an added server that reports the hosted mode has to name itself`() = runBlocking {
+        for (isRestarted in listOf(false, true)) {
+            val server = FakeAccountServer()
+            assertEquals(
+                AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER),
+                signIn(server, MemorySecretStore(), isRestarted, ADDED_KEY) { server.approve(it) },
+            )
+            assertTrue(server.tokenRequests.isEmpty())
+            val outcome = signIn(server, MemorySecretStore(), isRestarted, ADDED_KEY) {
+                server.approve(it, listOf(server.baseUrl))
+            }
+            assertTrue(outcome is AccountStatus.SignedIn)
+        }
+    }
+
+    /** The code goes to the address in use now, so that has to be the one it began at. */
+    @Test
+    fun `a sign-in goes on only at the address it began at`() = runBlocking {
+        val server = FakeAccountServer()
+        for ((address, isGood) in listOf(null to true, server.baseUrl to true, "https://old.kettu.test" to false)) {
+            val secrets = MemorySecretStore()
+            val store = AccountStore(secrets)
+            val asked = server.tokenRequests.size
+            val outcome = signIn(server, secrets, isRestarted = true) {
+                // Without an address, as an earlier version left it.
+                store.writePending(checkNotNull(store.readPending()).copy(server = address))
+                server.approve(it)
+            }
+            assertEquals(isGood, outcome is AccountStatus.SignedIn, "$address")
+            if (!isGood) assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome)
+            assertEquals(if (isGood) 1 else 0, server.tokenRequests.size - asked, "$address")
+        }
     }
 
     @Test
@@ -1033,5 +1163,9 @@ class AccountTest {
         val afterExplicitClear = restarted.check() as AccountStatus.SignedIn
         assertNull(afterExplicitClear.account.profile.avatarUrl)
         assertNull(afterExplicitClear.account.profile.name)
+    }
+
+    private companion object {
+        const val ADDED_KEY = "inst_0123456789abcdef"
     }
 }

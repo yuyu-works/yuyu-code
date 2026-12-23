@@ -478,6 +478,12 @@ internal fun signInPage(
                 back = back,
             ).copy(secondary = ServerAction.NotNow)
             SignInFailure.SERVER_ERROR -> failingPage(server.name, ServerAction.NotNow)
+            SignInFailure.WRONG_SERVER -> ServerPage(
+                title = t("Couldn’t sign in"),
+                body = t("Try again."),
+                primary = ServerAction.TryAgain,
+                secondary = ServerAction.NotNow,
+            )
             SignInFailure.CERTIFICATE_CHANGED -> certificateChangedPage(server.name, ServerAction.NotNow)
             SignInFailure.POLICY_BLOCKED ->
                 settingsOutdatedPage(server.name, ServerAction.TryAgain, ServerAction.NotNow)

@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.URI
+import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
@@ -269,7 +270,7 @@ class InstancePolicyAndIsolationTest {
         val signInStatus = account.signIn { authUrl ->
             capturedAuthUrl = authUrl
             val query = YuyuAccount.parseQueryParams(authUrl)
-            "${AccountService.DEFAULT_REDIRECT_URI}?code=oidc-code-1&state=${query["state"]}"
+            "${AccountService.DEFAULT_REDIRECT_URI}?code=oidc-code-1&state=${query["state"]}${from(companyOrigin)}"
         }
         assertNotEquals(null, capturedAuthUrl)
         assertTrue(capturedAuthUrl!!.startsWith("$companyOrigin/api/auth/oidc/start?"))
@@ -293,7 +294,7 @@ class InstancePolicyAndIsolationTest {
         assertTrue(
             account.signIn { authUrl ->
                 val state = YuyuAccount.parseQueryParams(authUrl)["state"]
-                "${AccountService.DEFAULT_REDIRECT_URI}?code=oidc-code-2&state=$state"
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=oidc-code-2&state=$state${from(companyOrigin)}"
             } is AccountStatus.SignedIn,
         )
         account.signOut()
@@ -405,7 +406,7 @@ class InstancePolicyAndIsolationTest {
         )
         val status = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?code=c1&state=$state"
+            "${AccountService.DEFAULT_REDIRECT_URI}?code=c1&state=$state${from(companyOrigin)}"
         }
         assertTrue(status is AccountStatus.SignedOut)
         assertEquals(SignInFailure.SERVICE, (status as AccountStatus.SignedOut).failure)
@@ -445,32 +446,32 @@ class InstancePolicyAndIsolationTest {
         // Cloud #117: group_not_allowed -> NOT_ALLOWED, account_disabled -> DISABLED, access_denied -> PlainSignedOut.
         val notAllowed = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=group_not_allowed"
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=group_not_allowed${from(companyOrigin)}"
         }
         assertEquals(SignInFailure.NOT_ALLOWED, (notAllowed as AccountStatus.SignedOut).failure)
 
         val disabled = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=account_disabled"
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=account_disabled${from(companyOrigin)}"
         }
         assertEquals(SignInFailure.DISABLED, (disabled as AccountStatus.SignedOut).failure)
 
         val providerFailed = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=provider_failed"
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=provider_failed${from(companyOrigin)}"
         }
         assertEquals(SignInFailure.PROVIDER_FAILED, (providerFailed as AccountStatus.SignedOut).failure)
 
         val cancelled = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=access_denied"
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=access_denied${from(companyOrigin)}"
         }
         assertEquals(AccountStatus.PlainSignedOut, cancelled)
 
         // Cloud #118: non-email display name preserved; email-shaped value rejected to null.
         val signedIn = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&code=ok-1"
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&code=ok-1${from(companyOrigin)}"
         } as AccountStatus.SignedIn
         assertEquals("Lin Xiao", signedIn.account.profile.name)
 
@@ -555,7 +556,7 @@ class InstancePolicyAndIsolationTest {
         var callbackFromA: String? = null
         val signedInA = accountA.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
-            val cb = "${AccountService.DEFAULT_REDIRECT_URI}?code=code-alpha&state=$state"
+            val cb = "${AccountService.DEFAULT_REDIRECT_URI}?code=code-alpha&state=$state${from(companyA.origin)}"
             callbackFromA = cb
             cb
         }
@@ -595,7 +596,7 @@ class InstancePolicyAndIsolationTest {
         assertTrue(
             switchAccountA.signIn { url ->
                 val state = YuyuAccount.parseQueryParams(url)["state"]
-                "${AccountService.DEFAULT_REDIRECT_URI}?code=c-sw&state=$state"
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=c-sw&state=$state${from(companyA.origin)}"
             } is AccountStatus.SignedIn,
         )
         switchAccountA.clearInMemoryForSwitch()
@@ -758,7 +759,7 @@ class InstancePolicyAndIsolationTest {
         assertTrue(
             acctA.signIn { authUrl ->
                 val st = YuyuAccount.parseQueryParams(authUrl)["state"]
-                "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=$st"
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=$st${from(companyA.origin)}"
             } is AccountStatus.SignedIn,
         )
         // Simulate registry already removing company A before outgoing scope finishes revoke.
@@ -887,7 +888,8 @@ class InstancePolicyAndIsolationTest {
         val account = openAccount()
         assertTrue(
             account.signIn { authUrl ->
-                "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=${YuyuAccount.parseQueryParams(authUrl)["state"]}"
+                val state = YuyuAccount.parseQueryParams(authUrl)["state"]
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=$state${from(company.origin)}"
             } is AccountStatus.SignedIn,
         )
         sent.clear()
@@ -928,6 +930,9 @@ class InstancePolicyAndIsolationTest {
         assertFalse(AccountStore(MemorySecretStore()).awaitsCallback("$callback&state=$state"))
         signIn.cancel()
     }
+
+    /** What a callback says of the server it is from. */
+    private fun from(origin: String): String = "&iss=" + URLEncoder.encode(origin, "UTF-8")
 
     private fun fakeSelfHostedService(instance: ServerInstance, onRequest: (url: String) -> Unit = {}): AccountService =
         AccountService(
