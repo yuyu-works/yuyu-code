@@ -103,7 +103,11 @@ import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
 
-export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
+export type LogFn = (
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  data?: Record<string, unknown>,
+) => void
 
 /** Upgrades data of version `n` to version `n + 1`. Pure, so it can be unit-tested. */
 export type Migration = (data: Record<string, unknown>) => Record<string, unknown>

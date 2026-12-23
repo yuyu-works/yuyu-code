@@ -28,6 +28,12 @@ export const LOG_LIMITS = {
   messageChars: 64 * 1024,
 }
 
+/**
+ * The field of a record's data for what stays on this computer, such as the name of the relay a
+ * device came over: a problem report goes without it.
+ */
+export const LOCAL_ONLY = 'local'
+
 /** Detailed records, which hold agents' messages, are in files named with this prefix. */
 export const VERBOSE_PREFIX = 'verbose-'
 

@@ -52,13 +52,17 @@ const HK = 'https://hk-1.relay.test'
 const SH = 'https://sh-1.relay.test'
 const TK = 'https://tk-1.relay.test'
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
-const log = (): void => {}
+/** What either end logged, with what goes along. */
+let logged: { message: string; data: unknown }[] = []
+const log = (_: string, message: string, data?: unknown): void =>
+  void logged.push({ message, data })
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
   // First, as what is cleaned up may wait for timers.
   vi.useRealTimers()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  logged = []
 })
 
 function tempDir(): string {
@@ -715,6 +719,33 @@ describe('a device moving its session between paths', () => {
       expect(t.states).toEqual(['online'])
     },
   )
+
+  it('logs which relay it is on and how quick, by name and for this computer alone', async () => {
+    runClock()
+    const t = await setup({ regions: true, hkTakes: () => 40 })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    t.client.regionsChanged(false)
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
+    const path = (node: string, extraMs: number | null = null) => ({
+      node,
+      ms: expect.any(Number),
+      extraMs,
+      bytesPerSec: null,
+    })
+    // The host's own lines begin with the device.
+    const own = () =>
+      logged.flatMap(({ message, data }) => (/^Device/.test(message) ? [] : (data ?? [])))
+    await until(() => expect(own()).toHaveLength(3))
+    expect(own()).toEqual([
+      { local: path('Main') },
+      // It was timed before the session moved there.
+      { local: { ...path('Hong Kong', 0), from: path('Main'), behindMs: 0 } },
+      { local: path('Hong Kong', 0) },
+    ])
+    expect(JSON.stringify(logged)).not.toContain('relay.test')
+    expect(logged.map(({ message }) => message).join()).not.toMatch(/Main|Hong Kong/)
+  })
 
   it.each([
     { to: HK, how: 'a far faster ordinary sponsor', ms: 250, hkMs: 20, shMs: 230 },

@@ -8,7 +8,7 @@
 
 import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
 import type { ReturnApproval, TwoWayPairing, TwoWayPeer } from './two-way'
-import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
+import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/process-log'
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
@@ -290,6 +290,8 @@ export interface ServerRegions {
   seen(deviceId: string): void
   /** A device was removed, and its preference with it. */
   forget?(deviceId: string): void
+  /** What the relay at `origin` is called, never its address, and this computer's round trip to it. */
+  relayNode?(origin: string): { name: string; rtt: number | null }
 }
 
 export interface RemoteServerOptions {
@@ -1113,6 +1115,8 @@ class DeviceConnection {
   rtt: number | null = null
   /** When the host's ping went out, while it waits for the pong. */
   private probedAt: number | null = null
+  /** When the welcome went out, until the device's next message, which it sends at once. */
+  welcomedAt: number | null = null
   private trialPings = 0
   /** What the session already counted of `bytes`. */
   private readonly counted: ByteCounts = { in: 0, out: 0 }
@@ -1390,6 +1394,10 @@ class DeviceConnection {
   private receive(message: ChannelMessage): void {
     if (this.state === 'closed') return
     if (this.dataLane) return this.dataLane.receive(message)
+    if (this.keepalive && this.welcomedAt !== null) {
+      this.session?.tookWelcome(this, Date.now() - this.welcomedAt)
+      this.welcomedAt = null
+    }
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
       if (keepalive === 'ping') this.pong(message.value)
@@ -1891,8 +1899,16 @@ class DeviceSession {
   private readonly outbox: Outbox
   /** When the connection the session is on took it. */
   private attachedAt = 0
-  /** Since when more has waited on it than gets through, and until when that stands. */
-  private behind: { since: number; until: number } | null = null
+  /**
+   * Since when more has waited on it than gets through, and until when that stands; when that was
+   * found, what the connection had carried by then, and how much waited of late.
+   */
+  private behind: {
+    since: number
+    until: number
+    found: { at: number; out: number }
+    queued: number
+  } | null = null
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -2107,7 +2123,7 @@ class DeviceSession {
   /** Runs on the connection whose hello opened it. */
   start(connection: DeviceConnection): void {
     this.connection = connection
-    this.logPath(`connected over ${connection.acceptVia}: new session`)
+    this.logPath(`connected over ${connection.acceptVia}: new session`, this.pathForLog(connection))
     this.server.clearStaleFocusedSessions(this.device.id)
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
@@ -2178,9 +2194,14 @@ class DeviceSession {
     const via = connection.acceptVia
     const how = promoted ? 'standby took over' : previous ? 'new connection' : 'session resumed'
     const kept = keep && this.standbys ? ', old one kept as standby' : ''
-    if (previous === connection) this.logPath(`stayed on ${via}: move given up`)
-    else if (previous) this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`)
-    else this.logPath(`connected over ${via}: ${how}`)
+    const path = this.pathForLog(connection)
+    if (previous === connection) this.logPath(`stayed on ${via}: move given up`, path)
+    else if (previous) {
+      this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`, {
+        ...path,
+        from: { ...this.pathForLog(previous), ...this.backlogForLog(previous) },
+      })
+    } else this.logPath(`connected over ${via}: ${how}`, path)
     // The desktop the device has open goes along, if this connection may have one too.
     this.server.rdRelay.move(this, connection)
     if (connection.viaBlockedRdRelay) {
@@ -2324,7 +2345,7 @@ class DeviceSession {
   /** Keeps `connection` beside the session's own as its standby; false when it cannot. */
   join(connection: DeviceConnection): boolean {
     if (!this.live || !this.standbys || connection === this.connection) return false
-    this.logPath(`connected over ${connection.acceptVia}: standby`)
+    this.logPath(`connected over ${connection.acceptVia}: standby`, this.pathForLog(connection))
     this.standBy(connection)
     return true
   }
@@ -2347,20 +2368,54 @@ class DeviceSession {
     this.end()
   }
 
-  /** How the device's connections come and go, by the kind of path and never the address. */
-  private logPath(what: string): void {
-    this.server.options.log('info', `Device ${this.device.id} ${what}`)
+  /**
+   * How the device's connections come and go, by the kind of path and never the address. `local` is
+   * for this computer alone.
+   */
+  private logPath(what: string, local: Record<string, unknown> = {}): void {
+    const data = Object.keys(local).length > 0 ? { [LOCAL_ONLY]: local } : undefined
+    this.server.options.log('info', `Device ${this.device.id} ${what}`, data)
+  }
+
+  /** The relay a connection came over, by its name, and this computer's round trip to it. */
+  private pathForLog({ relay }: DeviceConnection): { node?: string; hostMs?: number | null } {
+    const node = relay === null ? undefined : this.server.options.regions?.relayNode?.(relay)
+    return node ? { node: node.name, hostMs: node.rtt } : {}
+  }
+
+  /** What waited on the session's connection for longer than it takes, and what it carried. */
+  private backlogForLog(connection: DeviceConnection): Record<string, number> {
+    const { behind, behindMs } = this
+    if (!behind || behindMs === 0) return {}
+    const { at, out } = behind.found
+    const ms = this.now() - at
+    return {
+      behindMs,
+      queuedBytes: behind.queued,
+      ...(ms > 0 ? { bytesPerSec: Math.round(((connection.bytes.out - out) * 1000) / ms) } : {}),
+    }
+  }
+
+  /** The device's first message after its welcome, which it sends at once, came `ms` later. */
+  tookWelcome(connection: DeviceConnection, ms: number): void {
+    this.logPath(`answered over ${connection.acceptVia}`, { ...this.pathForLog(connection), ms })
   }
 
   /** A connection of the session ended: the session waits for its device, or ends with it. */
   detached(connection: DeviceConnection, why: ConnectionEnd): void {
     if (connection === this.standby) {
       this.standby = null
-      this.logPath(`disconnected from ${connection.acceptVia}: standby closed ${why}`)
+      this.logPath(
+        `disconnected from ${connection.acceptVia}: standby closed ${why}`,
+        this.pathForLog(connection),
+      )
       return
     }
     if (connection !== this.connection) return
-    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, {
+      ...this.pathForLog(connection),
+      ...this.backlogForLog(connection),
+    })
     const wasForeground = this.foreground
     this.server.options.twoWay?.disconnected(connection)
     this.server.computerLive.revoke(connection)
@@ -2458,7 +2513,10 @@ class DeviceSession {
     const standby = this.standby
     this.connection = null
     this.standby = null
-    if (connection) this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    if (connection) {
+      const path = this.pathForLog(connection)
+      this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, path)
+    }
     connection?.drop()
     standby?.drop()
     this.server.sessionEnded(this)
@@ -2637,6 +2695,7 @@ class DeviceSession {
       ...(daemon ? { daemon } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+    connection.welcomedAt = Date.now()
   }
 
   /** A message from the device once welcomed. */
@@ -3694,8 +3753,14 @@ class DeviceSession {
   private wentAfter(waitedMs: number, ahead: number, enqueuedAt: number): void {
     const now = this.now()
     if (waitedMs >= LONG_WAIT_MS) {
-      const since = this.behindMs > 0 ? this.behind!.since : Math.max(enqueuedAt, this.attachedAt)
-      this.behind = { since, until: now + STILL_BEHIND_MS }
+      const { since, found } =
+        this.behind && this.behindMs > 0
+          ? this.behind
+          : {
+              since: Math.max(enqueuedAt, this.attachedAt),
+              found: { at: now, out: this.connection?.bytes.out ?? 0 },
+            }
+      this.behind = { since, until: now + STILL_BEHIND_MS, found, queued: ahead }
     } else if (ahead === 0) this.behind = null
   }
 

@@ -12,6 +12,7 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
+import { LOCAL_ONLY } from '@shared/log/process-log'
 import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -2274,10 +2275,11 @@ class HostLink {
       resume: { token, received: this.acks.received },
       ...(keep ? { standby: 'keep' as const } : {}),
     } satisfies Hello)
-    this.client.options.log(
-      'info',
-      `Moving to host ${this.id} over ${'relay' in via ? 'the relay' : 'a direct address'}`,
-    )
+    this.logPath(`Moving to host ${this.id} over ${wayOf(via)}`, {
+      ...this.pathForLog(via),
+      from: this.pathForLog(from.via),
+      behindMs: from.backlogMs,
+    })
   }
 
   /**
@@ -2298,7 +2300,27 @@ class HostLink {
     this.session = session
     this.taking = session
     session.start(this.handlersFor(session, true), PROMOTE_TIMEOUT_MS, true)
-    this.client.options.log('info', `Taking the session to host ${this.id} over on the standby`)
+    this.logPath(
+      `Taking the session to host ${this.id} over on the standby`,
+      this.pathForLog(aside.via),
+    )
+  }
+
+  /** How the session gets to its host, by the kind of path; `local` is for this computer alone. */
+  private logPath(what: string, local: Record<string, unknown>): void {
+    this.client.options.log('info', what, { [LOCAL_ONLY]: local })
+  }
+
+  /** A path by the name of its relay, never its address, and how quick it is, as far as known. */
+  private pathForLog(via: Via): Record<string, unknown> {
+    const key = pathKey(via)
+    const rounded = (value: number | null): number | null => value && Math.round(value)
+    return {
+      ...('relay' in via ? { node: this.client.relayName(via.relay) } : {}),
+      ms: rounded(this.times.rtt(key)),
+      extraMs: rounded(this.times.extraWait(key)),
+      bytesPerSec: rounded(this.times.pace(key)),
+    }
   }
 
   /** A connection aside of the session, whose pings time its path. */
@@ -2571,16 +2593,15 @@ class HostLink {
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
     if (!resumed) this.sentPaceMs = 0
     this.syncPace(session)
-    const moved = this.taking === session
-    if (moved) this.taking = null
+    if (this.taking === session) this.taking = null
     this.lastMoveAt = (now ?? Date.now)()
     this.clearFailbackTimer()
-    if (moved) {
-      this.client.options.log(
-        'info',
-        `Host ${this.id}'s session is on ${'relay' in session.via ? 'the relay' : 'a direct address'}`,
-      )
-    }
+    // Once another round trip checked the handshake's, to say how quick the path is.
+    void session.pathChecked().then(() => {
+      if (this.session !== session || localTunnel) return
+      const path = this.pathForLog(session.via)
+      this.logPath(`Host ${this.id}'s session is on ${wayOf(session.via)}`, path)
+    })
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
@@ -3257,6 +3278,11 @@ export function networkPrint(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): 
 
 function relayViaOf(joined: { relay: string; own?: boolean }): Via {
   return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
+}
+
+/** The kind of path `via` is, for the log. */
+function wayOf(via: Via): string {
+  return 'relay' in via ? 'the relay' : 'peer' in via ? 'peer to peer' : 'a direct address'
 }
 
 function viaOf(connection: Extract<HostConnection, { state: 'online' }>): Via {
@@ -7536,6 +7562,14 @@ export class HostClient {
       ...(region ? { region } : {}),
       ...(regionNames ? { regionNames } : {}),
     }
+  }
+
+  /** What the relay at `url` is called, for a log that never says where it is. */
+  relayName(url: string): string {
+    const own = this.knownOwnRelays().find((relay) => relay.url === url)
+    if (own) return own.name ?? 'own relay'
+    const regions = this.options.relay?.regions
+    return regions?.regionName?.(url) ?? regions?.regionId?.(url) ?? 'unlisted relay'
   }
 
   /** The way a data lane runs, as a host's connection reads. */

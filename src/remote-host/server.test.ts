@@ -84,6 +84,7 @@ async function setup(
     withDevices?: boolean
     /** Overrides the host's `PERSONAL_AGENT_V1` gate for both RemoteServer and AgentHost. */
     personalAgentV1?: boolean
+    regions?: RemoteServerOptions['regions']
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
@@ -105,11 +106,13 @@ async function setup(
   }
   if (options.withAgent) await ensureAgent()
   const logs: string[] = []
-  // How the devices' connections come and go, which is news but no problem.
+  // How the devices' connections come and go, which is news but no problem, and what goes along.
   const paths: string[] = []
-  const log = (level: string, message: string) => {
-    const path = /^Device \S+ (connected|moved|stayed|disconnected) /.test(message)
+  const pathData: unknown[] = []
+  const log = (level: string, message: string, data?: unknown) => {
+    const path = /^Device \S+ (connected|answered|moved|stayed|disconnected) /.test(message)
     ;(path ? paths : logs).push(`${level}: ${message}`)
+    if (path) pathData.push(data)
   }
   const devices = await DeviceStore.load(dir, log, options.now)
   const activity = await ActivityLog.load(dir, log, options.now)
@@ -269,6 +272,7 @@ async function setup(
     ...(options.resumeMs ? { resumeMs: options.resumeMs } : {}),
     ...(options.backgroundResumeMs ? { backgroundResumeMs: options.backgroundResumeMs } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.regions ? { regions: options.regions } : {}),
   })
   const connect = (
     key: KeyPair = phoneKey,
@@ -337,6 +341,7 @@ async function setup(
     phoneKey,
     logs,
     paths,
+    pathData,
     forwarded,
     agentPorts,
     devicePorts,
@@ -1316,7 +1321,10 @@ describe('a device session moving to another path', () => {
       'connected over official-relay: new session',
       'moved from official-relay to direct: new connection, old one kept as standby',
       'disconnected from direct: closed without a close code',
+      // This one says nothing before; a device pings at once after its welcome.
+      'answered over official-relay',
       'connected over official-relay: standby took over',
+      'answered over official-relay',
       'stayed on official-relay: move given up',
       'disconnected from official-relay: closed without a close code',
       'connected over p2p: session resumed',
@@ -1327,6 +1335,57 @@ describe('a device session moving to another path', () => {
     ])
     const all = [...t.paths, ...t.logs].join('\n')
     for (const secret of secrets) expect(all).not.toContain(secret)
+  })
+
+  it('names the relay and how quick it was, for this computer alone', async () => {
+    let clock = Date.now()
+    const t = await setup({
+      now: () => clock,
+      regions: {
+        offered: () => false,
+        message: () => null,
+        preferred: () => {},
+        seen: () => {},
+        relayNode: (origin) => ({ name: origin.includes('one') ? 'Harbor' : 'Osaka', rtt: 41 }),
+      },
+    })
+    const over = async (relay: string, resume?: { token: string; received: number }) => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      t.server.accept(hostEnd, 'community-relay', { relay })
+      const device = await connectDevice({
+        transport: deviceEnd,
+        hostKey: t.hostKey.publicKey,
+        key: t.phoneKey,
+        hello: { protocol, ...(resume ? { resume } : {}) },
+      })
+      const { resume: token } = (await device.first) as { resume: string }
+      await device.send({ type: 'ping' })
+      return { device, token }
+    }
+    const { device, token } = await over('https://one.example.test')
+    // The third of these waits 7 s for the first two.
+    for (let n = 1; n <= 3; n++) {
+      const text = 'x'.repeat(50 * 1024)
+      t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+    }
+    await expect.poll(() => device.received()).toBe(2)
+    clock += 7_000
+    await device.ack()
+    await expect.poll(() => device.received()).toBe(3)
+    clock += 2_000
+    await over('https://two.example.test', { token, received: 3 })
+    await expect.poll(() => t.paths).toHaveLength(4)
+
+    const [harbor, osaka] = ['Harbor', 'Osaka'].map((node) => ({ node, hostMs: 41 }))
+    const backlog = { behindMs: 9_000, queuedBytes: expect.any(Number), bytesPerSec: 0 }
+    expect(t.pathData).toEqual([
+      { local: harbor },
+      { local: { ...harbor, ms: expect.any(Number) } },
+      { local: { ...osaka, from: { ...harbor, ...backlog } } },
+      { local: { ...osaka, ms: expect.any(Number) } },
+    ])
+    expect([...t.paths, ...t.logs].join()).not.toMatch(/Harbor|Osaka/)
+    expect(JSON.stringify([t.paths, t.pathData, t.logs])).not.toContain('example.test')
   })
 
   it('ends a joining connection whose session is gone', async () => {
