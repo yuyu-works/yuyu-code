@@ -282,7 +282,6 @@ describe('a company sign-in that its server renews', () => {
     [403, 'group_not_allowed', undefined, 'no-access'],
     [403, 'account_disabled', 'account_disabled', 'disabled'],
     [400, 'invalid_session_proof', 'signature', null],
-    [404, 'something_new', undefined, null],
   ])('is over and gone from the disk on %i %s (%s)', async (status, error, reason, failure) => {
     await startSignedIn()
     server.answer = ({ path }) => (path === TOKEN_PATH ? reply(status, { error, reason }) : null)
@@ -304,6 +303,8 @@ describe('a company sign-in that its server renews', () => {
     ['500 server_error', () => refuse(500, 'server_error'), 'service'],
     ['503 server_error', () => refuse(503, 'server_error'), 'service'],
     ['403 forbidden', () => refuse(403, 'forbidden'), 'service'],
+    ['400 with a word this app does not know', () => refuse(400, 'something_new'), 'service'],
+    ['404 with one', () => refuse(404, 'something_new'), 'service'],
     [
       'the page of a gateway',
       () => (server.answer = () => new Response('<h1>Bad gateway</h1>', { status: 502 })),

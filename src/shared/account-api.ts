@@ -904,6 +904,17 @@ export function signedOutReason(reason: string | null): SignedOutReason {
 /** The service's answer when the account's plan allows no more signed-in clients. */
 export const DEVICE_LIMIT = 'device_limit'
 
+/**
+ * Whether the answer to a sign-in names `server`, the address the sign-in began at, as the one it
+ * comes from (RFC 9207), another one, or none. A server writes its address in one way, which is
+ * how the app keeps it, so anything but the same text is another one. So are two of them.
+ */
+export function answeredBy(answer: URLSearchParams, server: string): 'server' | 'another' | 'none' {
+  const named = answer.getAll('iss')
+  if (named.length === 0) return 'none'
+  return named.length === 1 && named[0] === server ? 'server' : 'another'
+}
+
 /** Why a sign-in did not finish, from the error the service or the network gave. */
 export function signInFailure(error: unknown): SignInFailure {
   if (error instanceof AccountNetworkError) return 'network'

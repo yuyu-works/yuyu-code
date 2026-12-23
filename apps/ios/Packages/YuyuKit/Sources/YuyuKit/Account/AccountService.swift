@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The HTTP interface of the Kettu account service as the app speaks it: the OAuth 2.0 endpoints
 /// of its public client `kettu-ios` (RFC 6749, 7009, 7636, 8252) and the account, as the hosts'
@@ -80,11 +81,13 @@ public struct AccountService: Sendable {
 
   /// Same-origin self-hosted OIDC start URL (`/api/auth/oidc/start`) per the native instance protocol.
   /// Returns nil when `startPath` is invalid or escapes the instance origin, or `clientVersion` is not valid `major.minor.patch`.
+  /// - Parameter keyFingerprint: of the sign-in's own key, only for a server that renews sign-ins. Others refuse it.
   public func oidcSignInURL(
     startPath: String,
     challenge: String,
     state: String,
     clientVersion: String,
+    keyFingerprint: String? = nil,
     allowLoopbackHTTP: Bool = false
   ) -> URL? {
     guard let version = SemanticVersion.fromBundleVersion(clientVersion),
@@ -104,6 +107,7 @@ public struct AccountService: Sendable {
       URLQueryItem(name: "code_challenge", value: challenge),
       URLQueryItem(name: "state", value: state),
     ]
+    if let keyFingerprint { parts.queryItems?.append(URLQueryItem(name: "bind_pk_sha256", value: keyFingerprint)) }
     parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     guard let finalURL = parts.url,
       CanonicalOrigin.isSameOrigin(finalURL, as: instance.origin, allowLoopbackHTTP: allowLoopbackHTTP)
@@ -158,6 +162,74 @@ public struct AccountService: Sendable {
       ],
       path: instance.endpoints.token,
       allowAccessOnly: instance.mode == .selfHosted)
+  }
+
+  /// Exchanges the code of a sign-in that was started with `key`. The server may still give no refresh token, where
+  /// the company's own sign-in service has no way to renew.
+  func exchangeCode(_ code: String, verifier: String, key: SessionKey, clock: ServerClock) async throws
+    -> SessionTokens
+  {
+    try await sessionTokens(
+      [
+        "grant_type": "authorization_code", "client_id": Self.clientId, "code": code,
+        "redirect_uri": Self.redirectURI, "code_verifier": verifier, "bind_pk": key.boundKey,
+      ], key: key, clock: clock)
+  }
+
+  /// Renews a sign-in to a company server. The refresh token works once: what comes back takes its place.
+  func renew(_ refreshToken: String, clientVersion: String, key: SessionKey, clock: ServerClock) async throws
+    -> SessionTokens
+  {
+    do {
+      return try await sessionTokens(
+        [
+          "grant_type": "refresh_token", "client_id": Self.clientId, "refresh_token": refreshToken,
+          "client_version": SemanticVersion.fromBundleVersion(clientVersion)?.description ?? clientVersion,
+        ], key: key, clock: clock)
+    } catch var error as AccountServiceError {
+      error.isOfRenewal = true
+      throw error
+    }
+  }
+
+  /// Sends a token request with its proof. One the server refuses uses up neither a code nor a refresh token, so a
+  /// proof refused for its time or as seen before is made again, once for each.
+  private func sessionTokens(_ form: [String: String], key: SessionKey, clock: ServerClock) async throws
+    -> SessionTokens
+  {
+    let path = instance.endpoints.token
+    guard let instanceId = instance.instanceId.flatMap(UUID.init(uuidString:)) else { throw unexpected(path) }
+    // The proof is for these very bytes, so the form is written out once.
+    let body = Self.formBody(form)
+    var refused: Set<String> = []
+    while true {
+      do {
+        let proof = try key.proof(instanceId: instanceId, path: path, body: body, time: clock.seconds)
+        let answer = try await post(path, body: body, proof: proof)
+        let endsIn = answer?["session_expires_in"]?.numberValue
+        // In its last second a sign-in is still renewed, but for no time at all.
+        if let endsIn, endsIn <= 0 {
+          throw AccountServiceError(
+            code: "invalid_grant", message: "The sign-in ends now.", status: 200, reason: "expired")
+        }
+        guard let access = answer?["access_token"]?.stringValue, !access.isEmpty,
+          let expiresIn = answer?["expires_in"]?.numberValue, expiresIn > 0
+        else { throw unexpected(path) }
+        return SessionTokens(
+          accessToken: access,
+          refreshToken: answer?["refresh_token"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+          lifetime: min(expiresIn, Self.selfHostedMaxLifetime), endsIn: endsIn)
+      } catch let error as AccountServiceError where error.code == "invalid_session_proof" {
+        guard let reason = error.reason, refused.insert(reason).inserted else { throw error }
+        switch reason {
+        case "clock_skew":
+          guard let serverTime = error.serverTime else { throw error }
+          clock.follow(serverTime)
+        case "replayed": break
+        default: throw error
+        }
+      }
+    }
   }
 
   public func refresh(_ refreshToken: String) async throws -> TokenSet {
@@ -380,27 +452,33 @@ public struct AccountService: Sendable {
       let expiresIn = body?["expires_in"]?.numberValue, expiresIn > 0
     else { throw unexpected(path) }
     let refresh = body?["refresh_token"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-    if allowAccessOnly {
-      // Self-hosted instances issue short-lived access tokens (at most 15 minutes) with no refresh token.
-      let clamped = min(expiresIn, Self.selfHostedMaxLifetime)
-      let margin = min(Self.expiryMargin, max(5, clamped * 0.1))
-      return TokenSet(
-        accessToken: access,
-        refreshToken: nil,
-        accessExpiresAt: now().addingTimeInterval(max(0, clamped - margin)))
-    }
+    if allowAccessOnly { return accessOnly(access, expiresIn: expiresIn) }
     guard let refresh else { throw unexpected(path) }
     return TokenSet(
       accessToken: access, refreshToken: refresh,
       accessExpiresAt: now().addingTimeInterval(max(0, expiresIn - Self.expiryMargin)))
   }
 
+  /// A sign-in to a self-hosted instance that is not renewed: short-lived access (at most 15 minutes) and no refresh
+  /// token.
+  func accessOnly(_ access: String, expiresIn: TimeInterval) -> TokenSet {
+    let clamped = min(expiresIn, Self.selfHostedMaxLifetime)
+    let margin = min(Self.expiryMargin, max(5, clamped * 0.1))
+    return TokenSet(
+      accessToken: access, refreshToken: nil, accessExpiresAt: now().addingTimeInterval(max(0, clamped - margin)))
+  }
+
   private func request(_ path: String, form: [String: String]) async throws -> JSONValue? {
+    try await post(path, body: Self.formBody(form))
+  }
+
+  private func post(_ path: String, body: Data, proof: String? = nil) async throws -> JSONValue? {
     let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
     var request = URLRequest(url: base.appending(path: trimmed))
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-    request.httpBody = Self.formBody(form)
+    if let proof { request.setValue(proof, forHTTPHeaderField: SessionKey.header) }
+    request.httpBody = body
     return try await send(request, path: path)
   }
 
@@ -437,21 +515,29 @@ public struct AccountService: Sendable {
     }
     guard let code = body?["error"]?.stringValue, !code.isEmpty else {
       throw AccountServiceError(
-        code: "server_error", message: t("\(path) answered \(response.statusCode)"), status: response.statusCode)
+        unread: t("\(path) answered \(response.statusCode)"), status: response.statusCode)
     }
     // The report quota's error_description only spells out the code. Only message is localized.
     let description = code == "report_quota_exceeded" ? nil : body?["error_description"]?.stringValue
     let message = description ?? body?["message"]?.stringValue ?? code
-    throw AccountServiceError(
+    var error = AccountServiceError(
       code: code, message: message, status: response.statusCode,
       reason: body?["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
       devices: body?["devices"]?.intValue,
       maxDevices: body?["maxDevices"]?.intValue)
+    error.retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+      .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    error.serverTime = body?["serverTime"]?.intValue.map(Int64.init)
+      .flatMap { ServerClock.plausible.contains($0) ? $0 : nil }
+    error.minimumClientVersion =
+      body?["minimumClientVersion"]?.stringValue
+      .flatMap(SemanticVersion.init(strict:))?.description
+    error.requestId = response.value(forHTTPHeaderField: "X-Request-ID")
+    throw error
   }
 
   private func unexpected(_ path: String) -> AccountServiceError {
-    AccountServiceError(
-      code: "server_error", message: t("\(path) gave an answer \(YuyuBrand.shownName) cannot read"), status: 200)
+    AccountServiceError(unread: t("\(path) gave an answer \(YuyuBrand.shownName) cannot read"), status: 200)
   }
 
   /// `application/x-www-form-urlencoded`, as URLSearchParams writes it.
@@ -533,7 +619,7 @@ public struct RelayToken: Hashable, Sendable {
 
 /// The tokens of a sign-in: the access token until `accessExpiresAt`, and the refresh token
 /// (present on hosted sign-ins, nil on short-lived self-hosted OIDC sign-ins).
-public struct TokenSet: Hashable, Sendable {
+public struct TokenSet: Hashable, Sendable, CustomStringConvertible {
   public var accessToken: String
   public var refreshToken: String?
   public var accessExpiresAt: Date
@@ -542,6 +628,41 @@ public struct TokenSet: Hashable, Sendable {
     self.accessToken = accessToken
     self.refreshToken = refreshToken
     self.accessExpiresAt = accessExpiresAt
+  }
+
+  /// Nothing of what is in it, should it ever be printed.
+  public var description: String { "TokenSet" }
+}
+
+/// What a company server that renews sign-ins gives for a code or a refresh token.
+struct SessionTokens: Hashable, Sendable, CustomStringConvertible {
+  var accessToken: String
+  /// Nil when the server does not renew this sign-in.
+  var refreshToken: String?
+  /// How long the access lasts, in seconds.
+  var lifetime: TimeInterval
+  /// How long until the user has to sign in in the browser again, whatever happens.
+  var endsIn: TimeInterval?
+
+  /// Nothing of what is in it, should it ever be printed.
+  var description: String { "SessionTokens" }
+}
+
+/// The time at a server, as far as it said that this device's clock is off. Only signing goes by it.
+final class ServerClock: Sendable {
+  /// From late 2023 to 2100. Nothing is signed for a time that no server can mean.
+  static let plausible: ClosedRange<Int64> = 1_700_000_000...4_102_444_800
+
+  private let date: @Sendable () -> Date
+  private let ahead = Mutex<TimeInterval>(0)
+
+  init(date: @escaping @Sendable () -> Date) { self.date = date }
+
+  /// Seconds since 1970.
+  var seconds: Int64 { Int64((date().timeIntervalSince1970 + ahead.withLock { $0 }).rounded(.down)) }
+
+  func follow(_ serverSeconds: Int64) {
+    ahead.withLock { $0 = TimeInterval(serverSeconds) - date().timeIntervalSince1970 }
   }
 }
 
@@ -556,6 +677,24 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
   public var devices: Int?
   /// 当返回 `device_limit` 时附带的套餐允许上限。
   public var maxDevices: Int?
+  /// How many seconds to wait before another try, when the service says.
+  var retryAfter: TimeInterval?
+  /// The service's clock in seconds since 1970, with a proof it refused for its time.
+  var serverTime: Int64?
+  /// The oldest version of the app the server takes, with `client_upgrade_required`.
+  var minimumClientVersion: String?
+  /// How the server's own log calls the request.
+  var requestId: String?
+  /// Nothing in the answer was the service's own, as from a proxy on the way, so what became of the request is
+  /// unknown.
+  var isUnread = false
+  /// It refused the renewal of a company sign-in. What that means for the sign-in, `CompanySession` alone says.
+  var isOfRenewal = false
+
+  init(unread message: String, status: Int) {
+    self.init(code: "server_error", message: message, status: status)
+    isUnread = true
+  }
 
   public init(
     code: String, message: String, status: Int, reason: String? = nil, devices: Int? = nil, maxDevices: Int? = nil

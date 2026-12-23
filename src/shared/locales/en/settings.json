@@ -1087,6 +1087,7 @@
       "timeout": "The sign-in wasn’t finished in the browser within 10 minutes.",
       "network": "Kettu couldn’t reach the account service. Check your connection or proxy, then try again.",
       "service": "The account service couldn’t finish the sign-in. Try again.",
+      "wrong-server": "Couldn’t sign in. Try again.",
       "disabled": "This Kettu account is disabled. Contact hello@kettu.sh for help.",
       "device-limit": "This account’s devices are full. Sign one out on the website, then sign in again.",
       "local": "Kettu couldn’t open the sign-in page in your browser."

@@ -41,7 +41,7 @@ export class TeamTaskDesk {
         tell('team-tasks:changed', change)
         this.runner.taskChanged(change)
       },
-      left: (teamId, projectId) => void this.runner.left(teamId, projectId),
+      left: (teamDir, projectId) => void this.runner.left(teamDir, projectId),
       standing: (account) => this.runner.standing(account),
     })
     this.runner = new TeamTaskRunner({
@@ -63,13 +63,13 @@ export class TeamTaskDesk {
   /** The team manager has deleted the team's keys and what was saved of it. */
   leftTeam(teamId: string, teamDir: string): void {
     this.tasks.leftTeam(teamId, teamDir)
-    void this.runner.left(teamId)
+    void this.runner.left(teamDir)
   }
 
   /** The server no longer lists the project as one of the member's. */
   leftProject(teamId: string, projectId: string, teamDir: string): void {
     this.tasks.leftProject(teamId, projectId, teamDir)
-    void this.runner.left(teamId, projectId)
+    void this.runner.left(teamDir, projectId)
   }
 
   /** The team manager has read a team again. */

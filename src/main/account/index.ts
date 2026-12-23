@@ -560,6 +560,9 @@ export class Account {
       const bindLoopback = this.options.listenLoopback ?? listenLoopback
       loopback = await bindLoopback({
         state,
+        signInServer: this.options.api.base,
+        // An older service does not name itself.
+        mustNameServer: false,
         timeoutMs: this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS,
       })
     } catch (error) {
@@ -1082,6 +1085,13 @@ export class Account {
           this.signingIn = null
           answer({ status: 400, text: this.options.failureText() })
           this.fail('service')
+          this.options.bringToFront()
+          return
+        case 'wrong-server':
+          this.options.log.warn('The sign-in came back from another server')
+          this.signingIn = null
+          answer({ status: 400, text: this.options.failureText() })
+          this.fail('wrong-server')
           this.options.bringToFront()
           return
         case 'code':

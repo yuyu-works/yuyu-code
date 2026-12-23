@@ -155,6 +155,8 @@ export interface GeoEyeSpec {
   /** Where its pupil rests, which may be to one side. */
   px: number;
   py: number;
+  /** The figure has no other eye. */
+  lone?: boolean;
 }
 
 export interface GeoDizzyMouthSpec {
@@ -246,7 +248,7 @@ const IDLE_BEHAVIORS_DONE: AvatarIdleBehavior[] = ['hop', 'glance'];
 
 const GEO_EYES: Map<string, GeoEyeSpec[]> = new Map<string, GeoEyeSpec[]>([
   ['fox', [
-    { x: 295.5, y: 205, r: 123, px: 344, py: 153.5 },
+    { x: 295.5, y: 205, r: 123, px: 344, py: 153.5, lone: true },
   ]],
   ['penguin', [
     { x: 197, y: 201.5, r: 50.5, px: 163, py: 208.5 },
@@ -269,7 +271,7 @@ const GEO_EYES: Map<string, GeoEyeSpec[]> = new Map<string, GeoEyeSpec[]>([
     { x: 336, y: 321, r: 73, px: 332.5, py: 321 },
   ]],
   ['owl', [
-    { x: 256, y: 254, r: 96, px: 256, py: 322 },
+    { x: 256, y: 254, r: 96, px: 256, py: 322, lone: true },
   ]],
   ['snail', [
     { x: 180.5, y: 95, r: 53.5, px: 204.5, py: 96 },
@@ -355,9 +357,13 @@ export function geoDizzyMouthForPreset(preset: string): GeoDizzyMouthSpec | null
  * eyes look at something, which they do from the middle of the eye, and 0 at rest.
  */
 export function geoPupilShift(eye: GeoEyeSpec, state: FigureState, gx: number, gy: number, look: number): number[] {
-  // At work the pupil rests lower and to the left.
-  const restX = eye.px - (state === 'working' ? 0.22 * eye.r : 0);
-  const restY = eye.py + (state === 'working' ? 0.3 * eye.r : 0);
+  let restX = eye.px;
+  let restY = eye.py;
+  if (state === 'working') {
+    // At work the pupil rests lower and to the left; a lone eye's by the middle of the eye.
+    restX = eye.lone === true ? eye.x - 0.2 * eye.r : eye.px - 0.22 * eye.r;
+    restY = eye.lone === true ? eye.y + 0.32 * eye.r : eye.py + 0.3 * eye.r;
+  }
   return [
     (look * (eye.x - restX) + gx * 0.28 * eye.r) * GEO_EYE_SCALE,
     (look * (eye.y - restY) + gy * 0.28 * eye.r) * GEO_EYE_SCALE,

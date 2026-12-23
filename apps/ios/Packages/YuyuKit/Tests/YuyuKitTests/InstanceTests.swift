@@ -64,7 +64,7 @@ import Testing
   private static let origin = "https://yuyu.shanque.example"
   private static let instanceUUID = "7f3a21c9-4e82-4b10-9c3d-0123456789ab"
 
-  private static func discoveryJSON(
+  fileprivate static func discoveryJSON(
     schemaVersion: Int = 1,
     instanceId: String = instanceUUID,
     mode: String = "self-hosted",
@@ -824,7 +824,7 @@ import Testing
 
     let reloaded = InstanceStore(file: file, managedConfig: { nil })
     #expect(reloaded.companyInstances.isEmpty)
-    #expect(reloaded.isRecoveryBlocked)
+    #expect(reloaded.isRecoveryBlocked && !reloaded.knowsActiveInstance)
     #expect(!reloaded.activeInstance.isOfficial)
     #expect(reloaded.activeInstance.isPrivate)
     let recoveryPolicy = InstancePolicy.evaluate(instance: reloaded.activeInstance, appVersion: "1.2.0")
@@ -833,7 +833,7 @@ import Testing
     // Only explicit user selection restores the official hosted instance.
     let official = try reloaded.select(id: ServerInstance.officialId)
     #expect(official.isOfficial)
-    #expect(!reloaded.isRecoveryBlocked)
+    #expect(!reloaded.isRecoveryBlocked && reloaded.knowsActiveInstance)
   }
 
   @Test func teamInstancesFeatureFlagDefaultsOff() {
@@ -1140,6 +1140,13 @@ import Testing
       recordedRequests.withLock { $0.append(url) }
       let form = Self.parseForm(request.httpBody)
       switch url.path() {
+      case "/api/v1/instance":
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        return (
+          InstanceDiscoveryTests.discoveryJSON(),
+          HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        )
+
       case "/api/oauth/token":
         if exchangeStatus.withLock({ $0 }) == 426 {
           let body = #"{"error":"client_upgrade_required","minimumClientVersion":"2.0.0"}"#
