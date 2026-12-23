@@ -27,6 +27,7 @@ import {
   type TeamTaskSummary,
 } from '@shared/teams'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { ask, taskClient } from './client'
 import { isClosed, isMine, lastDecline, turnOf, type TaskFilter } from './model'
 
@@ -80,7 +81,7 @@ interface TaskStore {
   resultDrafts: Record<string, ResultDraft>
 }
 
-export const useTaskStore = create<TaskStore>()(() => ({
+const NOTHING: TaskStore = {
   open: {},
   closed: {},
   details: {},
@@ -91,7 +92,9 @@ export const useTaskStore = create<TaskStore>()(() => ({
   filter: 'all',
   taskDrafts: {},
   resultDrafts: {},
-}))
+}
+
+export const useTaskStore = create<TaskStore>()(() => ({ ...NOTHING }))
 
 // ---- Reading ----
 
@@ -299,6 +302,28 @@ function listen(): void {
     for (const one of watched.values()) if (one.concerns(change)) one.read(change)
   })
   client.onRunChanged(putRun)
+  noteAccounts()
+  useTeamsStore.subscribe(noteAccounts)
+}
+
+/** Which account each team was last read with. */
+const accounts = new Map<string, string>()
+
+/** What somebody read or typed here is not for the next one who signs in to the same server. */
+function noteAccounts(): void {
+  const teams = useTeamsStore.getState().snapshot?.teams ?? []
+  const isOther = teams.some(
+    ({ teamId, myAccountId }) => (accounts.get(teamId) ?? myAccountId) !== myAccountId,
+  )
+  for (const { teamId, myAccountId } of teams) accounts.set(teamId, myAccountId)
+  if (!isOther) return
+  // An answer that is still on its way counts as overtaken.
+  for (const key of turns.keys()) takeTurn(key)
+  asked.clear()
+  questions.clear()
+  requestIds.clear()
+  useTaskStore.setState(NOTHING)
+  for (const one of watched.values()) one.read()
 }
 
 function watch(key: string, concerns: Watched['concerns'], readAgain: Watched['read']): () => void {
@@ -519,12 +544,14 @@ export async function command<C extends Command>(
 ): Promise<TeamTaskResult<CommandData<C>>> {
   const { teamId, projectId, taskId, revision } = task
   const what = JSON.stringify([taskId, revision, method, payload])
+  const account = accounts.get(teamId)
   const result = await once(what, (requestId) =>
     ask((client) => {
       const send = client[method] as (input: unknown) => Promise<TeamTaskResult<CommandData<C>>>
       return send.call(client, { teamId, projectId, taskId, revision, requestId, ...payload })
     }),
   )
+  if (accounts.get(teamId) !== account) return result
   if (result.ok && 'task' in (result.data as object)) putTask(result.data as TeamTaskDetail)
   else void readTask(task)
   return result
@@ -533,10 +560,11 @@ export async function command<C extends Command>(
 export async function createTask(
   input: Omit<Parameters<TeamTasksApi['create']>[0], 'requestId'>,
 ): Promise<TeamTaskResult<TeamTaskDetail>> {
+  const account = accounts.get(input.teamId)
   const result = await once(JSON.stringify(input), (requestId) =>
     ask((client) => client.create({ ...input, requestId })),
   )
-  if (result.ok) putTask(result.data)
+  if (result.ok && accounts.get(input.teamId) === account) putTask(result.data)
   return result
 }
 

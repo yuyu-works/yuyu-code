@@ -18,6 +18,7 @@ import type {
   TeamTasksApi,
   TeamTasksChange,
   TeamTaskSummary,
+  TeamsSnapshot,
 } from '@shared/teams'
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -39,8 +40,18 @@ vi.mock(import('react'), async (original) => {
   return { ...react, useEffect: (run: () => unknown) => void run() }
 })
 
+import { useTeamsStore } from '@renderer/stores/teams'
 import { TaskBoard } from './board'
-import { command, createTask, putRun, readOpenTasks, readTask, useTaskStore } from './store'
+import {
+  command,
+  createTask,
+  keepResultDraft,
+  putRun,
+  readOpenTasks,
+  readTask,
+  useTaskStore,
+  type ResultDraft,
+} from './store'
 import { TaskPage } from './task-page'
 
 const ids = { teamId: 'team', projectId: 'project' }
@@ -328,6 +339,31 @@ describe('a task that changes', () => {
     await Promise.all(reads)
     get.mockRestore()
     expect(useTaskStore.getState().details.task?.data).toBe(newest)
+  })
+})
+
+describe('somebody else who signs in on this computer', () => {
+  const signsIn = (myAccountId: string) => {
+    const teams = [{ ...team.summary, myAccountId }]
+    useTeamsStore.setState({ snapshot: { teams } as unknown as TeamsSnapshot })
+  }
+
+  it('finds nothing of the one before them, and is offered what they may do', async () => {
+    tasks.task = detailOf({ allowed: ['assign', 'claim'] })
+    signsIn('me')
+    draw('task')
+    await vi.waitFor(() => expect(offered(draw('task'))).toEqual(['assign', 'claim']))
+    keepResultDraft('a1', { summary: 'Typed and not sent' } as ResultDraft)
+    const late = readTask({ ...ids, taskId: 'other-task' })
+
+    // The task is as it was, so only the account says that it has to be read again.
+    tasks.task = { ...tasks.task, allowed: ['claim'] }
+    signsIn('other')
+    const { details, resultDrafts } = useTaskStore.getState()
+    expect({ details, resultDrafts }).toEqual({ details: {}, resultDrafts: {} })
+    await late
+    expect(useTaskStore.getState().details).not.toHaveProperty('other-task')
+    await vi.waitFor(() => expect(offered(draw('task'))).toEqual(['claim']))
   })
 })
 

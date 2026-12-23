@@ -16,7 +16,17 @@ import { TaskForm } from './task-form'
 import { Gone, TaskPage } from './task-page'
 import { useTaskText } from './text'
 
-export default function TeamTasksPage({ place }: { place: TeamTasksPlace & { teamId: string } }) {
+interface Props {
+  place: TeamTasksPlace & { teamId: string }
+}
+
+/** Somebody else who signs in starts anew: what was typed or opened here was not theirs. */
+export default function TeamTasksPage({ place }: Props) {
+  const account = useTeamDetail(place.teamId)?.summary.myAccountId
+  return <Pages key={account} place={place} />
+}
+
+function Pages({ place }: Props) {
   const t = useTaskText()
   const { teamId, projectId, taskId, page } = place
   const isLoaded = useTeamsStore((s) => s.loaded)
