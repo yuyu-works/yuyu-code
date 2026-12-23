@@ -279,6 +279,12 @@ export class TeamDesk {
     } finally {
       held.isOpen = true;
     }
+    const isSignedIn = this.seat?.scope === scope && this.seat.accountId.length > 0;
+    if (!isSignedIn && sync.teams().length === 0 && this.chosen.get(scope) !== '') {
+      // All that is known is which team was open, as on a phone that was set up from a backup.
+      this.chosen.set(scope, '');
+      await this.attempt('saving a choice', this.saveUse(scope, accountId));
+    }
   }
 
   /**

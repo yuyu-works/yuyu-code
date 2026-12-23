@@ -21,6 +21,54 @@ test('whoever signs in sees the teams of that account, and nobody else does', as
   assert.deepEqual(app.logged, []);
 });
 
+test('whoever comes back to a server finds their teams, and learns what they are out of by now', async () => {
+  const { app, world, lin, chen } = await chensApp();
+  const { content } = app.team();
+  // Somebody else in the team used this phone meanwhile, which is not approved for them.
+  await app.use(SHANQUE, lin);
+  assert.deepEqual([app.teams, app.team().approval], [{ shanque: ['支付组 online'] }, 'none']);
+  let answer;
+  app.delay = () => new Promise((resolve) => { answer = resolve; });
+  const used = app.use(SHANQUE, chen);
+  await until(() => answer !== undefined);
+  assert.deepEqual([app.teams, app.team().approval, app.team().content],
+    [{ shanque: ['支付组 waiting'] }, 'approved', content]);
+  app.delay = null;
+  answer();
+  await used;
+  await app.use(SHANQUE, lin);
+  const { size } = app.safe.keys;
+  await world.remove(chen);
+  await app.use(SHANQUE, chen);
+  assert.deepEqual([app.team().farewell?.reason, size - app.safe.keys.size], ['removed', 1]);
+});
+
+test('a phone that only knows which team was open, as from a backup, shows the home and stays there', async () => {
+  const { app, world, chen } = await chensApp(OFFICIAL);
+  await app.desk.choose(OFFICIAL.id, world.teamId);
+  const startAs = async (who) => {
+    app.start();
+    await app.desk.setInFront(true);
+    await app.use(OFFICIAL, who);
+    return [app.desk.state().openTeam, app.teams];
+  };
+  const loseTeams = () => {
+    for (const path of app.files.all.keys()) if (!path.endsWith('last.json')) app.files.all.delete(path);
+    app.safe.keys.clear();
+  };
+  assert.deepEqual(await startAs(null), [world.teamId, { official: ['支付组 signed-out'] }]);
+  // With a sign-in the server still has a say.
+  loseTeams();
+  assert.deepEqual(await startAs(chen), [world.teamId, { official: ['支付组 online'] }]);
+  loseTeams();
+  for (const who of [null, chen, chen]) {
+    assert.deepEqual(await startAs(who), ['', who === null ? {} : { official: ['支付组 online'] }]);
+  }
+  loseTeams();
+  app.files.log.length = 0;
+  assert.deepEqual([await startAs(null), app.files.log], [['', {}], []]);
+});
+
 test('a start shows what was saved before anybody answers, and nothing before it is known who is signed in', async () => {
   const { app, chen } = await chensApp();
   const { content } = app.team();
