@@ -110,8 +110,9 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. The manifest
-arrived in 0.2.5, profiles in 0.2.6, and pages and jobs in 0.2.7.
+offer `yuyu.profiles@1` for local settings, `yuyu.jobs@1` for managed jobs, and
+`yuyu.files@1` and `yuyu.media@1` for images the user chooses. The manifest arrived in 0.2.5,
+profiles in 0.2.6, and pages and jobs in 0.2.7. No release has the two for images yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -136,10 +137,10 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.files.pick`, `yuyu.library`, `yuyu.media.export` and `yuyu.sessions.attach` describe
-  access in the preview. Each required permission must also name its capability in
-  `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
-  one of those unavailable capabilities blocks installation.
+  `yuyu.library`, `yuyu.media.export` and `yuyu.sessions.attach` describe access in the
+  preview. Each required permission must also name its capability in `requires`, as listed in
+  the [contract](../packages/plugin-api/contract.json). Requiring one of those three
+  permissions blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
@@ -230,6 +231,53 @@ long-running remote operations backed by a profile's injected credential.
   service may still finish it, and the user can check again from its card.
 - **Temporary results**: without a `collection`, results are kept for 15 minutes after the job
   finishes. Their items then become `missing`.
+
+### Images the user chooses (`yuyu.files@1` and `yuyu.media@1`, permission `yuyu.files.pick`)
+
+On a desktop host a page can ask its user for images, such as references for the one to make. The
+script gets references to them. It never gets a path, a file name or the image itself.
+
+```js
+const images = new Map()
+
+kettu.on('yuyu.page.action', async ({ action }) => {
+  if (action === 'add') await kettu.call('yuyu.files.pick', { multiple: true, maxItems: 4 })
+})
+
+kettu.on('yuyu.page.result', async (result) => {
+  if (result.outcome !== 'accepted') return
+  images.set(result.instance, result.value.items)
+  await kettu.call('yuyu.pages.invalidate', { page: 'studio' })
+})
+```
+
+- **Asking**: `yuyu.files.pick` (`{ accept?, multiple?, maxItems?, source? }`) opens the system's
+  file picker over the page, once for each `yuyu.page.action` and only while that action runs. In a
+  timer, another event or a tool it fails with `permission_denied` before the user is asked for the
+  permission. `accept` lists the types to offer: `image/png`, `image/jpeg` and `image/webp`, all three
+  if left out. The user chooses one image, or with `multiple` up to `maxItems`. `source` can only be
+  `system` for now.
+- **Answer**: the call returns `{ pending }` as soon as the picker is open. The page hears how it ended
+  in `yuyu.page.result` (`{ instance, pending, outcome, value?, failureCode? }`). `accepted` brings
+  `value.items`. `declined` means the user closed the picker, which is no error, and `expired` that 15
+  minutes went by. `failed` means none of the images was taken, with the reason in `failureCode`:
+  `unsupported_type`, `too_large`, `busy`, `unavailable` or `failed`. Images chosen before stay. A page
+  that closed meanwhile is told nothing.
+- **References**: an item has `ref`, `mime`, `width`, `height`, `bytes` and `expiresAt`. The type and
+  size are what the file really holds, whatever its name says, and an animated image is refused. Put
+  `ref` in a component that shows images, such as `mediaPicker`, or in the `refs` of
+  `yuyu.jobs.submit`. It works for this plugin alone, on the page it was chosen on. It ends after 15
+  minutes, when the page closes or the user takes the image off it, and when the plugin is turned off,
+  reloaded or updated. A job keeps the images it was submitted with.
+- **Looking up and letting go**: `yuyu.media.describe` (`{ refs }`) returns `{ items }` with those of
+  the images the plugin still holds, so ask it before drawing them again. `yuyu.media.release`
+  (`{ refs }`) lets go of images and returns how many as `{ released }`. A reference that ended or
+  belongs to someone else is passed over by both.
+- **Limits**: a plugin holds up to 14 images at a time, each a still image of at most 20 MiB, 8,192
+  pixels a side and 32 million pixels, and 64 MiB together. With 14 held, `yuyu.files.pick` fails with
+  `busy` until some are released.
+- **Other hosts**: one without a window of its own, such as a server, has neither capability. List them
+  under `optional` and check `capabilities` in [`yuyu.api.info`](#what-the-app-has) to do without.
 
 ### Localized Settings Example
 
@@ -347,6 +395,7 @@ and send no requests. Apply the same checks to official packages.
 | _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
 | `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
 | `yuyu.jobs.submit`                  | high    | `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, and `yuyu.job.changed` (desktop, platform 2; requires per-request local cost confirmation)                                       |
+| `yuyu.files.pick`                   | caution | `yuyu.files.pick`, and `yuyu.media.describe` and `yuyu.media.release` for the images it brought (desktop, platform 2; the user picks each image in the system's file picker)                                                           |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                       |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                                |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                     |
@@ -535,6 +584,7 @@ A platform 2 plugin can declare full-window pages under `extensions["com.anzhiyu
 - **Hooks and calls**: handle `yuyu.page.data` (30 s deadline) to return `{ body, aside?, actions?, next? }`, and `yuyu.page.action` to handle enabled actions drawn in the current revision, optionally returning `{ refresh?, open?: { page, params? }, notice? }`. Call `yuyu.pages.invalidate` (`{ page }`) to request a refresh of open windows showing that page, coalesced to at most 2 refreshes per second per page.
 - **Action values**: a form submit, dialog action or composer submit receives only its own fields in `values`. Nested forms, dialogs and composers are separate. A tab action receives just the newly selected tab. Other actions receive an empty object. Give each field-bearing action a distinct ID, including across the header and body. Closing a dialog without submitting discards its edits.
 - **Pagination**: when a media grid's `next` action triggers a refresh, the next `yuyu.page.data` request includes the page's `next` string as `cursor`. Other refreshes omit it.
+- **Images from the user**: the `add` action of a `mediaPicker`, or of the `media` in an `imageComposer`, is where to call [`yuyu.files.pick`](#images-the-user-chooses-yuyufiles1-and-yuyumedia1-permission-yuyufilespick). What the user chose arrives with `yuyu.page.result`.
 - **Host components**: pages compose only the host's declarative components: `text`, `icon`, `badge`, `button`, `empty`, `error`, `skeleton`, `section`, `stack`, `toolbar`, `tabs`, `form`, `fieldRow`, `list`, `detail`, `menu`, `dialog`, `textInput`, `textArea`, `numberField`, `select`, `switch`, `segmented`, `mediaPicker`, `optionsPopover`, `profilePicker`, `submitSummary`, `imageComposer`, `ideaCards`, `mediaGrid`, `mediaViewer`, `batchRow`, and `progress`.
 - **Responsive layout**: `widthClass` (`wide` or `narrow`) lets wide views display `aside` beside `body` and narrow views stack `aside` above `body` without clearing typed inputs or losing focus.
 - **Provenance and boundaries**: the host always displays the plugin's name and source badge on sidebar entries, page headers and ordinary plugin dialogs, refuses system-impersonating names or icons (`settings`, `user`, `lock`, `check`), disallows password input fields, warns locally on text that looks like an API key, and rejects raw CSS, HTML, SVG, inline styles, coordinates or external image URLs. Plugin display names, page titles and sidebar labels in every language are limited to 40 characters and must not contain repeated spaces or invisible padding. Each answer is bounded to 256 KiB UTF-8, 300 nodes, depth 8, 30 form fields, 50 thumbnails and 8,000 prompt characters.
@@ -646,8 +696,8 @@ node plugin.cjs pack my-studio
 The `development.reload` policy requires review and reinstallation when a local folder adds a
 script, requests more access or changes a privileged server or native component. The watcher
 accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
-The kit plays the desktop app: pages, services and paid jobs run against fixtures, and no request
-leaves the computer.
+The kit plays the desktop app: pages, services, paid jobs and file pickers run against fixtures. No
+picker opens, no image is read and no request leaves the computer.
 Review changes with `check --against` and restart the watcher. Optional grants expire with each
 script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
 the limits of this trial. Packing creates a local bundle and inventory and never publishes it.
@@ -677,6 +727,7 @@ the limits of this trial. Packing creates a local bundle and inventory and never
 | `yuyu.page.data`              | `pages`         | `yuyu.pages`       | A platform 2 page opened or refreshed; returns its tree | Trial     |
 | `yuyu.page.action`            | `pages`         | `yuyu.pages`       | An enabled action drawn by a platform 2 page ran        | Trial     |
 | `yuyu.page.closed`            | `pages`         | `yuyu.pages`       | A window closed or left a platform 2 page instance      | Trial     |
+| `yuyu.page.result`            | —               | `yuyu.pages`       | What a platform 2 page asked its user for came or ended | Trial     |
 | `yuyu.job.changed`            | —               | `yuyu.jobs.submit` | A managed job of this plugin changed state              | Trial     |
 | `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
 | `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
@@ -723,7 +774,7 @@ risk, type or default must stay compatible.
 | Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
 | Trial     | It may change. A change is announced at least one release ahead                                         |
 
-- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `providers.read`, `projects.add`, `yuyu.pages`, `yuyu.profiles.use`, `yuyu.jobs.submit`; the calls `yuyu.api.info`, `yuyu.pages.invalidate`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `providers.list`, `quota.invalidate`, `projects.add`; the manifest fields `memoryBackend`, `quotaSource`, `native` and `app`; and the events marked so above.
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `providers.read`, `projects.add`, `yuyu.pages`, `yuyu.profiles.use`, `yuyu.jobs.submit`, `yuyu.files.pick`; the calls `yuyu.api.info`, `yuyu.pages.invalidate`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, `yuyu.files.pick`, `yuyu.media.describe`, `yuyu.media.release`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `providers.list`, `quota.invalidate`, `projects.add`; the manifest fields `memoryBackend`, `quotaSource`, `native` and `app`; and the events marked so above.
 - **Limits** of stable parts may only loosen.
 - **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
 - **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.

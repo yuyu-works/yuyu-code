@@ -1018,6 +1018,61 @@ describe('the plugin API', () => {
     expect(await call('yuyu.api.info')).toMatchObject({ ok: { granted: ['tools'] } })
   })
 
+  it('refuses outside a press on a page what only one may do, before asking for anything', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    const askPermission = vi.fn(async () => true).mockReturnValueOnce(answer.promise)
+    const run = vi.fn(() => 'chosen')
+    const { client, add } = setup(
+      { pick: { permission: 'yuyu.files.pick', requiresPageAction: true, run } },
+      { askPermission },
+    )
+    const script = `
+      const pick = () => kettu.call('pick').catch((error) => error.code)
+      kettu.on('yuyu.page.data', pick)
+      kettu.on('yuyu.page.action', pick)
+    `
+    add('photo', script, undefined, [], ['yuyu.files.pick'])
+    add('bare', script)
+    await client.activate('photo', 'command:run')
+    await client.activate('bare', 'command:run')
+    const denied = { answers: ['permission_denied'], errors: [] }
+    const during = <T>(
+      kind: 'pageAction' | 'toolCall',
+      act: (id: string) => Promise<T>,
+      pluginId = 'photo',
+    ) =>
+      client.runWithInvocation(
+        { kind, pluginId, submissionKey: 'press', portId: 'window', deviceId: null },
+        act,
+      )
+    const press = (id?: string) => client.hookReply('photo', 'yuyu.page.action', {}, 'action', id)
+
+    expect(await client.hookReply('photo', 'yuyu.page.data', {}, 'call')).toEqual(denied)
+    expect(await press()).toEqual(denied)
+    expect(await press('inv_made_up')).toEqual(denied)
+    expect(await during('toolCall', press)).toEqual(denied)
+    // The action of another plugin's page is none of this one's.
+    expect(await during('pageAction', press, 'bare')).toEqual(denied)
+    const undeclared = (id: string) =>
+      client.hookReply('bare', 'yuyu.page.action', {}, 'action', id)
+    expect(await during('pageAction', undeclared, 'bare')).toEqual(denied)
+    expect(askPermission).not.toHaveBeenCalled()
+
+    // The user allows it once the action is over: too late for a picker to come up.
+    const { late } = await during('pageAction', async (id) => {
+      const late = press(id)
+      await vi.waitFor(() => expect(askPermission).toHaveBeenCalledTimes(1))
+      return { late }
+    })
+    answer.resolve(true)
+    expect(await late).toEqual(denied)
+    expect(run).not.toHaveBeenCalled()
+
+    expect(await during('pageAction', press)).toEqual({ answers: ['chosen'], errors: [] })
+    expect(await press()).toEqual(denied)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('asks for the matching optional domain even when another domain is granted', async () => {
     const askPermission = vi.fn(async () => false)
     const { deps, transport } = apiDeps()
@@ -1048,7 +1103,9 @@ describe('the plugin API', () => {
         const answer = (await client.call(`only-${permission}`, 'call', [name, {}])) as {
           error?: string
         }
-        expect(answer.error, `${permission} for ${name}`).toContain('needs the permission')
+        expect(answer.error, `${permission} for ${name}`).toContain(
+          call.requiresPageAction ? 'answers only an action' : 'needs the permission',
+        )
       }
     }
     // Every call asks for a permission a plugin can declare.

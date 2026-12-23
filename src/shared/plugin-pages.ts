@@ -6,11 +6,12 @@
 import { looksLikeSecretValue } from './left-out-values'
 import { PLUGIN_VIEW_ICONS, type PluginViewIcon, type PluginViewTone } from './plugin-views'
 
-/** The events a page's script answers, and the one that tells it a page closed. */
+/** The events a page's script answers, and those that tell it what became of a page or a request. */
 export const PLUGIN_PAGE_EVENTS = [
   'yuyu.page.data',
   'yuyu.page.action',
   'yuyu.page.closed',
+  'yuyu.page.result',
 ] as const
 
 /** What a script is told of the page that wakes it: `page:` and its id. */

@@ -1,5 +1,6 @@
 import type { PluginProfiles } from './plugin-profiles'
 import type { PluginJobRunner } from './plugin-job-runner'
+import { pickPluginFiles } from './plugin-files'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -1618,6 +1619,13 @@ export class AgentHost {
       case 'host:plugin-media-cancel':
         cancelPluginImage(message.id)
         break
+      case 'host:plugin-files-pick': {
+        const { id } = message
+        void pickPluginFiles(message, (answer) =>
+          this.host.post({ type: 'plugin-files-result', id, answer }),
+        )
+        break
+      }
       case 'host:plugin-job-prepare': {
         const { callId } = message
         if (typeof callId !== 'string' || !callId) break

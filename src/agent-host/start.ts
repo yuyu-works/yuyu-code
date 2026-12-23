@@ -314,6 +314,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))
         }
         break
+      case 'plugin-files-result':
+        withCreatedHost((h) => h.pluginFilePicks.answer(message.id, message.answer))
+        break
       case 'plugin-job-prepare-result':
         if (typeof message.callId === 'string') {
           withCreatedHost((h) => h.pluginJobBridge.finishPrepare(message.callId, message.result))

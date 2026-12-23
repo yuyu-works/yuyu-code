@@ -15,6 +15,7 @@ import {
 import { SecretAnswer, type PluginApiCall } from './call'
 import { relayCall, type PluginChannels } from './channels'
 import type { PluginFiles } from './files'
+import { imageCalls, type PluginImagesDeps } from './files-api'
 import {
   createBinaryHttpsTransport,
   httpsTransport,
@@ -112,6 +113,8 @@ export interface PluginApiDeps {
   profiles?: PluginProfileDeps
   /** Host-managed platform 2 background jobs (`yuyu.jobs.*`). */
   jobs?: PluginJobsApiDeps
+  /** Images the user chooses for a page (`yuyu.files.pick`, `yuyu.media.*`). */
+  images?: PluginImagesDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -188,6 +191,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...ownCalls(deps.own),
     ...profileCalls(deps.profiles),
     ...jobCalls(deps.jobs),
+    ...imageCalls(deps.images),
     'requests.answer': relayCall(deps.channels),
     ...sessionCalls(deps.sessions),
     ...botCalls,
