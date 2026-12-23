@@ -437,7 +437,8 @@ private struct TeamCheckerPage: View {
     }
     let name = team.approverName(checker.account, startsLine: true)
     let role = team.person(checker.account)?.role.badge
-    let person = team.name(of: checker.account) == nil ? name : role.map { yuyuText("\(name) (\($0))") } ?? name
+    let person =
+      team.name(of: checker.account) == nil ? name : role.map { yuyuText("team.person.role \(name) \($0)") } ?? name
     return [TeamFact(yuyuText("Team"), team.title), TeamFact(yuyuText("Checking with"), person), device, fingerprint]
   }
 }

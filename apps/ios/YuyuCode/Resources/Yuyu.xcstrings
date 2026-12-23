@@ -11594,17 +11594,6 @@
         }
       }
     },
-    "%@ (%@)": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@（%2$@）"
-          }
-        }
-      }
-    },
     "Joined with": {
       "extractionState": "manual",
       "localizations": {
@@ -14993,6 +14982,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@正在和你核对"
+          }
+        }
+      }
+    },
+    "team.person.role %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ (%2$@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（%2$@）"
           }
         }
       }

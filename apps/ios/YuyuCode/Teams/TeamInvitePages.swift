@@ -532,7 +532,7 @@ extension TeamPreview {
     var facts = [
       TeamFact(yuyuText("Server"), server.displayTitle, note: server.isOfficial ? nil : server.displayHost),
       TeamFact(
-        yuyuText("Invited by"), role.map { yuyuText("\(inviterTitle) (\($0))") } ?? inviterTitle,
+        yuyuText("Invited by"), role.map { yuyuText("team.person.role \(inviterTitle) \($0)") } ?? inviterTitle,
         note: isChecked ? yuyuText("Verified against the team record") : nil),
     ]
     if let project { facts.append(TeamFact(yuyuText("team.invite.project"), project)) }

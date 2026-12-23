@@ -151,7 +151,8 @@ struct TeamDevicePageWords {
     if device.isMine {
       let name = team.name(of: device.account)
       let you = String(localized: "You")
-      facts.append(TeamFact(String(localized: "Account"), name.map { yuyuText("\($0) (\(you))") } ?? you))
+      facts.append(
+        TeamFact(String(localized: "Account"), name.map { yuyuText("team.person.role \($0) \(you)") } ?? you))
     } else {
       if let way = device.invite?.words { facts.append(TeamFact(yuyuText("Joined with"), way)) }
       if let id = device.project {
