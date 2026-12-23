@@ -310,6 +310,7 @@ class RelayRegionStore {
         return;
       }
       this.serial = cache.serial;
+      this.sponsorSerial = cache.sponsorSerial ?? -1;
       let restoredAny = false;
       if (cache.signed !== null) {
         const list = await verifySignedRegionList(cache.signed, RELAY_URL);
@@ -372,6 +373,9 @@ class RelayRegionStore {
       const cache: RegionListCache = { version: 1, signed: this.signed, etag: this.etag, serial: this.serial };
       if (forwardedSigned.length > 0) {
         cache.forwardedSigned = forwardedSigned.slice(-MAX_FORWARDED_SIGNED_LISTS);
+      }
+      if (this.sponsorSerial >= 0) {
+        cache.sponsorSerial = this.sponsorSerial;
       }
       const temporary = `${this.cachePath()}.tmp`;
       const file = fileIo.openSync(temporary,
@@ -575,6 +579,13 @@ class RelayRegionStore {
     }
   }
 
+  /** Keeps the serial of a sponsors' list just taken, so an older one is refused after a restart too. */
+  private raiseSponsorSerial(serial: number): void {
+    if (serial <= this.sponsorSerial) return;
+    this.sponsorSerial = serial;
+    this.saveCache();
+  }
+
   private verifiedSponsorRegion(origin: string): ListedRegion | null {
     const normalized = this.normalizeOrigin(origin);
     const list = this.sponsorList;
@@ -625,7 +636,7 @@ class RelayRegionStore {
     const verified = signed && await verifySignedRegionList(signed, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors');
     let forwarded: RegionList | null = null;
     if (verified !== null && verified.serial >= this.sponsorSerial) {
-      this.sponsorSerial = verified.serial;
+      this.raiseSponsorSerial(verified.serial);
       // Host-forwarded sponsor catalogs identify nodes, never this account's Pro pool plan.
       forwarded = clearRegionListPoolPreference(verified);
       this.rememberSponsorRegions(forwarded);
@@ -2188,7 +2199,7 @@ class RelayRegionStore {
       const personalized = isMain && !this.officialOnly && effectiveAuthToken !== null &&
         (read !== undefined || accountSession.hasRelayToken);
       const nextSponsors = personalized ? verifiedSponsors : clearRegionListPoolPreference(verifiedSponsors);
-      this.sponsorSerial = verifiedSponsors.serial;
+      this.raiseSponsorSerial(verifiedSponsors.serial);
       this.sponsorList = nextSponsors;
       this.sponsorSigned = offered;
       this.rememberSponsorRegions(nextSponsors);
