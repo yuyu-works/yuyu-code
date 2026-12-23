@@ -139,8 +139,8 @@ struct AnswerDock<Head: View, Content: View, Actions: View>: View {
   }
 }
 
-/// The dock's answers: the primary one full width on top, the others in a row under it. In
-/// `steps` they all share one row.
+/// The dock's answers: the primary one full width on top, the others in a row under it, or one
+/// under the other where a name would be cut, as in large type. In `steps` they all share one row.
 struct DockActions<Primary: View, Others: View>: View {
   var steps = false
   @ViewBuilder var primary: Primary
@@ -155,7 +155,7 @@ struct DockActions<Primary: View, Others: View>: View {
     } else {
       VStack(spacing: 8) {
         primary
-        HStack(spacing: 8) { others }
+        AnswerPairLayout { others }
       }
     }
   }
