@@ -35,6 +35,11 @@ extension TeamSync {
   private func takeOut(_ devices: Set<TeamOwnDevice.ID>, _ team: String) async throws(TeamObstacle) {
     let api = account.api.forOneSync()
     let isThis = teams[team]?.device.map { devices.contains(TeamIDs.text($0.id)) } ?? false
+    if isThis, let held = teams[team], !held.saved.owed.isEmpty {
+      // Only a full look hands over what a device that was let in here still lacks.
+      held.readInFullAt = nil
+      await look(at: team, account.api.forOneSync())
+    }
     let (held, record): (Held, TeamRecord)
     do { (held, record) = try await current(team, api) } catch {
       // It went through the last time, and only the answer got lost.
@@ -46,6 +51,7 @@ extension TeamSync {
     }.map(\.key)
     guard !out.isEmpty else { return }
     guard let own = held.device else { return try await shutOut(out, held, api) }
+    if out.contains(own.id), let debt = debt(held, record, besides: out) { throw debt }
 
     let anchors: [TeamAnchor]
     do { anchors = try await api.anchors(of: out, in: team) } catch { throw TeamObstacle(error) }
@@ -60,6 +66,21 @@ extension TeamSync {
     } catch { throw refused(error) }
     do { try await api.append(draft, to: team) } catch { throw TeamObstacle(error) }
     if out.contains(own.id) { leave(held, .revoked) } else { _ = try? await current(team, account.api.forOneSync()) }
+  }
+
+  /// What keeps this phone in the team for now: a device that it let in lacks keys that are here, and nobody else
+  /// hands them over.
+  private func debt(_ held: Held, _ record: TeamRecord, besides out: [Data]) -> TeamObstacle? {
+    for (id, owed) in held.saved.owed {
+      guard let id = TeamIDs.bytes(id), !out.contains(id), record.state.devices[id]?.revoked == false else { continue }
+      for project in [nil] + held.saved.detail.projects.map({ Optional($0.id) })
+      where !owed.done.contains(project ?? "") {
+        let state = project.map { held.projects[$0]?.state } ?? record.state
+        guard let newest = held.keys[project].keys.max(), newest >= state?.epoch ?? 0 else { continue }
+        return held.isPaused(project) ? .paused : .unreached
+      }
+    }
+    return nil
   }
 
   /// Has the server let devices do nothing more. That takes no key, but a sign-in from just now.

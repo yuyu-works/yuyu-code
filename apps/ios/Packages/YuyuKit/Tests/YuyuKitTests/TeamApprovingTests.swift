@@ -341,6 +341,55 @@ struct TeamApprovingTests {
     #expect(setting.asked("/envelopes") == 0)
   }
 
+  /// Whoever changes phones lets the new one in with the old one and then takes that out. Nobody else hands its keys
+  /// over.
+  @Test func thisPhoneHandsItsKeysOverBeforeItGoes() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let other = world.project("对账")
+    let sync = await setting.opened()
+    let newcomer = try await setting.newcomer()
+    try await approve(newcomer, sync)
+    let before = setting.length
+    func has(_ project: String) -> Bool {
+      world.chain(project).envelopes[TeamIDs.bytes(newcomer.device)!]?.isEmpty == false
+    }
+    #expect(!has(setting.project) && !has(other))
+    world.change { $0.instead["\(other)/envelopes"] = .page(503) }
+    await #expect(throws: TeamObstacle.unreached) { try await sync.revoke([setting.phone.id], in: world.id) }
+    #expect(setting.length == before && has(setting.project) && !has(other))
+    world.change { $0.instead = [:] }
+    try await sync.revoke([setting.phone.id], in: world.id)
+    #expect(setting.length == before + 1 && has(other))
+    #expect(await sync.team?.ending?.why == .revoked)
+  }
+
+  /// A project that stopped here is no reason to lose its keys either, and one whose key never came is none to stay.
+  @Test(arguments: [true, false]) func whatThisPhoneCannotHandOverIsWeighed(isHere: Bool) async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let other = world.project("对账", with: [world.join("何佳")])
+    let newest = world.chain(other).states.last!.epoch
+    #expect(newest == 2)
+    // An older one that is here is no good without it.
+    if !isHere { world.change { $0.chains[other]!.envelopes[TeamIDs.bytes(phone.id)!]![newest] = nil } }
+    let sync = await setting.opened()
+    #expect(await sync.team?.projects.map(\.key) == [.here, isHere ? .here : .awaited])
+    let newcomer = try await setting.newcomer()
+    try await approve(newcomer, sync)
+    let before = setting.length
+    guard isHere else {
+      try await sync.revoke([phone.id], in: world.id)
+      return #expect(setting.length == before + 1)
+    }
+    // What the server says of the project goes against what was checked of it.
+    let good = world.chain(other).commits
+    world.publish(.withdrawals, id: other, TeamWorld.list(), in: other)
+    world.change { $0.chains[other]!.commits[good.count].signature = good[0].signature }
+    await #expect(throws: TeamObstacle.paused) { try await sync.revoke([phone.id], in: world.id) }
+    #expect(setting.length == before)
+  }
+
   @Test(arguments: ["sas", "approve"]) func aLostAnswerMakesNoSecondCommit(path: String) async throws {
     let setting = try Setting()
     let world = setting.world
