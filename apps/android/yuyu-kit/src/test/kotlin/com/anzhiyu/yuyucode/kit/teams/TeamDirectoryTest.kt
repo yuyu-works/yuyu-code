@@ -3,6 +3,8 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborText
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborUint
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
+import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCbor
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
@@ -60,6 +62,21 @@ class TeamDirectoryTest {
     }
 
     private fun askedSince(mark: Int, part: String): Int = world.asked.drop(mark).count { part in it }
+
+    /** An answer that names [head] as the last record, and gives none. */
+    private fun naming(head: ChainHead) = TeamWorld.answer {
+        putJsonObject("head") {
+            put("seq", head.seq)
+            put("hash", TeamBytes.encode(head.hash))
+        }
+        putJsonArray("commits") {}
+        put("hasMore", false)
+    }
+
+    private fun viewOf(project: WorldProject) = view.projects.single { it.id == project.id }
+
+    /** What is shown apart from why nothing new is taken. */
+    private fun TeamView.withoutStops() = copy(stop = null, projects = projects.map { it.copy(stop = null) })
 
     @Test
     fun `a team is read, checked and shown`() = runTest {
@@ -126,7 +143,7 @@ class TeamDirectoryTest {
         phone.app.refresh()
         val read = view
         assertEquals(listOf("Settlement rules"), read.projects.single().resources.map { it.name })
-        assertEquals(setOf("Release checklist", "Old rules"), read.resources.filter { it.isWithdrawn }.map { it.name }.toSet())
+        assertEquals(listOf("Settlement rules"), read.resources.map { it.name })
 
         world.isOffline = true
         repeat(2) {
@@ -279,6 +296,64 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `the records say how it ended`() = runTest {
+        val endings = listOf(1L to TeamEnding.REMOVED, 2L to TeamEnding.SUSPENDED, 3L to TeamEnding.SUSPENDED)
+        for ((reason, ending) in endings) {
+            val person = Person("Zhou Yuan")
+            val phone = WorldPhone(world, person, File(folder, "reason-$reason"))
+            phone.identify(team)
+            team.admit(phone.gear)
+            phone.app.refresh()
+            assertNotNull(phone.keys(team)!!.team[team.records.state.epoch])
+
+            team.remove(person, reason = reason)
+            phone.app.refresh()
+            val over = TeamView(team.id, "Payments", ending = ending)
+            assertEquals(over, phone.view(team))
+            assertEquals(TeamRowState.ENDED, phone.view(team).rowState(phone.app.state.value.reach))
+            assertNull(phone.keys(team))
+            assertEquals(listOf(TeamSession.STATE), phone.files(team))
+
+            // It stays said while the server has the account out as well.
+            team.people.remove(person.account)
+            phone.app.refresh()
+            assertEquals(over, phone.view(team))
+
+            // Back in, it starts anew, and the phone has to be let in again.
+            team.people[person.account] = person
+            phone.app.refresh()
+            assertNull(phone.view(team).ending)
+            assertEquals(TeamStanding.NOT_APPROVED, phone.view(team).standing)
+        }
+    }
+
+    @Test
+    fun `a stopped team lets go of a phone that was taken out`() = runTest {
+        settle()
+        team.records.withdraw(desk, Triple(checklist, true, 1))
+        team.records.items.remove("withdrawals/versions/1")
+        phone.app.refresh()
+        assertEquals("invalid_object", view.stop?.reason)
+        assertNotNull(phone.keys(team))
+
+        team.revoke(phone.gear)
+        phone.app.refresh()
+        assertEquals(TeamView(team.id, "Payments", ending = TeamEnding.REVOKED), view)
+        assertNull(phone.keys(team))
+    }
+
+    @Test
+    fun `records without this phone are no proof that it was taken out`() = runTest {
+        team.people[tang.account] = tang
+        phone.identify(team)
+        phone.app.refresh()
+        assertNull(view.ending)
+        assertEquals(TeamStop(TeamSync.DEVICE_MISSING, null, world.now, isAnotherRecord = true), view.stop)
+        assertNotNull(phone.keys(team)?.device)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
     fun `clearing goes on until everything is gone`() = runTest {
         settle()
         phone.app.refresh()
@@ -325,7 +400,7 @@ class TeamDirectoryTest {
         repeat(2) { phone.app.refresh() }
         val view = phone.view(team)
         assertNull(view.ending)
-        assertEquals(TeamSync.TEAM_MISSING, view.stop?.reason)
+        assertEquals(TeamStop(TeamSync.TEAM_MISSING, null, world.now, isAnotherRecord = true), view.stop)
         assertEquals("Settlement", view.projects.single().name)
         assertEquals(keys.team.keys, phone.keys(team)!!.team.keys)
         assertTrue(world.alarms.isEmpty())
@@ -358,6 +433,55 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a project that is still being put back stays as it was`() = runTest {
+        val project = settle()
+        val other = team.project("Checkout")
+        other.place(tang)
+        phone.app.refresh()
+        val read = view
+        val keys = phone.keys(team)!!.projects.keys
+
+        // The team is complete again. One project lacks its last records, and the other is not there at all.
+        team.isRestoring = true
+        project.records.loseFrom(2)
+        team.projects.remove(other.id)
+        phone.app.refresh()
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals(read.copy(isRestoring = true, projectCount = 1, areResourcesRead = false), view)
+        // Not even its first record is there.
+        project.records.loseFrom(0)
+        phone.app.refresh()
+        assertEquals(read.projects, view.projects)
+        assertEquals(keys, phone.keys(team)!!.projects.keys)
+        assertEquals("Round half up.", phone.text(team, view.resources.single { it.id == rules }))
+        // The last record is named before it is there, of the project and then of the team.
+        for (chain in listOf("/teams/${team.id}/projects/${project.id}/chain/", "/teams/${team.id}/chain/")) {
+            val mark = world.asked.size
+            world.instead = { path -> naming(ChainHead(99, ByteArray(32))).takeIf { path.startsWith(chain) } }
+            phone.app.refresh()
+            assertTrue(askedSince(mark, chain) > 0)
+            assertNull(view.stop)
+            assertEquals(read.projects, view.projects)
+        }
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a project without any records yet holds up nothing`() = runTest {
+        val project = settle()
+        val empty = team.project("Checkout")
+        empty.place(tang)
+        empty.records.loseFrom(0)
+        phone.app.refresh()
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals(TeamProjectView(empty.id), viewOf(empty))
+        assertEquals("Settlement", viewOf(project).name)
+        assertEquals(2, view.resources.size)
+        assertEquals(world.now, view.savedAtMs)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
     fun `a project that was left is cleared, and the others stay`() = runTest {
         val project = settle()
         val other = team.project("Checkout")
@@ -378,28 +502,83 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `neither the list nor the project alone takes a project from the phone`() = runTest {
+        val project = settle()
+        phone.app.refresh()
+        val read = view
+        val list = "/teams/${team.id}/projects"
+        val none = TeamWorld.answer { putJsonArray("projects") {} }
+
+        world.instead = { path -> none.takeIf { path == list } }
+        phone.app.refresh()
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals(read.projects to read.resources, view.projects to view.resources)
+        world.instead = { path -> TeamWorld.refusal(404, "not_found").takeIf { "/projects/${project.id}/" in path } }
+        phone.app.refresh()
+        assertEquals(read.projects to read.resources, view.projects to view.resources)
+        // The list is without it, and something on the way refuses the rest.
+        world.instead = { path -> if (path == list) none else TeamWorld.foreign(404).takeIf { "/projects/${project.id}/" in path } }
+        phone.app.refresh()
+        assertEquals(TeamReach.UNREACHABLE, state.reach)
+        assertEquals(read.projects to read.resources, view.projects to view.resources)
+        assertNotNull(phone.keys(team)!!.projects[project.id])
+
+        // Its records say so while the server still gives them.
+        world.instead = { path -> none.takeIf { path == list } }
+        project.remove(tang)
+        phone.app.refresh()
+        assertTrue(view.projects.isEmpty())
+        assertNull(phone.keys(team)!!.projects[project.id])
+    }
+
+    @Test
+    fun `a stopped project that was left is cleared as well`() = runTest {
+        val project = settle()
+        phone.app.refresh()
+        project.records.resource(desk, rules, "Settlement rules", "Round to even.")
+        phone.app.refresh()
+        project.records.resources[rules] = 1
+        phone.app.refresh()
+        assertEquals(TeamSync.VERSION_ROLLBACK, viewOf(project).stop?.reason)
+
+        project.people.remove(tang.account)
+        phone.app.refresh()
+        assertTrue(view.projects.isEmpty())
+        assertNull(phone.keys(team)!!.projects[project.id])
+    }
+
+    @Test
     fun `the only lead of a project keeps it when the server has lost it`() = runTest {
         val phone = WorldPhone(world, lin, folder)
         phone.identify(team)
         team.add(phone.gear, by = desk)
         val lost = team.project("Settlement")
         val other = team.project("Checkout")
+        lost.records.resource(desk, rules, "Settlement rules", "Round half up.")
         phone.app.refresh()
+        val since = world.now
+        fun stopOfLost() = phone.view(team).projects.single { it.id == lost.id }.stop
 
         team.projects.remove(lost.id)
-        phone.app.refresh()
-        val view = phone.view(team)
-        assertEquals(lost.id, view.stop?.project)
-        assertEquals(TeamSync.PROJECT_MISSING, view.stop?.reason)
-        assertEquals(setOf("Settlement", "Checkout"), view.projects.map { it.name }.toSet())
+        repeat(2) {
+            phone.app.refresh()
+            assertEquals(TeamStop(TeamSync.PROJECT_MISSING, lost.id, since), stopOfLost())
+            world.now += 60_000
+        }
+        // Neither the team nor another project is held up by that, and all of it can still be read.
+        assertNull(phone.view(team).stop)
+        assertEquals(TeamRowState.ORDINARY, phone.view(team).rowState(TeamReach.ANSWERED))
+        assertEquals(listOf("Checkout", "Settlement"), phone.view(team).projects.map { it.name })
         assertEquals(setOf(lost.id, other.id), phone.keys(team)!!.projects.keys)
+        assertEquals("Round half up.", phone.text(team, phone.view(team).resources.single()))
 
         phone.app.resync(team.id)
-        assertEquals(true, phone.view(team).stop?.isConfirmed)
+        assertEquals(TeamStop(TeamSync.PROJECT_MISSING, lost.id, since, isConfirmed = true), stopOfLost())
         assertEquals(setOf(lost.id, other.id), phone.keys(team)!!.projects.keys)
+        assertEquals("Round half up.", phone.text(team, phone.view(team).resources.single()))
         team.projects[lost.id] = lost
         phone.app.resync(team.id)
-        assertNull(phone.view(team).stop)
+        assertNull(stopOfLost())
     }
 
     // What does not pass.
@@ -421,7 +600,8 @@ class TeamDirectoryTest {
         phone.restart()
         phone.app.refresh()
         assertStopped(read, "chain_conflict", isAnotherRecord = true)
-        assertEquals(0, askedSince(mark, "/chain/"))
+        // Only its records are looked at, for whether this phone is still in it.
+        assertEquals(setOf("/teams", "/teams/${team.id}/chain/from/${lost + 1}"), world.asked.drop(mark).toSet())
         assertEquals(1, world.alarms.size)
         assertEquals(lost.toString(), world.alarms.single().getValue("seq").jsonPrimitive.content)
     }
@@ -451,20 +631,22 @@ class TeamDirectoryTest {
         phone.app.refresh()
         val read = view
         team.admit(Gear(Person("Zhou Yuan")))
-        val head = team.records.state.head!!
-        val short = TeamWorld.answer {
-            putJsonObject("head") {
-                put("seq", head.seq)
-                put("hash", TeamBytes.encode(head.hash))
-            }
-            putJsonArray("commits") {}
-            put("hasMore", false)
-        }
-        val wasAsked = once("/teams/${team.id}/chain/", short)
+        val chain = "/teams/${team.id}/chain/"
+        // The next look can have what was made in between.
+        val wasAsked = once(chain, naming(team.records.state.head!!))
         phone.app.refresh()
         assertTrue(wasAsked())
+        assertNull(view.stop)
+        assertEquals(read.members.size + 1, view.members.size)
+
+        val before = view
+        team.admit(Gear(Person("He Jia")))
+        world.instead = { path -> naming(team.records.state.head!!).takeIf { path.startsWith(chain) } }
+        val mark = world.asked.size
+        phone.app.refresh()
+        assertEquals(4, askedSince(mark, chain))
         assertEquals(TeamStop("sync_required", null, world.now), view.stop)
-        assertEquals(read, view.copy(stop = null))
+        assertEquals(before, view.copy(stop = null))
         // It proves nothing that somebody would have to hear about.
         assertTrue(world.alarms.isEmpty())
     }
@@ -505,8 +687,9 @@ class TeamDirectoryTest {
         assertNull(phone.keys(team)!!.of(project.id)[epoch])
         assertEquals(listOf("invalid_envelope"), world.alarms.map { it.getValue("reasonCode").jsonPrimitive.content })
         assertEquals(project.id, world.alarms.single().getValue("projectId").jsonPrimitive.content)
-        // The rest of the team is not touched by that.
+        // The rest of the team is not touched by that, and it is no content that was left out.
         assertNull(view.stop)
+        assertEquals(0, view.rejected)
         assertEquals("Release checklist", view.resources.single().name)
 
         project.records.envelopes[epoch to phone.gear.hex] = good
@@ -537,15 +720,39 @@ class TeamDirectoryTest {
         val held = project.records.items.keys.single { it.startsWith("repositories/") }
         val item = project.records.items.remove(held)!!
         phone.app.refresh()
-        assertEquals(TeamStop("invalid_object", project.id, world.now), view.stop)
-        assertEquals("Checkout", view.projects.single { it.id == other.id }.name)
+        // It is there and says so, although nothing of it was ever read.
+        assertEquals(TeamProjectView(project.id, stop = TeamStop("invalid_object", project.id, world.now)), viewOf(project))
+        assertNull(view.stop)
+        assertEquals(TeamRowState.ORDINARY, view.rowState(state.reach))
+        assertTrue(view.canSign)
+        assertEquals("Checkout", viewOf(other).name)
         assertEquals("Release checklist", view.resources.single { it.project == null }.name)
         assertEquals(project.id, world.alarms.single().getValue("projectId").jsonPrimitive.content)
 
         project.records.items[held] = item
+        phone.app.refresh()
+        assertNotNull(viewOf(project).stop)
         phone.app.resync(team.id)
-        assertNull(view.stop)
-        assertEquals("https://git.example.com/pay/settlement", view.projects.single { it.id == project.id }.repository?.address)
+        assertNull(viewOf(project).stop)
+        assertEquals("https://git.example.com/pay/settlement", viewOf(project).repository?.address)
+    }
+
+    @Test
+    fun `a text in use that is not there yet stops nothing`() = runTest {
+        val project = settle()
+        val place = "resources/$rules/versions/1"
+        val item = project.records.items.remove(place)!!
+        phone.app.refresh()
+        assertNull(viewOf(project).stop)
+        assertEquals(listOf("Release checklist"), viewOf(project).resources.map { it.name })
+        assertTrue(viewOf(project).lacksTexts)
+        assertEquals(0, view.rejected)
+        assertTrue(world.alarms.isEmpty())
+
+        project.records.items[place] = item
+        phone.app.refresh()
+        assertEquals(listOf("Settlement rules", "Release checklist"), viewOf(project).resources.map { it.name })
+        assertFalse(viewOf(project).lacksTexts)
     }
 
     @Test
@@ -558,7 +765,7 @@ class TeamDirectoryTest {
         }
         phone.app.refresh()
         assertTrue(isOut)
-        assertNull(view.stop)
+        assertTrue(view.stop == null && view.projects.all { it.stop == null })
         assertTrue(world.alarms.isEmpty())
         assertEquals(TeamReach.ANSWERED, state.reach)
     }
@@ -574,8 +781,8 @@ class TeamDirectoryTest {
         project.records.publish(desk, 2, id, at("pay/settlement"))
         project.records.items.getValue(address.removeSuffix("1") + "2").sealed = other.sealed
         phone.app.refresh()
-        assertEquals("invalid_object", view.stop?.reason)
-        assertTrue(view.projects.none { it.repository != null })
+        assertEquals("invalid_object", viewOf(project).stop?.reason)
+        assertNull(viewOf(project).repository)
     }
 
     @Test
@@ -584,9 +791,15 @@ class TeamDirectoryTest {
         val item = project.records.items.getValue("resources/$rules/versions/1")
         val other = TeamCbor.fields(CborUint(1), CborText("Settlement rules"), CborText("Round down."))
         item.sealed = project.records.seal(desk, 3, item.context.id, 1, other).sealed
-        phone.app.refresh()
-        assertEquals(TeamStop("invalid_object", project.id, world.now), view.stop)
-        assertTrue(view.projects.none { it.resources.isNotEmpty() })
+        // It is left out and counted as one thing, however often it is looked at.
+        repeat(2) {
+            phone.app.refresh()
+            assertEquals(listOf("Release checklist"), viewOf(project).resources.map { it.name })
+            assertEquals(1, view.rejected)
+        }
+        assertFalse(viewOf(project).lacksTexts)
+        assertNull(viewOf(project).stop)
+        assertTrue(world.alarms.isEmpty())
     }
 
     @Test
@@ -608,7 +821,7 @@ class TeamDirectoryTest {
 
         project.records.resources[rules] = 1
         phone.app.refresh()
-        assertEquals(TeamStop(TeamSync.VERSION_ROLLBACK, project.id, world.now), view.stop)
+        assertEquals(TeamStop(TeamSync.VERSION_ROLLBACK, project.id, world.now), viewOf(project).stop)
         assertEquals(2, view.resources.single { it.id == rules }.version)
         assertEquals("Round to even.", phone.text(team, view.resources.single { it.id == rules }))
         assertTrue(world.alarms.isEmpty())
@@ -629,8 +842,8 @@ class TeamDirectoryTest {
         project.records.items["resources/$id/versions/2"] = early
         project.records.resources[id] = 2
         phone.app.refresh()
-        assertEquals(TeamStop("chain_conflict", project.id, world.now), view.stop)
-        assertEquals(read, view.copy(stop = null))
+        assertEquals(TeamStop("chain_conflict", project.id, world.now), viewOf(project).stop)
+        assertEquals(read, view.withoutStops().copy(areResourcesRead = true))
     }
 
     @Test
@@ -640,8 +853,52 @@ class TeamDirectoryTest {
         project.records.resource(desk, other, "Naming", "Short names.")
         project.records.items.remove("resources/$other/versions/1")
         phone.app.refresh()
-        assertNull(view.stop)
+        assertNull(viewOf(project).stop)
         assertEquals(setOf("Settlement rules", "Release checklist"), view.resources.map { it.name }.toSet())
+    }
+
+    @Test
+    fun `a version that was taken back is not listed, and the older one a project uses is`() = runTest {
+        val project = settle()
+        project.records.resource(desk, rules, "Settlement rules", "Round to even.")
+        phone.app.refresh()
+        assertEquals(2, view.resources.single { it.id == rules }.version)
+        assertEquals(1, viewOf(project).resources.single { it.id == rules }.version)
+
+        project.records.resource(desk, rules, "Settlement rules", "Round down.")
+        project.records.withdraw(desk, Triple(rules, false, 3))
+        phone.app.refresh()
+        assertEquals(1, view.resources.single { it.id == rules }.version)
+        assertEquals("Round half up.", phone.text(team, view.resources.single { it.id == rules }))
+        // No older version is the newest one because of that.
+        project.records.resources[rules] = 2
+        phone.app.refresh()
+        assertEquals(TeamSync.VERSION_ROLLBACK, viewOf(project).stop?.reason)
+        project.records.resources[rules] = 3
+        phone.app.resync(team.id)
+
+        project.activate()
+        phone.app.refresh()
+        assertNull(viewOf(project).stop)
+        assertTrue(view.resources.none { it.id == rules })
+        assertTrue(viewOf(project).resources.isEmpty() && viewOf(project).areResourcesRead)
+    }
+
+    @Test
+    fun `what was taken back stays so while a newer list of that is closed`() = runTest {
+        val project = settle()
+        project.records.withdraw(desk, Triple(rules, false, 1))
+        phone.app.refresh()
+        assertEquals(listOf("Release checklist"), view.resources.map { it.name })
+
+        project.place(Person("Zhou Yuan").also { team.admit(Gear(it)) })
+        project.records.withdraw(desk, Triple(rules, false, 1), Triple(UUID.randomUUID().toString(), false, 1))
+        project.records.envelopes.remove(project.records.state.epoch to phone.gear.hex)
+        repeat(2) {
+            phone.app.refresh()
+            assertEquals(TeamAccess.WAITING, viewOf(project).access)
+            assertEquals(listOf("Release checklist"), view.resources.map { it.name })
+        }
     }
 
     // Keys that come later.
@@ -687,9 +944,15 @@ class TeamDirectoryTest {
         assertNull(view.projects.single().name)
         assertTrue(view.resources.isEmpty())
         assertNull(view.stop)
+        // All of it is there, and only this phone cannot tell what it is.
+        assertFalse(view.areResourcesRead)
+        assertFalse(view.projects.single().run { isRepositoryRead || areResourcesRead })
 
         team.records.rewrap(desk)
         project.records.rewrap(desk)
+        // One that does not pass is passed over.
+        val item = project.records.items.getValue("resources/$rules/versions/1")
+        item.wraps.add(0, SignedRecord(item.wraps.single().body, ByteArray(64)))
         // What did not open is asked for again after a while.
         world.now += 5 * 60_000
         late.app.refresh()
@@ -698,6 +961,21 @@ class TeamDirectoryTest {
         assertEquals(2, view.resources.size)
         assertFalse(view.isFilling)
         assertEquals("Round half up.", late.text(team, view.resources.single { it.id == rules }))
+        assertTrue(view.areResourcesRead)
+        assertTrue(view.projects.single().run { isRepositoryRead && areResourcesRead })
+        assertEquals(0, view.rejected)
+    }
+
+    @Test
+    fun `a project without anything is told apart from one that was not read`() = runTest {
+        phone.identify(team)
+        team.admit(phone.gear)
+        val project = team.project("Settlement")
+        project.place(tang)
+        phone.app.refresh()
+        assertTrue(viewOf(project).run { isRepositoryRead && repository == null })
+        assertTrue(viewOf(project).run { areResourcesRead && resources.isEmpty() && !lacksTexts })
+        assertTrue(view.areResourcesRead && view.resources.isEmpty())
     }
 
     @Test
@@ -725,6 +1003,8 @@ class TeamDirectoryTest {
         receipt[0]++
         phone.app.refresh()
         assertStopped(read, "invalid_receipt")
+        val since = view.stop!!.atMs
+        world.now += 60_000
 
         // Without an answer nothing has been checked.
         world.isOffline = true
@@ -737,8 +1017,9 @@ class TeamDirectoryTest {
         assertEquals(false, view.stop?.isConfirmed)
         assertEquals(read, view.copy(stop = null))
 
+        // It is the same stop, not another one that somebody has not seen yet.
         phone.app.resync(team.id)
-        assertEquals(true, view.stop?.isConfirmed)
+        assertEquals(TeamStop("invalid_receipt", null, since, isConfirmed = true), view.stop)
         assertEquals(read, view.copy(stop = null))
         assertEquals(1, world.alarms.size)
 
@@ -756,6 +1037,68 @@ class TeamDirectoryTest {
         assertNull(view.stop)
         assertEquals(3, view.members.size)
         assertEquals(1, world.alarms.size)
+    }
+
+    @Test
+    fun `a project that still does not pass holds up neither the team nor the others`() = runTest {
+        val project = settle()
+        val other = team.project("Checkout")
+        other.place(tang)
+        phone.app.refresh()
+        // The records of one project are other ones, and the team has one that does not pass either.
+        val read = viewOf(project)
+        project.records.loseFrom(3)
+        phone.app.refresh()
+        assertEquals(TeamStop("chain_conflict", project.id, world.now, isAnotherRecord = true), viewOf(project).stop)
+        team.admit(Gear(Person("Zhou Yuan")))
+        val receipt = team.records.rows.last().receipt
+        receipt[0]++
+        phone.app.refresh()
+        assertEquals("invalid_receipt", view.stop?.reason)
+
+        receipt[0]--
+        other.rename("Checkout 2")
+        repeat(2) {
+            phone.app.resync(team.id)
+            assertNull(view.stop)
+            assertEquals(3, view.members.size)
+            assertEquals("Checkout 2", viewOf(other).name)
+            assertEquals(read, viewOf(project).copy(stop = null))
+            assertEquals(TeamStop("chain_conflict", project.id, world.now, isAnotherRecord = true, isConfirmed = true), viewOf(project).stop)
+            phone.restart()
+            phone.app.load()
+        }
+    }
+
+    @Test
+    fun `checking again keeps a project that is still being put back`() = runTest {
+        val project = settle()
+        val other = team.project("Checkout")
+        other.place(tang)
+        other.records.resource(desk, UUID.randomUUID().toString(), "Tags", "Tag it.")
+        project.records.resource(desk, rules, "Settlement rules", "Round to even.")
+        phone.app.refresh()
+        val read = view
+        project.records.resources[rules] = 1
+        phone.app.refresh()
+        assertNotNull(viewOf(project).stop)
+
+        project.records.resources[rules] = 2
+        team.isRestoring = true
+        team.projects.remove(other.id)
+        phone.app.resync(team.id)
+        assertNull(viewOf(project).stop)
+        assertEquals(read.projects.toSet(), view.projects.toSet())
+        assertEquals("Tag it.", phone.text(team, view.resources.single { it.project == other.id }))
+        assertNotNull(phone.keys(team)!!.projects[other.id])
+
+        // What was checked before still counts once it is there again.
+        phone.restart()
+        team.isRestoring = false
+        team.projects[other.id] = other
+        other.records.loseFrom(2)
+        phone.app.refresh()
+        assertEquals(TeamStop("chain_conflict", other.id, world.now, isAnotherRecord = true), viewOf(other).stop)
     }
 
     @Test
@@ -943,6 +1286,7 @@ class TeamDirectoryTest {
         val everything = TeamView(
             "t", "Payments", standing = TeamStanding.NOT_APPROVED, waiting = listOf(waiting), stop = stop, ending = TeamEnding.REMOVED,
         )
+        assertEquals(TeamRowState.ENDED, everything.copy(ending = TeamEnding.SUSPENDED).rowState(TeamReach.ANSWERED))
         assertEquals(TeamRowState.UNREACHABLE, everything.rowState(TeamReach.UNREACHABLE))
         assertEquals(TeamRowState.SIGN_IN, everything.rowState(TeamReach.SIGN_IN))
         val answered = TeamReach.ANSWERED

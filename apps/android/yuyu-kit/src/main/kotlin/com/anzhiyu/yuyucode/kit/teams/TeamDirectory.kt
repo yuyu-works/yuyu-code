@@ -58,8 +58,8 @@ class TeamDirectory internal constructor(
     }
 
     /**
-     * Checks a stopped team again from its first record. Only when all of it passes, and all of it
-     * came, does the team go on. What was kept and the stop itself stay until then.
+     * Checks a stopped team and its projects again, each from its first record. One goes on only when
+     * all of it passes, and nothing does unless all of it came. What was kept stays until then.
      */
     suspend fun resync(team: String) = alone {
         val session = sessions[team] ?: return@alone
@@ -126,9 +126,13 @@ class TeamDirectory internal constructor(
         state.copy(teams = sessions.values.sortedBy { it.saved.position }.map { it.shown() })
     }
 
-    private fun TeamSession.shown(): TeamView = saved.view.copy(
-        stop = saved.stops.firstOrNull { it.project == null } ?: trouble ?: saved.stops.firstOrNull(),
-    )
+    private fun TeamSession.shown(): TeamView {
+        val stops = saved.stops.associateBy { it.project }
+        return saved.view.copy(
+            stop = stops[null] ?: trouble,
+            projects = saved.view.projects.map { it.copy(stop = stops[it.id]) },
+        )
+    }
 
     /** Reads what is kept once. False while it cannot be read, as that is not to be taken for nothing. */
     private fun readKept(): Boolean {
@@ -207,7 +211,7 @@ class TeamDirectory internal constructor(
 
     private fun TeamSession.rename(row: TeamRow, position: Int) {
         val view = saved.view
-        saved = if (view.ending == TeamEnding.REMOVED) {
+        saved = if (view.ending?.isOfAccount == true) {
             // Asked back in, it starts anew.
             SavedTeam(position = position, view = TeamView(id, row.name))
         } else {
@@ -217,7 +221,6 @@ class TeamDirectory internal constructor(
 
     private suspend fun readTeam(session: TeamSession, row: TeamRow) {
         if (!finishClearing(session) || session.isStateLost) return
-        if (session.saved.stops.any { it.project == null }) return report(session)
         if (!guarded(session) { session.open(store, account) }) return
         try {
             guarded(session) { take(session, row) }
@@ -234,12 +237,16 @@ class TeamDirectory internal constructor(
     }
 
     private suspend fun take(session: TeamSession, row: TeamRow) {
-        val sync = TeamSync(account, session, api, store, server, nowMs)
+        val sync = TeamSync(account, session, api, store, server, nowMs, row.isRestoring)
+        if (session.saved.stops.any { it.project == null }) {
+            // All that counts in a stopped team is whether this phone is still in it.
+            sync.look()?.let { clear(session, it) }
+            return
+        }
         val skipped = session.saved.stops.mapNotNullTo(HashSet()) { it.project }
         try {
-            if (sync.run(row.isRestoring, skipped, onProgress = ::publish) == TeamSync.Outcome.OUT) {
-                return clear(session, TeamEnding.REVOKED)
-            }
+            val outcome = sync.run(skipped, onProgress = ::publish)
+            if (outcome is TeamSync.Outcome.Out) return clear(session, outcome.ending)
         } catch (e: TeamStopException) {
             stop(session, e)
         } finally {
@@ -250,14 +257,14 @@ class TeamDirectory internal constructor(
     private fun stop(session: TeamSession, e: TeamStopException) {
         log("A team did not pass: ${e.reason}")
         val alarm = SavedAlarm(e.reason, e.project, e.head?.let(::SavedHead)).takeIf { e.isAlarm }
+        val before = session.saved.stops.firstOrNull { it.project == e.project }
+        // One that is found again counts from when it was found first.
+        val stop = before?.takeIf { it.reason == e.reason } ?: TeamStop(e.reason, e.project, nowMs(), e.isAnotherRecord)
         session.saved = session.saved.copy(
-            stops = session.saved.stops.filter { it.project != e.project } + e.asStop(),
+            stops = session.saved.stops - setOfNotNull(before) + stop.copy(isConfirmed = before != null),
             alarms = session.saved.alarms + listOfNotNull(alarm?.takeIf { it !in session.saved.alarms && it !in session.reported }),
         )
     }
-
-    private fun TeamStopException.asStop(isConfirmed: Boolean = false) =
-        TeamStop(reason, project, nowMs(), isAnotherRecord, isConfirmed)
 
     private suspend fun startOver(session: TeamSession, row: TeamRow, position: Int) {
         val fresh = TeamSession(session.id, session.saved.copy(objects = emptyMap(), resources = emptyMap(), stops = emptyList()))
@@ -270,12 +277,12 @@ class TeamDirectory internal constructor(
             // Records that are lost left their last one with the keys.
             log("What is kept of a team is out of reach: ${e.message}")
         }
-        val sync = TeamSync(account, fresh, api, store, server, nowMs, former = session)
-        val stops = ArrayList<TeamStopException>()
+        val sync = TeamSync(account, fresh, api, store, server, nowMs, row.isRestoring, former = session)
+        var found: TeamStopException? = null
         val outcome = try {
-            sync.run(row.isRestoring, emptySet(), onProgress = {})
+            sync.run(emptySet(), onProgress = {})
         } catch (e: TeamStopException) {
-            stops.add(e)
+            found = e
             null
         } catch (e: TeamStoreException) {
             log("What is kept of a team is out of reach: ${e.message}")
@@ -285,16 +292,19 @@ class TeamDirectory internal constructor(
             // Any key that came meanwhile is on the disk already.
             if (session.isOpen) session.keys = fresh.keys
         }
-        stops.addAll(sync.stopped)
-        when {
-            outcome == TeamSync.Outcome.OUT -> guarded(session) { clear(session, TeamEnding.REVOKED) }
+        when (outcome) {
+            is TeamSync.Outcome.Out -> guarded(session) { clear(session, outcome.ending) }
             // There is nothing yet to check it against.
-            outcome == TeamSync.Outcome.BEHIND ->
-                session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true))
-            stops.isEmpty() -> {
+            TeamSync.Outcome.Behind -> session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true))
+            TeamSync.Outcome.Read -> {
+                // A project that does not pass holds up neither the team nor the others.
+                val held = sync.stopped.mapNotNullTo(HashSet()) { it.project }
+                fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { it.project in held })
+                for (e in sync.stopped) stop(fresh, e)
                 fresh.isOpen = true
                 sessions[session.id] = fresh
                 guarded(fresh) {
+                    for (project in session.projects.keys) fresh.keepRecords(session, project)
                     // Records of projects that could not be read before, and are not there any more.
                     for (name in store.names(account, fresh.id)) {
                         val project = name.removePrefix(TeamSession.PROJECT_RECORDS)
@@ -302,10 +312,11 @@ class TeamDirectory internal constructor(
                     }
                     fresh.save(store, account)
                 }
+                report(fresh)
             }
-            else -> {
-                for (e in stops) stop(session, e)
+            null -> {
                 session.saved = session.saved.copy(stops = session.saved.stops.map { it.copy(isConfirmed = true) })
+                for (e in sync.stopped + found!!) stop(session, e)
                 if (session.isOpen && !session.isStateLost) guardedSave(session)
                 report(session)
             }
@@ -314,7 +325,7 @@ class TeamDirectory internal constructor(
 
     /** A team that the server's list does not have any more. */
     private suspend fun leave(session: TeamSession) {
-        if (session.saved.view.ending == TeamEnding.REMOVED) return
+        if (session.saved.view.ending?.isOfAccount == true) return
         if (!guarded(session) { session.open(store, account) }) return
         // The list and the team itself have to agree.
         try {
@@ -326,7 +337,10 @@ class TeamDirectory internal constructor(
         // Nobody can take the owner out, and a phone of the owner may hold the only keys there are.
         if (session.ledger?.state?.owner == me && session.device != null) {
             if (session.saved.stops.none { it.project == null }) {
-                stop(session, TeamStopException(TeamSync.TEAM_MISSING, isAlarm = false, head = session.ledger?.head))
+                stop(
+                    session,
+                    TeamStopException(TeamSync.TEAM_MISSING, isAlarm = false, isAnotherRecord = true, head = session.ledger?.head),
+                )
             }
             if (!session.isStateLost) guardedSave(session)
             return

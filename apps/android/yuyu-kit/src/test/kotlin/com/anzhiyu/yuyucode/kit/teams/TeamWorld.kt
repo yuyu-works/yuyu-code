@@ -507,15 +507,18 @@ internal class WorldTeam(
         records.record(by, listOf(TeamCbor.fields(CborUint(7), CborBytes(gear.id), CborUint(1)), records.rotation(next)))
     }
 
-    /** Takes someone out in the records. The server itself still lets them in until [people] says otherwise. */
-    fun remove(person: Person, by: Gear = owner) {
+    /**
+     * Takes someone out in the records, for good or for now only (reasons 2 and 3). The server itself
+     * still lets them in until [people] says otherwise.
+     */
+    fun remove(person: Person, by: Gear = owner, reason: Long = 1) {
         val state = records.state
         val theirs = gear.values.filter { it.person === person && state.devices[it.hex]?.revoked == false }
         val next = state.copy(
             members = state.members - person.hex,
             devices = state.devices + theirs.map { it.hex to state.devices.getValue(it.hex).copy(revoked = true) },
         )
-        val steps = listOf(TeamCbor.fields(CborUint(3), CborBytes(person.id), CborUint(1))) +
+        val steps = listOf(TeamCbor.fields(CborUint(3), CborBytes(person.id), CborUint(reason))) +
             theirs.map { TeamCbor.fields(CborUint(7), CborBytes(it.id), CborUint(2)) }
         records.record(by, steps + records.rotation(next))
     }
@@ -604,6 +607,13 @@ internal class WorldProject(world: TeamWorld, val id: String, private val team: 
         val step = TeamCbor.fields(CborUint(22), CborBytes(person.id), CborUint(if (isLead) 1 else 2))
         records.record(lead, listOf(step, records.rotation(next)))
         if (rewraps) records.rewrap(lead)
+    }
+
+    /** Takes someone out in the records, while the server still lets them in until [people] says otherwise. */
+    fun remove(person: Person) {
+        val state = records.state
+        val step = TeamCbor.fields(CborUint(23), CborBytes(person.id), CborUint(1))
+        records.record(lead, listOf(step, records.rotation(state.copy(members = state.members - person.hex))))
     }
 
     fun repository(address: String, branch: String? = null, id: String = UUID.randomUUID().toString()) =
